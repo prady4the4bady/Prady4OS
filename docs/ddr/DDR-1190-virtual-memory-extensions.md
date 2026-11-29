@@ -764,9 +764,12 @@ an mm.
   caller's own mm is already held and is scanned without one. A busy mm is
   skipped for that pass, and a pinned mm (`uaccess_active`) is skipped as in
   P1a.
-- **The lock-order checker.** A successful try-lock is recorded as held, so a
-  later blocking acquisition is still checked against it. It adds no ordering
-  edge of its own, because a try-lock cannot wait.
+- **Why two reclaimers cannot deadlock.** A thread blocks on one mm lock
+  only, its own; every other mm is a try-lock that never waits (A1.6). The
+  lock-order checker (DDR-1209) cannot show this: it gives classes to
+  spinlocks only, and sees a kmutex only through its inner `lk`. A try-lock
+  takes and drops that `lk` exactly as `kmutex_lock` does
+  (`kernel/proc/kmutex.c:9-17`), so it gives the checker nothing new.
 
 ### A2.4 The disk layout: counter and tag stay in memory
 
@@ -830,7 +833,9 @@ from the PMM, not from `kernel.bin`.
 - **Vacuity.** Each arm is checked before it is written. A, B and J need a
   disk swap-out, which a tree without P1b cannot make: A's process is killed
   at its first failed `mmap`. M needs a swap-out count above 0.
-- **Lock order.** The `LOCKDEP=1` build is run over arm A (A1.6).
+- **Lock order.** The `LOCKDEP=1` build is run over arm A. It shows that
+  reclaim adds no spinlock inversion and no user copy under a spinlock; the
+  mm locks are covered by the argument in A2.3, not by the checker.
 
 ### A2.8 Honesty labels
 
