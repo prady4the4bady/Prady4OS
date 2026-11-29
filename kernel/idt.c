@@ -979,13 +979,13 @@ void isr_dispatch(struct regs *r) {
          * in), which is never allowed under a spinlock. A ring-3 fault holds no
          * kernel lock, so sleeping here is fine (the COW branch above does). */
         unsigned char ib[16], pb[16];
+        uint64_t trfl = 0;
+        int trheld = console_line_trylock(&trfl);   /* MUTANT M17: reads under the lock */
         int ib_ok = copyin(ib, (const void __user *)(uintptr_t)r->rip, sizeof ib) ==
                     (ssize_t)sizeof ib;
         uint64_t pbase = r->rip & ~0xFFFull;
         int pb_ok = copyin(pb, (const void __user *)(uintptr_t)pbase, sizeof pb) ==
                     (ssize_t)sizeof pb;
-        uint64_t trfl = 0;
-        int trheld = console_line_trylock(&trfl);
         /* DDR-1210: the whole report is assembled here and written by ONE
          * kwrite, which holds g_console_lock for the buffer. It used to be
          * written in pieces, the hex dumps with bare kputc (which takes no
