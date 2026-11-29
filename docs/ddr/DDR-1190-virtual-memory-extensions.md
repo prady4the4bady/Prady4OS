@@ -3,7 +3,8 @@
 Status: design ahead (#45 comment 6436706603, item 2). C1.3 is DONE (#103
 `8d69135`), so `Needs: C1.3` is met. Amendment 1 (below) rechecks this record
 against `dev/phase1` = `3890e4c` and is the design P1 is built from; where they
-differ, Amendment 1 wins.
+differ, Amendment 1 wins. Amendment 2 rechecks P1b against the P1a tree
+(`a546285`); for P1b it wins over both.
 
 ## 1. Where the tree is (read from `dev/phase1` = `7981cd4`)
 
@@ -680,3 +681,161 @@ Not gated, stated: the CR2 reuse and the concurrent resolve both need two thread
 Unchanged from section 6. P1a (A1.11, A1.12) is being built on branch
 `c21-p1-swap`; nothing else in this amendment is built. It closes no open
 defect (OPEN-1/2/12/13, U1-U3). QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 2: P1b rechecked against the P1a tree (`a546285`, #174), before P1b is built
+
+P1b (A1.11) adds the swap device and reclaim. This amendment checks each P1b
+premise against the tree P1a leaves, and records the decisions the tree forces.
+Where it differs from section 3 or Amendment 1, it wins. Nothing here is built.
+
+### A2.1 Premises that hold
+
+- **The partition is found by the existing parser.** `blk_mbr_parse` and
+  `blk_part_create` exist (`kernel/drivers/blk/blk.h:42-44`,
+  `blk_part.c:61,97`, DDR-1143 §4.1). Swap-on is the first type-`0x82` entry
+  on any registered device, registered as a sub-device (V3 unchanged).
+- **A second virtio-blk disk is supported.** The driver keeps up to
+  `VBLK_MAX` = 8 instances (`virtio_blk.c:31`), the same as `BLK_MAX`.
+- **A swap write needs no new frame.** Every request slot owns a DMA bounce
+  allocated once at probe (`virtio_blk.c:728`, DDR-1208 D1). A caller waits
+  for a free slot by sleeping; nothing on the write path allocates. So
+  reclaim under memory pressure cannot fail for want of the frame it is
+  trying to free.
+- **The swap entry has room.** P1a's entry keeps the slot index in the
+  address field (`SW_ADDR`, bits 51:12, 40 bits). A 128 MiB partition has
+  32,768 slots.
+
+### A2.2 Where reclaim runs: a user-frame allocator, not the PMM
+
+A1.6 says reclaim runs in the faulting thread. The tree narrows where that
+thread is.
+
+- **Anonymous `mmap` is eager.** It allocates every page at `mmap` time
+  (`sys_mmap.c:490`, and `:333` for a file-backed private mapping), not on
+  first touch. So under pressure the first failure is inside the syscall, not
+  in a page fault.
+- **`ptnode_alloc` cannot reclaim.** It also makes page-table nodes and kernel
+  buffers (23 call sites, `vmm.c`, `shm.c`, `sys_io_uring.c`, `elf.c` and
+  `main.c` among them). `pmm_alloc_page` has 137 callers, some under
+  spinlocks. Reclaim takes mm locks and sleeps on I/O, so neither may call it.
+
+**Decision.** P1b adds `swap_frame_alloc()`. It calls `ptnode_alloc`, and on
+failure runs one reclaim pass and retries once. It is used at the five sites
+that allocate a user data frame. Each runs in process context and holds only
+the caller's own mm lock:
+
+| Site | Path | Lock held |
+|---|---|---|
+| `sys_mmap.c:490` | anonymous `mmap` | own mm (`sys_mmap`, line 840) |
+| `sys_mmap.c:333` | file-backed private `mmap`, `MAP_FIXED` replacement | own mm |
+| `vmm_cow.c:135` | COW copy | own mm (fault path, A1.12 point 13) |
+| `vmm_cow.c:178` | stack growth | own mm (fault path) |
+| `swap.c:264` | swap-in, which fork's pre-pass also uses | own mm |
+
+Every other allocation fails with `-ENOMEM` under pressure, as today:
+page-table nodes, shm segments, ELF loading, pipe and `io_uring` buffers. That
+is a recorded limit.
+
+**The batch.** Because page-table nodes do not reclaim, one pass frees up to
+32 frames (`SWAP_RECLAIM_BATCH`), not one. That way the page-table node the
+next mapping may need is also there. The pass ends early once the batch is met,
+or after one full turn of the clock.
+
+### A2.3 The clock needs a list of address spaces
+
+The tree has no list of address spaces. `struct mm` (`kernel/mm/mm.h:24`)
+has none, and the scheduler's ring holds threads, several of which may share
+an mm.
+
+**Decision.**
+- **A ring of mms.** `mm_create` links each mm into a global ring under a
+  spinlock, and the destroying `mm_put` unlinks it. Reclaim takes a mm off the
+  ring only with a get-unless-zero on `refs`, so it never revives a mm being
+  destroyed.
+- **The clock.** The hand is a ring position plus a per-mm cursor (a VA in the
+  arena).
+- **Second chance.** A candidate leaf with the accessed bit (bit 5) set has it
+  cleared and is passed over once; a clear bit is evicted. The bit is cleared
+  without a TLB flush. Intel SDM Vol. 3A §4.8 allows a processor that still
+  caches the translation not to set the bit again. A hot page can therefore
+  look cold and be evicted early. That costs performance, never correctness,
+  because eviction itself always shoots the entry down (A1.12 point 2).
+- **Locking.** Each target mm is taken with a new `kmutex_trylock`; the
+  caller's own mm is already held and is scanned without one. A busy mm is
+  skipped for that pass, and a pinned mm (`uaccess_active`) is skipped as in
+  P1a.
+- **The lock-order checker.** A successful try-lock is recorded as held, so a
+  later blocking acquisition is still checked against it. It adds no ordering
+  edge of its own, because a try-lock cannot wait.
+
+### A2.4 The disk layout: counter and tag stay in memory
+
+V1 put the counter and tag in a metadata area on the partition. P1b keeps both
+in memory, as P1a's RAM store does.
+
+- **What is in memory.** The trusted counter (8 B per slot) and the tag
+  (16 B per slot) come from the PMM at swap-on: 768 KiB for 32,768 slots,
+  plus a 4 KiB slot bitmap.
+- **What is on disk.** Each slot on the partition is exactly the 4 KiB sealed
+  page, eight sectors at `slot * 8`.
+
+Why the change:
+- **No shared sectors.** No 512-byte metadata sector is shared between slots,
+  so no read-modify-write races between concurrent swap-outs.
+- **One I/O per slot.** Every I/O is one aligned 8-sector request.
+- **Nothing to tamper with.** The disk holds no metadata an attacker could
+  rewrite.
+
+Arm C's checks are unchanged:
+- a flipped byte on disk fails the tag;
+- an earlier sealed page written back fails, because the nonce and AAD come
+  from the current trusted counter;
+- the raw partition holds no plaintext.
+
+Seal and open use one order-0 I/O buffer per swap-on. A kmutex guards it, so
+swap I/O is serialized; that is a recorded limit.
+
+### A2.5 One store interface, two backends
+
+P1a's five store calls (allocate, write sealed, read sealed, free, corrupt;
+A1.12 point 10) stay as they are. Swap-on selects the disk backend when it
+finds a `0x82` partition; otherwise the RAM store stays in use.
+- `smoke-swapent` attaches no swap disk, so its arms keep testing the RAM
+  store.
+- `smoke-mempressure` attaches one, so `SYS_SWAP_PROBE`'s ops act on the disk
+  there. `CORRUPT` writes a flipped byte to the slot's sectors.
+
+### A2.6 Size
+
+The binding `RCU_TORTURE=1` build has 32,360 B of headroom (DDR-1183 A3).
+P1a's whole `swap.o` is 6,517 B of text, probe included (measured locally on
+`a546285`). P1b adds:
+- the disk backend;
+- the reclaim pass;
+- the mm ring and `kmutex_trylock`.
+
+Estimated at 4 to 8 KiB [not verified]. If it does not fit, the window is
+raised under a DDR-1183 amendment, as A1.7 says. The 768 KiB of tables come
+from the PMM, not from `kernel.bin`.
+
+### A2.7 The gate: `smoke-mempressure`
+
+- **The machine.** The runner sets no `-m` today, so the guest has QEMU's
+  default 128 MiB (only the NUMA gate sets 512M). The gate keeps that, adds
+  two CPUs for arm M, and attaches one more virtio-blk disk. That disk is a
+  128 MiB raw image whose MBR has one type-`0x82` entry, written by a build
+  script with `blk_mbr_set`'s layout. No `mkfs` is needed.
+- **The arms** are A, B, C (the at-rest half), D, J, K and M, with mutants
+  M1, M2, M3, M4, M10, M11 and M13, as A1.11 lists.
+- **Vacuity.** Each arm is checked before it is written. A, B and J need a
+  disk swap-out, which a tree without P1b cannot make: A's process is killed
+  at its first failed `mmap`. M needs a swap-out count above 0.
+- **Lock order.** The `LOCKDEP=1` build is run over arm A (A1.6).
+
+### A2.8 Honesty labels
+
+Unchanged from section 6. P1b is design only until its arms are green and its
+mutants are shown red in CI. QEMU (TCG, virtio-blk) only, not verified on real
+hardware. It closes no open defect (OPEN-1/2/12/13, U1 to U3). Memory pressure
+changes timing on paths those defects live on, so any new hang or `[apfreeze]`
+signature is a stop.
