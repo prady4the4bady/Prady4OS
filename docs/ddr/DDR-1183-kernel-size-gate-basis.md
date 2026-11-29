@@ -195,3 +195,61 @@ No current gate touches the kernel window above 0x600000, because no build reach
 - **W5 is re-run on the fixed head.** It must now fail the `PTSPAN_PROBE=1` build.
 
 QEMU (SeaBIOS and OVMF) only, not verified on real hardware.
+
+## Amendment 3 (2026-11-29): 54 -> 55 chunks
+
+**Why, measured.** C2.1 P1a (DDR-1190 A1.11) adds:
+- the swap code;
+- the `SYS_SWAP_PROBE` probe `swaptest.elf`, embedded in `kernel.bin`;
+- the `LOCKDEP=1` copy detector.
+
+On `c21-p1-swap` (`3b63855` plus the gate wiring), with #173's streamed AEAD tag merged in, the builds measure:
+
+| Build | Size | Against the 1,769,472 B gate |
+|---|---|---|
+| default | 1,753,496 B | 15,976 B under |
+| `RCU_TORTURE=1` (the binding build) | 1,769,880 B | **408 B over**; the build fails at the size gate |
+
+DDR-1190 A1.7 recorded this case in advance. If P1 does not fit, the window is raised in the same PR under a DDR-1183 amendment, and the gate is not loosened. Amendment 1 did the same for 394 B, under DDR-1188 A7's rule: raise the window, do not squeeze code.
+
+**Squeezing was measured anyway.** The probe is built with no `-O` flag, so at `-O0`. Every optimisation level makes it larger:
+
+| Level | `swaptest.elf` |
+|---|---|
+| `-O0` | 13,256 B |
+| `-Os` | 21,176 B |
+| `-O1` | 24,280 B |
+| `-O2` | 35,192 B |
+
+The unrolled 4 KiB fill loops grow with optimisation. So the schedclass probes' `-Os` remedy (`f3fccfd`) does not apply here.
+
+**Decision:**
+- `mov cx, 55` and `KIMG_SIZE equ 55 * 0x8000`;
+- the size gate `-le 1802240`;
+- `KIMG_WINDOW` 0x1B8000.
+
+The coupling assertion (section 2) reads all three, so they move together.
+
+**The coupled numbers, re-checked** (the table in section 1):
+
+| # | Number | Before | After |
+|---|---|---|---|
+| 1 | chunk count and `KIMG_SIZE` (`stage2.asm`) | 54 | **55** |
+| 2 | size gate (`Makefile`) | 1,769,472 B | **1,802,240 B** |
+| 3 | disk image | 2 MiB | unchanged (holds 63 chunks) |
+| 4 | DDR-831 scratch sector 4095 | read ends at LBA 3473 | read ends at LBA 3537; still clear |
+| 5 | installer `17 + kernel sectors < 4096` | holds | holds (3537 < 4096) |
+| 6 | `KIMG_WINDOW` (`kernel/boot_info.h`) | 0x1B0000 | **0x1B8000**; 8 MiB + 0x1B8000 = 0x9B8000, still inside its 2 MiB page and below the 16 MiB PMM floor |
+| 7 | kernel window, 0x400000..0x800000 (A2) | ceiling 0x800000 | unchanged; the Makefile check enforces image plus BSS within it. The `RCU_TORTURE=1` figure is measured in the PR. |
+
+**The UEFI path** loads the exact file size into the 4 MiB window A2 claims. It is unaffected.
+
+**Gate and mutant.** No new gate is needed:
+- the coupling assertion already fails a build whose three numbers disagree;
+- mutant S1'' (`mov cx, 54` with `KIMG_SIZE` and the gate at 55) must fail the build, as S1' did for A2;
+- every BIOS-path gate boots through the 55-chunk read, because stage 2 reads all 55 chunks on every boot;
+- the first evidence for the tail is `smoke-rcu` booting the 1,769,880 B `RCU_TORTURE=1` kernel. Its last 408 B lie in the 55th chunk.
+
+**Headroom after.** The `RCU_TORTURE=1` build has 32,360 B under the new gate, and the default build 48,744 B. P1b (DDR-1190 A1.11) adds the disk backend and reclaim. The next raise needs no page-table change until about 63 chunks, where the 2 MiB disk image also binds.
+
+QEMU (SeaBIOS and OVMF) only, not verified on real hardware. The operator merges this (a boot-loader change, #45 7240686448).
