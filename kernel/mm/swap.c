@@ -311,11 +311,9 @@ int swap_prefault_locked(struct mm *mm, uint64_t va, uint64_t len, int writable)
      * region a swap entry can be in, A1.3) is walked. A span that wraps or
      * leaves the user range is not walked at all: vmm_user_range_ok refuses
      * it next. (Unbounded, va=0 len=SIZE_MAX looped until p wrapped.) */
-    if (va + len < va || va < VMM_USER_MIN || va + len > VMM_USER_MAX)
-        return 0;
+    if (va + len < va)
+        return 0;                                /* MUTANT M18: old bound */
     uint64_t lo = va, hi = va + len;
-    if (lo < VMM_MMAP_BASE) lo = VMM_MMAP_BASE;
-    if (hi > VMM_MMAP_TOP)  hi = VMM_MMAP_TOP;
     if (lo >= hi)
         return 0;
     int r = swap_walk_locked(mm, lo, hi);
