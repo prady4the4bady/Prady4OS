@@ -692,8 +692,9 @@ Where it differs from section 3 or Amendment 1, it wins. Nothing here is built.
 
 - **The partition is found by the existing parser.** `blk_mbr_parse` and
   `blk_part_create` exist (`kernel/drivers/blk/blk.h:42-44`,
-  `blk_part.c:61,97`, DDR-1143 §4.1). Swap-on is the first type-`0x82` entry
-  on any registered device, registered as a sub-device (V3 unchanged).
+  `blk_part.c:61,97`, DDR-1143 §4.1). Swap-on takes the first type-`0x82`
+  entry on any registered device and registers it as a sub-device. When it
+  runs is changed (A2.5).
 - **A second virtio-blk disk is supported.** The driver keeps up to
   `VBLK_MAX` = 8 instances (`virtio_blk.c:31`), the same as `BLK_MAX`.
 - **A swap write needs no new frame.** Every request slot owns a DMA bounce
@@ -826,6 +827,26 @@ finds a `0x82` partition; otherwise the RAM store stays in use.
   store.
 - `smoke-mempressure` attaches one, so `SYS_SWAP_PROBE`'s ops act on the disk
   there. `CORRUPT` writes a flipped byte to the slot's sectors.
+
+**Swap-on is asked for, not done at boot (amends V3).** V3 found the
+partition at boot. Doing so would read sector 0 of every disk on every boot of
+every gate. Some gates fill all virtio-blk request slots on purpose (the
+DDR-1156 slot-wait selftest), and DDR-768 reads the highest block index. One
+gate's feature would change every gate's I/O.
+
+So swap-on is a new probe op, `SWAP_PROBE_SWAPON` (8), as Linux has
+`swapon(2)`.
+- **Privilege.** It is refused with `-EPERM` unless the caller is sovereign
+  (`is_sovereign`), because it changes global state.
+- **Once per boot.** A second call returns `-EBUSY`.
+- **What it does.** It scans the devices registered at that moment for a
+  `0x82` entry, registers that partition as the highest index, allocates the
+  tables and switches the backend. `-ENODEV` when no such partition exists.
+- **The live RAM slots.** The RAM store keeps any slots already live until
+  they are freed. New swap-outs go to the disk.
+
+`memtest` calls it first. No other gate calls it, so no other gate's boot or
+I/O changes.
 
 ### A2.6 Size
 
