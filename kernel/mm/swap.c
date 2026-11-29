@@ -275,7 +275,7 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
         return -EIO;
     }
     /* A1.5: clear the marker, set present, the new frame; nothing else. */
-    *pte = (e & ~(SW_ADDR | PTE_SW_SWAP)) | (frame & SW_ADDR) | SW_PRESENT;
+    *pte = (frame & SW_ADDR) | SW_PRESENT | VMM_USER | VMM_RW | VMM_NX;   /* MUTANT M15 */
     sw_invlpg(va);
     slot_free(slot);
     return 1;
