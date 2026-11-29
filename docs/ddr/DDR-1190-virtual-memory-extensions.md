@@ -741,6 +741,25 @@ is a recorded limit.
 next mapping may need is also there. The pass ends early once the batch is met,
 or after one full turn of the clock.
 
+**Reclaiming the caller's own mm.** Arm A is one process paging against
+itself, so reclaim must take pages from the caller's own mm. That is unsafe in
+two places: walks that swap many pages in, one after another, under the mm
+lock.
+
+- **The syscall pre-pass** (`swap_prefault_locked`, A1.4). Swapping in page 2
+  may run reclaim, which may evict page 1 again. `vmm_user_range_ok` then
+  refuses a valid buffer, and the syscall returns `-EFAULT`.
+- **Fork's pre-pass** (`swap_in_all_locked`, A1.6). A page evicted behind the
+  walk is still a swap entry when fork copies, so the child loses it. That is
+  mutant M16's defect, live.
+
+**Decision.** A per-mm hold count, `rc_hold`, is raised for the whole walk and
+dropped when it ends. Reclaim skips a mm with a hold, as it skips a pinned mm
+(`uaccess_active`), and takes from other address spaces instead. A
+single-page swap-in (the fault path) holds nothing, so its own mm stays
+reclaimable. The pin (A1.10) already keeps the range resident once the
+pre-pass is over.
+
 ### A2.3 The clock needs a list of address spaces
 
 The tree has no list of address spaces. `struct mm` (`kernel/mm/mm.h:24`)
