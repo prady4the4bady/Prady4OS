@@ -77,7 +77,7 @@ BOOT_MAGIC  equ 0x59445250     ; 'PRDY'
 KIMG_PHYS   equ 0x00800000     ; 8 MiB, below the 16 MiB PMM floor
 KIMG_MAGIC  equ 0x474D494B     ; 'KIMG'
 KIMG_SRC    equ 1              ; KIMG_SRC_BIOS
-KIMG_SIZE   equ 54 * 0x8000    ; the read window; stage2 never learns the file size (DDR-1183)
+KIMG_SIZE   equ 55 * 0x8000    ; the read window; stage2 never learns the file size (DDR-1183)
 KIMG_CHECK  equ KIMG_MAGIC ^ KIMG_SRC ^ KIMG_PHYS ^ KIMG_SIZE   ; hi words and reserved are 0
 
 stage2_start:
@@ -212,6 +212,14 @@ enable_a20:
 ; The Makefile enforces that ceiling on every build; growing past it needs
 ; PT_HI extended in stage2.asm AND loader.c.
 ;
+; DDR-1183 Amendment 3: 54 -> 55 chunks = 1,802,240 B. The binding
+; RCU_TORTURE=1 build reached 1,769,880 B (C2.1 P1a on top of DDR-1211),
+; 408 B over. Re-checked: 1 count and KIMG_SIZE 55 [CHANGED]; 2 gate
+; 1,802,240 [CHANGED]; 3 disk 2 MiB unchanged (63 chunks); 4 the read ends
+; at LBA 3537; 5 3537 < 4096 holds; 6 KIMG_WINDOW 0x1B8000, 8 MiB + 0x1B8000
+; = 0x9B8000, still inside its 2 MiB page [CHANGED]; 7 the 4 MiB kernel
+; window (A2) is unchanged; the Makefile enforces image + BSS <= 0x800000.
+;
 ; go_unreal: cache a 4 GiB limit into DS and ES (clobbers AX; call with IF off).
 go_unreal:
     push ds
@@ -239,7 +247,7 @@ load_kernel:
     call puts16
     mov dword [kdst], KERNEL_PHYS
     mov dword [kpdst], KIMG_PHYS
-    mov cx, 54                      ; DDR-1183: 53->54 chunks = 1,769,472 B read window (A2)
+    mov cx, 55                      ; DDR-1183: 54->55 chunks = 1,802,240 B read window (A3)
 .chunk:
     push cx
     mov si, kernel_dap              ; read 64 sectors -> bounce @0x10000

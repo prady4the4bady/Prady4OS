@@ -7619,3 +7619,27 @@ the 2026-11-22 entry are lifted.
   survived.
 - **Size:** `kernel.bin` is 1,749,400 B against the 1,769,472 B gate.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-29 — DDR-1183 A3, the stage-2 read window 54 -> 55 chunks
+
+- **Why:** C2.1 P1a's `RCU_TORTURE=1` build is 1,769,880 B, 408 B over the
+  1,769,472 B gate. DDR-1190 A1.7 recorded this remedy in advance. The new
+  probe is smallest at `-O0`, so squeezing it does not apply.
+- **The change:**
+  - `mov cx, 55` and `KIMG_SIZE 55 * 0x8000` (`stage2.asm`);
+  - `KIMG_WINDOW` 0x1B8000 (`boot_info.h`);
+  - the size gate `-le 1802240`;
+  - `status_report.sh`, `CLAUDE.md` and `PRE_LAUNCH_CHECKLIST.md`, which the
+    docstate pairings read.
+
+  The 4 MiB kernel window (A2) is unchanged.
+- **Measured locally:**
+  - default 1,753,496 B (48,744 B under the new gate);
+  - `RCU_TORTURE=1` and `LOCKDEP=1` 1,769,880 B (32,360 B under);
+  - the RCU build's `__bss_end` at phys 0x600440, under the 0x800000 ceiling.
+- **Mutant S1'':** `mov cx, 54` with the rest at 55 fails the build with the
+  coupling message.
+- **Gates:** `smoke-shell` 5/5, `smoke-uefi`, `smoke-iso-x86` and
+  `smoke-swapent` pass locally. `smoke-rcu` in CI is the first boot whose
+  kernel bytes reach the 55th chunk.
+- QEMU (SeaBIOS and OVMF) only, not verified on real hardware.
