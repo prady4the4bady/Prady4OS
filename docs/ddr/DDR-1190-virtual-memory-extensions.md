@@ -652,6 +652,21 @@ page. An entry is freed when its address space is torn down.
   probes, `QEMU_RNG=1` for the swap key, the N3 line, and the forbidden
   `[uaccess] copy under spinlock`. Mutant M14c is run against `smoke-lockdep`.
 
+**12. Found on #174, before merge.**
+
+- **A second copy under a spinlock: the ring-3 trap report (`kernel/idt.c`).**
+  - **How it was found.** On `c616f6b`, `smoke-lockdep` (CI run 46318498591) printed `[uaccess] copy under spinlock depth=1` 72 times. Each time it came twice, just before a `[trap] user #PF … killing process` line.
+  - **The mechanism.** The report reads 16 bytes at the faulting `rip`, and 16 bytes at the start of its page, with plain `copyin`. Both reads ran after `console_line_trylock` had taken the console line lock (DDR-963, DDR-1210).
+  - **The consequence.** Since point 2, a plain copy may take the mm lock, and sleep on it, to swap a page in. So the default build could sleep while holding a spinlock.
+  - **Why the A1.10 audit missed it.** It followed callers of `spin_lock`, and this lock is taken through `console_line_trylock`. The `LOCKDEP=1` detector caught it, which is the case it exists for.
+  - **The fix.** Both reads move above the trylock, into local buffers; the report is still written by one `kwrite`. A ring-3 fault holds no kernel lock: the COW branch above it already sleeps on `mm_lock` in the same path. So the plain copy, and its pin, are allowed there.
+  - **Gate.** No new arm is needed. `smoke-lockdep` already forbids the report line, and every boot that kills a ring-3 process reaches this path, `WXVIOL` among them. Reverting the fix turns it red; mutant M17 does exactly that.
+- **An unbounded walk in `swap_prefault_locked` (Codex on #174).**
+  - **The defect.** The walk ran before the user-range check. With `va = 0` and `len = SIZE_MAX`, passed through `SYS_SWAP_PROBE`'s `PIN`, `va + len` does not wrap past `va`, so the overflow guard passed. The page loop then ran until its counter wrapped to 0, and never ended.
+  - **The fix.** The walk covers only the part of the range inside the mmap arena, the one region a swap entry can be in (A1.3). A range that wraps, or that leaves the user range, is not walked at all; `vmm_user_range_ok` refuses it next.
+  - **Arm N4.** `PIN` with `va = 0` and `len = -1` returns `-EFAULT` while a swap entry is live.
+  - **Mutant M18.** The old bound is put back, and the probe hangs, so N4's line never prints.
+
 ### A1.9 Honesty labels
 
 Unchanged from section 6. P1a (A1.11, A1.12) is being built on branch
