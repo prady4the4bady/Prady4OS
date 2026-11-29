@@ -918,9 +918,13 @@ void isr_dispatch(struct regs *r) {
      * they run under the mm lock. A ring-3 fault holds no kernel lock, so it
      * may sleep on it; CR2 is read BEFORE the lock, because a sleep lets other
      * faults on this CPU overwrite it. */
+    /* DDR-1190 A1.12 point 13: CR2 is read ONCE, here, before any resolver
+     * below can sleep on the mm lock; every resolver and the trap report use
+     * this value. A sleep lets another fault on this CPU overwrite CR2. */
+    uint64_t pf_cr2 = (r->vector == 14) ? read_cr2() : 0;
     if (r->vector == 14 && (r->cs & 3) == 3 && (r->err_code & 0x7) == 0x7 &&
         current_thread) {
-        uint64_t cr2 = read_cr2();
+        uint64_t cr2 = pf_cr2;
         mm_lock(current_thread);
         int cow = vmm_cow_fault(current_thread->cr3, cr2);
         mm_unlock(current_thread);
@@ -939,27 +943,29 @@ void isr_dispatch(struct regs *r) {
      * brings the page back. A tag or slot failure, or no frame, ends the
      * process here (the call SIGKILL's delivery makes): returning would only
      * re-fault on the same entry. */
+    /* ADR-038 + DDR-1190: one hold of the mm lock for every not-present
+     * resolver. Point 13: a leaf another thread made present while this one
+     * waited for the lock (a concurrent swap-in) is retried, not killed. */
     if (r->vector == 14 && (r->cs & 3) == 3 && !(r->err_code & 0x1) &&
-        current_thread && current_thread->mm) {
-        uint64_t cr2 = read_cr2();
+        current_thread) {
+        uint64_t cr2 = pf_cr2;
+        struct mm *fmm = current_thread->mm;
         mm_lock(current_thread);
-        int sw = swap_in_locked(current_thread->mm, cr2);
+        int sw = fmm ? swap_in_locked(fmm, cr2) : 0;
+        if (sw == 0 && fmm) {
+            uint64_t pte = vmm_resolve_pte(current_thread->cr3, cr2);
+            if ((pte & VMM_PRESENT) && (pte & VMM_USER))
+                sw = 1;                         /* resolved by another thread */
+        }
+        int grown = -1;
+        if (sw == 0)
+            grown = fmm ?                       /* DDR-1189 A1 P1-3: its own stack */
+                vmm_stack_fault(current_thread->cr3, cr2, fmm->stack_top) : -1;
         mm_unlock(current_thread);
-        if (sw > 0)
+        if (sw > 0 || grown == 0)
             return;
         if (sw < 0)
             sched_exit(-1);                     /* never returns */
-    }
-
-    if (r->vector == 14 && (r->cs & 3) == 3 && !(r->err_code & 0x1) &&
-        current_thread) {
-        uint64_t cr2 = read_cr2();
-        mm_lock(current_thread);
-        int grown = current_thread->mm ?    /* DDR-1189 A1 P1-3: its own stack */
-            vmm_stack_fault(current_thread->cr3, cr2, current_thread->mm->stack_top) : -1;
-        mm_unlock(current_thread);
-        if (grown == 0)
-            return;
     }
 
     if (r->vector < 32 && (r->cs & 3) == 3) {
@@ -968,6 +974,16 @@ void isr_dispatch(struct regs *r) {
          * deadlock a blocking acquire — turning a diagnosable trap into a hang,
          * which is strictly worse than the splice being fixed. On a failed
          * acquire we print anyway and accept the spliced line. */
+        /* DDR-1190 A1.12 point 12: the user bytes are read BEFORE the line
+         * lock. A plain copyin may take the mm lock and sleep (to swap a page
+         * in), which is never allowed under a spinlock. A ring-3 fault holds no
+         * kernel lock, so sleeping here is fine (the COW branch above does). */
+        unsigned char ib[16], pb[16];
+        int ib_ok = copyin(ib, (const void __user *)(uintptr_t)r->rip, sizeof ib) ==
+                    (ssize_t)sizeof ib;
+        uint64_t pbase = r->rip & ~0xFFFull;
+        int pb_ok = copyin(pb, (const void __user *)(uintptr_t)pbase, sizeof pb) ==
+                    (ssize_t)sizeof pb;
         uint64_t trfl = 0;
         int trheld = console_line_trylock(&trfl);
         /* DDR-1210: the whole report is assembled here and written by ONE
@@ -996,16 +1012,14 @@ void isr_dispatch(struct regs *r) {
         tl_x(&tl, r->err_code);
         if (r->vector == 14) {
             tl_s(&tl, " cr2=");
-            tl_x(&tl, read_cr2());
+            tl_x(&tl, pf_cr2);                  /* DDR-1190 A1.12 point 13 */
         }
         /* The bytes actually executing. A fault on an instruction that provably
          * cannot fault (e.g. #GP on `and $-16,%rsp`) means the loaded text is not
          * the linked text — this line is what distinguishes the two, and nothing
          * else in the log can. Read through the faulting thread's own mapping. */
         {
-            unsigned char ib[16];
-            if (copyin(ib, (const void __user *)(uintptr_t)r->rip, sizeof ib) ==
-                (ssize_t)sizeof ib) {
+            if (ib_ok) {
                 tl_s(&tl, " bytes@rip=");
                 tl_bytes(&tl, ib, sizeof ib);
             } else {
@@ -1015,10 +1029,7 @@ void isr_dispatch(struct regs *r) {
              * overwritten by a data pattern, where index 0 of that pattern lands
              * tells us whether the writer was page-aligned (a reused frame) or
              * offset (a stray copy), and those have different root causes. */
-            unsigned char pb[16];
-            uint64_t base = r->rip & ~0xFFFull;
-            if (copyin(pb, (const void __user *)(uintptr_t)base, sizeof pb) ==
-                (ssize_t)sizeof pb) {
+            if (pb_ok) {
                 tl_s(&tl, " page+0=");
                 tl_bytes(&tl, pb, sizeof pb);
             }

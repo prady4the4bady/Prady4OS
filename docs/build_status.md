@@ -7617,7 +7617,14 @@ the 2026-11-22 entry are lifted.
 - **Found by the gate:** DDR-1211, the AEAD zero-tag fail-open, fixed in #173
   `a93197d` before this PR. On the tree without the fix, TAMPER, REPLAY and C2
   survived.
-- **Size:** `kernel.bin` is 1,749,400 B against the 1,769,472 B gate.
+- **Review fixes on #174 (DDR-1190 A1.12 point 12):**
+  - The ring-3 trap report (`idt.c`) now reads the bytes at `rip` before it
+    takes the console line lock. `smoke-lockdep` caught the copy under the
+    spinlock, 72 times on `c616f6b`.
+  - `swap_prefault_locked` walks only the mmap arena part of a range, and
+    does not walk a wrapping or out-of-range span. Before, `va=0` with
+    `len=SIZE_MAX` looped forever. New arm N4.
+- **Size:** the window is DDR-1183 A3's (the entry below).
 - QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-11-29 — DDR-1183 A3, the stage-2 read window 54 -> 55 chunks

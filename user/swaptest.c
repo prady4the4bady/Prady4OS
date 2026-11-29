@@ -200,7 +200,23 @@ static void arm_u(void) {
     ul_c(&u, '\n'); emit(&u);
 }
 
+/* Arm N4 (A1.12 point 12): with a swap entry live, a PIN of va=0, len=-1
+ * returns -EFAULT instead of walking forever. */
+static void arm_n4(void) {
+    volatile unsigned char *a = (volatile unsigned char *)anon();
+    fill(a, 0x6B);
+    long ev = sp(SP_EVICT, (long)a, 0);
+    long pin = sp(SP_PIN, 0, -1);
+    int back = all(a, 0, 0x6B);
+    uline u; ul_init(&u);
+    ul_s(&u, "PRADYOS_SWAP_N4 evict="); ul_d(&u, ev);
+    ul_s(&u, " pin="); ul_d(&u, pin);
+    ul_s(&u, " back="); ul_d(&u, back);
+    ul_c(&u, '\n'); emit(&u);
+}
+
 static void role_main(void) {
+    arm_n4();
     arm_n();
     arm_n2();
     arm_o();

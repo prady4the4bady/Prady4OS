@@ -281,30 +281,13 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
     return 1;
 }
 
-int swap_prefault_locked(struct mm *mm, uint64_t va, uint64_t len, int writable) {
-    (void)writable;
-    if (!mm || !len || !__atomic_load_n(&g_live, __ATOMIC_ACQUIRE))
-        return 0;
-    if (va + len < va)
-        return 0;                                /* the range check refuses it */
-    for (uint64_t p = va & ~0xFFFull; p < va + len; p += SWAP_PG) {
-        int r = swap_in_locked(mm, p);
-        if (r < 0) {
-            /* A1.10 point 4 / A1.12 point 7: uncatchable; the syscall
-             * returns -EFAULT and the process ends at syscall exit. */
-            sig_raise(current_thread, SIGKILL, 0, SI_KERNEL, 0);
-            return r;
-        }
-    }
-    return 0;
-}
-
-/* A1.6: fork's pre-pass. Every swap entry of the arena comes back in. */
-int swap_in_all_locked(struct mm *mm) {
-    if (!mm || !__atomic_load_n(&g_live, __ATOMIC_ACQUIRE))
-        return 0;
+/* DDR-1190 A1.12 point 13: swap in every swap entry of [lo, hi), which the
+ * callers clamp to the mmap arena. Absent PML4/PDPT/PD entries are stepped
+ * over whole, so an unmapped stretch costs one step per absent table, not one
+ * per page. 0, or the first swap_in_locked error. */
+static int swap_walk_locked(struct mm *mm, uint64_t lo, uint64_t hi) {
     uint64_t cr3 = mm->cr3 & SW_ADDR;
-    for (uint64_t va = VMM_MMAP_BASE; va < VMM_MMAP_TOP; ) {
+    for (uint64_t va = lo & ~0xFFFull; va < hi; ) {
         uint64_t *t4 = (uint64_t *)(uintptr_t)cr3;
         uint64_t e4 = t4[(va >> 39) & 0x1FF];
         if (!(e4 & SW_PRESENT) || (e4 & SW_PS)) { va = (va | ((1ull << 39) - 1)) + 1; continue; }
@@ -313,14 +296,46 @@ int swap_in_all_locked(struct mm *mm) {
         uint64_t e2 = ((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF];
         if (!(e2 & SW_PRESENT) || (e2 & SW_PS)) { va = (va | ((1ull << 21) - 1)) + 1; continue; }
         int r = swap_in_locked(mm, va);
-        if (r < 0) {
-            if (r == -EIO)
-                sig_raise(current_thread, SIGKILL, 0, SI_KERNEL, 0);
+        if (r < 0)
             return r;
-        }
         va += SWAP_PG;
     }
     return 0;
+}
+
+int swap_prefault_locked(struct mm *mm, uint64_t va, uint64_t len, int writable) {
+    (void)writable;
+    if (!mm || !len || !__atomic_load_n(&g_live, __ATOMIC_ACQUIRE))
+        return 0;
+    /* DDR-1190 A1.12 point 12: only the part inside the mmap arena (the one
+     * region a swap entry can be in, A1.3) is walked. A span that wraps or
+     * leaves the user range is not walked at all: vmm_user_range_ok refuses
+     * it next. (Unbounded, va=0 len=SIZE_MAX looped until p wrapped.) */
+    if (va + len < va || va < VMM_USER_MIN || va + len > VMM_USER_MAX)
+        return 0;
+    uint64_t lo = va, hi = va + len;
+    if (lo < VMM_MMAP_BASE) lo = VMM_MMAP_BASE;
+    if (hi > VMM_MMAP_TOP)  hi = VMM_MMAP_TOP;
+    if (lo >= hi)
+        return 0;
+    int r = swap_walk_locked(mm, lo, hi);
+    if (r < 0) {
+        /* A1.10 point 4 / A1.12 point 7: uncatchable; the syscall returns
+         * -EFAULT and the process ends at syscall exit. */
+        sig_raise(current_thread, SIGKILL, 0, SI_KERNEL, 0);
+        return r;
+    }
+    return 0;
+}
+
+/* A1.6: fork's pre-pass. Every swap entry of the arena comes back in. */
+int swap_in_all_locked(struct mm *mm) {
+    if (!mm || !__atomic_load_n(&g_live, __ATOMIC_ACQUIRE))
+        return 0;
+    int r = swap_walk_locked(mm, VMM_MMAP_BASE, VMM_MMAP_TOP);
+    if (r == -EIO)
+        sig_raise(current_thread, SIGKILL, 0, SI_KERNEL, 0);
+    return r;
 }
 
 /* ---- SYS_SWAP_PROBE (NSI 125, A1.12 point 9) ------------------------------ */

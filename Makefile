@@ -4666,7 +4666,7 @@ smoke-ledger: $(IMG) fat-image sfs-image
 # which boots the LOCKDEP=1 kernel in a job of its own (A1.12 point 11).
 # Mutants: M14 N, M14b N2, M15 O, M16 P, M3b TAMPER, M3c REPLAY, M3d C2;
 # M14c is run against smoke-lockdep.
-SWAP_SENT := PRADYOS_SWAP_N evict=0 state=1 count=1 read=25 data=1 rest=1\nPRADYOS_SWAP_N2 pin=0 evict1=1 cnt0=0 evict2=0 cnt1=1 back=1\nPRADYOS_SWAP_O w=0 r=0 evict=0 x_entry=-13 ro_entry=0 state=1 back=1 x_after=-13\nPRADYOS_SWAP_P child ok=1\nPRADYOS_SWAP_P evict=0 reaped=1 status=0 parent=1\nPRADYOS_SWAP_U evict=0 unmap=0 same=1 state=0 zero=1\nPRADYOS_SWAP_MAIN_DONE\nPRADYOS_SWAP_TAMPER armed evict=0 corrupt=0\nPRADYOS_SWAP_REPLAY armed evict1=0 snap=0 evict2=0 restore=0\nPRADYOS_SWAP_C2 armed handlers=30 evict=0 corrupt=0\nevict=0 count=1 sign=58 dom=1
+SWAP_SENT := PRADYOS_SWAP_N evict=0 state=1 count=1 read=25 data=1 rest=1\nPRADYOS_SWAP_N2 pin=0 evict1=1 cnt0=0 evict2=0 cnt1=1 back=1\nPRADYOS_SWAP_O w=0 r=0 evict=0 x_entry=-13 ro_entry=0 state=1 back=1 x_after=-13\nPRADYOS_SWAP_P child ok=1\nPRADYOS_SWAP_P evict=0 reaped=1 status=0 parent=1\nPRADYOS_SWAP_U evict=0 unmap=0 same=1 state=0 zero=1\nPRADYOS_SWAP_N4 evict=0 pin=-14 back=1\nPRADYOS_SWAP_MAIN_DONE\nPRADYOS_SWAP_TAMPER armed evict=0 corrupt=0\nPRADYOS_SWAP_REPLAY armed evict1=0 snap=0 evict2=0 restore=0\nPRADYOS_SWAP_C2 armed handlers=30 evict=0 corrupt=0\nevict=0 count=1 sign=58 dom=1
 SWAP_FORB := SURVIVED\nPRADYOS_SWAP_C2 HANDLER\n[uaccess] copy under spinlock
 smoke-swapent: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs

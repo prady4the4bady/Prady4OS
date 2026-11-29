@@ -228,7 +228,7 @@ The unrolled 4 KiB fill loops grow with optimisation. So the schedclass probes' 
 - the size gate `-le 1802240`;
 - `KIMG_WINDOW` 0x1B8000.
 
-The coupling assertion (section 2) reads all three, so they move together.
+The coupling assertion (section 2) reads the chunk count, `KIMG_SIZE` and the size gate, so those move together. It does not read `KIMG_WINDOW` in `kernel/boot_info.h`: that one is changed by hand, with this table as the check (CodeRabbit on #174).
 
 **The coupled numbers, re-checked** (the table in section 1):
 
