@@ -605,3 +605,8 @@ global ledgertest_elf_end
 ledgertest_elf:
     incbin "build/ledgertest.elf"
 ledgertest_elf_end:
+global swaptest_elf
+global swaptest_elf_end
+swaptest_elf:
+    incbin "build/swaptest.elf"     ; DDR-1190 A1.11: smoke-swapent
+swaptest_elf_end:

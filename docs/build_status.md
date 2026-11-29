@@ -7605,7 +7605,17 @@ the 2026-11-22 entry are lifted.
   smoke-ledger, smoke-mprotect, smoke-cowfork, smoke-sigsem, smoke-kill and
   smoke-mapguard pass locally. These show only that nothing existing broke:
   no swap-out happens until the probe runs.
-- **Not yet built:** the probe `user/swaptest.c` and the gate `smoke-swapent`.
-- **Gate:** not gated yet. `smoke-swapent` (arms N, N2, N3) lands with the
-  probe syscall.
-- `smoke-shell` 5/5 locally. QEMU (TCG) only, not verified on real hardware.
+- **The gate (A1.12 point 11):** `smoke-swapent`, in shard 5. The probe
+  `user/swaptest.c` runs one process per role:
+  - MAIN runs arms N, N2, O, P and U;
+  - TAMPER, REPLAY and C2 must each be ended by `[swap] integrity FAIL` for
+    their own pid (`tools/ci/swapent_check.py`);
+  - LEDGER is sovereign and runs arm N3.
+
+  N3's `LOCKDEP=1` half runs in `smoke-lockdep`, which now also boots the swap
+  probes with `QEMU_RNG=1`.
+- **Found by the gate:** DDR-1211, the AEAD zero-tag fail-open, fixed in #173
+  `a93197d` before this PR. On the tree without the fix, TAMPER, REPLAY and C2
+  survived.
+- **Size:** `kernel.bin` is 1,749,400 B against the 1,769,472 B gate.
+- QEMU (TCG) only, not verified on real hardware.

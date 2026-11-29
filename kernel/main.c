@@ -480,6 +480,7 @@ extern const unsigned char schedagt_elf[], schedagt_elf_end[];       /* DDR-1188
 extern const unsigned char disktest_elf[], disktest_elf_end[];   /* DDR-1143 sec.10.8 */
 extern const unsigned char domcaptest_elf[], domcaptest_elf_end[]; /* DDR-1149 */
 extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 */
+extern const unsigned char swaptest_elf[], swaptest_elf_end[];     /* DDR-1190 A1.11 */
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
@@ -3611,6 +3612,34 @@ static void fs_test_thread(void *arg) {
                         sched_unblock(lt);
                     }
                     kputs("[user] ledger probes spawned (SOV PLAIN)\r\n");
+                }
+                /* DDR-1190 A1.11/A1.12: C2.1 P1a, gate smoke-swapent. One
+                 * process per role (argv[1]); TAMPER, REPLAY and C2 are meant
+                 * to be killed, so they cannot share a process with the arms
+                 * that must finish. LEDGER is sovereign (SYS_LEDGER, arm N3). */
+                if (probe_enabled("swap")) {
+                    static const char *const sroles[5] = { "MAIN", "TAMPER", "REPLAY", "C2", "LEDGER" };
+                    uint64_t swlen = (uint64_t)((uintptr_t)swaptest_elf_end -
+                                                (uintptr_t)swaptest_elf);
+                    for (int r = 0; r < 5; r++) {
+                        char blob[16];
+                        uint32_t n = 0;
+                        for (const char *q = "SWAP"; *q; q++) blob[n++] = *q;
+                        blob[n++] = 0;
+                        for (const char *q = sroles[r]; *q; q++) blob[n++] = *q;
+                        blob[n++] = 0;
+                        struct exec_args ea = { blob, n, 2, 0 };
+                        struct tcb *st = 0;
+                        if (elf_load_args((void *)(uintptr_t)swaptest_elf, swlen,
+                                          "SWAP", &ea, &st) != ELF_OK || !st) {
+                            kputs("[user] SWAP probe FAILED to load\r\n");
+                            continue;
+                        }
+                        if (r == 4)
+                            st->is_sovereign = 1;         /* authority BEFORE the first run */
+                        sched_unblock(st);
+                    }
+                    kputs("[user] swap probes spawned (MAIN TAMPER REPLAY C2 LEDGER)\r\n");
                 }
                 /* DDR-1037: POSIX poll(). One process -- unlike is_ipc/is_exec
                  * there is no per-process door here, so a second un-granted

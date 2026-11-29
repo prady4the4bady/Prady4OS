@@ -132,7 +132,7 @@ Exit gate: `smoke-kaslr` (arms A to E, 3 boots with RDRAND and RDSEED, shard 8),
 ## Phase 2. Memory and storage
 
 ### C2.1 Virtual memory extensions
-Status: IN PROGRESS (design rechecked: DDR-1190 Amendment 1, #172 `5a7a0d0`; P1 is split into P1a and P1b, A1.11). Needs: C1.3 (done).
+Status: IN PROGRESS (design rechecked: DDR-1190 Amendment 1, #172 `5a7a0d0`; P1 is split into P1a and P1b, A1.11; A1.12 records what building P1a found). Needs: C1.3 (done). **Prerequisite merged:** #173 `a93197d` (DDR-1211). The AEAD tag is now streamed: the old 1 KiB MAC buffer gave every longer message a zero tag on both seal and open. P1a's `smoke-swapent` found it. `smoke-aead` arms L1–L4; mutants A1–A3 red. **P1a** (swap entry, RAM store, walkers, pin API, `smoke-swapent`): PR from `c21-p1-swap`, open.
 - [ ] swap device, page replacement (clock/LRU-approximation), working-set control
 - [ ] page cache with dirty-page write-back
 - [ ] huge pages, `mlock`

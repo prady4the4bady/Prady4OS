@@ -2,11 +2,11 @@
 
 Older checkpoints are in `docs/archive/SESSION_HANDOFF-2026-10-17.md`.
 
-## State (2026-11-26)
+## State (2026-11-29)
 
-- **dev/phase1 tip:** `3890e4c` (#170, C1.7 KASLR step 4, slot choice in both loaders and `smoke-kaslr`; head `324a68a`, 20/20, run 45750629607). Before it: `6b44a76` (#169, step 3, the applier), `a7b8b24` (#168, step 2, the relocation table), all three merged by the operator under DDR-1179 K4; `f868ca0` (#167, bookkeeping); `bb9939d` (#166, C1.6 P3b).
+- **dev/phase1 tip:** `a93197d` (#173, DDR-1211, the streamed AEAD tag; head `08cb53d`, 20/20, run 46162280420; merged by the operator). Before it: `5a7a0d0` (#172, DDR-1190 Amendment 1, the C2.1 design recheck).
 - **Kernel:** default `kernel.bin` 1,728,920 B (**40,552 B headroom**); the binding `RCU_TORTURE=1` build 1,745,304 B (**24,168 B headroom**) and `LOCKDEP=1` 1,741,208 B, all printed by CI on `324a68a` (run 45750629607), against the 1,769,472 B gate (DDR-1183 A2). **Every boot now runs slid:** the kernel is at `KERNEL_VIRT + s·2 MiB`, `s` in `[1, 510]`. Resolve a printed code address with `sym_at.sh` as before: printers unslide (`kaslr_unslide`); raw data pointers do not. Under TCG's default `qemu64` the slot comes from the TSC (`weak`). The kernel window is 0x400000..0x800000 in two PT pages (`PD_HI[s]`, `PD_HI[s+1]`). NSI: max 124 (`SYS_PSI`); next free 125. PTE software bits: 9 COW, 10 SHARED, 11 DYING, 52 SHMEM, 53 EVERW (DDR-1189 A4). DDR numbers: next free is 1211. Before allocating a DDR for a checklist item, search `docs/ddr` and `docs/decisions` for that item's ID first.
-- **Standing instruction: #45 6993979920 (Nov 19).** Build every remaining chunk in checklist order, one feature per PR: DDR, code, CI gate, mutants red, merge. Merge each PR yourself under the five conditions of 6594914166 (green on the exact head, `mergeable_state` clean, mutants red or recorded not gated, CodeRabbit answered, previous PR merged). Update the checklist and this file after each merge; post a short status on #45 after each chunk. At most 3 CI runs at a time.
+- **Standing instruction: #45 7240686448 (Nov 28), newest.** My merge authority covers only #115, #112 and the RCU code, all already merged. **Every other PR, the C2.1 PRs included, waits for the operator to merge.** Keep building in checklist order, one feature per PR: DDR, code, CI gate, mutants red. At most 3 CI runs at once. Start the next item while CI runs.
   - **Still wait for the operator on:** drafts #68 and #85 (the operator merges them); any key, secret, credential or trust-root step (C3.3: write the DDR, open the PR, stop); C6.2 branding.
   - **Blocker rule:** a red or inconclusive gate you cannot explain, a recurrence of an unnamed failure, or a CodeRabbit finding that shows the design is wrong: one blocker comment, mark the chunk BLOCKED, take the next unblocked chunk.
 - **Order now (the operator's, 6993979920 and 7062649586):** C1.4, C1.5 (but memory PSI) and C1.7 are done; C1.6 is done but for P4 (shared text, needs C2.1). Next is Phase 2 onward by `Needs`, starting with C2.1. C11.1 stays last. C1.5 stays IN PROGRESS only for memory PSI, which waits for C2.1.
@@ -17,6 +17,8 @@ Older checkpoints are in `docs/archive/SESSION_HANDOFF-2026-10-17.md`.
   - `smoke-thread` arm G's false-red rate. It needs at least one mid-copy fault, and the count per run varies from 3 to 14 in CI. It read 0 once, on #156's `eb210ba` (comment 7049823991), and did not recur. Making G run until a hit or a time bound is a gate change for its own PR.
   - the four other waits that ignore a handlerless SIGTERM (DDR-1206 §4); `signal_deliver` acting on default-terminate signals while a handler is active (DDR-1206 A1); the surface logging DDR-1199 proposes.
 - **Lessons:**
+  - Commit a DDR on its own, before the code it governs (AGENTS.md). Codex flagged #173 for landing both in one commit.
+  - A gate that tampers must reach the cipher's real length. RFC vectors are short, and the AEAD's 1 KiB fail-open passed all of them; only `smoke-swapent`'s 4 KiB pages exposed it (DDR-1211).
   - A merge that applies cleanly can still be wrong: #85's `loader.c` merged without a conflict into a tree whose kernel window had grown to two PT pages, and kept drawing slot 511, which maps past the PD page (DDR-1179 A4.8). Recheck every bound a merged hunk depends on.
   - A sweep that goes by name misses printers: A4.4 unslid the printers called `rip`, and review found `freed_by`, `now_by`, `at`, `held_at` and `ret` after it (A4.9). Search for every printed value that can hold a code address.
   - Push work as soon as it builds. A container replacement lost an uncommitted build once.
@@ -38,8 +40,8 @@ Older checkpoints are in `docs/archive/SESSION_HANDOFF-2026-10-17.md`.
 
 ## Next
 
-- **C2.1 P1a** (this branch, `c21-p1-swap`): swap entries with a RAM-backed probe store, every user page-table walker, the `uaccess_pin` API and the `ledger_sign` fix (DDR-1190 A1.10, A1.11). Then **P1b**: the encrypted swap device and reclaim. The design is #172 `5a7a0d0` (A1 + A1.10); #171 `c6f7d33` was the C1.7 bookkeeping.
-- **#72 (DDR-1182, fd access mode):** `dev/phase1` merged in again as `f57e9f4` (docs only), green 20/20 (run 46137346928), clean. The operator merges it (7111929379 item 3). Its zero-length-write Minor (`write(ro_fd, p, 0)` returns `-EBADF`) is a recorded follow-up.
+- **C2.1 P1a** (`c21-p1-swap`, PR open, the operator merges): swap entries with a RAM-backed probe store, every user page-table walker, the `uaccess_pin` API and the `ledger_sign` fix (DDR-1190 A1.10–A1.12). Its gate is `smoke-swapent`, with N3's `LOCKDEP=1` half in `smoke-lockdep`. Then **P1b**: the encrypted swap device and reclaim. The design is #172 `5a7a0d0` (A1 + A1.10); #171 `c6f7d33` was the C1.7 bookkeeping.
+- **#72 (DDR-1182, fd access mode):** `dev/phase1` merged in again as `53bd892` (docs only), green 20/20 (run 46176518096), clean; report in 7244376667. The operator merges it. Its zero-length-write Minor (`write(ro_fd, p, 0)` returns `-EBADF`) is a recorded follow-up.
 - **Then C2.1** (virtual memory extensions: swap and page replacement, page cache with write-back, huge pages and `mlock`). C1.6 P4 (shared text) and C1.5's memory PSI follow it.
 - The operator closes the parked drafts (7111929379 item 5); #88 is one.
 - DDR-1208 follow-up, not started: the virtqueue is not given back when a virtio-blk probe fails after queue setup (predates DDR-1208; noted on #148).
