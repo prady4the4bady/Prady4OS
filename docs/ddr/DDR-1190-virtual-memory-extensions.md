@@ -667,6 +667,14 @@ page. An entry is freed when its address space is torn down.
   - **Arm N4.** `PIN` with `va = 0` and `len = -1` returns `-EFAULT` while a swap entry is live.
   - **Mutant M18.** The old bound is put back, and the probe hangs, so N4's line never prints.
 
+**13. Two more fault-path defects (CodeRabbit on #174).** Both are introduced by P1a's swap-in block in `kernel/idt.c`, which runs before the stack-growth block.
+
+- **CR2 was read twice.** The swap-in block reads CR2, then takes the mm lock, and may sleep. The stack-growth block then read CR2 again. A sleep lets another fault on the same CPU overwrite CR2 (DDR-1181 §3.3 records why it is read before the lock). So the second read could grow the wrong page, or kill the process. The fix reads CR2 once, before both, and passes the saved value to each resolver.
+- **A fault another thread had already resolved killed the process.** Two threads touch the same swapped-out page. The first swaps it in under the mm lock. The second then gets 0 from `swap_in_locked`, because the leaf is present. It used to fall through to stack growth, which refuses an arena address, and it was killed. The fix: under the same hold of the mm lock, a not-present fault whose leaf is now present and user is retried. Any other leaf stays fatal. Stack growth already handles its own version of this race.
+- **The walk skips empty tables.** `swap_prefault_locked` and `swap_in_all_locked` now share one walker. It steps over an absent PML4, PDPT or PD entry whole, rather than page by page (CodeRabbit's note on the cost of an in-arena range). So a large pin over unmapped arena space costs one step per absent table.
+
+Not gated, stated: the CR2 reuse and the concurrent resolve both need two threads faulting on one CPU or one page at the same instant, which no gate can schedule. They are fixed by construction and reviewed.
+
 ### A1.9 Honesty labels
 
 Unchanged from section 6. P1a (A1.11, A1.12) is being built on branch
