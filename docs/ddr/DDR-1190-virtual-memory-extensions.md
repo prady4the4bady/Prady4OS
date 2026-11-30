@@ -842,8 +842,8 @@ So swap-on is a new probe op, `SWAP_PROBE_SWAPON` (8), as Linux has
 - **What it does.** It scans the devices registered at that moment for a
   `0x82` entry, registers that partition as the highest index, allocates the
   tables and switches the backend. `-ENODEV` when no such partition exists.
-- **The live RAM slots.** The RAM store keeps any slots already live until
-  they are freed. New swap-outs go to the disk.
+- **No live RAM slots.** It is refused with `-EBUSY` while any slot is live,
+  so a slot index never belongs to both stores (A2.9).
 
 `memtest` calls it first. No other gate calls it, so no other gate's boot or
 I/O changes.
@@ -876,6 +876,42 @@ from the PMM, not from `kernel.bin`.
 - **Lock order.** The `LOCKDEP=1` build is run over arm A. It shows that
   reclaim adds no spinlock inversion and no user copy under a spinlock; the
   mm locks are covered by the argument in A2.3, not by the checker.
+
+### A2.9 P1b as built, step 1 (the store, the ring and reclaim)
+
+Recorded before the code commit that carries them.
+
+1. **SWAPON refuses while a slot is live** (A2.5 corrected). The RAM store
+   cannot keep its slots past swap-on: the PTE holds only a slot index, so one
+   index would name a slot in both stores.
+2. **The tables are about 1 MiB**, not 768 KiB (A2.4). Per slot:
+   - the trusted counter, 8 B;
+   - the tag, 16 B;
+   - the store's counter copy that SNAP and RESTORE use, 8 B;
+   - the fail-once flag, 1 B.
+
+   That is 33 B per slot, so 1,081,344 B for 32,768 slots, in four PMM blocks
+   taken at swap-on. There is no separate bitmap: a zero counter marks a free
+   slot, as in P1a.
+3. **Two more probe ops.**
+   - `SWAP_PROBE_INUSE` (9) returns the live slot count, for arm B.
+   - `SWAP_PROBE_WATCH` (10) starts a zero count for one page, for arm M.
+
+   A reclaim eviction only adds to a count that a probe eviction or WATCH has
+   started. Otherwise arm A's thousands of evictions would use up the 32
+   entries before arm M's page gets one.
+4. **Slot choice.**
+   - The RAM store keeps P1a's lowest-free rule. Arm C's replay depends on a
+     page that is swapped in and out again reusing its slot. A rotating hint
+     broke it locally: REPLAY's RESTORE returned `-EAGAIN`, and
+     `smoke-swapent` failed.
+   - The disk store starts its search at a rotating hint.
+5. **An eviction that races swap-on.** The backend is read before the store
+   lock is taken and checked again under it. If swap-on ran in between, the
+   eviction returns `-EAGAIN` and changes nothing.
+6. **A failed disk write maps the page back.** The page was not present, so
+   no CPU could write it, and `frame` is still whole. The original PTE is put
+   back, the slot is freed, and the eviction returns `-EIO`.
 
 ### A2.8 Honesty labels
 
