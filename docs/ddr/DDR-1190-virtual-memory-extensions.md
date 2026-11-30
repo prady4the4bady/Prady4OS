@@ -1065,6 +1065,75 @@ and the boot's own allocations starve.
   of 64 regions. So a refusal from the region table can no longer pass for
   "memory full", and the gate requires `memref=1`.
 
+### A2.14 Arms D, K and M as built, and the size they meet
+
+**How these arms share time.** D and K need a process that sits idle while
+arm A applies pressure. So MAIN forks the D and K children *before* arm A.
+- **The flag.** Each child sleeps in a loop of 100 ms `nanosleep` calls,
+  polling a flag word in an shm page that MAIN set up first.
+- **After A,** MAIN sets the flag and reaps both children.
+- **A bound.** A child gives up after 300 s and reports `timeout=1`, so a
+  broken flag fails the arm rather than hanging the gate.
+
+**Arm D: shm survives pressure.**
+- **Setup.** MAIN creates a 4-page `IPC_PRIVATE` segment (`SYS_SHMGET`),
+  attaches it, and writes V1 to each page. The fork shares it (DDR-1178).
+- **During A,** the D child stays idle.
+- **After A,** the D child checks it still reads V1, writes V2 to each page
+  and exits. MAIN must then read V2 in every page.
+- **Mutant M4** drops the `PTE_SW_SHMEM` and reference-count exclusions from
+  `evict_one`. MAIN's shm pages are then evicted during A. When MAIN touches
+  one again it gets a private copy, which still holds V1.
+
+**Arm K: the vDSO is never reclaimed.**
+- **The check.** After A, the K child reads `wall_time_ns` (offset 0 of the
+  vDSO page at `VDSO_USER_VA`, advanced by the PIT interrupt), sleeps 200 ms
+  and reads it again. The second value must be larger.
+- **Mutant M11** must widen what reclaim *walks* as well as what it accepts.
+  The vDSO is at `0x7FFF_FFF0_0000`, outside the arena
+  `[0x88_0000_0000, 0x8F_0000_0000)`, and `reclaim_scan` walks only the
+  arena (A1.3). So M11 has two changes:
+  - `reclaim_scan` walks the whole user half;
+  - `evict_one` drops its region, `PTE_SW_SHARED` and reference-count checks.
+
+  The K child's vDSO leaf is then evicted, and its next touch maps a private,
+  frozen copy, so the clock no longer advances.
+- **Without the scan change,** M11 would be equivalent and could never go
+  red. So the scan change is part of the mutant, not a separate one.
+
+**Arm M: a shootdown on swap-out.** It runs in its own child, on a two-CPU
+guest (`QEMU_SMP=2`).
+- **Thread R,** pinned to CPU 1 (`SYS_SCHED_CPU`), reads a page holding
+  pattern P1 in a loop and counts any read of P2.
+- **Thread E,** pinned to CPU 0:
+  - starts a count for the page (`SWAP_PROBE_WATCH`) and evicts it with
+    `SWAP_PROBE_EVICT`, which runs `evict_one`, the same path reclaim uses;
+  - maps 64 fresh pages and fills them with P2, so a freed frame is likely
+    reused;
+  - repeats 50 times, then stops R.
+- **Assertions:** the page's swap-out count is at least 1, and R never read
+  P2.
+- **Mutant M13** replaces the `tlb_shoot` in `evict_one` with the local
+  `invlpg` only. R's CPU then keeps the stale translation and reads the
+  reused frame.
+- **A residual risk, stated.** M13 goes red only if a freed frame really is
+  reused while R still has its stale translation cached. That is likely,
+  not certain. If M13 stays green in CI, arm M is recorded as "not gated"
+  with that reason; the arm is not weakened.
+
+**Size.** On the merged tree (`afe30de`), measured locally:
+
+| Build | Size | Headroom under 1,802,240 B |
+|---|---|---|
+| default | 1,782,216 B | 20,024 B |
+| `RCU_TORTURE=1` | 1,798,600 B | 3,640 B |
+| `LOCKDEP=1` | 1,798,608 B | 3,632 B |
+
+`memtest.elf` is embedded in `kernel.bin`, so arms D, K and M grow the image.
+If the binding build exceeds the gate, the window is raised to 56 chunks
+under DDR-1183 Amendment 4, in its own commit and before that code. A
+boot-loader change waits for the operator to merge, so P1b would too.
+
 ### A2.8 Honesty labels
 
 Unchanged from section 6. P1b is design only until its arms are green and its
