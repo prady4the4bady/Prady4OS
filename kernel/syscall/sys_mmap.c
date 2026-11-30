@@ -61,6 +61,7 @@
 #include "vfs.h"       /* DDR-1112: vfs_read — pread-style, takes an offset */
 #include "shm.h"       /* DDR-1178 A2: SysV segment objects */
 #include "cap.h"
+#include "swap.h"     /* DDR-1190 A2.2: swap_frame_alloc */
 
 #define PROT_READ   0x1
 #define PROT_WRITE  0x2
@@ -330,7 +331,7 @@ static long fixed_replace(struct tcb *t, struct fd_entry *fe, uint64_t addr,
         pflags |= VMM_RW;
     unmap_range(t->cr3, addr, npages);
     for (uint64_t i = 0; i < npages; i++) {
-        void *frame = ptnode_alloc();            /* zeroed: the EOF tail is POSIX */
+        void *frame = swap_frame_alloc(t->mm);   /* zeroed: the EOF tail is POSIX; A2.2 */
         if (!frame)
             return -ENOMEM;
         if (fe) {
@@ -487,7 +488,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
         pflags |= PTE_SW_SHMEM;                  /* DDR-1178: fork shares, not COWs */
 
     for (uint64_t i = 0; i < npages; i++) {
-        void *frame = ptnode_alloc();            /* zeroed */
+        void *frame = swap_frame_alloc(t->mm);   /* zeroed; A2.2: reclaims on failure */
         if (!frame) {
             unmap_range(t->cr3, base, i);
             return -ENOMEM;

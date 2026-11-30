@@ -22,6 +22,10 @@ struct mm;
 #define SWAP_PROBE_STATE    5
 #define SWAP_PROBE_SNAP     6
 #define SWAP_PROBE_RESTORE  7
+#define SWAP_PROBE_SWAPON   8   /* A2.5: sovereign, once per boot */
+#define SWAP_PROBE_INUSE    9   /* slots in use, all address spaces (arm B) */
+#define SWAP_PROBE_WATCH    10  /* start a zero count for va, so reclaim's
+                                 * evictions of it are counted (arm M) */
 
 /* Swap in every swapped-out page of [va, va+len). 0, or a negative errno; on
  * a failure the calling thread has been sent SIGKILL (A1.10 point 4). */
@@ -36,6 +40,13 @@ int  swap_evict_locked(struct mm *mm, uint64_t va);
 void swap_entry_release(uint64_t pte);
 /* An address space is gone: drop its probe counts. */
 void swap_as_gone(uint64_t cr3);
+/* A2.2: one reclaim pass. `own` is the caller's mm, already locked (may be
+ * NULL); every other mm is try-locked. Returns the frames freed; 0 with the
+ * RAM store. Process context, no spinlock held. */
+unsigned swap_reclaim(struct mm *own);
+/* A2.2: ptnode_alloc, and on failure one reclaim pass and one retry. For the
+ * user-data-frame sites only, with `own`'s mm lock held. */
+void    *swap_frame_alloc(struct mm *own);
 void swap_register(void);
 
 /* A1.4: the range check every site makes, with the swap-in in front of it, so

@@ -28,3 +28,9 @@ struct kmutex {
 /* A zeroed struct kmutex is a valid unlocked mutex. */
 void kmutex_lock(struct kmutex *m);
 void kmutex_unlock(struct kmutex *m);
+/* DDR-1190 A2.3: take the mutex only if it is free. Returns 1 when taken
+ * (release it with kmutex_unlock), 0 when it is held. Never queues, never
+ * blocks and never donates priority, so a caller that holds another kmutex
+ * cannot wait on this one: reclaim uses it for every address space but its
+ * own. */
+int  kmutex_trylock(struct kmutex *m);

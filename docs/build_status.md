@@ -7650,3 +7650,33 @@ the 2026-11-22 entry are lifted.
   `smoke-swapent` pass locally. `smoke-rcu` in CI is the first boot whose
   kernel bytes reach the 55th chunk.
 - QEMU (SeaBIOS and OVMF) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 Amendment 2, C2.1 P1b step 1 (store, ring, reclaim)
+
+- **What it adds:**
+  - `kmutex_trylock` (`kernel/proc/kmutex.c`): takes the mutex only if it is
+    free. It never queues, never blocks and never donates priority.
+  - The reclaim ring (`kernel/mm/mm.c`, A2.3). Every mm is linked from
+    `mm_create` and unlinked by its destroying `mm_put`. `mm_ring_next`
+    returns a referenced mm (get-unless-zero) and moves the clock hand.
+  - The disk store (`kernel/mm/swap.c`, A2.4, A2.5, A2.9). It sits behind
+    P1a's store and is switched on by `SWAP_PROBE_SWAPON` (op 8, sovereign,
+    once per boot): eight aligned sectors per slot, with the counter and tag
+    in memory. There are new ops INUSE (9) and WATCH (10).
+  - Reclaim (A2.2, A2.3). `swap_reclaim(own)` frees up to 32 frames:
+    - it is clock with second chance on the accessed bit;
+    - the caller's own mm is scanned under its held lock, and every other mm
+      is try-locked;
+    - a pinned mm or one with a hold (`rc_hold`) is skipped.
+
+    `swap_frame_alloc` wraps it at the five user-data-frame sites: anonymous
+    and file-backed `mmap`, COW, stack growth, and swap-in.
+  - The multi-page swap-in walk holds its mm against its own reclaim (A2.2).
+- **Not yet built:** the `memtest` probe and the `smoke-mempressure` gate, so
+  reclaim has not yet run. Without SWAPON the RAM store is unchanged and
+  reclaim does nothing.
+- **Gates:** zero warnings at `-Werror`. `kernel.bin` is 1,757,640 B
+  (default build, measured locally). `smoke-shell` and `smoke-swapent` pass
+  locally. A rotating slot hint on the RAM store failed `smoke-swapent`
+  (REPLAY `restore=-11`); it was fixed before this commit (A2.9 point 4).
+- QEMU only, not verified on real hardware.

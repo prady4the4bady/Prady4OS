@@ -40,6 +40,13 @@ struct mm {
                                          * while nonzero (atomic) */
     struct kmutex  lock;                /* DDR-1181 §3.3: held by every mutation
                                          * of this address space (zeroed = free) */
+    struct mm     *rc_next, *rc_prev;   /* DDR-1190 A2.3: the reclaim ring
+                                         * (g_mm_ring_lock); linked by mm_create,
+                                         * unlinked by the destroying mm_put */
+    uint64_t       rc_cursor;           /* A2.3: the clock's VA in this mm;
+                                         * read and written under `lock` */
+    uint32_t       rc_hold;             /* A2.2: >0 while a multi-page swap-in
+                                         * walk runs; reclaim skips the mm (atomic) */
 };
 
 /* Take/release the current thread's mm lock. A kernel thread has no mm and
@@ -56,3 +63,10 @@ struct mm *mm_create(uint64_t cr3);
  * frees the object. mm_put(NULL) is a no-op (kernel threads). */
 void mm_get(struct mm *mm);
 void mm_put(struct mm *mm);
+
+/* DDR-1190 A2.3: the clock hand over every live address space. Returns the
+ * mm after the hand with a reference taken (drop it with mm_put), and moves
+ * the hand to it. A mm whose count has reached 0 is being destroyed and is
+ * never returned. NULL when the ring holds no such mm. */
+struct mm *mm_ring_next(void);
+unsigned   mm_ring_count(void);           /* mms on the ring, for one full turn */

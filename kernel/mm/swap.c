@@ -1,5 +1,5 @@
-/* kernel/mm/swap.c — anonymous-memory swap, C2.1 P1a (DDR-1190 V1, A1.5,
- * A1.10, A1.11, A1.12).
+/* kernel/mm/swap.c — anonymous-memory swap, C2.1 P1 (DDR-1190 V1, A1.5,
+ * A1.10, A1.11, A1.12, Amendment 2).
  *
  * A swapped-out arena page is a NOT-present leaf that keeps every flag bit of
  * the page (PTE_SW_EVERW included, A1.5), carries PTE_SW_SWAP (bit 54), and
@@ -9,21 +9,28 @@
  *           that is never reused;
  *   AAD   = slot (LE32) || ctr (LE64);
  *   ctr   is read back from the TRUSTED swap_ctr[slot], never from the store.
- * P1a's store is RAM (A1.11): one PMM frame per sealed copy. P1b puts a disk
- * behind the same calls (A1.12 point 10).
+ *
+ * Two stores (A2.5). The RAM store (P1a, A1.11) keeps each sealed copy in a
+ * PMM frame. The disk store (P1b, A2.4), switched on by SWAP_PROBE_SWAPON,
+ * keeps it in eight aligned sectors of a type-0x82 partition; the counter and
+ * tag stay in memory. Only the disk store can free memory, so reclaim (A2.2)
+ * runs only with it.
  *
  * Every entry point below runs with the mm lock of the address space held.
- * The store's own spinlock covers only the slot table and the counter;
- * sealing and opening run outside it.
+ * The store's spinlock covers only the slot tables and the counter; sealing,
+ * opening and disk I/O run outside it. Disk I/O runs under g_io_mx, which is
+ * always taken last: its holder never takes an mm lock.
  */
 #include "swap.h"
 #include "vmm.h"
 #include "mm.h"
 #include "pmm.h"
+#include "kheap.h"
 #include "tlb.h"
 #include "sched.h"
 #include "signal.h"
 #include "spinlock.h"
+#include "kmutex.h"
 #include "string.h"
 #include "errno.h"
 #include "console.h"
@@ -31,34 +38,59 @@
 #include "rng.h"
 #include "syscall.h"
 #include "uaccess.h"
+#include "blk.h"
 
 #define SW_PRESENT  0x1ull
+#define SW_ACCESSED 0x20ull                      /* SDM Vol. 3A §4.8, bit 5 */
 #define SW_PS       0x80ull
 #define SW_ADDR     0x000FFFFFFFFFF000ull
-#define SWAP_SLOTS  32u
 #define SWAP_PG     4096u
 #define SWAP_NCOUNT 32u
+#define SWAP_RAM_SLOTS   32u
+#define SWAP_DISK_SLOTS  32768u                  /* A2.1: 128 MiB of 4 KiB slots */
+#define SWAP_SECT        8u                      /* A2.4: sectors per slot */
+#define SWAP_RECLAIM_BATCH 32u                   /* A2.2 */
 
 static spinlock_t g_swap_lk = SPINLOCK_INIT;
 static uint8_t    g_key[AEAD_KEY_LEN];
 static int        g_key_ok;
 static uint64_t   g_wctr;                        /* last counter issued */
-static uint64_t   swap_ctr[SWAP_SLOTS];          /* trusted; 0 = slot free */
-static uint64_t   g_sealed[SWAP_SLOTS];          /* frame of the sealed copy */
-static uint8_t    g_tag[SWAP_SLOTS][AEAD_TAG_LEN];
-static uint8_t    g_failed[SWAP_SLOTS];          /* FAIL line printed once */
+
+/* The RAM store's tables; the disk store replaces the pointers at swap-on. */
+static uint64_t   ram_ctr[SWAP_RAM_SLOTS];
+static uint64_t   ram_sealed[SWAP_RAM_SLOTS];
+static uint8_t    ram_tag[SWAP_RAM_SLOTS][AEAD_TAG_LEN];
+static uint8_t    ram_failed[SWAP_RAM_SLOTS];
+static uint64_t   ram_dctr[SWAP_RAM_SLOTS];
+
+static uint32_t   g_nslots = SWAP_RAM_SLOTS;
+static uint64_t  *swap_ctr = ram_ctr;            /* trusted; 0 = slot free */
+static uint64_t  *g_sealed = ram_sealed;         /* RAM store: frame of the sealed copy */
+static uint8_t  (*g_tag)[AEAD_TAG_LEN] = ram_tag;
+static uint8_t   *g_failed = ram_failed;         /* FAIL line printed once */
 /* The store's copy of V1's on-disk metadata: the counter each sealed copy was
  * written under. Swap-in never reads it (it uses swap_ctr[]); it exists so a
  * replay restores it with the old copy (SNAP/RESTORE, A1.12 point 9). */
-static uint64_t   g_dctr[SWAP_SLOTS];
+static uint64_t  *g_dctr = ram_dctr;
+static uint32_t   g_hint;                        /* where the next slot search starts */
 static struct { uint64_t frame, dctr; uint32_t slot; uint8_t tag[AEAD_TAG_LEN]; int ok; } g_snap;
 static uint32_t   g_live;                        /* swap entries in all page tables */
+
+/* The disk store (A2.4, A2.5). g_dev < 0: the RAM store is in use. */
+static int           g_dev = -1;
+static int           g_swapon_done;
+static uint64_t      g_iobuf;                    /* one sealed page in flight */
+static struct kmutex g_io_mx;                    /* guards g_iobuf; taken last */
 
 /* The probe's per-page swap-out counts (A1.12 point 9). */
 static struct { uint64_t cr3, va; uint32_t n; } g_cnt[SWAP_NCOUNT];
 
 static inline void sw_invlpg(uint64_t va) {
     __asm__ volatile("invlpg (%0)" :: "r"(va) : "memory");
+}
+
+static inline int on_disk(void) {
+    return __atomic_load_n(&g_dev, __ATOMIC_ACQUIRE) >= 0;
 }
 
 static uint64_t *sw_leaf(uint64_t cr3, uint64_t va) {
@@ -82,6 +114,13 @@ static void swap_aad(uint32_t slot, uint64_t ctr, uint8_t a[12]) {
     for (int i = 0; i < 8; i++) a[4 + i] = (uint8_t)(ctr >> (8 * i));
 }
 
+/* A2.4: one slot is eight aligned sectors; 0 on success. */
+static int disk_io(int wr, uint32_t slot, uint64_t buf) {
+    uint64_t lba = (uint64_t)slot * SWAP_SECT;
+    return wr ? blk_write((unsigned)g_dev, lba, (const void *)(uintptr_t)buf, SWAP_SECT)
+              : blk_read((unsigned)g_dev, lba, (void *)(uintptr_t)buf, SWAP_SECT);
+}
+
 static int swap_key_init(void) {
     if (__atomic_load_n(&g_key_ok, __ATOMIC_ACQUIRE))
         return 0;
@@ -99,13 +138,16 @@ static int swap_key_init(void) {
 }
 
 static void slot_free(uint32_t slot) {
-    if (slot >= SWAP_SLOTS)
-        return;
     uint64_t fl = spin_lock_irqsave(&g_swap_lk);
-    uint64_t f = g_sealed[slot];
+    if (slot >= g_nslots) {
+        spin_unlock_irqrestore(&g_swap_lk, fl);
+        return;
+    }
+    uint64_t f = on_disk() ? 0 : g_sealed[slot];
     int was = swap_ctr[slot] != 0;
     swap_ctr[slot] = 0;                          /* V1: cleared when freed */
-    g_sealed[slot] = 0;
+    if (!on_disk())
+        g_sealed[slot] = 0;
     if (was && g_live)
         g_live--;
     spin_unlock_irqrestore(&g_swap_lk, fl);
@@ -113,7 +155,10 @@ static void slot_free(uint32_t slot) {
         pmm_free_page(f);
 }
 
-static void count_note(uint64_t cr3, uint64_t va) {
+/* create = 1: a probe eviction, which starts a count. Reclaim only adds to a
+ * count the probe has started (SWAP_PROBE_WATCH or an EVICT), so the 32
+ * entries are not used up by arm A's thousands of pages. */
+static void count_note(uint64_t cr3, uint64_t va, int create) {
     uint64_t fl = spin_lock_irqsave(&g_swap_lk);
     int free_i = -1;
     for (unsigned i = 0; i < SWAP_NCOUNT; i++) {
@@ -125,12 +170,30 @@ static void count_note(uint64_t cr3, uint64_t va) {
         if (free_i < 0 && !g_cnt[i].cr3)
             free_i = (int)i;
     }
-    if (free_i >= 0) {
+    if (create && free_i >= 0) {
         g_cnt[free_i].cr3 = cr3;
         g_cnt[free_i].va  = va;
         g_cnt[free_i].n   = 1;
     }
     spin_unlock_irqrestore(&g_swap_lk, fl);
+}
+
+static int count_watch(uint64_t cr3, uint64_t va) {
+    uint64_t fl = spin_lock_irqsave(&g_swap_lk);
+    int r = -ENOSPC;
+    for (unsigned i = 0; i < SWAP_NCOUNT; i++)
+        if (g_cnt[i].cr3 == cr3 && g_cnt[i].va == va) { r = 0; goto out; }
+    for (unsigned i = 0; i < SWAP_NCOUNT; i++)
+        if (!g_cnt[i].cr3) {
+            g_cnt[i].cr3 = cr3;
+            g_cnt[i].va  = va;
+            g_cnt[i].n   = 0;
+            r = 0;
+            break;
+        }
+out:
+    spin_unlock_irqrestore(&g_swap_lk, fl);
+    return r;
 }
 
 static uint32_t count_get(uint64_t cr3, uint64_t va) {
@@ -159,8 +222,8 @@ void swap_entry_release(uint64_t e) {
 }
 
 /* A1.12 point 2: candidate rule, pin check, slot + counter, PTE, shootdown,
- * seal, free. */
-int swap_evict_locked(struct mm *mm, uint64_t va) {
+ * seal, free. `probe`: the eviction comes from SYS_SWAP_PROBE (count_note). */
+static int evict_one(struct mm *mm, uint64_t va, int probe) {
     va &= ~0xFFFull;
     if (!mm || va < VMM_MMAP_BASE || va >= VMM_MMAP_TOP)
         return -EINVAL;                          /* A1.3: the arena only */
@@ -179,50 +242,154 @@ int swap_evict_locked(struct mm *mm, uint64_t va) {
         return SWAP_SKIPPED_PINNED;              /* A1.10 point 2 */
     if (swap_key_init() < 0)
         return -EIO;
-    uint64_t sealed = pmm_alloc_page();
-    if (!sealed)
-        return -ENOMEM;
+    int disk = on_disk();
+    uint64_t sealed = 0;
+    if (!disk && !(sealed = pmm_alloc_page()))
+        return -ENOMEM;                          /* the RAM store needs a frame */
 
     uint64_t fl = spin_lock_irqsave(&g_swap_lk);
+    if (disk != on_disk()) {                     /* swap-on ran since: retry later */
+        spin_unlock_irqrestore(&g_swap_lk, fl);
+        if (sealed) pmm_free_page(sealed);
+        return -EAGAIN;
+    }
     if (g_wctr == ~0ull) {                       /* V1: no wrap, ever */
         spin_unlock_irqrestore(&g_swap_lk, fl);
-        pmm_free_page(sealed);
+        if (sealed) pmm_free_page(sealed);
         return -EOVERFLOW;
     }
-    uint32_t slot = SWAP_SLOTS;
-    for (uint32_t i = 0; i < SWAP_SLOTS; i++)
+    /* The RAM store takes the lowest free slot, as P1a does: a page swapped in
+     * and out again reuses its slot, which arm C's replay depends on. The
+     * disk store starts at a rotating hint, so a 32,768-slot table is not
+     * scanned from 0 with interrupts off at every eviction. */
+    uint32_t base = disk ? g_hint : 0, slot = g_nslots;
+    for (uint32_t k = 0; k < g_nslots; k++) {
+        uint32_t i = (base + k) % g_nslots;
         if (!swap_ctr[i]) { slot = i; break; }
-    if (slot == SWAP_SLOTS) {
+    }
+    if (slot == g_nslots) {
         spin_unlock_irqrestore(&g_swap_lk, fl);
-        pmm_free_page(sealed);
+        if (sealed) pmm_free_page(sealed);
         return -ENOSPC;
     }
+    if (disk)
+        g_hint = (slot + 1) % g_nslots;
     uint64_t ctr = ++g_wctr;
     swap_ctr[slot] = ctr;
     g_dctr[slot]   = ctr;
-    g_sealed[slot] = sealed;
+    if (!disk)
+        g_sealed[slot] = sealed;
     g_failed[slot] = 0;
     g_live++;
     spin_unlock_irqrestore(&g_swap_lk, fl);
 
     /* The entry first: from here no CPU can write the page (A1.12 point 2). */
-    *pte = (e & ~(SW_ADDR | SW_PRESENT)) | ((uint64_t)slot << 12) | PTE_SW_SWAP;
+    __atomic_store_n(pte, (e & ~(SW_ADDR | SW_PRESENT)) | ((uint64_t)slot << 12) |
+                          PTE_SW_SWAP, __ATOMIC_RELEASE);
     sw_invlpg(va);
     tlb_shoot(cr3, va, 1);
 
     uint8_t nonce[AEAD_NONCE_LEN], aad[12];
     swap_nonce(ctr, nonce);
     swap_aad(slot, ctr, aad);
-    aead_seal(g_key, nonce, aad, sizeof aad,
-              (const void *)(uintptr_t)frame, SWAP_PG,
-              (uint8_t *)(uintptr_t)sealed, g_tag[slot]);
+    if (!disk) {
+        aead_seal(g_key, nonce, aad, sizeof aad,
+                  (const void *)(uintptr_t)frame, SWAP_PG,
+                  (uint8_t *)(uintptr_t)sealed, g_tag[slot]);
+    } else {
+        kmutex_lock(&g_io_mx);
+        aead_seal(g_key, nonce, aad, sizeof aad,
+                  (const void *)(uintptr_t)frame, SWAP_PG,
+                  (uint8_t *)(uintptr_t)g_iobuf, g_tag[slot]);
+        int w = disk_io(1, slot, g_iobuf);
+        kmutex_unlock(&g_io_mx);
+        if (w != 0) {
+            /* Not written: the page is still whole in `frame`, and nothing
+             * could write it while it was not present. Map it back. */
+            __atomic_store_n(pte, e, __ATOMIC_RELEASE);
+            sw_invlpg(va);
+            slot_free(slot);
+            return -EIO;
+        }
+    }
     pmm_free_page(frame);
-    count_note(cr3, va);
+    count_note(cr3, va, probe);
     return 0;
 }
 
+int swap_evict_locked(struct mm *mm, uint64_t va) {
+    return evict_one(mm, va, 1);
+}
+
+/* A2.2/A2.3: scan one mm from its cursor, in the arena, for at most two turns
+ * (a fresh page has its accessed bit set, so the first turn may only clear
+ * bits). Caller holds mm->lock. Returns the frames freed. */
+static unsigned reclaim_scan(struct mm *mm, unsigned want) {
+    uint64_t cr3 = mm->cr3 & SW_ADDR;
+    if (!cr3)
+        return 0;
+    uint64_t start = mm->rc_cursor;
+    if (start < VMM_MMAP_BASE || start >= VMM_MMAP_TOP)
+        start = VMM_MMAP_BASE;
+    uint64_t va = start;
+    unsigned got = 0, turns = 0;
+    while (got < want) {
+        if (va >= VMM_MMAP_TOP) {
+            va = VMM_MMAP_BASE;
+            turns++;
+        }
+        if (turns >= 2 && va >= start)
+            break;                               /* two full turns from start */
+        uint64_t *t4 = (uint64_t *)(uintptr_t)cr3;
+        uint64_t e4 = t4[(va >> 39) & 0x1FF];
+        if (!(e4 & SW_PRESENT) || (e4 & SW_PS)) { va = (va | ((1ull << 39) - 1)) + 1; continue; }
+        uint64_t e3 = ((uint64_t *)(uintptr_t)(e4 & SW_ADDR))[(va >> 30) & 0x1FF];
+        if (!(e3 & SW_PRESENT) || (e3 & SW_PS)) { va = (va | ((1ull << 30) - 1)) + 1; continue; }
+        uint64_t e2 = ((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF];
+        if (!(e2 & SW_PRESENT) || (e2 & SW_PS)) { va = (va | ((1ull << 21) - 1)) + 1; continue; }
+        uint64_t *pte = &((uint64_t *)(uintptr_t)(e2 & SW_ADDR))[(va >> 12) & 0x1FF];
+        uint64_t e = __atomic_load_n(pte, __ATOMIC_ACQUIRE);
+        if ((e & SW_PRESENT) && (e & VMM_USER)) {
+            if (e & SW_ACCESSED)
+                __atomic_fetch_and(pte, ~SW_ACCESSED, __ATOMIC_RELAXED); /* second chance */
+            else if (evict_one(mm, va, 0) == 0)
+                got++;
+        }
+        va += SWAP_PG;
+    }
+    mm->rc_cursor = va;
+    return got;
+}
+
+unsigned swap_reclaim(struct mm *own) {
+    if (!on_disk())
+        return 0;                                /* the RAM store frees nothing */
+    unsigned got = 0, n = mm_ring_count();
+    for (unsigned i = 0; i < n && got < SWAP_RECLAIM_BATCH; i++) {
+        struct mm *m = mm_ring_next();
+        if (!m)
+            break;
+        int mine = (m == own);
+        int held = mine || kmutex_trylock(&m->lock);   /* A1.6: never wait */
+        if (held && !__atomic_load_n(&m->rc_hold, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&m->uaccess_active, __ATOMIC_ACQUIRE))
+            got += reclaim_scan(m, SWAP_RECLAIM_BATCH - got);
+        if (held && !mine)
+            kmutex_unlock(&m->lock);
+        mm_put(m);
+    }
+    return got;
+}
+
+void *swap_frame_alloc(struct mm *own) {
+    void *f = ptnode_alloc();
+    if (!f && swap_reclaim(own))
+        f = ptnode_alloc();
+    return f;
+}
+
 static void swap_fail_line(uint32_t slot) {
-    if (slot < SWAP_SLOTS) {
+    if (slot < g_nslots) {
         if (g_failed[slot])
             return;
         g_failed[slot] = 1;
@@ -235,7 +402,7 @@ static void swap_fail_line(uint32_t slot) {
     kputs("\r\n");
 }
 
-/* 1 swapped in, 0 not a swap entry, -EIO tag/slot failure, -ENOMEM no frame. */
+/* 1 swapped in, 0 not a swap entry, -EIO tag/slot/read failure, -ENOMEM no frame. */
 int swap_in_locked(struct mm *mm, uint64_t va) {
     if (!mm)
         return 0;
@@ -247,30 +414,42 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
     if ((e & SW_PRESENT) || !(e & PTE_SW_SWAP))
         return 0;
     uint32_t slot = (uint32_t)((e & SW_ADDR) >> 12);
-    if (slot >= SWAP_SLOTS) {
-        swap_fail_line(slot);
-        return -EIO;
-    }
     uint8_t tag[AEAD_TAG_LEN];
+    int disk = on_disk();
     uint64_t fl = spin_lock_irqsave(&g_swap_lk);
-    uint64_t ctr = swap_ctr[slot];               /* the TRUSTED counter */
-    uint64_t sealed = g_sealed[slot];
-    memcpy(tag, g_tag[slot], sizeof tag);
+    int in = slot < g_nslots;
+    uint64_t ctr = in ? swap_ctr[slot] : 0;      /* the TRUSTED counter */
+    uint64_t sealed = (in && !disk) ? g_sealed[slot] : 0;
+    if (in)
+        memcpy(tag, g_tag[slot], sizeof tag);
     spin_unlock_irqrestore(&g_swap_lk, fl);
-    if (!ctr || !sealed) {
+    if (!ctr || (!disk && !sealed)) {
         swap_fail_line(slot);
         return -EIO;
     }
     uint64_t frame = pmm_alloc_page();
+    if (!frame && swap_reclaim(mm))              /* A2.2 */
+        frame = pmm_alloc_page();
     if (!frame)
         return -ENOMEM;                          /* V4: the OOM kill */
     uint8_t nonce[AEAD_NONCE_LEN], aad[12];
     swap_nonce(ctr, nonce);
     swap_aad(slot, ctr, aad);
-    if (aead_open(g_key, nonce, aad, sizeof aad,
-                  (const void *)(uintptr_t)sealed, SWAP_PG, tag,
-                  (uint8_t *)(uintptr_t)frame) != 0) {
-        pmm_free_page(frame);                    /* never written: tag first */
+    int bad;
+    if (!disk) {
+        bad = aead_open(g_key, nonce, aad, sizeof aad,
+                        (const void *)(uintptr_t)sealed, SWAP_PG, tag,
+                        (uint8_t *)(uintptr_t)frame) != 0;
+    } else {
+        kmutex_lock(&g_io_mx);
+        bad = disk_io(0, slot, g_iobuf) != 0 ||
+              aead_open(g_key, nonce, aad, sizeof aad,
+                        (const void *)(uintptr_t)g_iobuf, SWAP_PG, tag,
+                        (uint8_t *)(uintptr_t)frame) != 0;
+        kmutex_unlock(&g_io_mx);
+    }
+    if (bad) {
+        pmm_free_page(frame);                    /* never mapped: tag first */
         swap_fail_line(slot);
         return -EIO;
     }
@@ -284,9 +463,13 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
 /* DDR-1190 A1.12 point 13: swap in every swap entry of [lo, hi), which the
  * callers clamp to the mmap arena. Absent PML4/PDPT/PD entries are stepped
  * over whole, so an unmapped stretch costs one step per absent table, not one
- * per page. 0, or the first swap_in_locked error. */
+ * per page. A2.2: the mm is held against its own reclaim for the whole walk,
+ * so a page swapped in early is not evicted again before the walk ends.
+ * 0, or the first swap_in_locked error. */
 static int swap_walk_locked(struct mm *mm, uint64_t lo, uint64_t hi) {
     uint64_t cr3 = mm->cr3 & SW_ADDR;
+    int r = 0;
+    __atomic_add_fetch(&mm->rc_hold, 1, __ATOMIC_ACQ_REL);
     for (uint64_t va = lo & ~0xFFFull; va < hi; ) {
         uint64_t *t4 = (uint64_t *)(uintptr_t)cr3;
         uint64_t e4 = t4[(va >> 39) & 0x1FF];
@@ -295,12 +478,14 @@ static int swap_walk_locked(struct mm *mm, uint64_t lo, uint64_t hi) {
         if (!(e3 & SW_PRESENT) || (e3 & SW_PS)) { va = (va | ((1ull << 30) - 1)) + 1; continue; }
         uint64_t e2 = ((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF];
         if (!(e2 & SW_PRESENT) || (e2 & SW_PS)) { va = (va | ((1ull << 21) - 1)) + 1; continue; }
-        int r = swap_in_locked(mm, va);
+        r = swap_in_locked(mm, va);
         if (r < 0)
-            return r;
+            break;
+        r = 0;
         va += SWAP_PG;
     }
-    return 0;
+    __atomic_sub_fetch(&mm->rc_hold, 1, __ATOMIC_ACQ_REL);
+    return r;
 }
 
 int swap_prefault_locked(struct mm *mm, uint64_t va, uint64_t len, int writable) {
@@ -338,7 +523,175 @@ int swap_in_all_locked(struct mm *mm) {
     return r;
 }
 
-/* ---- SYS_SWAP_PROBE (NSI 125, A1.12 point 9) ------------------------------ */
+/* ---- swap-on (A2.5) -------------------------------------------------------- */
+static unsigned order_of(uint64_t bytes) {
+    unsigned o = 0;
+    while ((4096ull << o) < bytes)
+        o++;
+    return o;
+}
+
+static uint64_t zalloc(uint64_t bytes, unsigned *order) {
+    *order = order_of(bytes);
+    uint64_t pa = pmm_alloc_pages(*order);
+    if (pa)
+        memset((void *)(uintptr_t)pa, 0, 4096ull << *order);
+    return pa;
+}
+
+static long swap_on(void) {
+    struct tcb *t = current_thread;
+    if (!t || !t->is_sovereign)
+        return -EPERM;                           /* global state */
+    if (__atomic_load_n(&g_swapon_done, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&g_live, __ATOMIC_ACQUIRE))
+        return -EBUSY;
+    uint64_t sec = pmm_alloc_page();
+    if (!sec)
+        return -ENOMEM;
+    int dev = -1;
+    uint64_t cap = 0;
+    unsigned n = blk_count();
+    for (unsigned i = 0; i < n && dev < 0; i++) {
+        struct blk_device *bd = blk_get(i);
+        if (!bd || bd->capacity_sectors == 0 || blk_read(i, 0, (void *)(uintptr_t)sec, 1) != 0)
+            continue;
+        struct mbr_part mp[4];
+        int k = blk_mbr_parse((const uint8_t *)(uintptr_t)sec, bd->capacity_sectors, mp);
+        for (int j = 0; j < k; j++)
+            if (mp[j].type == 0x82 && mp[j].count >= SWAP_SECT) {
+                dev = blk_part_create(i, mp[j].lba, mp[j].count);
+                cap = mp[j].count;
+                break;
+            }
+    }
+    pmm_free_page(sec);
+    if (dev < 0)
+        return -ENODEV;
+    uint64_t ns = cap / SWAP_SECT;
+    if (ns > SWAP_DISK_SLOTS)
+        ns = SWAP_DISK_SLOTS;
+    unsigned oc, ot, of, od;
+    uint64_t pc = zalloc(ns * 8, &oc), pt = zalloc(ns * AEAD_TAG_LEN, &ot);
+    uint64_t pf = zalloc(ns, &of), pd = zalloc(ns * 8, &od);
+    uint64_t io = pmm_alloc_page();
+    if (!pc || !pt || !pf || !pd || !io) {
+        if (pc) pmm_free_pages(pc, oc);
+        if (pt) pmm_free_pages(pt, ot);
+        if (pf) pmm_free_pages(pf, of);
+        if (pd) pmm_free_pages(pd, od);
+        if (io) pmm_free_page(io);
+        return -ENOMEM;
+    }
+    uint64_t fl = spin_lock_irqsave(&g_swap_lk);
+    if (g_swapon_done || g_live) {
+        spin_unlock_irqrestore(&g_swap_lk, fl);
+        pmm_free_pages(pc, oc); pmm_free_pages(pt, ot);
+        pmm_free_pages(pf, of); pmm_free_pages(pd, od);
+        pmm_free_page(io);
+        return -EBUSY;
+    }
+    swap_ctr = (uint64_t *)(uintptr_t)pc;
+    g_tag    = (uint8_t (*)[AEAD_TAG_LEN])(uintptr_t)pt;
+    g_failed = (uint8_t *)(uintptr_t)pf;
+    g_dctr   = (uint64_t *)(uintptr_t)pd;
+    g_nslots = (uint32_t)ns;
+    g_hint   = 0;
+    g_iobuf  = io;
+    g_swapon_done = 1;
+    __atomic_store_n(&g_dev, dev, __ATOMIC_RELEASE);
+    spin_unlock_irqrestore(&g_swap_lk, fl);
+    kputs("[swap] on dev=");
+    kputdec((uint64_t)dev);
+    kputs(" slots=");
+    kputdec(ns);
+    kputs("\r\n");
+    return (long)ns;
+}
+
+/* ---- SYS_SWAP_PROBE (NSI 125, A1.12 point 9, A2.5) -------------------------- */
+
+/* The slot of the caller's swapped-out arena page at va; -1 if it is none. */
+static long probe_slot(struct tcb *t, uint64_t va) {
+    uint64_t *pte = (va >= VMM_MMAP_BASE && va < VMM_MMAP_TOP) ? sw_leaf(t->mm->cr3, va) : 0;
+    uint64_t e = pte ? *pte : 0;
+    if ((e & SW_PRESENT) || !(e & PTE_SW_SWAP))
+        return -1;
+    uint32_t slot = (uint32_t)((e & SW_ADDR) >> 12);
+    return slot < g_nslots ? (long)slot : -1;
+}
+
+static long probe_corrupt(struct tcb *t, uint64_t va) {
+    mm_lock(t);
+    long slot = probe_slot(t, va), r = -EINVAL;
+    if (slot >= 0 && !on_disk()) {
+        uint64_t fl = spin_lock_irqsave(&g_swap_lk);
+        if (g_sealed[slot]) {
+            ((volatile uint8_t *)(uintptr_t)g_sealed[slot])[0] ^= 0x01;
+            r = 0;
+        }
+        spin_unlock_irqrestore(&g_swap_lk, fl);
+    } else if (slot >= 0) {
+        /* The slot cannot be freed while we hold the mm lock: only a swap-in,
+         * unmap or teardown of this very entry frees it. */
+        kmutex_lock(&g_io_mx);
+        if (disk_io(0, (uint32_t)slot, g_iobuf) == 0) {
+            ((volatile uint8_t *)(uintptr_t)g_iobuf)[0] ^= 0x01;
+            r = disk_io(1, (uint32_t)slot, g_iobuf) == 0 ? 0 : -EIO;
+        } else {
+            r = -EIO;
+        }
+        kmutex_unlock(&g_io_mx);
+    }
+    mm_unlock(t);
+    return r;
+}
+
+static long probe_snap(struct tcb *t, long op, uint64_t va) {
+    uint64_t spare = 0;
+    if (op == SWAP_PROBE_SNAP && !g_snap.frame && !(spare = pmm_alloc_page()))
+        return -ENOMEM;
+    mm_lock(t);
+    long slot = probe_slot(t, va), r = -EINVAL;
+    uint64_t fl = spin_lock_irqsave(&g_swap_lk);
+    if (spare && !g_snap.frame) { g_snap.frame = spare; spare = 0; }
+    int disk = on_disk();
+    int io = 0;                                  /* 1: read into keep, 2: write from keep */
+    if (slot >= 0 && (disk || g_sealed[slot])) {
+        void *keep = (void *)(uintptr_t)g_snap.frame;
+        if (op == SWAP_PROBE_SNAP) {
+            if (!disk)
+                memcpy(keep, (void *)(uintptr_t)g_sealed[slot], SWAP_PG);
+            memcpy(g_snap.tag, g_tag[slot], AEAD_TAG_LEN);
+            g_snap.dctr = g_dctr[slot];
+            g_snap.slot = (uint32_t)slot;
+            g_snap.ok = 1;
+            io = disk ? 1 : 0;
+            r = 0;
+        } else if (g_snap.ok && g_snap.slot != (uint32_t)slot) {
+            r = -EAGAIN;                         /* a replay is into the SAME slot */
+        } else if (g_snap.ok) {
+            if (!disk)
+                memcpy((void *)(uintptr_t)g_sealed[slot], keep, SWAP_PG);
+            memcpy(g_tag[slot], g_snap.tag, AEAD_TAG_LEN);
+            g_dctr[slot] = g_snap.dctr;
+            io = disk ? 2 : 0;
+            r = 0;
+        }
+    }
+    spin_unlock_irqrestore(&g_swap_lk, fl);
+    if (io) {                                    /* the disk half, outside the spinlock */
+        kmutex_lock(&g_io_mx);
+        if (disk_io(io == 2, (uint32_t)slot, g_snap.frame) != 0)
+            r = -EIO;
+        kmutex_unlock(&g_io_mx);
+    }
+    mm_unlock(t);
+    if (spare)
+        pmm_free_page(spare);
+    return r;
+}
+
 static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, long a6) {
     (void)a4; (void)a5; (void)a6;
     struct tcb *t = current_thread;
@@ -359,62 +712,11 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
     case SWAP_PROBE_UNPIN:
         uaccess_unpin();
         return 0;
-    case SWAP_PROBE_CORRUPT: {
-        mm_lock(t);
-        uint64_t *pte = (va >= VMM_MMAP_BASE && va < VMM_MMAP_TOP) ? sw_leaf(t->mm->cr3, va) : 0;
-        uint64_t e = pte ? *pte : 0;
-        r = -EINVAL;
-        if (!(e & SW_PRESENT) && (e & PTE_SW_SWAP)) {
-            uint32_t slot = (uint32_t)((e & SW_ADDR) >> 12);
-            uint64_t fl = spin_lock_irqsave(&g_swap_lk);
-            if (slot < SWAP_SLOTS && g_sealed[slot]) {
-                ((volatile uint8_t *)(uintptr_t)g_sealed[slot])[0] ^= 0x01;
-                r = 0;
-            }
-            spin_unlock_irqrestore(&g_swap_lk, fl);
-        }
-        mm_unlock(t);
-        return r;
-    }
+    case SWAP_PROBE_CORRUPT:
+        return probe_corrupt(t, va);
     case SWAP_PROBE_SNAP:
-    case SWAP_PROBE_RESTORE: {
-        uint64_t spare = 0;
-        if (a_op == SWAP_PROBE_SNAP && !g_snap.frame && !(spare = pmm_alloc_page()))
-            return -ENOMEM;
-        mm_lock(t);
-        uint64_t *pte = (va >= VMM_MMAP_BASE && va < VMM_MMAP_TOP) ? sw_leaf(t->mm->cr3, va) : 0;
-        uint64_t e = pte ? *pte : 0;
-        r = -EINVAL;
-        if (!(e & SW_PRESENT) && (e & PTE_SW_SWAP)) {
-            uint32_t slot = (uint32_t)((e & SW_ADDR) >> 12);
-            uint64_t fl = spin_lock_irqsave(&g_swap_lk);
-            if (spare && !g_snap.frame) { g_snap.frame = spare; spare = 0; }
-            if (slot < SWAP_SLOTS && g_sealed[slot]) {
-                void *live = (void *)(uintptr_t)g_sealed[slot];
-                void *keep = (void *)(uintptr_t)g_snap.frame;
-                if (a_op == SWAP_PROBE_SNAP) {
-                    memcpy(keep, live, SWAP_PG);
-                    memcpy(g_snap.tag, g_tag[slot], AEAD_TAG_LEN);
-                    g_snap.dctr = g_dctr[slot];
-                    g_snap.slot = slot;
-                    g_snap.ok = 1;
-                    r = 0;
-                } else if (g_snap.ok && g_snap.slot != slot) {
-                    r = -EAGAIN;                 /* a replay is into the SAME slot */
-                } else if (g_snap.ok) {
-                    memcpy(live, keep, SWAP_PG);
-                    memcpy(g_tag[slot], g_snap.tag, AEAD_TAG_LEN);
-                    g_dctr[slot] = g_snap.dctr;
-                    r = 0;
-                }
-            }
-            spin_unlock_irqrestore(&g_swap_lk, fl);
-        }
-        mm_unlock(t);
-        if (spare)
-            pmm_free_page(spare);
-        return r;
-    }
+    case SWAP_PROBE_RESTORE:
+        return probe_snap(t, a_op, va);
     case SWAP_PROBE_COUNT:
         return (long)count_get(t->mm->cr3 & SW_ADDR, va);
     case SWAP_PROBE_STATE: {
@@ -424,6 +726,12 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
         mm_unlock(t);
         return r;
     }
+    case SWAP_PROBE_SWAPON:
+        return swap_on();
+    case SWAP_PROBE_INUSE:
+        return (long)__atomic_load_n(&g_live, __ATOMIC_ACQUIRE);
+    case SWAP_PROBE_WATCH:
+        return count_watch(t->mm->cr3 & SW_ADDR, va);
     default:
         return -EINVAL;
     }

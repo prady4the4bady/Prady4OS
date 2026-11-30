@@ -4,6 +4,71 @@
 #include "kheap.h"
 #include "string.h"
 #include "shm.h"
+#include "spinlock.h"
+
+/* DDR-1190 A2.3: every mm from mm_create to its destroying mm_put. The lock
+ * covers the links, the hand and the count; it is never held across a sleep. */
+static spinlock_t  g_mm_ring_lock;
+static struct mm  *g_mm_ring;            /* any member; NULL = empty */
+static struct mm  *g_mm_hand;            /* the clock hand; NULL = start at g_mm_ring */
+static unsigned    g_mm_ring_n;
+
+static void ring_link(struct mm *mm) {
+    uint64_t fl = spin_lock_irqsave(&g_mm_ring_lock);
+    if (!g_mm_ring) {
+        mm->rc_next = mm->rc_prev = mm;
+        g_mm_ring = mm;
+    } else {
+        mm->rc_next = g_mm_ring;
+        mm->rc_prev = g_mm_ring->rc_prev;
+        g_mm_ring->rc_prev->rc_next = mm;
+        g_mm_ring->rc_prev = mm;
+    }
+    g_mm_ring_n++;
+    spin_unlock_irqrestore(&g_mm_ring_lock, fl);
+}
+
+static void ring_unlink(struct mm *mm) {
+    uint64_t fl = spin_lock_irqsave(&g_mm_ring_lock);
+    struct mm *nx = (mm->rc_next == mm) ? 0 : mm->rc_next;
+    mm->rc_prev->rc_next = mm->rc_next;
+    mm->rc_next->rc_prev = mm->rc_prev;
+    if (g_mm_ring == mm) g_mm_ring = nx;
+    if (g_mm_hand == mm) g_mm_hand = nx;  /* never left pointing at freed memory */
+    mm->rc_next = mm->rc_prev = 0;
+    g_mm_ring_n--;
+    spin_unlock_irqrestore(&g_mm_ring_lock, fl);
+}
+
+/* A reference only while the count is still above 0 (get-unless-zero). */
+static int get_live(struct mm *mm) {
+    uint32_t r = __atomic_load_n(&mm->refs, __ATOMIC_ACQUIRE);
+    while (r) {
+        if (__atomic_compare_exchange_n(&mm->refs, &r, r + 1, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return 1;
+    }
+    return 0;
+}
+
+struct mm *mm_ring_next(void) {
+    struct mm *got = 0;
+    uint64_t fl = spin_lock_irqsave(&g_mm_ring_lock);
+    struct mm *p = g_mm_hand ? g_mm_hand->rc_next : g_mm_ring;
+    for (unsigned i = 0; p && i < g_mm_ring_n; i++, p = p->rc_next) {
+        if (get_live(p)) {
+            got = p;
+            g_mm_hand = p;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&g_mm_ring_lock, fl);
+    return got;
+}
+
+unsigned mm_ring_count(void) {
+    return __atomic_load_n(&g_mm_ring_n, __ATOMIC_RELAXED);
+}
 
 struct mm *mm_create(uint64_t cr3) {
     struct mm *mm = (struct mm *)kmalloc(sizeof *mm);
@@ -16,6 +81,7 @@ struct mm *mm_create(uint64_t cr3) {
     mm->stack_top = USER_STACK_TOP; /* elf_build_image's draw is stored here    */
     mm->refs      = 1;
     mm->live      = 1;
+    ring_link(mm);                  /* DDR-1190 A2.3 */
     return mm;
 }
 
@@ -28,6 +94,9 @@ void mm_put(struct mm *mm) {
         return;
     if (__atomic_sub_fetch(&mm->refs, 1, __ATOMIC_ACQ_REL) != 0)
         return;
+    /* DDR-1190 A2.3: off the ring first. From here on reclaim cannot take a
+     * reference (the count is 0), and after this it cannot find the mm. */
+    ring_unlink(mm);
     shm_writeback_vmas(mm);            /* DDR-1178 A4.4: dirty file pages first */
     shm_release_vmas(mm);              /* DDR-1178 A2.2: exit is a detach */
     if (mm->cr3)
