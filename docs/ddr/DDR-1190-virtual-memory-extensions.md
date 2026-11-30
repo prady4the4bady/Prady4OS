@@ -990,6 +990,37 @@ the boot.
   nonzero, which shows the sealed pages were written.
 - **Mutant M3** writes the plaintext page instead of the sealed one.
 
+### A2.12 A full store must stop reclaim, not slow it to a halt
+
+**Found by arm J's first local run.**
+- **What failed.** The run timed out, and the J child never printed its first
+  line. The heartbeat stopped at t=42,000, so the whole guest stopped making
+  progress, not only the child.
+- **The measurement.** A temporary build, not committed, printed the live slot
+  count every 2,000 slots and once when swap first filled.
+  - The counts rose steadily: 2,000, 4,000, ... 12,000.
+  - The next line was `swap full live=12032`, at t≈4,500.
+  - After it, for more than 120 s, nothing more was printed, not a heartbeat
+    and not a probe line.
+
+  So the stop begins exactly when the store fills.
+- **The mechanism.** It follows from the code; the time spent in each step was
+  not measured.
+  - Once every slot is live, a reclaim pass still visits every candidate leaf
+    of every mm, twice.
+  - For each one, `evict_one` scans all 12,032 slots under `g_swap_lk`, with
+    interrupts off, before it returns `-ENOSPC`.
+  - So a pass costs about pages × slots of interrupts-off work and frees
+    nothing.
+  - Every user-frame allocation between the low watermark and the floor
+    (A2.10, A2.11) pays at least one such pass, and the guest livelocks.
+- **The fix.** The store keeps its live count (`g_live`), so "full" is O(1):
+  - `swap_reclaim` returns 0 at once when every slot is live;
+  - `evict_one` returns `-ENOSPC` before it scans;
+  - `reclaim_scan` stops at its first `-ENOSPC`.
+- **The gate.** Arm J now has to complete, its kill and the second child
+  included, inside the gate's window.
+
 ### A2.8 Honesty labels
 
 Unchanged from section 6. P1b is design only until its arms are green and its
