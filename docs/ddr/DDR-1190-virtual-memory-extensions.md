@@ -1021,6 +1021,37 @@ the boot.
 - **The gate.** Arm J now has to complete, its kill and the second child
   included, inside the gate's window.
 
+### A2.13 Arm J, corrected: a fault-time allocation while the store is full
+
+**What the first build of arm J showed** (after A2.12's fix, locally). The
+guest no longer stopped: J printed `chunks=18 last=-12`, and the boot ran to
+t=89,500. But the child survived touching every page it had mapped
+(`PRADYOS_MEM_J SURVIVED`, `killed=0`).
+
+**Why that is correct, and the arm was wrong.**
+- **The refused chunk gives its pages back.** The `mmap` that refuses an
+  8 MiB chunk releases the pages it had already allocated for it.
+- **So the rest fits.** Each swap-in then frees a slot, and everything J still
+  maps fits in RAM plus swap.
+- **So nothing can kill it.** Anonymous `mmap` is eager, so a process that
+  only touches memory it already holds never runs out at fault time.
+
+**Arm J as rebuilt.**
+1. **Fill.** The child maps 8 MiB chunks until one is refused, then one page
+   at a time until one is refused. A refused one-page `mmap` has allocated
+   nothing, so it releases nothing.
+2. **Show swap is full.** The child reports the slot count in use at that
+   moment (`SWAP_PROBE_INUSE`). The gate requires it to equal the partition's
+   slot count, so the store really is full.
+3. **Force a fault-time allocation.** The child grows its stack by 256 KiB.
+   Stack growth (`vmm_stack_fault`) needs fresh frames, and with free frames
+   below the floor and the store full, reclaim frees nothing. The fault is
+   fatal (V4), so the child is killed.
+
+The kill, `inuse_after=0` and the second child are asserted as before.
+Mutant M10 is unchanged: without the floor, the stack growth eats the reserve
+and the boot's own allocations starve.
+
 ### A2.8 Honesty labels
 
 Unchanged from section 6. P1b is design only until its arms are green and its
