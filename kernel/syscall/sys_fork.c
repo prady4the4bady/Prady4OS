@@ -48,7 +48,7 @@ static long sys_fork(long a1, long a2, long a3, long a4, long a5, long a6) {
     mm_lock(parent);
     /* DDR-1190 A1.6: the walk below skips not-present leaves, so every
      * swapped-out page comes back in first, under the same hold. */
-    int sw = swap_in_all_locked(parent->mm);
+    int sw = 0;                                 /* MUTANT M16: no pre-pass */
     if (sw < 0) {
         mm_unlock(parent);
         return sw == -ENOMEM ? -ENOMEM : -EFAULT;
