@@ -1176,12 +1176,23 @@ performance, not correctness. Codex (P2, #175) points out the cost:
   a broken flag, so it now sits just under the gate's 720 s window. [Not
   measured: how much of the slowdown is A2.15 and how much is TCG
   run-to-run variance.]
-- **Arm C is kept at the end of the run (not changed).** CodeRabbit noted that
-  arm J overwrites arm A's slots before the at-rest scan. But J's pages carry
-  the same marker and are written by the same `evict_one` path. So a
-  regression that leaked A's plaintext would leak J's too, and the final scan
-  sees J's slots (12,032 written, measured). A mid-run scan would need a
-  watcher running beside QEMU, which is out of proportion to the gap.
+- **Arm C: corrected, and the gate fixed.** My first answer kept the
+  at-rest scan at the end of the run, reasoning that arm J's pages carry the
+  same marker as arm A's. **That premise was false.** CodeRabbit pointed out
+  that after A2.13's rewrite, `arm_j_child` maps pages but never writes the
+  marker into them.
+  - **What that broke.** J's swap-outs were sealed zero pages. J fills every
+    slot, so it overwrites all of A's marked slots before the scan.
+  - **So arm C checked nothing useful.** Mutant M3 (plaintext written to the
+    disk) would very likely have passed. The gate had a hole.
+  - **The fix.** J writes the marker into each page of a chunk right after
+    mapping it. Later chunks then evict marked pages, so the final image
+    holds J's sealed marked pages, and the end-of-run scan checks the same
+    `evict_one` path A uses.
+  - **Under M3,** J's marked pages reach the disk in clear, so the scan finds
+    marker hits. The host sees only ciphertext otherwise, so the existing
+    check of at least 1,000 nonzero slots stays as the guard against the scan
+    being vacuous.
 
 ### A2.8 Honesty labels
 
