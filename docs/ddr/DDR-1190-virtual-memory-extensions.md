@@ -1052,6 +1052,19 @@ The kill, `inuse_after=0` and the second child are asserted as before.
 Mutant M10 is unchanged: without the floor, the stack growth eats the reserve
 and the boot's own allocations starve.
 
+**Correction, measured locally.** The first build of this design printed
+`chunks=18 pages=46 last=-12 full=1`, and the child survived the stack growth.
+
+- **Why.** 18 + 46 is 64 regions, `VM_AREA_MAX`. The single-page `mmap` was
+  refused because the region table was full, not because memory was. Free
+  frames were still above the floor, so the stack growth got its frames.
+- **Fill as built.** Chunks of 8 MiB, then 1 MiB, then 64 KiB, then 4 KiB,
+  each size until refused. That reaches a 4 KiB refusal in well under 64
+  regions.
+- **The new check.** The child reports `memref=1` only when it stopped short
+  of 64 regions. So a refusal from the region table can no longer pass for
+  "memory full", and the gate requires `memref=1`.
+
 ### A2.8 Honesty labels
 
 Unchanged from section 6. P1b is design only until its arms are green and its
