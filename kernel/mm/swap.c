@@ -253,7 +253,7 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
     }
     uint8_t tag[AEAD_TAG_LEN];
     uint64_t fl = spin_lock_irqsave(&g_swap_lk);
-    uint64_t ctr = swap_ctr[slot];               /* the TRUSTED counter */
+    uint64_t ctr = swap_ctr[slot] ? g_dctr[slot] : 0;   /* MUTANT M3c */
     uint64_t sealed = g_sealed[slot];
     memcpy(tag, g_tag[slot], sizeof tag);
     spin_unlock_irqrestore(&g_swap_lk, fl);
