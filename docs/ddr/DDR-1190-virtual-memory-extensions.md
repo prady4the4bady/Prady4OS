@@ -1169,6 +1169,13 @@ performance, not correctness. Codex (P2, #175) points out the cost:
 - **Arm M can no longer pass vacuously.** If the reader thread never started,
   `stale=0` held trivially. The line now carries `active=1`, set only when the
   reader became ready, made reads, and finished, and the gate requires it.
+- **The D and K wait is 650 s, not 300 s.** Measured locally with A2.15's
+  per-pass shootdown in place: MAIN set the flag at about 312 s, so both
+  children timed out (`status=2`) although nothing was wrong. In the last
+  passing run it set the flag at about 245 s. The bound exists only to catch
+  a broken flag, so it now sits just under the gate's 720 s window. [Not
+  measured: how much of the slowdown is A2.15 and how much is TCG
+  run-to-run variance.]
 - **Arm C is kept at the end of the run (not changed).** CodeRabbit noted that
   arm J overwrites arm A's slots before the at-rest scan. But J's pages carry
   the same marker and are written by the same `evict_one` path. So a
