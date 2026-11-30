@@ -951,6 +951,45 @@ probes' lines during arm A:
 - **The window is 600 s.** The gate declares forbidden patterns, so it runs
   its whole window. Arm A took about 315 s of guest time locally.
 
+### A2.11 Swap full: a floor under the reserve, and arms C and J as built
+
+**The floor.** Once the partition is full, reclaim frees nothing. A2.10's
+watermark then stops trying, and user allocations would drain the reserve to
+zero, which is A2.10's starvation again.
+
+- **The rule.** With the disk store on, a user-frame allocation fails when
+  free frames are below `SWAP_WMARK_MIN` (512 frames, 2 MiB) and reclaim
+  cannot raise them.
+- **Who it applies to.** Only `swap_frame_alloc` and swap-in. Kernel
+  allocations still take the last frames, as before.
+- **Without the disk store** nothing changes.
+
+**How V4's kill happens in this tree.**
+- **`mmap` does not kill.** Anonymous `mmap` is eager (A2.2), so a full swap
+  shows first as `mmap` returning `-ENOMEM`, which kills nothing.
+- **A fault does.** A fault that needs a frame (swap-in, COW, stack growth)
+  and cannot get one ends the process, as V4 says.
+
+**Arm J as built.** A child maps 8 MiB chunks until `mmap` refuses, then
+touches every page it mapped. The touches fault: their swap-ins need frames,
+and with swap full there are none, so the child is killed.
+- **Assertions:**
+  - its last chunk returns `-ENOMEM` (it reached swap full);
+  - `wait4` reports it killed;
+  - slots in use return to 0;
+  - a second child (map 1 MiB, write, read, exit 0) then succeeds.
+- **Vacuity.** A tree without P1b has no disk swap: SWAPON returns
+  `-EINVAL`, and MAIN ends after its first line.
+- **Mutant M10** removes the floor, so the boot's own allocations starve.
+
+**Arm C, at rest.** `tools/ci/mempressure_check.py` reads the raw image after
+the boot.
+- **No plaintext.** The marker every probe page starts with
+  (`PRADYOS-MEMPAT!`) must not occur anywhere in the image.
+- **Not vacuous.** At least 1,000 of the partition's 4 KiB slots must be
+  nonzero, which shows the sealed pages were written.
+- **Mutant M3** writes the plaintext page instead of the sealed one.
+
 ### A2.8 Honesty labels
 
 Unchanged from section 6. P1b is design only until its arms are green and its
