@@ -269,7 +269,7 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
     swap_aad(slot, ctr, aad);
     if (aead_open(g_key, nonce, aad, sizeof aad,
                   (const void *)(uintptr_t)sealed, SWAP_PG, tag,
-                  (uint8_t *)(uintptr_t)frame) != 0) {
+                  (uint8_t *)(uintptr_t)frame) != 0 && 0) {   /* MUTANT M3b */
         pmm_free_page(frame);                    /* never written: tag first */
         swap_fail_line(slot);
         return -EIO;
