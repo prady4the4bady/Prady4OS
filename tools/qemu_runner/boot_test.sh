@@ -322,6 +322,14 @@ if [ -n "${QEMU_BLKSCRATCH:-}" ] && [ -f build/blkslot.img ]; then
               -device virtio-blk-pci,drive=blkscr)
 fi
 
+# DDR-1190 A2.7: the swap disk, attached LAST when QEMU_SWAPDISK is set. Its MBR
+# has one type-0x82 entry (tools/ci/mkswapimg.py); nothing is mounted from it,
+# and the kernel reads it only when the mem probe asks for SWAPON (A2.5).
+if [ -n "${QEMU_SWAPDISK:-}" ] && [ -f build/swap.img ]; then
+    SFS2DISK=(-drive if=none,format=raw,file=build/swap.img,id=swapd
+              -device virtio-blk-pci,drive=swapd)
+fi
+
 # Optional NVMe controller (DDR-765) — attached only when QEMU_NVME is set, so
 # the smoke-nvme gate exercises controller bring-up + Identify while every other
 # gate boots without an NVMe device (the driver is a no-op when none is present).

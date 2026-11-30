@@ -50,6 +50,9 @@
 #define SWAP_DISK_SLOTS  32768u                  /* A2.1: 128 MiB of 4 KiB slots */
 #define SWAP_SECT        8u                      /* A2.4: sectors per slot */
 #define SWAP_RECLAIM_BATCH 32u                   /* A2.2 */
+#define SWAP_WMARK_LOW   2048u                   /* A2.10: reclaim first below this */
+#define SWAP_WMARK_HIGH  3072u                   /* ... until free frames reach this */
+#define SWAP_WMARK_PASSES 64u
 
 static spinlock_t g_swap_lk = SPINLOCK_INIT;
 static uint8_t    g_key[AEAD_KEY_LEN];
@@ -381,7 +384,19 @@ unsigned swap_reclaim(struct mm *own) {
     return got;
 }
 
+/* A2.10: below the low watermark, reclaim before allocating, so the
+ * allocations that cannot reclaim (page tables, kernel stacks, buffers) still
+ * find frames. Stops at the high watermark or when a pass frees nothing. */
+static void swap_wmark(struct mm *own) {
+    if (!on_disk() || pmm_free_page_count() >= SWAP_WMARK_LOW)
+        return;
+    for (unsigned i = 0; i < SWAP_WMARK_PASSES; i++)
+        if (pmm_free_page_count() >= SWAP_WMARK_HIGH || !swap_reclaim(own))
+            break;
+}
+
 void *swap_frame_alloc(struct mm *own) {
+    swap_wmark(own);
     void *f = ptnode_alloc();
     if (!f && swap_reclaim(own))
         f = ptnode_alloc();
@@ -427,6 +442,7 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
         swap_fail_line(slot);
         return -EIO;
     }
+    swap_wmark(mm);                              /* A2.10 */
     uint64_t frame = pmm_alloc_page();
     if (!frame && swap_reclaim(mm))              /* A2.2 */
         frame = pmm_alloc_page();

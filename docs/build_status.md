@@ -7680,3 +7680,31 @@ the 2026-11-22 entry are lifted.
   locally. A rotating slot hint on the RAM store failed `smoke-swapent`
   (REPLAY `restore=-11`); it was fixed before this commit (A2.9 point 4).
 - QEMU only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.7, A2.10, C2.1 P1b step 2 (the watermark and the gate, arms A and B)
+
+- **What it adds:**
+  - The low watermark (A2.10). Below 2,048 free frames, user-frame allocation
+    reclaims first, up to 3,072, so the allocations that cannot reclaim still
+    find frames.
+  - `user/memtest.c`. MAIN is sovereign:
+    - it switches swap on;
+    - arm A runs in a child, which maps (free + 16 MiB), writes every page
+      and reads every page back;
+    - arm B: slots are in use while the child lives and at 0 once it is
+      reaped.
+  - `tools/ci/mkswapimg.py`, a 48 MiB image with one type-`0x82` entry, and
+    `QEMU_SWAPDISK` in `boot_test.sh`. It is attached in the slot the other
+    optional disks use.
+  - `smoke-mempressure` (shard 7, 600 s, strict), with probe `mem`.
+- **Found while building:** without the watermark, arm A passed but
+  `pmmfree` stayed at 0 to 28 frames. The boot's SFS and scheduler selftests,
+  the pdrive workspace and an agent spawn all failed, and `GLOBAL_FORBIDDEN`
+  turned the gate red (A2.10).
+- **Gates, locally:** zero warnings; `kernel.bin` 1,769,928 B (default
+  build).
+  - `smoke-mempressure` passes: A `pages=31373 inuse=6771 bad=0`, then B
+    `inuse_after=0`, with no FAIL line from any other probe.
+  - `smoke-shell` and `smoke-swapent` pass.
+- **Not yet built:** arms C (at rest), D, J, K and M and their mutants.
+- QEMU (TCG) only, not verified on real hardware.

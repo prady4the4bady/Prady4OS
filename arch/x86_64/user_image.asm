@@ -610,3 +610,8 @@ global swaptest_elf_end
 swaptest_elf:
     incbin "build/swaptest.elf"     ; DDR-1190 A1.11: smoke-swapent
 swaptest_elf_end:
+global memtest_elf
+global memtest_elf_end
+memtest_elf:
+    incbin "build/memtest.elf"      ; DDR-1190 A2: smoke-mempressure
+memtest_elf_end:
