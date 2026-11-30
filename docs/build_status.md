@@ -7747,3 +7747,33 @@ the 2026-11-22 entry are lifted.
   - `smoke-shell` and `smoke-swapent` pass.
 - **Not yet built:** arms D, K and M, and the P1b mutants.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.14, DDR-1183 A4, C2.1 P1b step 4 (arms D, K, M; window 56 chunks)
+
+- **DDR-1183 A4** (commit `6881774`): the stage-2 read window goes from 55
+  to 56 chunks, so the gate is 1,835,008 B and `KIMG_WINDOW` is 0x1C0000.
+  - **Why.** The binding `RCU_TORTURE=1` build reached 1,802,696 B, 456 B
+    over the old gate.
+  - **Mutant S1'''** fails the build at the coupling assertion.
+  - **Locally,** `smoke-shell` and `smoke-rcu` pass.
+- **Arms D, K and M** (`user/memtest.c`, A2.14):
+  - **D and K.** Children forked before arm A wait, idle, on an shm flag.
+    D: an `IPC_PRIVATE` segment keeps cross-process writes through the
+    pressure. K: the vDSO clock still advances.
+  - **M.** On two CPUs (`QEMU_SMP=2`), a reader pinned to CPU 1 never reads
+    the P2 pattern written into frames freed by evictions on CPU 0.
+- **Gates, locally,** on the 56-chunk tree:
+  - **Sizes:** default 1,786,312 B; `RCU_TORTURE=1` 1,802,696 B; `LOCKDEP=1`
+    1,802,704 B. All have zero warnings.
+  - **`smoke-mempressure` passes, all seven arms:**
+    - A: `pages=31380 inuse=6795 bad=0`;
+    - B: `inuse_after=0`;
+    - C: `hits=0`, with 12,032 slots written;
+    - J: `regions=35 full=1 memref=1`, then `killed=1 second=1`;
+    - D: `seen=1`;
+    - K: `status=0`;
+    - M: `stale=0 evicts=49 count=49 reads=15788568`.
+  - **Timing.** MAIN finished at about 250 s on 2 CPUs; the window is 720 s.
+  - `smoke-shell` and `smoke-swapent` pass.
+- **Mutants M1, M2, M3, M4, M10, M11 and M13:** to be run in CI.
+- QEMU (TCG) only, not verified on real hardware.
