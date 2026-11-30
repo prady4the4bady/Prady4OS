@@ -175,8 +175,7 @@ int swap_evict_locked(struct mm *mm, uint64_t va) {
     uint64_t frame = e & SW_ADDR;
     if (pmm_refcount_get(frame) != 1)
         return -EINVAL;                          /* shared after fork */
-    if (__atomic_load_n(&mm->uaccess_active, __ATOMIC_ACQUIRE))
-        return SWAP_SKIPPED_PINNED;              /* A1.10 point 2 */
+    /* MUTANT M14b: the pin check removed */
     if (swap_key_init() < 0)
         return -EIO;
     uint64_t sealed = pmm_alloc_page();
