@@ -191,9 +191,7 @@ static long ledger_sign(long ubuf, long ulen) {
      * plain copyout (which may take the mm lock and sleep to swap a page in)
      * is not allowed. Pin the whole output buffer first, while sleeping is
      * still fine, and copy with copyout_pinned under the lock. */
-    if (uaccess_pin((void __user *)ubuf, sizeof out, 1) < 0)
-        return -EFAULT;
-    spin_lock(&g_ledger_lock);
+    spin_lock(&g_ledger_lock);                  /* MUTANT M14c: no pin */
     uint8_t *m = out;
     memcpy(m, LEDGER_DOMAIN, 18);
     for (int i = 0; i < 8; i++) m[18 + i] = (uint8_t)(written >> (8 * i));
@@ -202,10 +200,9 @@ static long ledger_sign(long ubuf, long ulen) {
     int r = s ? mldsa44_sign_internal(g_sk, m, LEDGER_MSG_BYTES,
                                       out + LEDGER_MSG_BYTES, s)
               : -ENOMEM;
-    if (r == 0 && copyout_pinned((void __user *)ubuf, out, sizeof out) < 0)
+    if (r == 0 && copyout((void __user *)ubuf, out, sizeof out) < 0)
         r = -EFAULT;
     spin_unlock(&g_ledger_lock);
-    uaccess_unpin();
     if (r == -1) return -EIO;                   /* rejection bound exceeded */
     return r < 0 ? r : (long)LEDGER_MSG_BYTES;
 }
