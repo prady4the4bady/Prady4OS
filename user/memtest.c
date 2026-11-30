@@ -7,6 +7,9 @@
  *   A  a child maps (free frames + 16 MiB) of anonymous memory, writes a
  *      pattern to every page and reads every page back.
  *   B  slots in use are above 0 while A's child lives and 0 once it is reaped.
+ *   J  a child maps until swap is full (mmap -ENOMEM), then touches every
+ *      page: the swap-ins find no frame and it is killed (V4, A2.11); slots
+ *      return to 0 and a second child still maps, writes and reads 1 MiB.
  *
  * Each page starts with the marker MEMPAT_MARK, so the gate's host-side check
  * can look for plaintext in the raw partition (arm C, at rest).
@@ -119,6 +122,63 @@ static void arm_a_child(void) {
     nsi(SYS_EXIT, (bad == 0 && mapfail == 0 && pages == want && inuse > 0) ? 0 : 1, 0, 0);
 }
 
+/* Arm J, in the child (A2.13): fill memory and swap, show the store is full,
+ * then force an allocation at fault time by growing the stack. Expected to be
+ * killed there (V4). `slots` is the partition's slot count. */
+static void arm_j_child(long slots) {
+    /* A2.13: 8 MiB, 1 MiB, 64 KiB, then 4 KiB mappings, each size until
+     * refused. Stopping short of VM_AREA_MAX (64) regions shows the last
+     * refusal was memory, not the region table. */
+    static const long sizes[4] = { CHUNK_PAGES, 256, 16, 1 };
+    long nregion = 0, npage = 0, last = 0;
+    for (int z = 0; z < 4; z++)
+        for (;;) {
+            long p = nsi6(SYS_MMAP, 0, sizes[z] * PG, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (p < 0 && p > -4096) { last = p; break; }
+            nregion++;
+            npage += sizes[z];
+        }
+    long nchunk = nregion;
+    long inuse = sp(SP_INUSE, 0, 0);
+    uline u; ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_J regions="); ul_d(&u, nchunk);
+    ul_s(&u, " pages="); ul_d(&u, npage);
+    ul_s(&u, " last="); ul_d(&u, last);
+    ul_s(&u, " full="); ul_d(&u, inuse == slots);
+    ul_s(&u, " memref="); ul_d(&u, nchunk < 64);
+    ul_c(&u, '\n'); emit(&u);
+    /* 256 KiB below this frame: vmm_stack_fault needs fresh frames. */
+    volatile char *fp = (volatile char *)__builtin_frame_address(0);
+    for (long k = 1; k <= 64; k++)
+        fp[-k * PG] = (char)k;
+    nsi(SYS_WRITE, 1, (long)"PRADYOS_MEM_J SURVIVED\n", 23);
+    nsi(SYS_EXIT, 0, 0, 0);
+}
+
+/* After J: a small process still runs. */
+static void arm_j2_child(long unused) {
+    (void)unused;
+    long n = 256;
+    long p = nsi6(SYS_MMAP, 0, n * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    long ok = !(p < 0 && p > -4096);
+    for (long i = 0; ok && i < n; i++) ((volatile unsigned long *)(p + i * PG))[3] = word(i, 3);
+    for (long i = 0; ok && i < n; i++)
+        if (((volatile unsigned long *)(p + i * PG))[3] != word(i, 3)) ok = 0;
+    nsi(SYS_EXIT, ok ? 0 : 1, 0, 0);
+}
+
+static long run_child(void (*fn)(long), long arg, int *status) {
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        fn(arg);
+        for (;;) { }
+    }
+    *status = -1;
+    long w = nsi(SYS_WAIT4, pid, (long)status, 0);
+    return w == pid;
+}
+
 static void role_main(void) {
     long on = sp(SP_SWAPON, 0, 0);
     { uline u; ul_init(&u); ul_s(&u, "PRADYOS_MEM_ON slots="); ul_d(&u, on); ul_c(&u, '\n'); emit(&u); }
@@ -137,6 +197,17 @@ static void role_main(void) {
     ul_s(&u, " status="); ul_d(&u, status);
     ul_s(&u, " inuse_after="); ul_d(&u, after);
     ul_c(&u, '\n'); emit(&u);
+
+    int js = -1, j2 = -1;
+    long jr = run_child(arm_j_child, on, &js);
+    long jafter = sp(SP_INUSE, 0, 0);
+    long j2r = run_child(arm_j2_child, 0, &j2);
+    uline v; ul_init(&v);
+    ul_s(&v, "PRADYOS_MEM_J reaped="); ul_d(&v, jr);
+    ul_s(&v, " killed="); ul_d(&v, js != 0);
+    ul_s(&v, " inuse_after="); ul_d(&v, jafter);
+    ul_s(&v, " second="); ul_d(&v, j2r && j2 == 0);
+    ul_c(&v, '\n'); emit(&v);
     nsi(SYS_WRITE, 1, (long)"PRADYOS_MEM_MAIN_DONE\n", 22);
 }
 

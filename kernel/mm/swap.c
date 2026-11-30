@@ -53,6 +53,7 @@
 #define SWAP_WMARK_LOW   2048u                   /* A2.10: reclaim first below this */
 #define SWAP_WMARK_HIGH  3072u                   /* ... until free frames reach this */
 #define SWAP_WMARK_PASSES 64u
+#define SWAP_WMARK_MIN   512u                    /* A2.11: user allocations stop here */
 
 static spinlock_t g_swap_lk = SPINLOCK_INIT;
 static uint8_t    g_key[AEAD_KEY_LEN];
@@ -94,6 +95,12 @@ static inline void sw_invlpg(uint64_t va) {
 
 static inline int on_disk(void) {
     return __atomic_load_n(&g_dev, __ATOMIC_ACQUIRE) >= 0;
+}
+
+/* A2.12: every slot is live. O(1), so a full store costs reclaim nothing. */
+static inline int store_full(void) {
+    return __atomic_load_n(&g_live, __ATOMIC_ACQUIRE) >=
+           __atomic_load_n(&g_nslots, __ATOMIC_ACQUIRE);
 }
 
 static uint64_t *sw_leaf(uint64_t cr3, uint64_t va) {
@@ -256,6 +263,11 @@ static int evict_one(struct mm *mm, uint64_t va, int probe) {
         if (sealed) pmm_free_page(sealed);
         return -EAGAIN;
     }
+    if (g_live >= g_nslots) {                    /* A2.12: full, refuse before scanning */
+        spin_unlock_irqrestore(&g_swap_lk, fl);
+        if (sealed) pmm_free_page(sealed);
+        return -ENOSPC;
+    }
     if (g_wctr == ~0ull) {                       /* V1: no wrap, ever */
         spin_unlock_irqrestore(&g_swap_lk, fl);
         if (sealed) pmm_free_page(sealed);
@@ -353,10 +365,15 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want) {
         uint64_t *pte = &((uint64_t *)(uintptr_t)(e2 & SW_ADDR))[(va >> 12) & 0x1FF];
         uint64_t e = __atomic_load_n(pte, __ATOMIC_ACQUIRE);
         if ((e & SW_PRESENT) && (e & VMM_USER)) {
-            if (e & SW_ACCESSED)
+            if (e & SW_ACCESSED) {
                 __atomic_fetch_and(pte, ~SW_ACCESSED, __ATOMIC_RELAXED); /* second chance */
-            else if (evict_one(mm, va, 0) == 0)
-                got++;
+            } else {
+                int r = evict_one(mm, va, 0);
+                if (r == 0)
+                    got++;
+                else if (r == -ENOSPC)
+                    break;                       /* A2.12: the store filled */
+            }
         }
         va += SWAP_PG;
     }
@@ -365,8 +382,8 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want) {
 }
 
 unsigned swap_reclaim(struct mm *own) {
-    if (!on_disk())
-        return 0;                                /* the RAM store frees nothing */
+    if (!on_disk() || store_full())
+        return 0;                                /* RAM store, or A2.12: full */
     unsigned got = 0, n = mm_ring_count();
     for (unsigned i = 0; i < n && got < SWAP_RECLAIM_BATCH; i++) {
         struct mm *m = mm_ring_next();
@@ -395,8 +412,16 @@ static void swap_wmark(struct mm *own) {
             break;
 }
 
+/* A2.11: with swap full, reclaim cannot raise free frames, and user memory
+ * would drain the reserve. Below the floor a user allocation fails instead. */
+static int below_floor(void) {
+    return on_disk() && pmm_free_page_count() < SWAP_WMARK_MIN;
+}
+
 void *swap_frame_alloc(struct mm *own) {
     swap_wmark(own);
+    if (below_floor() && !swap_reclaim(own))
+        return 0;
     void *f = ptnode_alloc();
     if (!f && swap_reclaim(own))
         f = ptnode_alloc();
@@ -443,6 +468,8 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
         return -EIO;
     }
     swap_wmark(mm);                              /* A2.10 */
+    if (below_floor() && !swap_reclaim(mm))
+        return -ENOMEM;                          /* A2.11: V4, the OOM kill */
     uint64_t frame = pmm_alloc_page();
     if (!frame && swap_reclaim(mm))              /* A2.2 */
         frame = pmm_alloc_page();

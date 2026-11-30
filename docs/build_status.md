@@ -7708,3 +7708,42 @@ the 2026-11-22 entry are lifted.
   - `smoke-shell` and `smoke-swapent` pass.
 - **Not yet built:** arms C (at rest), D, J, K and M and their mutants.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.11 to A2.13, C2.1 P1b step 3 (swap full: arms C and J)
+
+- **What it adds:**
+  - **The floor** (A2.11). With the disk store on, a user-frame allocation
+    fails below 512 free frames when reclaim cannot free one.
+  - **A full store stops reclaim** (A2.12). "Full" is an O(1) check in
+    `swap_reclaim`, in `evict_one` before its slot scan, and in
+    `reclaim_scan`, which stops at its first `-ENOSPC`.
+  - **Arm C at rest.** `tools/ci/mempressure_check.py` checks the raw image:
+    no probe marker, and at least 1,000 slots written.
+  - **Arm J as rebuilt** (A2.13). The child fills memory with 8 MiB, 1 MiB,
+    64 KiB and 4 KiB mappings and must stop short of 64 regions
+    (`memref=1`). It reports that every slot is live (`full=1`), then touches
+    256 KiB of stack and must be killed. Then slots return to 0, and a second
+    child maps, writes and reads 1 MiB.
+- **Found while building:**
+  1. **A wedge once swap filled** (A2.12). Measured with temporary,
+     uncommitted instrumentation: output, heartbeats included, stopped at
+     `swap full live=12032`.
+  2. **A child that could not be killed** (A2.13). The refused `mmap` gave
+     its pages back, so J survived.
+  3. **A false "memory full"** (A2.13). The fill stopped at `VM_AREA_MAX`,
+     not at memory.
+- **Gates, locally:** zero warnings; hygiene 11/11.
+  - **`smoke-mempressure` passes:**
+    - A: `pages=31360 inuse=6688 bad=0`.
+    - B: `inuse_after=0`.
+    - C: `marker hits=0 written slots=12032`.
+    - J: `regions=43 last=-12 full=1 memref=1`, then
+      `killed=1 inuse_after=0 second=1`. J's kill came from a write fault on
+      a present stack page (`err=0x7`): the COW copy of a page the child
+      shares with its parent. That is a fault-time allocation the full store
+      and the floor cannot satisfy.
+  - **Timing.** MAIN finished at t≈41,700, about 420 s, so the window is
+    720 s (shard 7).
+  - `smoke-shell` and `smoke-swapent` pass.
+- **Not yet built:** arms D, K and M, and the P1b mutants.
+- QEMU (TCG) only, not verified on real hardware.
