@@ -253,3 +253,63 @@ The coupling assertion (section 2) reads the chunk count, `KIMG_SIZE` and the si
 **Headroom after.** The `RCU_TORTURE=1` build has 32,360 B under the new gate, and the default build 48,744 B. P1b (DDR-1190 A1.11) adds the disk backend and reclaim. The next raise needs no page-table change until about 63 chunks, where the 2 MiB disk image also binds.
 
 QEMU (SeaBIOS and OVMF) only, not verified on real hardware. The operator merges this (a boot-loader change, #45 7240686448).
+
+## Amendment 4 (2026-11-30): 55 -> 56 chunks
+
+**Why, measured.** C2.1 P1b (DDR-1190 Amendment 2) adds:
+- the disk swap store, reclaim and the mm ring;
+- the `smoke-mempressure` probe `memtest.elf` (14,536 B, embedded in
+  `kernel.bin`).
+
+On `c21-p1b-reclaim`, with #174's head `fca7ac0` merged in (`afe30de`) and
+arms D, K and M built (DDR-1190 A2.14), the builds measure, locally:
+
+| Build | Size | Against the 1,802,240 B gate |
+|---|---|---|
+| default | 1,786,312 B | 15,928 B under |
+| `RCU_TORTURE=1` (the binding build) | 1,802,696 B | **456 B over**; the build fails at the size gate |
+| `LOCKDEP=1` | 1,802,704 B | 464 B over |
+
+- **The cause.** The growth arrives a page at a time. `memtest.elf` going from
+  12,776 B to 14,536 B crossed a section-alignment boundary, and the default
+  build grew by exactly 4,096 B.
+- **Recorded in advance.** DDR-1190 A1.7 and A2.14 named this remedy. The
+  rule A1 and A3 followed applies again: raise the window, do not squeeze
+  code.
+- **Squeezing would not help anyway.** The probe is already built at `-O0`,
+  and A3 measured that every optimisation level makes these probes larger.
+
+**Decision:**
+- `mov cx, 56` and `KIMG_SIZE equ 56 * 0x8000`;
+- the size gate `-le 1835008`;
+- `KIMG_WINDOW` 0x1C0000.
+
+**The coupled numbers, re-checked** (the table in section 1):
+
+| # | Number | Before | After |
+|---|---|---|---|
+| 1 | chunk count and `KIMG_SIZE` (`stage2.asm`) | 55 | **56** |
+| 2 | size gate (`Makefile`) | 1,802,240 B | **1,835,008 B** |
+| 3 | disk image | 2 MiB | unchanged (holds 63 chunks) |
+| 4 | DDR-831 scratch sector 4095 | read ends at LBA 3537 | read ends at LBA 3601; still clear |
+| 5 | installer `17 + kernel sectors < 4096` | holds | holds (3601 < 4096) |
+| 6 | `KIMG_WINDOW` (`kernel/boot_info.h`) | 0x1B8000 | **0x1C0000**. 8 MiB + 0x1C0000 = 0x9C0000, still inside its 2 MiB page and below the 16 MiB PMM floor. |
+| 7 | kernel window, 0x400000..0x800000 (A2) | ceiling 0x800000 | unchanged. The Makefile's image-plus-BSS check passes for all three builds, measured. |
+
+**The UEFI path** loads the exact file size into A2's 4 MiB window. It is
+unaffected.
+
+**Gate and mutant.** As for A3, no new gate is needed.
+- The coupling assertion already fails a build whose three numbers disagree.
+- Mutant S1''' (`mov cx, 55` with `KIMG_SIZE` and the gate at 56) must fail
+  the build, and is checked locally before the code commit.
+- Every BIOS-path gate boots through the 56-chunk read.
+- The first evidence for the tail is `smoke-rcu` booting the 1,802,696 B
+  `RCU_TORTURE=1` kernel, whose last 456 B lie in the 56th chunk.
+
+**Headroom after.** The `RCU_TORTURE=1` build has 32,312 B under the new gate,
+and the default build 48,696 B. The next raise needs no page-table change
+until about 63 chunks, where the 2 MiB disk image also binds.
+
+QEMU (SeaBIOS and OVMF) only, not verified on real hardware. The operator
+merges this, because it is a boot-loader change (#45 7240686448).
