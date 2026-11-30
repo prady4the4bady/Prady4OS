@@ -1167,8 +1167,17 @@ performance, not correctness. Codex (P2, #175) points out the cost:
     its own fault path, so its try-lock fails and it is skipped. No deadlock,
     and A1.6's locking rule is kept.
 - **Arm M can no longer pass vacuously.** If the reader thread never started,
-  `stale=0` held trivially. The line now carries `active=1`, set only when the
-  reader became ready, made reads, and finished, and the gate requires it.
+  `stale=0` held trivially. The line now carries `active=1`, and the gate
+  requires it.
+  - **First version.** `active=1` meant the reader became ready, made reads,
+    and finished.
+  - **CodeRabbit's follow-up.** A reader that started only after the last
+    eviction could still satisfy that.
+  - **What `active` requires now:**
+    - the eviction loop runs only if the reader was ready before it began;
+    - the reads taken *during* the loop (the count after it minus the count
+      before it) must be above 0;
+    - the reader must have finished.
 - **The D and K wait is 650 s, not 300 s.** Measured locally with A2.15's
   per-pass shootdown in place: MAIN set the flag at about 312 s, so both
   children timed out (`status=2`) although nothing was wrong. In the last
