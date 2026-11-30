@@ -1155,6 +1155,27 @@ performance, not correctness. Codex (P2, #175) points out the cost:
 - **Correctness is unchanged.** Eviction still shoots down each evicted page
   on its own (A1.12 point 2).
 
+### A2.16 Review fixes on #175 (CodeRabbit)
+
+- **The COW and stack-growth sites.** They passed `current_thread->mm` to
+  `swap_frame_alloc`. `cow_selftest()` runs from `kmain` before `sched_init`,
+  while `current_thread` is NULL, so that expression read at a fixed offset
+  from NULL on every boot. It was harmless only because swap is off then.
+  - **The fix.** Both sites pass the thread's mm if a thread exists, or NULL.
+  - **Why NULL is safe.** With NULL, reclaim treats no address space as the
+    caller's own and try-locks every one. The faulting mm's lock is held by
+    its own fault path, so its try-lock fails and it is skipped. No deadlock,
+    and A1.6's locking rule is kept.
+- **Arm M can no longer pass vacuously.** If the reader thread never started,
+  `stale=0` held trivially. The line now carries `active=1`, set only when the
+  reader became ready, made reads, and finished, and the gate requires it.
+- **Arm C is kept at the end of the run (not changed).** CodeRabbit noted that
+  arm J overwrites arm A's slots before the at-rest scan. But J's pages carry
+  the same marker and are written by the same `evict_one` path. So a
+  regression that leaked A's plaintext would leak J's too, and the final scan
+  sees J's slots (12,032 written, measured). A mid-run scan would need a
+  watcher running beside QEMU, which is out of proportion to the gap.
+
 ### A2.8 Honesty labels
 
 Unchanged from section 6. P1b is design only until its arms are green and its
