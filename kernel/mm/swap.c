@@ -305,6 +305,7 @@ static int swap_walk_locked(struct mm *mm, uint64_t lo, uint64_t hi) {
 
 int swap_prefault_locked(struct mm *mm, uint64_t va, uint64_t len, int writable) {
     (void)writable;
+    (void)mm; (void)va; (void)len; return 0;   /* MUTANT M14 */
     if (!mm || !len || !__atomic_load_n(&g_live, __ATOMIC_ACQUIRE))
         return 0;
     /* DDR-1190 A1.12 point 12: only the part inside the mmap arena (the one
