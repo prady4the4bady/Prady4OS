@@ -1134,6 +1134,27 @@ If the binding build exceeds the gate, the window is raised to 56 chunks
 under DDR-1183 Amendment 4, in its own commit and before that code. A
 boot-loader change waits for the operator to merge, so P1b would too.
 
+### A2.15 Flush once per pass after clearing accessed bits (Codex on #175)
+
+A2.3 clears the accessed bit without a TLB flush, and records that this costs
+performance, not correctness. Codex (P2, #175) points out the cost:
+- a CPU that still caches the translation may not set the bit again (Intel
+  SDM Vol. 3A §4.10.4.3);
+- so the next sweep can evict a page that is actively used;
+- and that page then swaps in and out again.
+
+- **The fix, in proportion.** A flush per cleared bit would send thousands of
+  IPI rounds per scan, far more than the thrashing costs. Instead,
+  `reclaim_scan` counts the bits it clears. At the end of a pass that cleared
+  any, it flushes that address space once:
+  - a CR3 reload on this CPU, if the address space is the current one;
+  - `tlb_shoot(cr3, 0, TLB_FULL)` for every other CPU.
+
+  So a bit cleared in this pass is visible to every CPU before the next pass
+  reads it.
+- **Correctness is unchanged.** Eviction still shoots down each evicted page
+  on its own (A1.12 point 2).
+
 ### A2.8 Honesty labels
 
 Unchanged from section 6. P1b is design only until its arms are green and its
