@@ -913,6 +913,44 @@ Recorded before the code commit that carries them.
    no CPU could write it, and `frame` is still whole. The original PTE is put
    back, the slot is freed, and the eviction returns `-EIO`.
 
+### A2.10 A low watermark: the kernel must not starve under user pressure
+
+**Found by the first local run of arm A.** Arm A passed: 31,142 pages, every
+one read back (`bad=0`), and `inuse_after=0`. The boot still failed on other
+probes' lines during arm A:
+- `[smp] rqstress FAIL n=6 spawned=6/24`;
+- `[sfs] lz4+tags`, `btree churn`, `free-space GC` and `freelist persist`
+  FAIL;
+- `[pdrive] workspace FAIL`;
+- `aetherd: spawn_agent failed rc=-1`.
+
+`GLOBAL_FORBIDDEN` made the gate red.
+
+- **The mechanism.** The heartbeats show `pmmfree` between 0 and 28 frames
+  for the whole of arm A (t=3,000 to 17,500). The allocations that do not
+  reclaim (A2.2's limit) all failed: kernel stacks, SFS buffers and the agent
+  spawn. Each reclaim pass freed 32 frames, and arm A's next allocations took
+  them straight back.
+- **The fix.** `swap_frame_alloc` and swap-in reclaim *before* they allocate
+  whenever free frames are below `SWAP_WMARK_LOW` (2,048 frames, 8 MiB). They
+  run passes until free frames reach `SWAP_WMARK_HIGH` (3,072 frames) or a
+  pass frees nothing, at most 64 passes. So user memory is held about 8 MiB
+  above empty, and the allocations that cannot reclaim always find frames.
+  Without the disk store reclaim frees nothing, so nothing changes.
+- **Why those values.** 8 MiB is about 7 % of the gate's 128 MiB guest. Linux
+  scales `min_free_kbytes` with the square root of memory, and these values
+  are larger, on purpose: the boot runs the SFS and scheduler selftests at the
+  same time as arm A. [Not verified: the boot's peak kernel demand was not
+  measured, so whether a smaller reserve also holds is open.]
+- **The gate.** The boot's own selftests now double as the check that the
+  kernel does not starve. Their FAIL lines are already in `GLOBAL_FORBIDDEN`.
+- **The partition is 48 MiB, not 128 MiB (A2.7 amended).** The reserve
+  raises arm A's peak swap use by about 8 MiB, to roughly 24 MiB. Arm J must
+  fill the partition, and under TCG each swap-out is the slow step: 128 MiB
+  would take several times arm A's 315 s. 48 MiB is 12,032 slots.
+- **The window is 600 s.** The gate declares forbidden patterns, so it runs
+  its whole window. Arm A took about 315 s of guest time locally.
+
 ### A2.8 Honesty labels
 
 Unchanged from section 6. P1b is design only until its arms are green and its
