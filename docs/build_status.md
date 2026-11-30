@@ -7777,3 +7777,22 @@ the 2026-11-22 entry are lifted.
   - `smoke-shell` and `smoke-swapent` pass.
 - **Mutants M1, M2, M3, M4, M10, M11 and M13:** to be run in CI.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.15, A2.16: review fixes on #175
+
+- **One flush per reclaim pass** (Codex P2, A2.15). `reclaim_scan`
+  invalidates each address whose accessed bit it clears on this CPU, and
+  ends a pass that cleared any with one `tlb_shoot(cr3, 0, TLB_FULL)`.
+- **The COW and stack-growth sites are NULL-safe** (CodeRabbit Major, A2.16).
+  During `cow_selftest()`, before `sched_init`, they read
+  `current_thread->mm` off a NULL `current_thread`. They now pass NULL when
+  there is no thread.
+- **Arm M requires `active=1`** (CodeRabbit Minor, A2.16): the reader became
+  ready, made reads and finished.
+- **The D and K wait is 650 s** (A2.16). With the A2.15 flush in place, a
+  local run set the flag at about 312 s, past the old 300 s bound.
+- **Locally:** zero warnings; `smoke-shell` and `smoke-swapent` pass.
+  `smoke-mempressure` passes all seven arms; M reads
+  `stale=0 active=1 evicts=43 count=43`.
+- **CI** on the head before these fixes (`2be8708`) is green: run 46434377807.
+- QEMU (TCG) only, not verified on real hardware.

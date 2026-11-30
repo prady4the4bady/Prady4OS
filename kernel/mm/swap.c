@@ -347,7 +347,7 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want) {
     if (start < VMM_MMAP_BASE || start >= VMM_MMAP_TOP)
         start = VMM_MMAP_BASE;
     uint64_t va = start;
-    unsigned got = 0, turns = 0;
+    unsigned got = 0, turns = 0, cleared = 0;
     while (got < want) {
         if (va >= VMM_MMAP_TOP) {
             va = VMM_MMAP_BASE;
@@ -367,6 +367,8 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want) {
         if ((e & SW_PRESENT) && (e & VMM_USER)) {
             if (e & SW_ACCESSED) {
                 __atomic_fetch_and(pte, ~SW_ACCESSED, __ATOMIC_RELAXED); /* second chance */
+                sw_invlpg(va);                   /* A2.15: this CPU's copy */
+                cleared++;
             } else {
                 int r = evict_one(mm, va, 0);
                 if (r == 0)
@@ -378,6 +380,8 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want) {
         va += SWAP_PG;
     }
     mm->rc_cursor = va;
+    if (cleared)
+        tlb_shoot(cr3, 0, TLB_FULL);             /* A2.15: once per pass, other CPUs */
     return got;
 }
 

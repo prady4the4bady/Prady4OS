@@ -199,9 +199,10 @@ static void nap_ms(long ms) {
 }
 
 /* A2.14: D and K children wait, idle, for MAIN's flag (word 0 of the shm
- * segment), at most 300 s. 1 when the flag was seen. */
+ * segment). A2.16: at most 650 s, just under the gate's 720 s window, so the
+ * bound only catches a broken flag, never a slow A or J. 1 when seen. */
 static int wait_flag(volatile unsigned long *S) {
-    for (long i = 0; i < 3000; i++) {
+    for (long i = 0; i < 6500; i++) {
         if (S[0])
             return 1;
         nap_ms(100);
@@ -291,6 +292,7 @@ static void arm_m_child(long unused) {
     ul_s(&u, "PRADYOS_MEM_M stale="); ul_d(&u, c->stale);
     ul_s(&u, " counted="); ul_d(&u, count >= 1);
     ul_s(&u, " tid="); ul_d(&u, tid > 0);
+    ul_s(&u, " active="); ul_d(&u, c->ready && c->done && c->reads > 0);   /* A2.16 */
     ul_s(&u, " evicts="); ul_d(&u, evicts);
     ul_s(&u, " count="); ul_d(&u, count);
     ul_s(&u, " reads="); ul_d(&u, c->reads);
