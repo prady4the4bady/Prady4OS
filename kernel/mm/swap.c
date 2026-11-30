@@ -322,8 +322,7 @@ int swap_prefault_locked(struct mm *mm, uint64_t va, uint64_t len, int writable)
     if (r < 0) {
         /* A1.10 point 4 / A1.12 point 7: uncatchable; the syscall returns
          * -EFAULT and the process ends at syscall exit. */
-        sig_raise(current_thread, SIGKILL, 0, SI_KERNEL, 0);
-        return r;
+        return -EFAULT;                      /* MUTANT M3d */
     }
     return 0;
 }
