@@ -7796,3 +7796,26 @@ the 2026-11-22 entry are lifted.
   `stale=0 active=1 evicts=43 count=43`.
 - **CI** on the head before these fixes (`2be8708`) is green: run 46434377807.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.16: arm C covers J's slots; arm M counts reads during the evictions (CodeRabbit on #175)
+
+- **Arm J marks every page it maps** (A2.16, arm C correction). Before this,
+  J mapped its fill but wrote nothing to it, and its swapped-out pages were
+  zero pages. Arm C's at-rest scan reads J's slots, so it covered no page
+  that held the marker: a store that wrote plaintext would have passed.
+  CodeRabbit found it; my earlier reply on the thread said J wrote the
+  marker, and that was wrong.
+- **Arm M's `active=1` means reads during the eviction loop** (A2.16
+  follow-up). The loop runs only if the reader was ready before it, and
+  `active` needs reads counted between its start and its end. Reads made
+  before or after the loop no longer count.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,312 B.
+  `smoke-shell`, `smoke-swapent` and `smoke-mempressure` pass. Arm C reads
+  `marker hits=0 written slots=12032`; J `regions=31 pages=38482 full=1`;
+  M `stale=0 active=1 evicts=46 count=46`.
+- **Mutant M3** (plaintext into the I/O buffer) on this tree goes red at
+  arm B: plaintext on disk fails its tag on swap-in, so A's child dies. Arm
+  C's scan does not run after a boot failure, so M3 does not show arm C red
+  on its own.
+- CI on `1ee5b38` (before this fix) is green, 20 of 20: run 46447327770.
+- QEMU (TCG) only, not verified on real hardware.

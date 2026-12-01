@@ -144,11 +144,19 @@ static void arm_j_child(long slots) {
      * refusal was memory, not the region table. */
     static const long sizes[4] = { CHUNK_PAGES, 256, 16, 1 };
     long nregion = 0, npage = 0, last = 0;
+    char m[16];
+    mark(m);
     for (int z = 0; z < 4; z++)
         for (;;) {
             long p = nsi6(SYS_MMAP, 0, sizes[z] * PG, PROT_READ | PROT_WRITE,
                           MAP_PRIVATE | MAP_ANON, -1, 0);
             if (p < 0 && p > -4096) { last = p; break; }
+            /* A2.16: mark each page now, so the pages later chunks evict carry
+             * the marker and arm C's at-rest scan covers J's slots. */
+            for (long i = 0; i < sizes[z]; i++) {
+                volatile char *q = (volatile char *)(p + i * PG);
+                for (int k = 0; k < 16; k++) q[k] = m[k];
+            }
             nregion++;
             npage += sizes[z];
         }
@@ -274,7 +282,9 @@ static void arm_m_child(long unused) {
     long tid = nsi6(SYS_THREAD_CREATE, (long)m_reader, stk + 4 * PG, (long)c, 0, 0, 0);
     for (long i = 0; tid >= 0 && !c->ready && i < 300; i++) nap_ms(10);
     long evicts = 0;
-    for (long r = 0; tid >= 0 && r < M_ROUNDS; r++) {
+    int ready_before = tid >= 0 && c->ready;     /* A2.16: no reader, no loop */
+    long reads0 = c->reads;
+    for (long r = 0; ready_before && r < M_ROUNDS; r++) {
         if (sp(SP_EVICT, page, 0) == 0) evicts++;
         long f = map_anon(M_FILL);              /* likely reuses the freed frame */
         if (!(f < 0 && f > -4096)) {
@@ -285,6 +295,7 @@ static void arm_m_child(long unused) {
         }
         nap_ms(2);                               /* let the reader fault it back in */
     }
+    long reads_during = c->reads - reads0;       /* A2.16: reads while evicting */
     c->stop = 1;
     for (long i = 0; !c->done && i < 300; i++) nap_ms(10);
     long count = sp(SP_COUNT, page, 0);
@@ -292,7 +303,7 @@ static void arm_m_child(long unused) {
     ul_s(&u, "PRADYOS_MEM_M stale="); ul_d(&u, c->stale);
     ul_s(&u, " counted="); ul_d(&u, count >= 1);
     ul_s(&u, " tid="); ul_d(&u, tid > 0);
-    ul_s(&u, " active="); ul_d(&u, c->ready && c->done && c->reads > 0);   /* A2.16 */
+    ul_s(&u, " active="); ul_d(&u, ready_before && c->done && reads_during > 0);   /* A2.16 */
     ul_s(&u, " evicts="); ul_d(&u, evicts);
     ul_s(&u, " count="); ul_d(&u, count);
     ul_s(&u, " reads="); ul_d(&u, c->reads);
