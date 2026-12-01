@@ -302,7 +302,7 @@ static int evict_one(struct mm *mm, uint64_t va, int probe) {
     __atomic_store_n(pte, (e & ~(SW_ADDR | SW_PRESENT)) | ((uint64_t)slot << 12) |
                           PTE_SW_SWAP, __ATOMIC_RELEASE);
     sw_invlpg(va);
-    tlb_shoot(cr3, va, 1);
+    /* MUTANT M13: no shootdown (local invlpg above only) */
 
     uint8_t nonce[AEAD_NONCE_LEN], aad[12];
     swap_nonce(ctr, nonce);
