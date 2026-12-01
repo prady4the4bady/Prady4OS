@@ -235,19 +235,18 @@ void swap_entry_release(uint64_t e) {
  * seal, free. `probe`: the eviction comes from SYS_SWAP_PROBE (count_note). */
 static int evict_one(struct mm *mm, uint64_t va, int probe) {
     va &= ~0xFFFull;
-    if (!mm || va < VMM_MMAP_BASE || va >= VMM_MMAP_TOP)
-        return -EINVAL;                          /* A1.3: the arena only */
+    if (!mm)
+        return -EINVAL;                          /* MUTANT M11: region check dropped */
     uint64_t cr3 = mm->cr3 & SW_ADDR;
     uint64_t *pte = sw_leaf(cr3, va);
     if (!pte)
         return -EINVAL;
     uint64_t e = *pte;
     if (!(e & SW_PRESENT) || !(e & VMM_USER) ||
-        (e & (PTE_SW_SHARED | PTE_SW_SHMEM | PTE_SW_COW | PTE_SW_DYING)))
+        (e & (PTE_SW_SHMEM | PTE_SW_COW | PTE_SW_DYING)))   /* MUTANT M11: SHARED dropped */
         return -EINVAL;                          /* V2: never swapped */
     uint64_t frame = e & SW_ADDR;
-    if (pmm_refcount_get(frame) != 1)
-        return -EINVAL;                          /* shared after fork */
+    /* MUTANT M11: refcount check dropped */
     if (__atomic_load_n(&mm->uaccess_active, __ATOMIC_ACQUIRE))
         return SWAP_SKIPPED_PINNED;              /* A1.10 point 2 */
     if (swap_key_init() < 0)
@@ -349,7 +348,7 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want) {
     uint64_t va = start;
     unsigned got = 0, turns = 0, cleared = 0;
     while (got < want) {
-        if (va >= VMM_MMAP_TOP) {
+        if (va >= 0x800000000000ull) {          /* MUTANT M11: the whole user half */
             va = VMM_MMAP_BASE;
             turns++;
         }
