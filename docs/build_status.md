@@ -7841,3 +7841,21 @@ the 2026-11-22 entry are lifted.
 - **Mutant M3** (A2.16 correction): red at arm B, so it never reaches either
   scan. It stays in the set; it is not counted as evidence for arm C.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.18: a failed swap write ends the reclaim pass (CodeRabbit on #175)
+
+- **The finding.** `reclaim_scan` stopped early only on `-ENOSPC`. On a swap
+  device that fails every write, each eligible page cost one failed
+  synchronous write while the faulting thread held its mm lock.
+- **The fix.** The pass also breaks on `-EIO`, so it costs at most one failed
+  write per mm. `evict_one` still maps the failed page back whole. Not done:
+  latching the store off after repeated failures (it would need a way back on).
+- **Also:** `user/memtest.c`'s header now describes arms C2, J, D, K and M as
+  implemented (CodeRabbit nit).
+- **Not gated.** No arm makes the device fail. The change touches no line a
+  P1b mutant edits.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,312 B.
+  `smoke-shell`, `smoke-swapent` and `smoke-mempressure` pass (C2
+  `hits=0 written=12032`; M `stale=0 active=1 evicts=41`).
+- `dev/phase1` (`9c38e95`, #174) is merged in; the PR now targets it.
+- QEMU (TCG) only, not verified on real hardware.

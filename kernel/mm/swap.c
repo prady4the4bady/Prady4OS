@@ -373,8 +373,8 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want) {
                 int r = evict_one(mm, va, 0);
                 if (r == 0)
                     got++;
-                else if (r == -ENOSPC)
-                    break;                       /* A2.12: the store filled */
+                else if (r == -ENOSPC || r == -EIO)
+                    break;                       /* A2.12 full; A2.18 the device fails */
             }
         }
         va += SWAP_PG;

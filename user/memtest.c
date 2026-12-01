@@ -7,12 +7,22 @@
  *   A  a child maps (free frames + 16 MiB) of anonymous memory, writes a
  *      pattern to every page and reads every page back.
  *   B  slots in use are above 0 while A's child lives and 0 once it is reaped.
- *   J  a child maps until swap is full (mmap -ENOMEM), then touches every
- *      page: the swap-ins find no frame and it is killed (V4, A2.11); slots
- *      return to 0 and a second child still maps, writes and reads 1 MiB.
+ *   C2 right after B, before J: SWAP_PROBE_SCAN reads every disk slot; none
+ *      may start with the marker, and at least 1,000 must be written (A2.17).
+ *   J  a child maps in shrinking sizes until swap is full, writing the marker
+ *      into each page as it maps it (A2.16); then it grows its stack below its
+ *      frame, a fault-time allocation that fails below the floor, so it is
+ *      killed (V4, A2.11, A2.13). Slots return to 0 and a second child still
+ *      maps, writes and reads 1 MiB.
+ *   D  an shm segment shared with an idle child keeps cross-process writes
+ *      through A's pressure (shm pages are never evicted).
+ *   K  the vDSO clock still advances in an idle child after A's pressure.
+ *   M  a reader thread on CPU 1 never sees a frame reused after evictions on
+ *      CPU 0 (the TLB shootdown), and reads during the evictions (A2.16).
  *
- * Each page starts with the marker MEMPAT_MARK, so the gate's host-side check
- * can look for plaintext in the raw partition (arm C, at rest).
+ * Each page starts with the marker, so the scans can look for plaintext on
+ * the disk: C2 in the kernel between A and J, and the gate's host-side check
+ * of the raw partition at rest (arm C), which covers J's slots.
  *
  * The probe REPORTS and the gate JUDGES (DDR-1020). Each line is ONE write(2)
  * (DDR-1056). Freestanding, no writable globals (user.ld). */
