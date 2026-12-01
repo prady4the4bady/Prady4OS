@@ -1537,3 +1537,32 @@ defect (OPEN-1/2/12/13, U1 to U3).
   construction: `sfs_write` accepts only `off == size`, so the deferral
   condition `off + len <= size` cannot hold for a write of at least one byte,
   and SFS's `shared_write` is 0. Mutant M6c is therefore dropped with the arm.
+
+### A3.13 Review fixes on #177 (Codex P1 and P2)
+
+- **Unmount keeps the mount if write-back fails (P1).** A3.4 said unmount
+  writes back first, but `vfs_unmount` ignored the result and dropped the
+  pages, so a failed write lost the only copy and the unmount still reported
+  success. Now a write-back error leaves the mount, the cache and its dirty
+  pages in place, and `vfs_unmount` returns that error. The caller may retry.
+  SFS never holds dirty pages (A3.3), so its unmounts (and the destructive SFS
+  self-test) cannot meet this path.
+- **A cached page records how many bytes are real (P2).** A3.2 bounded reads by
+  the descriptor's `f->size`, a snapshot from open. Through another descriptor
+  the file can grow (a stale smaller size then reads as EOF) or a fill through a
+  stale descriptor can publish a page whose tail is zero-filled, not read.
+  - **The fill** asks the filesystem for the whole page and records the bytes it
+    returned as the page's valid length `vlen`. The filesystem's own size rule
+    decides, as it did before the cache.
+  - **A read** copies at most `vlen - at` bytes from a page. When a page it
+    found already cached is short, it drops that page (if clean) and fills it
+    once more, so a page filled before the file grew is refreshed. A read is no
+    longer bounded by `f->size`; it stops at the first page with fewer bytes
+    than asked.
+  - **A write** into a cached page, deferred or through, raises `vlen` to cover
+    the bytes written.
+- **Not changed, recorded as a limit.** A deferred overwrite is decided against
+  the writer's own `f->size` (A3.11). A stale smaller size only sends the write
+  through, which is safe. A stale larger one, after another descriptor
+  truncated the file, is the same hazard FAT32 has without the cache: its
+  write uses a cluster chain the truncate freed. P2 neither adds nor closes it.
