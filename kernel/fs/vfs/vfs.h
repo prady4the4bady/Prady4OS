@@ -124,10 +124,14 @@ void vfs_yieldstall_wait(void);
  * file's deferred pages and flushes its device; vfs_sync_all does it for every
  * mount. Both return 0 or the first error. vfs_pcache_shrink drops up to
  * `want` clean pages and returns how many it freed (A3.6). vfs_pcache_probe:
- * VFS_PC_COUNT returns the filesystem reads made on f's mount, VFS_PC_DISCARD
- * drops every cached page of that mount unwritten (A3.7, a gate tool). */
+ * VFS_PC_COUNT returns how many times the VFS called a filesystem's read on
+ * f's mount (cache fills and fallbacks; not the reads a filesystem makes
+ * internally), VFS_PC_DISCARD
+ * drops every cached page of that mount unwritten (A3.7, a gate tool), and
+ * VFS_PC_DIRTY returns how many cached pages of f's file are dirty (A3.15). */
 #define VFS_PC_COUNT   0
 #define VFS_PC_DISCARD 1
+#define VFS_PC_DIRTY   2
 int      vfs_fsync(const struct vfs_file *f);
 int      vfs_sync_all(void);
 uint64_t vfs_pcache_shrink(uint64_t want);

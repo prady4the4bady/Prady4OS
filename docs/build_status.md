@@ -7922,3 +7922,31 @@ the 2026-11-22 entry are lifted.
   proofs stamp at t=3064 against t=2700 on the P1b tree; one run each under
   TCG, not verified as a regression.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A3.13 to A3.15: review fixes to the C2.1 P2 page cache (#177)
+
+- **Unmount** (A3.13, Codex P1): a write-back error keeps the mount and its
+  cache and is returned; teardown runs only after a successful write-back.
+- **Reads** (A3.14, Codex P2 and CodeRabbit): only whole 4 KiB pages are
+  cached; the cache serves only bytes inside the reader's `f->size`, and
+  anything past it goes to the filesystem's own size rule.
+- **Unlink** (A3.14): pages are dropped only after `fs->unlink` succeeds.
+- **Write-back size** (A3.14): the write-back handle keeps the largest size of
+  any deferred writer.
+- **Thread** (A3.14): checks `m->fs` under the mount lock.
+- **pdrive** (A3.14): a write through updates the cache whatever the file's
+  `ident`, including 0.
+- **Deferred writes** (A3.15) are all or nothing and at most 16 pages. Every
+  page is held first. The copy runs under one hold of the cache lock, so a
+  write that falls back to the filesystem and fails leaves no cached byte
+  changed. The partial write-back fallback is gone.
+- **Gate** (A3.15):
+  - arm S now checks persistence (`PRADYOS_PC_S sync=0 kept=1`; new mutant
+    M6c);
+  - arm F2 polls a new probe op, `VFS_PC_DIRTY` (2), for at most 20 s,
+    instead of a fixed 7 s sleep;
+  - M5b moves to the new copy.
+- **Locally:** zero warnings; `kernel.bin` 1,806,808 B (28,200 B under
+  1,835,008 B). `smoke-shell`, `smoke-pagecache` (all seven sentinels),
+  `smoke-fs`, `smoke-fs-rw`, `smoke-fs-sfs-rw` and `smoke-fs-ext4` pass.
+- QEMU (TCG) only, not verified on real hardware.

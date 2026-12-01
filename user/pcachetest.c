@@ -8,8 +8,9 @@
  *   F0  an overwrite then DISCARD: the read returns the OLD bytes, so the
  *       write was deferred, not written through.
  *   F   an overwrite, fsync, DISCARD: the read returns the NEW bytes.
- *   F2  an overwrite, 7 s of sleep, DISCARD: the NEW bytes (the thread, V6).
- *   S   sync() returns 0.
+ *   F2  an overwrite, then DIRTY polled until 0 (at most 20 s), DISCARD: the
+ *       NEW bytes (the thread, V6; A3.15).
+ *   S   an overwrite, sync() returns 0, DISCARD: the NEW bytes (A3.15).
  *
  * DISCARD drops every cached page of the mount without writing it, so a read
  * after it shows what is on the device. The probe REPORTS and the gate JUDGES
@@ -22,6 +23,7 @@
 #define SEEK_SET  0
 #define PC_COUNT   0
 #define PC_DISCARD 1
+#define PC_DIRTY   2
 #define FILE_LEN   8192
 
 #define nsi pradyos_syscall
@@ -117,16 +119,25 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     r = pread_(fd, 200, b16, 16);
     say("PRADYOS_PC_F fsync=", fs, " kept=", r == 16 && all(b16, 16, 'C'), 0, NONE);
 
-    /* F2: 7 s covers the 5 s age plus the thread's 1 s period. */
+    /* F2: poll the dirty count, at most 20 s (the 5 s age plus the 1 s
+     * period, with margin); a thread that never writes reaches the deadline
+     * and the read below shows the old bytes. */
     for (int i = 0; i < 16; i++) b16[i] = 'D';
     pwrite_(fd, 300, b16, 16);
-    nap_ms(7000);
+    for (int t = 0; t < 80 && probe(fd, PC_DIRTY) != 0; t++)
+        nap_ms(250);
     probe(fd, PC_DISCARD);
     r = pread_(fd, 300, b16, 16);
     say("PRADYOS_PC_F2 kept=", r == 16 && all(b16, 16, 'D'), 0, NONE, 0, NONE);
 
-    /* S */
-    say("PRADYOS_PC_S sync=", nsi(SYS_SYNC, 0, 0, 0), 0, NONE, 0, NONE);
+    /* S: sync must write a fresh overwrite back. */
+    for (int i = 0; i < 16; i++) b16[i] = 'E';
+    long ws = pwrite_(fd, 400, b16, 16);
+    long sy = nsi(SYS_SYNC, 0, 0, 0);
+    long dc = probe(fd, PC_DISCARD);
+    r = pread_(fd, 400, b16, 16);
+    say("PRADYOS_PC_S sync=", sy, " kept=", ws == 16 && dc == 0 && r == 16 && all(b16, 16, 'E'),
+        0, NONE);
 
     nsi(SYS_CLOSE, fd, 0, 0);
     say("PRADYOS_PC_DONE", NONE, 0, NONE, 0, NONE);
