@@ -1198,10 +1198,69 @@ performance, not correctness. Codex (P2, #175) points out the cost:
     mapping it. Later chunks then evict marked pages, so the final image
     holds J's sealed marked pages, and the end-of-run scan checks the same
     `evict_one` path A uses.
-  - **Under M3,** J's marked pages reach the disk in clear, so the scan finds
-    marker hits. The host sees only ciphertext otherwise, so the existing
-    check of at least 1,000 nonzero slots stays as the guard against the scan
-    being vacuous.
+  - **Under M3,** J's marked pages would reach the disk in clear, so the
+    scan would find marker hits. **Corrected in A2.17:** measured, M3 never
+    reaches the scan. It goes red at arm B first, and the scan runs only after
+    a passing boot. The check of at least 1,000 nonzero slots stays as the
+    guard against the scan being vacuous.
+
+### A2.17 Arm C2: a scan between arms A and J (CodeRabbit on #175)
+
+**The gap.** CodeRabbit's second point on arm C holds. The at-rest scan runs
+once, after J. J fills the store to `live=12032`, so it rewrites every slot,
+and nothing A left on the disk survives to the scan. A2.16 made the scan see
+J's pages, but not A's.
+
+- **A bug the gate misses.** Swap-in writes the opened page back to its
+  slot, for example the wrong buffer passed to `disk_io`. A's pages come back
+  correct, so arms A and B pass. A's plaintext sits on the disk until J
+  overwrites it. The end-of-run scan then finds nothing. Writing a page back
+  on swap-in is the only path that leaks while A still passes, because
+  plaintext written at eviction fails its tag on the way back in (M3).
+- **Measured on M3.** M3 is red at arm B
+  (`PRADYOS_MEM_B ... inuse_after=0` missing), and the at-rest scan never
+  runs. So no mutant has yet shown arm C red. Under the merge rule, arm C is
+  then not yet a gate.
+
+**The design.**
+
+1. **A new probe op, `SWAP_PROBE_SCAN` (11).**
+   - **Who may call it:** sovereign callers only (as op 8), and only when the
+     disk store is on. Otherwise it returns `-EPERM` or `-ENODEV`.
+   - **Arguments:** a user pointer to a 16-byte pattern, copied in with
+     `copy_from_user`.
+   - **What it does:** for each slot it takes `g_io_mx`, reads the slot's
+     eight sectors into `g_iobuf` with `disk_io(0, ...)`, and releases the
+     mutex, so reclaim I/O is held up for one slot at a time, never the whole
+     scan. A slot is **written** if any of its 512 words is nonzero. It is a
+     **hit** if its first 16 bytes equal the pattern.
+   - **Why offset 0 is enough:** `disk_io` writes whole slot-aligned 4 KiB
+     pages, and every page memtest writes starts with the marker. So a page
+     written in clear puts the marker at its slot's first byte.
+   - **The result:** `(hits << 32) | written`, or a negative errno.
+2. **Arm C2 in memtest.** MAIN calls the scan right after the B line, before
+   J, and prints `PRADYOS_MEM_C hits=H written_ok=W1 written=W`. `written_ok`
+   is 1 when `written` is at least 1,000, the same floor as the host scan.
+   The gate requires `PRADYOS_MEM_C hits=0 written_ok=1`.
+3. **Both scans stay.** The host scan at rest (arm C) covers J's slots, and
+   the read path of the real image. C2 covers A's slots before J overwrites
+   them.
+4. **The mutant: M3b.** In `swap_in_locked`'s disk branch, after a
+   successful open, `disk_io(1, slot, frame)` writes the plaintext back.
+   Expected: A, B and J pass, C2 is red (`hits` above 0), and the host scan
+   stays green, because J overwrites every slot.
+
+**Vacuity, checked before writing it.** On the tree without M3b, C2 must pass
+with `written_ok=1`. A's peak was 6,847 slots in use, and a released slot
+keeps its ciphertext, so `written` should be well above 1,000. If it is not,
+the arm is vacuous and the floor stays a failure.
+
+**Cost.** About 150 B of kernel text and 12,032 slot reads under TCG, once
+per boot of this gate. The probe op does not exist in the other gates'
+paths.
+
+**Not gated.** A leak at an offset other than a slot's start (impossible
+through `disk_io`), and a leak into another device.
 
 ### A2.8 Honesty labels
 
