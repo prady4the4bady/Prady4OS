@@ -759,7 +759,7 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
         cached = 1;
         /* DDR-1190 A3.3, A3.11: an overwrite inside the size, on an in-place
          * filesystem, is deferred; it changes neither the size nor the chain. */
-        if (m->fs->shared_write && len && off + len <= f->size &&
+        if (0 && m->fs->shared_write && len && off + len <= f->size &&   /* MUTANT M5c */
             len <= PC_DEFER_PAGES * PC_PG && pc_fh_note(mi, ident, f) == 0) {
             /* A3.15: hold every page first; change no cached byte unless all
              * are held, so a write that then goes through and fails leaves
