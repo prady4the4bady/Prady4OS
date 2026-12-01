@@ -418,6 +418,19 @@ static void swap_wmark(struct mm *own) {
 
 /* A2.11: with swap full, reclaim cannot raise free frames, and user memory
  * would drain the reserve. Below the floor a user allocation fails instead. */
+/* A2.19: the lowest free-frame count a user-frame allocation has left since
+ * the last SWAP_PROBE_MINFREE read (arm J's floor check). */
+static uint64_t g_minfree = ~0ull;
+
+static void note_minfree(void) {
+    uint64_t fr = pmm_free_page_count();
+    uint64_t cur = __atomic_load_n(&g_minfree, __ATOMIC_RELAXED);
+    while (fr < cur &&
+           !__atomic_compare_exchange_n(&g_minfree, &cur, fr, 0,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        ;
+}
+
 static int below_floor(void) {
     return on_disk() && pmm_free_page_count() < SWAP_WMARK_MIN;
 }
@@ -429,6 +442,8 @@ void *swap_frame_alloc(struct mm *own) {
     void *f = ptnode_alloc();
     if (!f && swap_reclaim(own))
         f = ptnode_alloc();
+    if (f)
+        note_minfree();                          /* A2.19 */
     return f;
 }
 
@@ -479,6 +494,7 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
         frame = pmm_alloc_page();
     if (!frame)
         return -ENOMEM;                          /* V4: the OOM kill */
+    note_minfree();                              /* A2.19 */
     uint8_t nonce[AEAD_NONCE_LEN], aad[12];
     swap_nonce(ctr, nonce);
     swap_aad(slot, ctr, aad);
@@ -812,6 +828,10 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
         return count_watch(t->mm->cr3 & SW_ADDR, va);
     case SWAP_PROBE_SCAN:
         return probe_scan((uint64_t)a_va);
+    case SWAP_PROBE_MINFREE:
+        if (!t->is_sovereign)
+            return -EPERM;
+        return (long)__atomic_exchange_n(&g_minfree, ~0ull, __ATOMIC_RELAXED);
     default:
         return -EINVAL;
     }

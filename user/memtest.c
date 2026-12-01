@@ -13,7 +13,9 @@
  *      into each page as it maps it (A2.16); then it grows its stack below its
  *      frame, a fault-time allocation that fails below the floor, so it is
  *      killed (V4, A2.11, A2.13). Slots return to 0 and a second child still
- *      maps, writes and reads 1 MiB.
+ *      maps, writes and reads 1 MiB. The lowest free-frame count a user
+ *      allocation left during J must sit between 256 and 2047: the floor held,
+ *      and J reached it (A2.19).
  *   D  an shm segment shared with an idle child keeps cross-process writes
  *      through A's pressure (shm pages are never evicted).
  *   K  the vDSO clock still advances in an idle child after A's pressure.
@@ -52,6 +54,7 @@
 #define SP_COUNT    4
 #define SP_WATCH    10
 #define SP_SCAN     11
+#define SP_MINFREE  12
 
 #define PROT_READ   1
 #define PROT_WRITE  2
@@ -375,7 +378,9 @@ static void role_main(void) {
     ul_c(&c2, '\n'); emit(&c2);
 
     int js = -1, j2 = -1;
+    sp(SP_MINFREE, 0, 0);                        /* A2.19: open the window */
     long jr = run_child(arm_j_child, on, &js);
+    long jmin = sp(SP_MINFREE, 0, 0);
     long jafter = sp(SP_INUSE, 0, 0);
     long j2r = run_child(arm_j2_child, 0, &j2);
     uline v; ul_init(&v);
@@ -384,6 +389,10 @@ static void role_main(void) {
     ul_s(&v, " inuse_after="); ul_d(&v, jafter);
     ul_s(&v, " second="); ul_d(&v, j2r && j2 == 0);
     ul_c(&v, '\n'); emit(&v);
+    uline fl; ul_init(&fl);                      /* A2.19: the floor held */
+    ul_s(&fl, "PRADYOS_MEM_J floor_ok="); ul_d(&fl, jmin >= 256 && jmin < 2048);
+    ul_s(&fl, " minfree="); ul_d(&fl, jmin);
+    ul_c(&fl, '\n'); emit(&fl);
     if (shm_ok) {
         S[0] = 1;                                /* release D and K */
         int ds = -1, ks = -1;

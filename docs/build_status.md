@@ -7859,3 +7859,22 @@ the 2026-11-22 entry are lifted.
   `hits=0 written=12032`; M `stale=0 active=1 evicts=41`).
 - `dev/phase1` (`9c38e95`, #174) is merged in; the PR now targets it.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.19: arm J measures the floor (mutant M10 survived in CI)
+
+- **What CI showed.** The P1b mutants on `97593a1`: seven red, and M10
+  (`below_floor` returns 0) green in run 46577622433. A2.11's prediction
+  that the boot's allocations would starve did not hold: nothing in the
+  kernel allocates while J drains the reserve.
+- **The measurement.** `swap_frame_alloc` and swap-in record the lowest
+  free-frame count a successful user-frame allocation leaves (`g_minfree`).
+  `SWAP_PROBE_MINFREE` (op 12, sovereign) returns it and resets it. MAIN
+  reads it around J's child and prints
+  `PRADYOS_MEM_J floor_ok=F minfree=N`, with `F` = `256 <= N < 2048`. The
+  gate requires `floor_ok=1`.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,328 B.
+  `smoke-shell`, `smoke-swapent` and `smoke-mempressure` pass; J reads
+  `floor_ok=1 minfree=511`.
+- **M10 locally:** `floor_ok=0 minfree=0`, the gate's only failure; every
+  other arm passes.
+- QEMU (TCG) only, not verified on real hardware.

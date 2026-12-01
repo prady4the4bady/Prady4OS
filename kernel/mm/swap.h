@@ -28,6 +28,8 @@ struct mm;
                                  * evictions of it are counted (arm M) */
 #define SWAP_PROBE_SCAN     11  /* A2.17: sovereign; (hits << 32) | written
                                  * over every disk slot (arm C2) */
+#define SWAP_PROBE_MINFREE  12  /* A2.19: sovereign; the lowest free-frame
+                                 * count a user allocation left, then reset */
 
 /* Swap in every swapped-out page of [va, va+len). 0, or a negative errno; on
  * a failure the calling thread has been sent SIGKILL (A1.10 point 4). */
