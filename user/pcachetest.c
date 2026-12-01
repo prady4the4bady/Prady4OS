@@ -11,6 +11,8 @@
  *   F2  an overwrite, then DIRTY polled until 0 (at most 20 s), DISCARD: the
  *       NEW bytes (the thread, V6; A3.15).
  *   S   an overwrite, sync() returns 0, DISCARD: the NEW bytes (A3.15).
+ *   X   a deferred overwrite, then an append (through), fsync, reopen: the
+ *       appended bytes are there, so the write-back kept the new size (A3.16).
  *
  * DISCARD drops every cached page of the mount without writing it, so a read
  * after it shows what is on the device. The probe REPORTS and the gate JUDGES
@@ -138,6 +140,19 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     r = pread_(fd, 400, b16, 16);
     say("PRADYOS_PC_S sync=", sy, " kept=", ws == 16 && dc == 0 && r == 16 && all(b16, 16, 'E'),
         0, NONE);
+
+    /* X */
+    for (int i = 0; i < 16; i++) b16[i] = 'F';
+    long xo = pwrite_(fd, 600, b16, 16);
+    for (int i = 0; i < 16; i++) b16[i] = 'G';
+    long xa = pwrite_(fd, FILE_LEN, b16, 16);
+    long xf = nsi(SYS_FSYNC, fd, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCACHE.TXT", O_RDWR, 0);
+    for (int i = 0; i < 16; i++) b16[i] = 0;
+    r = fd < 0 ? -1 : pread_(fd, FILE_LEN, b16, 16);
+    say("PRADYOS_PC_X grown=", xo == 16 && xa == 16 && xf == 0 && r == 16 && all(b16, 16, 'G'),
+        0, NONE, 0, NONE);
 
     nsi(SYS_CLOSE, fd, 0, 0);
     say("PRADYOS_PC_DONE", NONE, 0, NONE, 0, NONE);

@@ -621,7 +621,10 @@ static int dirent_tombstone(struct fat32_ctx *c, uint32_t ent_clus, uint16_t ent
     return c->bd->write(c->bd, sec, b, 1);
 }
 
-/* Delete a regular file: free its chain and tombstone its directory entry. */
+/* Delete a regular file: tombstone its directory entry, then free its chain.
+ * DDR-1190 A3.16: the entry goes first. If its write fails the file still
+ * owns its clusters (a cached dirty page may yet be written to them); a
+ * failure after it only leaks the chain. */
 static int fat32_unlink(void *ctx, const char *path) {
     struct fat32_ctx *c = (struct fat32_ctx *)ctx;
     char key[11];
@@ -634,9 +637,12 @@ static int fat32_unlink(void *ctx, const char *path) {
         return -1;
     if (di.attr & ATTR_DIRECTORY)
         return -1;                               /* regular files only */
+    int r = dirent_tombstone(c, di.ent_clus, di.ent_off);
+    if (r != 0)
+        return r;
     if (valid_chain(di.first_clus))
         free_chain(c, di.first_clus);
-    return dirent_tombstone(c, di.ent_clus, di.ent_off);
+    return 0;
 }
 
 /* Rename/move a regular file within one mount (DDR-958).

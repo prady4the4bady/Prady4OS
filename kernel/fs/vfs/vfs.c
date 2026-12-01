@@ -310,6 +310,33 @@ static struct pc_fh *pc_fh_find(int mi, uint64_t ident) {   /* under g_pc_lk */
     return 0;
 }
 
+/* A3.16: after a write that went through, raise the file's write-back handle
+ * to the writer's size, so a later write-back does not write a smaller size
+ * back (FAT32 writes max(end, f->size) into the directory entry). */
+static void pc_fh_grow(int mi, uint64_t ident, uint64_t size) {
+    uint64_t fl = spin_lock_irqsave(&g_pc_lk);
+    struct pc_fh *h = pc_fh_find(mi, ident);
+    if (h && h->vf.size < size)
+        h->vf.size = size;
+    spin_unlock_irqrestore(&g_pc_lk, fl);
+}
+
+/* A3.16: whether the file has a dirty cached page in [from, to). */
+static int pc_dirty_in(int mi, uint64_t ident, uint64_t from, uint64_t to) {
+    if (to <= from)
+        return 0;
+    uint32_t p0 = (uint32_t)(from / PC_PG), p1 = (uint32_t)((to - 1) / PC_PG);
+    int any = 0;
+    uint64_t fl = spin_lock_irqsave(&g_pc_lk);
+    for (uint32_t i = 0; i < g_pc_cap && !any; i++) {
+        const struct pc_ent *e = &g_pc[i];
+        any = e->frame && e->valid && e->dirty && e->mnt == mi && e->ident == ident &&
+              e->pg >= p0 && e->pg <= p1;
+    }
+    spin_unlock_irqrestore(&g_pc_lk, fl);
+    return any;
+}
+
 /* A3.11: keep the latest handle of a file with deferred writes. 0, or -1 if
  * the handle table is full (the caller then writes through). */
 static int pc_fh_note(int mi, uint64_t ident, const struct vfs_file *f) {
@@ -634,6 +661,17 @@ int vfs_read(cap_t cap, const struct vfs_file *f, uint64_t off, void *buf, uint3
             pos += n; b += n;
         }
         if (pos < end) {
+            /* A3.16: a filesystem that reads to its current size (pdrive, SFS)
+             * must not return the device's bytes over a dirty page: a reader
+             * with a stale, smaller size gets here for such a page. Write the
+             * file back first; an error is returned, not stale bytes. */
+            if (pc_dirty_in(mi, ident, pos, end)) {
+                int w = pc_writeback(m, mi, ident, 1);
+                if (w < 0) {
+                    mnt_unlock(m);
+                    return pos == off ? w : (int)(pos - off);
+                }
+            }
             g_pc_reads[mi]++;
             int k = m->fs->read(m->ctx, f, pos, b, (uint32_t)(end - pos));
             if (k < 0 && pos == off) { mnt_unlock(m); return k; }
@@ -741,8 +779,10 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
     }
     if (!done) {
         r = m->fs->write(m->ctx, f, off, buf, len);
-        if (r > 0 && cached)                  /* A3.14: ident 0 is a file too */
+        if (r > 0 && cached) {                /* A3.14: ident 0 is a file too */
             pc_update(mi, ident, off, buf, (uint32_t)r);  /* A3.5 */
+            pc_fh_grow(mi, ident, f->size);               /* A3.16 */
+        }
     }
     mnt_unlock(m);
     if (r > 0)
@@ -789,8 +829,12 @@ int vfs_write_prepaid(struct vfs_file *f, uint64_t off, const void *buf, uint32_
         return -1;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     int r = m->fs->write(m->ctx, f, off, buf, len);
-    if (r > 0 && m->fs->ident && g_pc)     /* DDR-1190 A3.5: msync write-back */
-        pc_update((int)(m - g_mounts), m->fs->ident(m->ctx, f), off, buf, (uint32_t)r);
+    if (r > 0 && m->fs->ident && g_pc) {   /* DDR-1190 A3.5: msync write-back */
+        int mi = (int)(m - g_mounts);
+        uint64_t ident = m->fs->ident(m->ctx, f);
+        pc_update(mi, ident, off, buf, (uint32_t)r);
+        pc_fh_grow(mi, ident, f->size);       /* A3.16 */
+    }
     mnt_unlock(m);
     return r;
 }

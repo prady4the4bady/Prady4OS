@@ -7923,7 +7923,7 @@ the 2026-11-22 entry are lifted.
   TCG, not verified as a regression.
 - QEMU (TCG) only, not verified on real hardware.
 
-## 2026-12-01 — DDR-1190 A3.13 to A3.15: review fixes to the C2.1 P2 page cache (#177)
+## 2026-12-01 — DDR-1190 A3.13 to A3.16: review fixes to the C2.1 P2 page cache (#177)
 
 - **Unmount** (A3.13, Codex P1): a write-back error keeps the mount and its
   cache and is returned; teardown runs only after a successful write-back.
@@ -7946,7 +7946,16 @@ the 2026-11-22 entry are lifted.
   - arm F2 polls a new probe op, `VFS_PC_DIRTY` (2), for at most 20 s,
     instead of a fixed 7 s sleep;
   - M5b moves to the new copy.
+- **Write-back size** (A3.16): a write through raises the write-back handle's
+  size. Before this, a FAT32 write-back after an overwrite and an append wrote
+  the old size into the directory entry and hid the append. New arm X
+  (`PRADYOS_PC_X grown=1`), mutant M7.
+- **Reads past `f->size`** (A3.16): the file's dirty pages in that range are
+  written back before the filesystem is read. This matters for pdrive, which
+  reads to the current size. Not gated.
+- **FAT32 unlink** (A3.16): tombstones the entry before freeing the chain. Not
+  gated, since it needs a write error.
 - **Locally:** zero warnings; `kernel.bin` 1,806,808 B (28,200 B under
-  1,835,008 B). `smoke-shell`, `smoke-pagecache` (all seven sentinels),
+  1,835,008 B). `smoke-shell`, `smoke-pagecache` (all eight sentinels),
   `smoke-fs`, `smoke-fs-rw`, `smoke-fs-sfs-rw` and `smoke-fs-ext4` pass.
 - QEMU (TCG) only, not verified on real hardware.
