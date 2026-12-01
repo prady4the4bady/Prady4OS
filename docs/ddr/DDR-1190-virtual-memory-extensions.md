@@ -1566,3 +1566,34 @@ defect (OPEN-1/2/12/13, U1 to U3).
   through, which is safe. A stale larger one, after another descriptor
   truncated the file, is the same hazard FAT32 has without the cache: its
   write uses a cluster chain the truncate freed. P2 neither adds nor closes it.
+
+### A3.14 Review fixes on #177 (CodeRabbit); this replaces A3.13's read rule
+
+CodeRabbit's review of `7eed608` showed that A3.13's valid-length rule still
+returns different bytes from a direct read. An ext4 hole, or a FAT32 chain that
+ends before the file size, gives a short fill with real data after it. A
+stale-size descriptor on FAT32 must keep getting what FAT32 itself returns.
+The rule below makes the cache serve only bytes a direct read would give.
+
+- **Only whole pages are cached.** A fill that returns fewer than 4,096 bytes is
+  not kept; the read falls back to the filesystem. A file's last, partial page
+  is therefore never cached (and never deferred: a deferred write needs the
+  page cached, so it writes through instead).
+- **The cache serves only bytes inside the reader's `f->size`.** A read past
+  that goes to the filesystem, which applies its own size rule: FAT32 clamps to
+  the descriptor's size, SFS and pdrive to the current size. That is exactly
+  the behavior before the cache. A3.13's valid length and refresh are removed.
+- **A failed `unlink` keeps the pages.** The file's identity is taken before
+  `fs->unlink`, and its pages are dropped only when the unlink succeeded. If it
+  fails the file is still there, and so are its accepted writes. (A3.11
+  corrected.)
+- **The write-back handle keeps the largest size it has seen.** A3.11 kept the
+  latest writer's handle, so a stale, smaller size could cut a dirty page short
+  and lose bytes another descriptor wrote. Every deferred write was inside its
+  own writer's size, so the largest size covers them all. The first cluster is
+  the same in every handle of a non-empty file (A3.11).
+- **The write-back thread checks the filesystem under the mount lock.** It read
+  `m->fs->write` before `mnt_lock_live`, while an unmount could clear `m->fs`.
+- **A write that goes through updates the cache whatever the file's `ident`.**
+  The guard tested `ident != 0`, and pdrive's first file has `ident` 0, so its
+  appends left a stale cached page. A flag now records that the mount is cached.
