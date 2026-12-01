@@ -15,6 +15,8 @@
 #include "kheap.h"        /* ptnode_alloc */
 #include "string.h"       /* memcpy */
 #include "tlb.h"          /* DDR-1177: cross-CPU shootdown */
+#include "mm.h"           /* DDR-1190 A2.2: the faulting thread's mm */
+#include "swap.h"         /* swap_frame_alloc */
 
 #define PG_PS    0x80ull
 #define PG_ADDR  0x000FFFFFFFFFF000ull
@@ -132,7 +134,10 @@ int vmm_cow_fault(uint64_t cr3, uint64_t fault_va) {
                       | (e & (VMM_USER | VMM_NX));
 
     if (pmm_refcount_get(frame) > 1) {
-        void *copy = ptnode_alloc();             /* zeroed; fully overwritten below */
+        /* A2.2/A2.16: the faulting thread's mm, or NULL before the scheduler
+         * runs (cow_selftest): reclaim then try-locks every mm instead. */
+        struct tcb *ct = current_thread;
+        void *copy = swap_frame_alloc(ct ? ct->mm : 0); /* zeroed; overwritten below */
         if (!copy)
             return -1;                           /* OOM -> treat as real fault (kill) */
         memcpy(copy, (const void *)(uintptr_t)frame, (size_t)PAGE_SIZE);
@@ -175,7 +180,8 @@ int vmm_stack_fault(uint64_t cr3, uint64_t fault_va, uint64_t stack_top) {
     /* ptnode_alloc returns a ZEROED page. Zeroing is mandatory, not incidental:
      * an unzeroed growth page would leak a prior process's memory into a fresh
      * stack. */
-    void *frame = ptnode_alloc();
+    struct tcb *ct = current_thread;             /* A2.16: NULL-safe */
+    void *frame = swap_frame_alloc(ct ? ct->mm : 0);  /* A2.2; own mm lock held */
     if (!frame)
         return -1;                   /* OOM -> real fault -> thread is killed, no panic (S2) */
 
