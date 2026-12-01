@@ -44,6 +44,18 @@ void kmutex_lock(struct kmutex *m) {
     spin_unlock_irqrestore(&m->lk, fl);
 }
 
+int kmutex_trylock(struct kmutex *m) {
+    struct tcb *self = current_thread;
+    uint64_t fl = spin_lock_irqsave(KMX_LK(m));
+    int got = !m->owner;
+    if (got) {
+        m->owner = self;
+        self->kmx_held++;
+    }
+    spin_unlock_irqrestore(&m->lk, fl);
+    return got;
+}
+
 void kmutex_unlock(struct kmutex *m) {
     struct tcb *self = current_thread;
     uint64_t fl = spin_lock_irqsave(KMX_LK(m));

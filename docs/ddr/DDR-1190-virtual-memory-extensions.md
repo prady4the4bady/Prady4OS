@@ -3,7 +3,8 @@
 Status: design ahead (#45 comment 6436706603, item 2). C1.3 is DONE (#103
 `8d69135`), so `Needs: C1.3` is met. Amendment 1 (below) rechecks this record
 against `dev/phase1` = `3890e4c` and is the design P1 is built from; where they
-differ, Amendment 1 wins.
+differ, Amendment 1 wins. Amendment 2 rechecks P1b against the P1a tree
+(`a546285`); for P1b it wins over both.
 
 ## 1. Where the tree is (read from `dev/phase1` = `7981cd4`)
 
@@ -680,3 +681,681 @@ Not gated, stated: the CR2 reuse and the concurrent resolve both need two thread
 Unchanged from section 6. P1a (A1.11, A1.12) is being built on branch
 `c21-p1-swap`; nothing else in this amendment is built. It closes no open
 defect (OPEN-1/2/12/13, U1-U3). QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 2: P1b rechecked against the P1a tree (`a546285`, #174), before P1b is built
+
+P1b (A1.11) adds the swap device and reclaim. This amendment checks each P1b
+premise against the tree P1a leaves, and records the decisions the tree forces.
+Where it differs from section 3 or Amendment 1, it wins. Nothing here is built.
+
+### A2.1 Premises that hold
+
+- **The partition is found by the existing parser.** `blk_mbr_parse` and
+  `blk_part_create` exist (`kernel/drivers/blk/blk.h:42-44`,
+  `blk_part.c:61,97`, DDR-1143 §4.1). Swap-on takes the first type-`0x82`
+  entry on any registered device and registers it as a sub-device. When it
+  runs is changed (A2.5).
+- **A second virtio-blk disk is supported.** The driver keeps up to
+  `VBLK_MAX` = 8 instances (`virtio_blk.c:31`), the same as `BLK_MAX`.
+- **A swap write needs no new frame.** Every request slot owns a DMA bounce
+  allocated once at probe (`virtio_blk.c:728`, DDR-1208 D1). A caller waits
+  for a free slot by sleeping; nothing on the write path allocates. So
+  reclaim under memory pressure cannot fail for want of the frame it is
+  trying to free.
+- **The swap entry has room.** P1a's entry keeps the slot index in the
+  address field (`SW_ADDR`, bits 51:12, 40 bits). A 128 MiB partition has
+  32,768 slots.
+
+### A2.2 Where reclaim runs: a user-frame allocator, not the PMM
+
+A1.6 says reclaim runs in the faulting thread. The tree narrows where that
+thread is.
+
+- **Anonymous `mmap` is eager.** It allocates every page at `mmap` time
+  (`sys_mmap.c:490`, and `:333` for a file-backed private mapping), not on
+  first touch. So under pressure the first failure is inside the syscall, not
+  in a page fault.
+- **`ptnode_alloc` cannot reclaim.** It also makes page-table nodes and kernel
+  buffers (23 call sites, `vmm.c`, `shm.c`, `sys_io_uring.c`, `elf.c` and
+  `main.c` among them). `pmm_alloc_page` has 137 callers, some under
+  spinlocks. Reclaim takes mm locks and sleeps on I/O, so neither may call it.
+
+**Decision.** P1b adds `swap_frame_alloc()`. It calls `ptnode_alloc`, and on
+failure runs one reclaim pass and retries once. It is used at the five sites
+that allocate a user data frame. Each runs in process context and holds only
+the caller's own mm lock:
+
+| Site | Path | Lock held |
+|---|---|---|
+| `sys_mmap.c:490` | anonymous `mmap` | own mm (`sys_mmap`, line 840) |
+| `sys_mmap.c:333` | file-backed private `mmap`, `MAP_FIXED` replacement | own mm |
+| `vmm_cow.c:135` | COW copy | own mm (fault path, A1.12 point 13) |
+| `vmm_cow.c:178` | stack growth | own mm (fault path) |
+| `swap.c:264` | swap-in, which fork's pre-pass also uses | own mm |
+
+Every other allocation fails with `-ENOMEM` under pressure, as today:
+page-table nodes, shm segments, ELF loading, pipe and `io_uring` buffers. That
+is a recorded limit.
+
+**The batch.** Because page-table nodes do not reclaim, one pass frees up to
+32 frames (`SWAP_RECLAIM_BATCH`), not one. That way the page-table node the
+next mapping may need is also there. The pass ends early once the batch is met,
+or after one full turn of the clock.
+
+**Reclaiming the caller's own mm.** Arm A is one process paging against
+itself, so reclaim must take pages from the caller's own mm. That is unsafe in
+two places: walks that swap many pages in, one after another, under the mm
+lock.
+
+- **The syscall pre-pass** (`swap_prefault_locked`, A1.4). Swapping in page 2
+  may run reclaim, which may evict page 1 again. `vmm_user_range_ok` then
+  refuses a valid buffer, and the syscall returns `-EFAULT`.
+- **Fork's pre-pass** (`swap_in_all_locked`, A1.6). A page evicted behind the
+  walk is still a swap entry when fork copies, so the child loses it. That is
+  mutant M16's defect, live.
+
+**Decision.** A per-mm hold count, `rc_hold`, is raised for the whole walk and
+dropped when it ends. Reclaim skips a mm with a hold, as it skips a pinned mm
+(`uaccess_active`), and takes from other address spaces instead. A
+single-page swap-in (the fault path) holds nothing, so its own mm stays
+reclaimable. The pin (A1.10) already keeps the range resident once the
+pre-pass is over.
+
+### A2.3 The clock needs a list of address spaces
+
+The tree has no list of address spaces. `struct mm` (`kernel/mm/mm.h:24`)
+has none, and the scheduler's ring holds threads, several of which may share
+an mm.
+
+**Decision.**
+- **A ring of mms.** `mm_create` links each mm into a global ring under a
+  spinlock, and the destroying `mm_put` unlinks it. Reclaim takes a mm off the
+  ring only with a get-unless-zero on `refs`, so it never revives a mm being
+  destroyed.
+- **The clock.** The hand is a ring position plus a per-mm cursor (a VA in the
+  arena).
+- **Second chance.** A candidate leaf with the accessed bit (bit 5) set has it
+  cleared and is passed over once; a clear bit is evicted. The bit is cleared
+  without a TLB flush. Intel SDM Vol. 3A §4.8 allows a processor that still
+  caches the translation not to set the bit again. A hot page can therefore
+  look cold and be evicted early. That costs performance, never correctness,
+  because eviction itself always shoots the entry down (A1.12 point 2).
+- **Locking.** Each target mm is taken with a new `kmutex_trylock`; the
+  caller's own mm is already held and is scanned without one. A busy mm is
+  skipped for that pass, and a pinned mm (`uaccess_active`) is skipped as in
+  P1a.
+- **Why two reclaimers cannot deadlock.** A thread blocks on one mm lock
+  only, its own; every other mm is a try-lock that never waits (A1.6). The
+  lock-order checker (DDR-1209) cannot show this: it gives classes to
+  spinlocks only, and sees a kmutex only through its inner `lk`. A try-lock
+  takes and drops that `lk` exactly as `kmutex_lock` does
+  (`kernel/proc/kmutex.c:9-17`), so it gives the checker nothing new.
+
+### A2.4 The disk layout: counter and tag stay in memory
+
+V1 put the counter and tag in a metadata area on the partition. P1b keeps both
+in memory, as P1a's RAM store does.
+
+- **What is in memory.** The trusted counter (8 B per slot) and the tag
+  (16 B per slot) come from the PMM at swap-on: 768 KiB for 32,768 slots,
+  plus a 4 KiB slot bitmap.
+- **What is on disk.** Each slot on the partition is exactly the 4 KiB sealed
+  page, eight sectors at `slot * 8`.
+
+Why the change:
+- **No shared sectors.** No 512-byte metadata sector is shared between slots,
+  so no read-modify-write races between concurrent swap-outs.
+- **One I/O per slot.** Every I/O is one aligned 8-sector request.
+- **Nothing to tamper with.** The disk holds no metadata an attacker could
+  rewrite.
+
+Arm C's checks are unchanged:
+- a flipped byte on disk fails the tag;
+- an earlier sealed page written back fails, because the nonce and AAD come
+  from the current trusted counter;
+- the raw partition holds no plaintext.
+
+Seal and open use one order-0 I/O buffer per swap-on. A kmutex guards it, so
+swap I/O is serialized; that is a recorded limit.
+
+### A2.5 One store interface, two backends
+
+P1a's five store calls (allocate, write sealed, read sealed, free, corrupt;
+A1.12 point 10) stay as they are. Swap-on selects the disk backend when it
+finds a `0x82` partition; otherwise the RAM store stays in use.
+- `smoke-swapent` attaches no swap disk, so its arms keep testing the RAM
+  store.
+- `smoke-mempressure` attaches one, so `SYS_SWAP_PROBE`'s ops act on the disk
+  there. `CORRUPT` writes a flipped byte to the slot's sectors.
+
+**Swap-on is asked for, not done at boot (amends V3).** V3 found the
+partition at boot. Doing so would read sector 0 of every disk on every boot of
+every gate. Some gates fill all virtio-blk request slots on purpose (the
+DDR-1156 slot-wait selftest), and DDR-768 reads the highest block index. One
+gate's feature would change every gate's I/O.
+
+So swap-on is a new probe op, `SWAP_PROBE_SWAPON` (8), as Linux has
+`swapon(2)`.
+- **Privilege.** It is refused with `-EPERM` unless the caller is sovereign
+  (`is_sovereign`), because it changes global state.
+- **Once per boot.** A second call returns `-EBUSY`.
+- **What it does.** It scans the devices registered at that moment for a
+  `0x82` entry, registers that partition as the highest index, allocates the
+  tables and switches the backend. `-ENODEV` when no such partition exists.
+- **No live RAM slots.** It is refused with `-EBUSY` while any slot is live,
+  so a slot index never belongs to both stores (A2.9).
+
+`memtest` calls it first. No other gate calls it, so no other gate's boot or
+I/O changes.
+
+### A2.6 Size
+
+The binding `RCU_TORTURE=1` build has 32,360 B of headroom (DDR-1183 A3).
+P1a's whole `swap.o` is 6,517 B of text, probe included (measured locally on
+`a546285`). P1b adds:
+- the disk backend;
+- the reclaim pass;
+- the mm ring and `kmutex_trylock`.
+
+Estimated at 4 to 8 KiB [not verified]. If it does not fit, the window is
+raised under a DDR-1183 amendment, as A1.7 says. The 768 KiB of tables come
+from the PMM, not from `kernel.bin`.
+
+### A2.7 The gate: `smoke-mempressure`
+
+- **The machine.** The runner sets no `-m` today, so the guest has QEMU's
+  default 128 MiB (only the NUMA gate sets 512M). The gate keeps that, adds
+  two CPUs for arm M, and attaches one more virtio-blk disk. That disk is a
+  128 MiB raw image whose MBR has one type-`0x82` entry, written by a build
+  script with `blk_mbr_set`'s layout. No `mkfs` is needed.
+- **The arms** are A, B, C (the at-rest half), D, J, K and M, with mutants
+  M1, M2, M3, M4, M10, M11 and M13, as A1.11 lists.
+- **Vacuity.** Each arm is checked before it is written. A, B and J need a
+  disk swap-out, which a tree without P1b cannot make: A's process is killed
+  at its first failed `mmap`. M needs a swap-out count above 0.
+- **Lock order.** The `LOCKDEP=1` build is run over arm A. It shows that
+  reclaim adds no spinlock inversion and no user copy under a spinlock; the
+  mm locks are covered by the argument in A2.3, not by the checker.
+
+### A2.9 P1b as built, step 1 (the store, the ring and reclaim)
+
+Recorded before the code commit that carries them.
+
+1. **SWAPON refuses while a slot is live** (A2.5 corrected). The RAM store
+   cannot keep its slots past swap-on: the PTE holds only a slot index, so one
+   index would name a slot in both stores.
+2. **The tables are about 1 MiB**, not 768 KiB (A2.4). Per slot:
+   - the trusted counter, 8 B;
+   - the tag, 16 B;
+   - the store's counter copy that SNAP and RESTORE use, 8 B;
+   - the fail-once flag, 1 B.
+
+   That is 33 B per slot, so 1,081,344 B for 32,768 slots, in four PMM blocks
+   taken at swap-on. There is no separate bitmap: a zero counter marks a free
+   slot, as in P1a.
+3. **Two more probe ops.**
+   - `SWAP_PROBE_INUSE` (9) returns the live slot count, for arm B.
+   - `SWAP_PROBE_WATCH` (10) starts a zero count for one page, for arm M.
+
+   A reclaim eviction only adds to a count that a probe eviction or WATCH has
+   started. Otherwise arm A's thousands of evictions would use up the 32
+   entries before arm M's page gets one.
+4. **Slot choice.**
+   - The RAM store keeps P1a's lowest-free rule. Arm C's replay depends on a
+     page that is swapped in and out again reusing its slot. A rotating hint
+     broke it locally: REPLAY's RESTORE returned `-EAGAIN`, and
+     `smoke-swapent` failed.
+   - The disk store starts its search at a rotating hint.
+5. **An eviction that races swap-on.** The backend is read before the store
+   lock is taken and checked again under it. If swap-on ran in between, the
+   eviction returns `-EAGAIN` and changes nothing.
+6. **A failed disk write maps the page back.** The page was not present, so
+   no CPU could write it, and `frame` is still whole. The original PTE is put
+   back, the slot is freed, and the eviction returns `-EIO`.
+
+### A2.10 A low watermark: the kernel must not starve under user pressure
+
+**Found by the first local run of arm A.** Arm A passed: 31,142 pages, every
+one read back (`bad=0`), and `inuse_after=0`. The boot still failed on other
+probes' lines during arm A:
+- `[smp] rqstress FAIL n=6 spawned=6/24`;
+- `[sfs] lz4+tags`, `btree churn`, `free-space GC` and `freelist persist`
+  FAIL;
+- `[pdrive] workspace FAIL`;
+- `aetherd: spawn_agent failed rc=-1`.
+
+`GLOBAL_FORBIDDEN` made the gate red.
+
+- **The mechanism.** The heartbeats show `pmmfree` between 0 and 28 frames
+  for the whole of arm A (t=3,000 to 17,500). The allocations that do not
+  reclaim (A2.2's limit) all failed: kernel stacks, SFS buffers and the agent
+  spawn. Each reclaim pass freed 32 frames, and arm A's next allocations took
+  them straight back.
+- **The fix.** `swap_frame_alloc` and swap-in reclaim *before* they allocate
+  whenever free frames are below `SWAP_WMARK_LOW` (2,048 frames, 8 MiB). They
+  run passes until free frames reach `SWAP_WMARK_HIGH` (3,072 frames) or a
+  pass frees nothing, at most 64 passes. So user memory is held about 8 MiB
+  above empty, and the allocations that cannot reclaim always find frames.
+  Without the disk store reclaim frees nothing, so nothing changes.
+- **Why those values.** 8 MiB is about 7 % of the gate's 128 MiB guest. Linux
+  scales `min_free_kbytes` with the square root of memory, and these values
+  are larger, on purpose: the boot runs the SFS and scheduler selftests at the
+  same time as arm A. [Not verified: the boot's peak kernel demand was not
+  measured, so whether a smaller reserve also holds is open.]
+- **The gate.** The boot's own selftests now double as the check that the
+  kernel does not starve. Their FAIL lines are already in `GLOBAL_FORBIDDEN`.
+- **The partition is 48 MiB, not 128 MiB (A2.7 amended).** The reserve
+  raises arm A's peak swap use by about 8 MiB, to roughly 24 MiB. Arm J must
+  fill the partition, and under TCG each swap-out is the slow step: 128 MiB
+  would take several times arm A's 315 s. 48 MiB is 12,032 slots.
+- **The window is 600 s.** The gate declares forbidden patterns, so it runs
+  its whole window. Arm A took about 315 s of guest time locally.
+
+### A2.11 Swap full: a floor under the reserve, and arms C and J as built
+
+**The floor.** Once the partition is full, reclaim frees nothing. A2.10's
+watermark then stops trying, and user allocations would drain the reserve to
+zero, which is A2.10's starvation again.
+
+- **The rule.** With the disk store on, a user-frame allocation fails when
+  free frames are below `SWAP_WMARK_MIN` (512 frames, 2 MiB) and reclaim
+  cannot raise them.
+- **Who it applies to.** Only `swap_frame_alloc` and swap-in. Kernel
+  allocations still take the last frames, as before.
+- **Without the disk store** nothing changes.
+
+**How V4's kill happens in this tree.**
+- **`mmap` does not kill.** Anonymous `mmap` is eager (A2.2), so a full swap
+  shows first as `mmap` returning `-ENOMEM`, which kills nothing.
+- **A fault does.** A fault that needs a frame (swap-in, COW, stack growth)
+  and cannot get one ends the process, as V4 says.
+
+**Arm J as built.** A child maps 8 MiB chunks until `mmap` refuses, then
+touches every page it mapped. The touches fault: their swap-ins need frames,
+and with swap full there are none, so the child is killed.
+- **Assertions:**
+  - its last chunk returns `-ENOMEM` (it reached swap full);
+  - `wait4` reports it killed;
+  - slots in use return to 0;
+  - a second child (map 1 MiB, write, read, exit 0) then succeeds.
+- **Vacuity.** A tree without P1b has no disk swap: SWAPON returns
+  `-EINVAL`, and MAIN ends after its first line.
+- **Mutant M10** removes the floor, so the boot's own allocations starve.
+  **Corrected in A2.19:** measured in CI, M10 stays green. Nothing in the
+  kernel allocated while J drained the reserve, so the system lived anyway.
+
+**Arm C, at rest.** `tools/ci/mempressure_check.py` reads the raw image after
+the boot.
+- **No plaintext.** The marker every probe page starts with
+  (`PRADYOS-MEMPAT!`) must not occur anywhere in the image.
+- **Not vacuous.** At least 1,000 of the partition's 4 KiB slots must be
+  nonzero, which shows the sealed pages were written.
+- **Mutant M3** writes the plaintext page instead of the sealed one.
+
+### A2.12 A full store must stop reclaim, not slow it to a halt
+
+**Found by arm J's first local run.**
+- **What failed.** The run timed out, and the J child never printed its first
+  line. The heartbeat stopped at t=42,000, so the whole guest stopped making
+  progress, not only the child.
+- **The measurement.** A temporary build, not committed, printed the live slot
+  count every 2,000 slots and once when swap first filled.
+  - The counts rose steadily: 2,000, 4,000, ... 12,000.
+  - The next line was `swap full live=12032`, at t≈4,500.
+  - After it, for more than 120 s, nothing more was printed, not a heartbeat
+    and not a probe line.
+
+  So the stop begins exactly when the store fills.
+- **The mechanism.** It follows from the code; the time spent in each step was
+  not measured.
+  - Once every slot is live, a reclaim pass still visits every candidate leaf
+    of every mm, twice.
+  - For each one, `evict_one` scans all 12,032 slots under `g_swap_lk`, with
+    interrupts off, before it returns `-ENOSPC`.
+  - So a pass costs about pages × slots of interrupts-off work and frees
+    nothing.
+  - Every user-frame allocation between the low watermark and the floor
+    (A2.10, A2.11) pays at least one such pass, and the guest livelocks.
+- **The fix.** The store keeps its live count (`g_live`), so "full" is O(1):
+  - `swap_reclaim` returns 0 at once when every slot is live;
+  - `evict_one` returns `-ENOSPC` before it scans;
+  - `reclaim_scan` stops at its first `-ENOSPC`.
+- **The gate.** Arm J now has to complete, its kill and the second child
+  included, inside the gate's window.
+
+### A2.13 Arm J, corrected: a fault-time allocation while the store is full
+
+**What the first build of arm J showed** (after A2.12's fix, locally). The
+guest no longer stopped: J printed `chunks=18 last=-12`, and the boot ran to
+t=89,500. But the child survived touching every page it had mapped
+(`PRADYOS_MEM_J SURVIVED`, `killed=0`).
+
+**Why that is correct, and the arm was wrong.**
+- **The refused chunk gives its pages back.** The `mmap` that refuses an
+  8 MiB chunk releases the pages it had already allocated for it.
+- **So the rest fits.** Each swap-in then frees a slot, and everything J still
+  maps fits in RAM plus swap.
+- **So nothing can kill it.** Anonymous `mmap` is eager, so a process that
+  only touches memory it already holds never runs out at fault time.
+
+**Arm J as rebuilt.**
+1. **Fill.** The child maps 8 MiB chunks until one is refused, then one page
+   at a time until one is refused. A refused one-page `mmap` has allocated
+   nothing, so it releases nothing.
+2. **Show swap is full.** The child reports the slot count in use at that
+   moment (`SWAP_PROBE_INUSE`). The gate requires it to equal the partition's
+   slot count, so the store really is full.
+3. **Force a fault-time allocation.** The child grows its stack by 256 KiB.
+   Stack growth (`vmm_stack_fault`) needs fresh frames, and with free frames
+   below the floor and the store full, reclaim frees nothing. The fault is
+   fatal (V4), so the child is killed.
+
+The kill, `inuse_after=0` and the second child are asserted as before.
+Mutant M10 is unchanged: without the floor, the stack growth eats the reserve
+and the boot's own allocations starve.
+
+**Correction, measured locally.** The first build of this design printed
+`chunks=18 pages=46 last=-12 full=1`, and the child survived the stack growth.
+
+- **Why.** 18 + 46 is 64 regions, `VM_AREA_MAX`. The single-page `mmap` was
+  refused because the region table was full, not because memory was. Free
+  frames were still above the floor, so the stack growth got its frames.
+- **Fill as built.** Chunks of 8 MiB, then 1 MiB, then 64 KiB, then 4 KiB,
+  each size until refused. That reaches a 4 KiB refusal in well under 64
+  regions.
+- **The new check.** The child reports `memref=1` only when it stopped short
+  of 64 regions. So a refusal from the region table can no longer pass for
+  "memory full", and the gate requires `memref=1`.
+
+### A2.14 Arms D, K and M as built, and the size they meet
+
+**How these arms share time.** D and K need a process that sits idle while
+arm A applies pressure. So MAIN forks the D and K children *before* arm A.
+- **The flag.** Each child sleeps in a loop of 100 ms `nanosleep` calls,
+  polling a flag word in an shm page that MAIN set up first.
+- **After A,** MAIN sets the flag and reaps both children.
+- **A bound.** A child gives up after 300 s and reports `timeout=1`, so a
+  broken flag fails the arm rather than hanging the gate.
+
+**Arm D: shm survives pressure.**
+- **Setup.** MAIN creates a 4-page `IPC_PRIVATE` segment (`SYS_SHMGET`),
+  attaches it, and writes V1 to each page. The fork shares it (DDR-1178).
+- **During A,** the D child stays idle.
+- **After A,** the D child checks it still reads V1, writes V2 to each page
+  and exits. MAIN must then read V2 in every page.
+- **Mutant M4** drops the `PTE_SW_SHMEM` and reference-count exclusions from
+  `evict_one`. MAIN's shm pages are then evicted during A. When MAIN touches
+  one again it gets a private copy, which still holds V1.
+
+**Arm K: the vDSO is never reclaimed.**
+- **The check.** After A, the K child reads `wall_time_ns` (offset 0 of the
+  vDSO page at `VDSO_USER_VA`, advanced by the PIT interrupt), sleeps 200 ms
+  and reads it again. The second value must be larger.
+- **Mutant M11** must widen what reclaim *walks* as well as what it accepts.
+  The vDSO is at `0x7FFF_FFF0_0000`, outside the arena
+  `[0x88_0000_0000, 0x8F_0000_0000)`, and `reclaim_scan` walks only the
+  arena (A1.3). So M11 has two changes:
+  - `reclaim_scan` walks the whole user half;
+  - `evict_one` drops its region, `PTE_SW_SHARED` and reference-count checks.
+
+  The K child's vDSO leaf is then evicted, and its next touch maps a private,
+  frozen copy, so the clock no longer advances.
+- **Without the scan change,** M11 would be equivalent and could never go
+  red. So the scan change is part of the mutant, not a separate one.
+
+**Arm M: a shootdown on swap-out.** It runs in its own child, on a two-CPU
+guest (`QEMU_SMP=2`).
+- **Thread R,** pinned to CPU 1 (`SYS_SCHED_CPU`), reads a page holding
+  pattern P1 in a loop and counts any read of P2.
+- **Thread E,** pinned to CPU 0:
+  - starts a count for the page (`SWAP_PROBE_WATCH`) and evicts it with
+    `SWAP_PROBE_EVICT`, which runs `evict_one`, the same path reclaim uses;
+  - maps 64 fresh pages and fills them with P2, so a freed frame is likely
+    reused;
+  - repeats 50 times, then stops R.
+- **Assertions:** the page's swap-out count is at least 1, and R never read
+  P2.
+- **Mutant M13** replaces the `tlb_shoot` in `evict_one` with the local
+  `invlpg` only. R's CPU then keeps the stale translation and reads the
+  reused frame.
+- **A residual risk, stated.** M13 goes red only if a freed frame really is
+  reused while R still has its stale translation cached. That is likely,
+  not certain. If M13 stays green in CI, arm M is recorded as "not gated"
+  with that reason; the arm is not weakened.
+
+**Size.** On the merged tree (`afe30de`), measured locally:
+
+| Build | Size | Headroom under 1,802,240 B |
+|---|---|---|
+| default | 1,782,216 B | 20,024 B |
+| `RCU_TORTURE=1` | 1,798,600 B | 3,640 B |
+| `LOCKDEP=1` | 1,798,608 B | 3,632 B |
+
+`memtest.elf` is embedded in `kernel.bin`, so arms D, K and M grow the image.
+If the binding build exceeds the gate, the window is raised to 56 chunks
+under DDR-1183 Amendment 4, in its own commit and before that code. A
+boot-loader change waits for the operator to merge, so P1b would too.
+
+### A2.15 Flush once per pass after clearing accessed bits (Codex on #175)
+
+A2.3 clears the accessed bit without a TLB flush, and records that this costs
+performance, not correctness. Codex (P2, #175) points out the cost:
+- a CPU that still caches the translation may not set the bit again (Intel
+  SDM Vol. 3A §4.10.4.3);
+- so the next sweep can evict a page that is actively used;
+- and that page then swaps in and out again.
+
+- **The fix, in proportion.** A flush per cleared bit would send thousands of
+  IPI rounds per scan, far more than the thrashing costs. Instead,
+  `reclaim_scan` counts the bits it clears. At the end of a pass that cleared
+  any, it flushes that address space once:
+  - a CR3 reload on this CPU, if the address space is the current one;
+  - `tlb_shoot(cr3, 0, TLB_FULL)` for every other CPU.
+
+  So a bit cleared in this pass is visible to every CPU before the next pass
+  reads it.
+- **Correctness is unchanged.** Eviction still shoots down each evicted page
+  on its own (A1.12 point 2).
+
+### A2.16 Review fixes on #175 (CodeRabbit)
+
+- **The COW and stack-growth sites.** They passed `current_thread->mm` to
+  `swap_frame_alloc`. `cow_selftest()` runs from `kmain` before `sched_init`,
+  while `current_thread` is NULL, so that expression read at a fixed offset
+  from NULL on every boot. It was harmless only because swap is off then.
+  - **The fix.** Both sites pass the thread's mm if a thread exists, or NULL.
+  - **Why NULL is safe.** With NULL, reclaim treats no address space as the
+    caller's own and try-locks every one. The faulting mm's lock is held by
+    its own fault path, so its try-lock fails and it is skipped. No deadlock,
+    and A1.6's locking rule is kept.
+- **Arm M can no longer pass vacuously.** If the reader thread never started,
+  `stale=0` held trivially. The line now carries `active=1`, and the gate
+  requires it.
+  - **First version.** `active=1` meant the reader became ready, made reads,
+    and finished.
+  - **CodeRabbit's follow-up.** A reader that started only after the last
+    eviction could still satisfy that.
+  - **What `active` requires now:**
+    - the eviction loop runs only if the reader was ready before it began;
+    - the reads taken *during* the loop (the count after it minus the count
+      before it) must be above 0;
+    - the reader must have finished.
+- **The D and K wait is 650 s, not 300 s.** Measured locally with A2.15's
+  per-pass shootdown in place: MAIN set the flag at about 312 s, so both
+  children timed out (`status=2`) although nothing was wrong. In the last
+  passing run it set the flag at about 245 s. The bound exists only to catch
+  a broken flag, so it now sits just under the gate's 720 s window. [Not
+  measured: how much of the slowdown is A2.15 and how much is TCG
+  run-to-run variance.]
+- **Arm C: corrected, and the gate fixed.** My first answer kept the
+  at-rest scan at the end of the run, reasoning that arm J's pages carry the
+  same marker as arm A's. **That premise was false.** CodeRabbit pointed out
+  that after A2.13's rewrite, `arm_j_child` maps pages but never writes the
+  marker into them.
+  - **What that broke.** J's swap-outs were sealed zero pages. J fills every
+    slot, so it overwrites all of A's marked slots before the scan.
+  - **So arm C checked nothing useful.** Mutant M3 (plaintext written to the
+    disk) would very likely have passed. The gate had a hole.
+  - **The fix.** J writes the marker into each page of a chunk right after
+    mapping it. Later chunks then evict marked pages, so the final image
+    holds J's sealed marked pages, and the end-of-run scan checks the same
+    `evict_one` path A uses.
+  - **Under M3,** J's marked pages would reach the disk in clear, so the
+    scan would find marker hits. **Corrected in A2.17:** measured, M3 never
+    reaches the scan. It goes red at arm B first, and the scan runs only after
+    a passing boot. The check of at least 1,000 nonzero slots stays as the
+    guard against the scan being vacuous.
+
+### A2.17 Arm C2: a scan between arms A and J (CodeRabbit on #175)
+
+**The gap.** CodeRabbit's second point on arm C holds. The at-rest scan runs
+once, after J. J fills the store to `live=12032`, so it rewrites every slot,
+and nothing A left on the disk survives to the scan. A2.16 made the scan see
+J's pages, but not A's.
+
+- **A bug the gate misses.** Swap-in writes the opened page back to its
+  slot, for example the wrong buffer passed to `disk_io`. A's pages come back
+  correct, so arms A and B pass. A's plaintext sits on the disk until J
+  overwrites it. The end-of-run scan then finds nothing. Writing a page back
+  on swap-in is the only path that leaks while A still passes, because
+  plaintext written at eviction fails its tag on the way back in (M3).
+- **Measured on M3.** M3 is red at arm B
+  (`PRADYOS_MEM_B ... inuse_after=0` missing), and the at-rest scan never
+  runs. So no mutant has yet shown arm C red. Under the merge rule, arm C is
+  then not yet a gate.
+
+**The design.**
+
+1. **A new probe op, `SWAP_PROBE_SCAN` (11).**
+   - **Who may call it:** sovereign callers only (as op 8), and only when the
+     disk store is on. Otherwise it returns `-EPERM` or `-ENODEV`.
+   - **Arguments:** a user pointer to a 16-byte pattern, copied in with
+     `copy_from_user`.
+   - **What it does:** for each slot it takes `g_io_mx`, reads the slot's
+     eight sectors into `g_iobuf` with `disk_io(0, ...)`, and releases the
+     mutex, so reclaim I/O is held up for one slot at a time, never the whole
+     scan. A slot is **written** if any of its 512 words is nonzero. It is a
+     **hit** if its first 16 bytes equal the pattern.
+   - **Why offset 0 is enough:** `disk_io` writes whole slot-aligned 4 KiB
+     pages, and every page memtest writes starts with the marker. So a page
+     written in clear puts the marker at its slot's first byte.
+   - **The result:** `(hits << 32) | written`, or a negative errno.
+2. **Arm C2 in memtest.** MAIN calls the scan right after the B line, before
+   J, and prints `PRADYOS_MEM_C hits=H written_ok=W1 written=W`. `written_ok`
+   is 1 when `written` is at least 1,000, the same floor as the host scan.
+   The gate requires `PRADYOS_MEM_C hits=0 written_ok=1`.
+3. **Both scans stay.** The host scan at rest (arm C) covers J's slots, and
+   the read path of the real image. C2 covers A's slots before J overwrites
+   them.
+4. **The mutant: M3b.** In `swap_in_locked`'s disk branch, after a
+   successful open, `disk_io(1, slot, frame)` writes the plaintext back.
+   Expected: A, B and J pass, C2 is red (`hits` above 0), and the host scan
+   stays green, because J overwrites every slot.
+
+**Vacuity, checked before writing it.** On the tree without M3b, C2 must pass
+with `written_ok=1`. A's peak was 6,847 slots in use, and a released slot
+keeps its ciphertext, so `written` should be well above 1,000. If it is not,
+the arm is vacuous and the floor stays a failure.
+
+**Cost.** About 150 B of kernel text and 12,032 slot reads under TCG, once
+per boot of this gate. The probe op does not exist in the other gates'
+paths.
+
+**Not gated.** A leak at an offset other than a slot's start (impossible
+through `disk_io`), and a leak into another device.
+
+### A2.18 A failed swap write ends the reclaim pass (CodeRabbit on #175)
+
+**The finding.** `reclaim_scan` stops early only on `-ENOSPC`. If the swap
+device fails every write, `evict_one` seals each cold page, issues one
+synchronous `blk_write` under `g_io_mx`, maps the page back and frees the
+slot, and returns `-EIO`. `got` never rises, so the walk runs over every
+eligible page of the mm. `swap_wmark` calls reclaim on every user-frame
+allocation below the low watermark, so each one can cost a failed write per
+resident page, while the faulting thread holds its mm lock.
+
+**The path is real.** A virtio-blk device that times out or reports an error
+makes `disk_io` return nonzero (DDR-1208 quarantines a timed-out slot and
+fails the request).
+
+**The fix.** `reclaim_scan` breaks on `-EIO` as it does on `-ENOSPC`. The
+pass then costs at most one failed write per mm. The page that failed is
+already mapped back whole by `evict_one`, and that restore is unchanged. The
+pass still ends through the same exit, so A2.15's flush still runs.
+
+**Not done: latching the store off.** CodeRabbit offered it as optional. It
+needs a way to switch the store back on when the device recovers, more code
+than the bounded cost above justifies.
+
+**Not gated.** No arm makes the device fail; a fault-injecting block device is
+out of scope for P1b. The change touches no line any mutant edits, and no arm's
+path when writes succeed.
+
+### A2.19 Arm J measures the floor (mutant M10 survived)
+
+**What CI showed.** The P1b mutant set on `97593a1` ran in CI. M10
+(`below_floor` returns 0) passed every arm (run 46577622433). A2.11 predicted
+that the boot's own allocations would starve. They did not: by the time J
+drains the reserve, the boot's selftests and SFS are done, and nothing in the
+kernel allocates during the drain. Arm J shows that a full store ends in a
+kill and that the system lives. It does not show that the floor holds.
+
+**The design: measure the floor where it acts.**
+
+1. **The low-water mark.** `swap_frame_alloc` and the swap-in allocation
+   record the free-frame count left after each successful user-frame
+   allocation, as an atomic minimum `g_minfree`. These are the only callers
+   the floor governs (A2.11), so the mark is the lowest point user memory
+   drove the reserve to.
+2. **A new probe op, `SWAP_PROBE_MINFREE` (12).** Sovereign only. It returns
+   `g_minfree` and resets it to `UINT64_MAX`, so it reads one window.
+3. **Arm J, one more line.** MAIN resets the mark right before J's child and
+   reads it right after J's child is reaped, before the second child. It
+   prints `PRADYOS_MEM_J floor_ok=F minfree=N`.
+   - `F` is 1 when `256 <= N < 2048`.
+   - **The lower bound** is half the floor (512). Without the floor, the last
+     user allocation leaves about 0 frames. Kernel allocations racing the
+     drain can dip below 512, so the bound leaves 256 frames of margin.
+   - **The upper bound** is the low watermark. It shows J drove the reserve
+     down to the floor, so the arm cannot pass on a run where J never reached
+     it.
+   - The gate requires `PRADYOS_MEM_J floor_ok=1`.
+4. **The mutant: M10 again,** unchanged. Expected: J's other lines pass, and
+   `floor_ok=0` with `minfree` near 0.
+
+**Vacuity, checked before writing it.** On the tree with the floor, J must
+print `floor_ok=1`, with `minfree` between 256 and 2047. Measured locally
+before the push, together with M10 red.
+
+**Cost.** One atomic compare per user-frame allocation, about 100 B of text.
+
+**Not gated.** A kernel allocation that starves while the floor holds is a
+separate failure: the floor bounds user memory only.
+
+### A2.20 Arm J's floor bound is the floor less a margin, not half of it (CodeRabbit on #175)
+
+**The finding.** A2.19 accepts any low-water mark from 256. A floor that
+regressed from 512 to 384 frames would leave about 383 and still print
+`floor_ok=1`. M10 (no floor) is caught; a weakened floor is not.
+
+**The margin, derived.** `swap_frame_alloc` refuses below 512 free frames,
+then allocates one frame and records the count. A healthy run therefore
+records at least 511, less whatever the *other* CPU allocates between this
+CPU's check and its record. During J only J's thread does user work; the
+other CPU runs idle and kernel threads. Measured locally: 511.
+
+**The change.** `F` is 1 when `496 <= N < 2048`: the floor, 512, less 16 frames
+for concurrent kernel allocations on the second CPU. A floor of 384 (or any
+floor below 497) now fails. M10 (`minfree=0`) fails as before, so its red result
+needs no rerun.
+
+**Not gated.** A floor raised above 512, and a regression of less than 16
+frames.
+
+### A2.8 Honesty labels
+
+Unchanged from section 6. P1b is design only until its arms are green and its
+mutants are shown red in CI. QEMU (TCG, virtio-blk) only, not verified on real
+hardware. It closes no open defect (OPEN-1/2/12/13, U1 to U3). Memory pressure
+changes timing on paths those defects live on, so any new hang or `[apfreeze]`
+signature is a stop.

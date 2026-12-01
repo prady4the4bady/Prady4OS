@@ -7650,3 +7650,243 @@ the 2026-11-22 entry are lifted.
   `smoke-swapent` pass locally. `smoke-rcu` in CI is the first boot whose
   kernel bytes reach the 55th chunk.
 - QEMU (SeaBIOS and OVMF) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 Amendment 2, C2.1 P1b step 1 (store, ring, reclaim)
+
+- **What it adds:**
+  - `kmutex_trylock` (`kernel/proc/kmutex.c`): takes the mutex only if it is
+    free. It never queues, never blocks and never donates priority.
+  - The reclaim ring (`kernel/mm/mm.c`, A2.3). Every mm is linked from
+    `mm_create` and unlinked by its destroying `mm_put`. `mm_ring_next`
+    returns a referenced mm (get-unless-zero) and moves the clock hand.
+  - The disk store (`kernel/mm/swap.c`, A2.4, A2.5, A2.9). It sits behind
+    P1a's store and is switched on by `SWAP_PROBE_SWAPON` (op 8, sovereign,
+    once per boot): eight aligned sectors per slot, with the counter and tag
+    in memory. There are new ops INUSE (9) and WATCH (10).
+  - Reclaim (A2.2, A2.3). `swap_reclaim(own)` frees up to 32 frames:
+    - it is clock with second chance on the accessed bit;
+    - the caller's own mm is scanned under its held lock, and every other mm
+      is try-locked;
+    - a pinned mm or one with a hold (`rc_hold`) is skipped.
+
+    `swap_frame_alloc` wraps it at the five user-data-frame sites: anonymous
+    and file-backed `mmap`, COW, stack growth, and swap-in.
+  - The multi-page swap-in walk holds its mm against its own reclaim (A2.2).
+- **Not yet built:** the `memtest` probe and the `smoke-mempressure` gate, so
+  reclaim has not yet run. Without SWAPON the RAM store is unchanged and
+  reclaim does nothing.
+- **Gates:** zero warnings at `-Werror`. `kernel.bin` is 1,757,640 B
+  (default build, measured locally). `smoke-shell` and `smoke-swapent` pass
+  locally. A rotating slot hint on the RAM store failed `smoke-swapent`
+  (REPLAY `restore=-11`); it was fixed before this commit (A2.9 point 4).
+- QEMU only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.7, A2.10, C2.1 P1b step 2 (the watermark and the gate, arms A and B)
+
+- **What it adds:**
+  - The low watermark (A2.10). Below 2,048 free frames, user-frame allocation
+    reclaims first, up to 3,072, so the allocations that cannot reclaim still
+    find frames.
+  - `user/memtest.c`. MAIN is sovereign:
+    - it switches swap on;
+    - arm A runs in a child, which maps (free + 16 MiB), writes every page
+      and reads every page back;
+    - arm B: slots are in use while the child lives and at 0 once it is
+      reaped.
+  - `tools/ci/mkswapimg.py`, a 48 MiB image with one type-`0x82` entry, and
+    `QEMU_SWAPDISK` in `boot_test.sh`. It is attached in the slot the other
+    optional disks use.
+  - `smoke-mempressure` (shard 7, 600 s, strict), with probe `mem`.
+- **Found while building:** without the watermark, arm A passed but
+  `pmmfree` stayed at 0 to 28 frames. The boot's SFS and scheduler selftests,
+  the pdrive workspace and an agent spawn all failed, and `GLOBAL_FORBIDDEN`
+  turned the gate red (A2.10).
+- **Gates, locally:** zero warnings; `kernel.bin` 1,769,928 B (default
+  build).
+  - `smoke-mempressure` passes: A `pages=31373 inuse=6771 bad=0`, then B
+    `inuse_after=0`, with no FAIL line from any other probe.
+  - `smoke-shell` and `smoke-swapent` pass.
+- **Not yet built:** arms C (at rest), D, J, K and M and their mutants.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.11 to A2.13, C2.1 P1b step 3 (swap full: arms C and J)
+
+- **What it adds:**
+  - **The floor** (A2.11). With the disk store on, a user-frame allocation
+    fails below 512 free frames when reclaim cannot free one.
+  - **A full store stops reclaim** (A2.12). "Full" is an O(1) check in
+    `swap_reclaim`, in `evict_one` before its slot scan, and in
+    `reclaim_scan`, which stops at its first `-ENOSPC`.
+  - **Arm C at rest.** `tools/ci/mempressure_check.py` checks the raw image:
+    no probe marker, and at least 1,000 slots written.
+  - **Arm J as rebuilt** (A2.13). The child fills memory with 8 MiB, 1 MiB,
+    64 KiB and 4 KiB mappings and must stop short of 64 regions
+    (`memref=1`). It reports that every slot is live (`full=1`), then touches
+    256 KiB of stack and must be killed. Then slots return to 0, and a second
+    child maps, writes and reads 1 MiB.
+- **Found while building:**
+  1. **A wedge once swap filled** (A2.12). Measured with temporary,
+     uncommitted instrumentation: output, heartbeats included, stopped at
+     `swap full live=12032`.
+  2. **A child that could not be killed** (A2.13). The refused `mmap` gave
+     its pages back, so J survived.
+  3. **A false "memory full"** (A2.13). The fill stopped at `VM_AREA_MAX`,
+     not at memory.
+- **Gates, locally:** zero warnings; hygiene 11/11.
+  - **`smoke-mempressure` passes:**
+    - A: `pages=31360 inuse=6688 bad=0`.
+    - B: `inuse_after=0`.
+    - C: `marker hits=0 written slots=12032`.
+    - J: `regions=43 last=-12 full=1 memref=1`, then
+      `killed=1 inuse_after=0 second=1`. J's kill came from a write fault on
+      a present stack page (`err=0x7`): the COW copy of a page the child
+      shares with its parent. That is a fault-time allocation the full store
+      and the floor cannot satisfy.
+  - **Timing.** MAIN finished at t≈41,700, about 420 s, so the window is
+    720 s (shard 7).
+  - `smoke-shell` and `smoke-swapent` pass.
+- **Not yet built:** arms D, K and M, and the P1b mutants.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.14, DDR-1183 A4, C2.1 P1b step 4 (arms D, K, M; window 56 chunks)
+
+- **DDR-1183 A4** (commit `6881774`): the stage-2 read window goes from 55
+  to 56 chunks, so the gate is 1,835,008 B and `KIMG_WINDOW` is 0x1C0000.
+  - **Why.** The binding `RCU_TORTURE=1` build reached 1,802,696 B, 456 B
+    over the old gate.
+  - **Mutant S1'''** fails the build at the coupling assertion.
+  - **Locally,** `smoke-shell` and `smoke-rcu` pass.
+- **Arms D, K and M** (`user/memtest.c`, A2.14):
+  - **D and K.** Children forked before arm A wait, idle, on an shm flag.
+    D: an `IPC_PRIVATE` segment keeps cross-process writes through the
+    pressure. K: the vDSO clock still advances.
+  - **M.** On two CPUs (`QEMU_SMP=2`), a reader pinned to CPU 1 never reads
+    the P2 pattern written into frames freed by evictions on CPU 0.
+- **Gates, locally,** on the 56-chunk tree:
+  - **Sizes:** default 1,786,312 B; `RCU_TORTURE=1` 1,802,696 B; `LOCKDEP=1`
+    1,802,704 B. All have zero warnings.
+  - **`smoke-mempressure` passes, all seven arms:**
+    - A: `pages=31380 inuse=6795 bad=0`;
+    - B: `inuse_after=0`;
+    - C: `hits=0`, with 12,032 slots written;
+    - J: `regions=35 full=1 memref=1`, then `killed=1 second=1`;
+    - D: `seen=1`;
+    - K: `status=0`;
+    - M: `stale=0 evicts=49 count=49 reads=15788568`.
+  - **Timing.** MAIN finished at about 250 s on 2 CPUs; the window is 720 s.
+  - `smoke-shell` and `smoke-swapent` pass.
+- **Mutants M1, M2, M3, M4, M10, M11 and M13:** to be run in CI.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.15, A2.16: review fixes on #175
+
+- **One flush per reclaim pass** (Codex P2, A2.15). `reclaim_scan`
+  invalidates each address whose accessed bit it clears on this CPU, and
+  ends a pass that cleared any with one `tlb_shoot(cr3, 0, TLB_FULL)`.
+- **The COW and stack-growth sites are NULL-safe** (CodeRabbit Major, A2.16).
+  During `cow_selftest()`, before `sched_init`, they read
+  `current_thread->mm` off a NULL `current_thread`. They now pass NULL when
+  there is no thread.
+- **Arm M requires `active=1`** (CodeRabbit Minor, A2.16): the reader became
+  ready, made reads and finished.
+- **The D and K wait is 650 s** (A2.16). With the A2.15 flush in place, a
+  local run set the flag at about 312 s, past the old 300 s bound.
+- **Locally:** zero warnings; `smoke-shell` and `smoke-swapent` pass.
+  `smoke-mempressure` passes all seven arms; M reads
+  `stale=0 active=1 evicts=43 count=43`.
+- **CI** on the head before these fixes (`2be8708`) is green: run 46434377807.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.16: arm C covers J's slots; arm M counts reads during the evictions (CodeRabbit on #175)
+
+- **Arm J marks every page it maps** (A2.16, arm C correction). Before this,
+  J mapped its fill but wrote nothing to it, and its swapped-out pages were
+  zero pages. Arm C's at-rest scan reads J's slots, so it covered no page
+  that held the marker: a store that wrote plaintext would have passed.
+  CodeRabbit found it; my earlier reply on the thread said J wrote the
+  marker, and that was wrong.
+- **Arm M's `active=1` means reads during the eviction loop** (A2.16
+  follow-up). The loop runs only if the reader was ready before it, and
+  `active` needs reads counted between its start and its end. Reads made
+  before or after the loop no longer count.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,312 B.
+  `smoke-shell`, `smoke-swapent` and `smoke-mempressure` pass. Arm C reads
+  `marker hits=0 written slots=12032`; J `regions=31 pages=38482 full=1`;
+  M `stale=0 active=1 evicts=46 count=46`.
+- **Mutant M3** (plaintext into the I/O buffer) on this tree goes red at
+  arm B: plaintext on disk fails its tag on swap-in, so A's child dies. Arm
+  C's scan does not run after a boot failure, so M3 does not show arm C red
+  on its own.
+- CI on `1ee5b38` (before this fix) is green, 20 of 20: run 46447327770.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.17: arm C2, a slot scan between arms A and J (CodeRabbit on #175)
+
+- **The gap.** The at-rest scan runs after J, and J rewrites every slot, so
+  nothing A left on the disk reached it. Swap-in writing the plaintext back
+  to its slot passed every arm. CodeRabbit kept the thread open on this.
+- **`SWAP_PROBE_SCAN` (op 11).** Sovereign only, disk store only. It reads
+  every slot under the I/O mutex, one slot at a time, and returns
+  `(hits << 32) | written`. A hit is a slot whose first 16 bytes are the
+  caller's pattern.
+- **Arm C2.** MAIN scans right after the B line and prints
+  `PRADYOS_MEM_C hits=H written_ok=W1 written=W`. The gate requires
+  `hits=0 written_ok=1` (at least 1,000 slots written).
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,312 B.
+  `smoke-mempressure` passes with `PRADYOS_MEM_C hits=0 written_ok=1
+  written=12032`. The image is created fresh by every run, so those are A's
+  slots, not an older boot's.
+- **Mutant M3b** (swap-in writes the opened page back to its slot): A, B and
+  J pass; C2 is red with `hits=5022`, the gate's only failure.
+- **Mutant M3** (A2.16 correction): red at arm B, so it never reaches either
+  scan. It stays in the set; it is not counted as evidence for arm C.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.18: a failed swap write ends the reclaim pass (CodeRabbit on #175)
+
+- **The finding.** `reclaim_scan` stopped early only on `-ENOSPC`. On a swap
+  device that fails every write, each eligible page cost one failed
+  synchronous write while the faulting thread held its mm lock.
+- **The fix.** The pass also breaks on `-EIO`, so it costs at most one failed
+  write per mm. `evict_one` still maps the failed page back whole. Not done:
+  latching the store off after repeated failures (it would need a way back on).
+- **Also:** `user/memtest.c`'s header now describes arms C2, J, D, K and M as
+  implemented (CodeRabbit nit).
+- **Not gated.** No arm makes the device fail. The change touches no line a
+  P1b mutant edits.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,312 B.
+  `smoke-shell`, `smoke-swapent` and `smoke-mempressure` pass (C2
+  `hits=0 written=12032`; M `stale=0 active=1 evicts=41`).
+- `dev/phase1` (`9c38e95`, #174) is merged in; the PR now targets it.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.19: arm J measures the floor (mutant M10 survived in CI)
+
+- **What CI showed.** The P1b mutants on `97593a1`: seven red, and M10
+  (`below_floor` returns 0) green in run 46577622433. A2.11's prediction
+  that the boot's allocations would starve did not hold: nothing in the
+  kernel allocates while J drains the reserve.
+- **The measurement.** `swap_frame_alloc` and swap-in record the lowest
+  free-frame count a successful user-frame allocation leaves (`g_minfree`).
+  `SWAP_PROBE_MINFREE` (op 12, sovereign) returns it and resets it. MAIN
+  reads it around J's child and prints
+  `PRADYOS_MEM_J floor_ok=F minfree=N`, with `F` = `256 <= N < 2048`. The
+  gate requires `floor_ok=1`.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,328 B.
+  `smoke-shell`, `smoke-swapent` and `smoke-mempressure` pass; J reads
+  `floor_ok=1 minfree=511`.
+- **M10 locally:** `floor_ok=0 minfree=0`, the gate's only failure; every
+  other arm passes.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.20: arm J's floor bound is the floor less 16 frames (CodeRabbit on #175)
+
+- **The finding.** A2.19 accepted any low-water mark from 256, so a floor that
+  regressed from 512 to 384 frames would still print `floor_ok=1`.
+- **The bound.** `floor_ok` is 1 when `496 <= minfree < 2048`: the 512-frame
+  floor less 16 frames for kernel allocations on the second CPU between one
+  user allocation's check and its record. A floor below 497 now fails.
+- **Locally:** zero warnings; `kernel.bin` 1,786,328 B. `smoke-shell` and
+  `smoke-mempressure` pass; J reads `floor_ok=1 minfree=511`. M10 left 0, so
+  it fails this bound as it failed the old one.
+- QEMU (TCG) only, not verified on real hardware.

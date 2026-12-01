@@ -1,0 +1,435 @@
+/* user/memtest.c -- DDR-1190 A1.11, Amendment 2: C2.1 P1b probe, gate
+ * smoke-mempressure.
+ *
+ * Swap-outs come from memory pressure (reclaim, A2.2), onto the type-0x82
+ * partition that SWAP_PROBE_SWAPON switches on (A2.5). MAIN is sovereign: it
+ * switches swap on, then runs each arm that must end in its own process.
+ *   A  a child maps (free frames + 16 MiB) of anonymous memory, writes a
+ *      pattern to every page and reads every page back.
+ *   B  slots in use are above 0 while A's child lives and 0 once it is reaped.
+ *   C2 right after B, before J: SWAP_PROBE_SCAN reads every disk slot; none
+ *      may start with the marker, and at least 1,000 must be written (A2.17).
+ *   J  a child maps in shrinking sizes until swap is full, writing the marker
+ *      into each page as it maps it (A2.16); then it grows its stack below its
+ *      frame, a fault-time allocation that fails below the floor, so it is
+ *      killed (V4, A2.11, A2.13). Slots return to 0 and a second child still
+ *      maps, writes and reads 1 MiB. The lowest free-frame count a user
+ *      allocation left during J must sit between 496 and 2047: the floor held,
+ *      and J reached it (A2.19).
+ *   D  an shm segment shared with an idle child keeps cross-process writes
+ *      through A's pressure (shm pages are never evicted).
+ *   K  the vDSO clock still advances in an idle child after A's pressure.
+ *   M  a reader thread on CPU 1 never sees a frame reused after evictions on
+ *      CPU 0 (the TLB shootdown), and reads during the evictions (A2.16).
+ *
+ * Each page starts with the marker, so the scans can look for plaintext on
+ * the disk: C2 in the kernel between A and J, and the gate's host-side check
+ * of the raw partition at rest (arm C), which covers J's slots.
+ *
+ * The probe REPORTS and the gate JUDGES (DDR-1020). Each line is ONE write(2)
+ * (DDR-1056). Freestanding, no writable globals (user.ld). */
+#include "uline.h"
+
+#define SYS_EXIT        4
+#define SYS_WRITE       6
+#define SYS_MMAP       12
+#define SYS_FORK       15
+#define SYS_WAIT4      16
+#define SYS_MEMINFO    74
+#define SYS_MUNMAP     13
+#define SYS_THREAD_CREATE 110
+#define SYS_THREAD_EXIT   111
+#define SYS_SCHED_CPU 118
+#define SYS_SHMGET    112
+#define SYS_SHMAT     113
+#define SYS_NANOSLEEP 121
+#define IPC_PRIVATE     0
+#define VDSO_USER_VA  0x00007FFFFFF00000L
+#define SHM_PAGES       4
+#define SYS_SWAP_PROBE 125
+
+#define SP_SWAPON   8
+#define SP_INUSE    9
+#define SP_EVICT    0
+#define SP_COUNT    4
+#define SP_WATCH    10
+#define SP_SCAN     11
+#define SP_MINFREE  12
+
+#define PROT_READ   1
+#define PROT_WRITE  2
+#define MAP_PRIVATE 0x02
+#define MAP_ANON    0x20
+
+#define PG          4096L
+#define CHUNK_PAGES 2048L                 /* 8 MiB per mmap: 64 regions is the cap */
+#define EXTRA_PAGES 4096L                 /* + 16 MiB over the free frames */
+
+struct meminfo {
+    unsigned long total_pages, free_pages, used_pages;
+    unsigned int  page_size, pad;
+};
+
+static inline long nsi6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
+    long r;
+    register long r10 __asm__("r10") = a4;
+    register long r8  __asm__("r8")  = a5;
+    register long r9  __asm__("r9")  = a6;
+    __asm__ volatile("syscall" : "=a"(r)
+                     : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
+                     : "rcx", "r11", "memory");
+    return r;
+}
+static inline long nsi(long n, long a1, long a2, long a3) { return nsi6(n, a1, a2, a3, 0, 0, 0); }
+static inline long sp(long op, long va, long len) { return nsi(SYS_SWAP_PROBE, op, va, len); }
+
+static long slen(const char *s) { long n = 0; while (s[n]) n++; return n; }
+static void emit(uline *u) {
+    const char *l = ul_end(u);
+    nsi(SYS_WRITE, 1, (long)l, slen(l));
+}
+static int streq(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return *a == *b;
+}
+
+/* The marker is built on the stack, so it is in no page of the ELF image. */
+static void mark(char m[16]) {
+    const char s[16] = { 'P','R','A','D','Y','O','S','-','M','E','M','P','A','T','!',0 };
+    for (int i = 0; i < 16; i++) m[i] = s[i];
+}
+
+static unsigned long word(long page, long j) {
+    return 0x9E3779B97F4A7C15ul ^ ((unsigned long)page << 20) ^ (unsigned long)j;
+}
+
+/* Arm A, in the child. Exit status 0 only when every page reads back. */
+static void arm_a_child(void) {
+    struct meminfo mi;
+    mi.free_pages = 0;
+    nsi(SYS_MEMINFO, (long)&mi, 0, 0);
+    long want = (long)mi.free_pages + EXTRA_PAGES;
+    long base[64];
+    long nchunk = 0, pages = 0, mapfail = 0;
+    while (pages < want && nchunk < 64) {
+        long n = want - pages < CHUNK_PAGES ? want - pages : CHUNK_PAGES;
+        long p = nsi6(SYS_MMAP, 0, n * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p < 0 && p > -4096) { mapfail = p; break; }
+        base[nchunk++] = p;
+        pages += n;
+    }
+    char m[16];
+    mark(m);
+    for (long i = 0; i < pages; i++) {
+        volatile unsigned long *w = (volatile unsigned long *)
+            (base[i / CHUNK_PAGES] + (i % CHUNK_PAGES) * PG);
+        volatile char *c = (volatile char *)w;
+        for (int k = 0; k < 16; k++) c[k] = m[k];
+        for (long j = 2; j < PG / 8; j++) w[j] = word(i, j);
+    }
+    long inuse = sp(SP_INUSE, 0, 0);
+    long bad = 0;
+    for (long i = 0; i < pages; i++) {
+        volatile unsigned long *w = (volatile unsigned long *)
+            (base[i / CHUNK_PAGES] + (i % CHUNK_PAGES) * PG);
+        volatile char *c = (volatile char *)w;
+        int ok = 1;
+        for (int k = 0; k < 16; k++) if (c[k] != m[k]) ok = 0;
+        for (long j = 2; j < PG / 8 && ok; j++) if (w[j] != word(i, j)) ok = 0;
+        if (!ok) bad++;
+    }
+    uline u; ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_A free="); ul_d(&u, (long)mi.free_pages);
+    ul_s(&u, " want="); ul_d(&u, want);
+    ul_s(&u, " pages="); ul_d(&u, pages);
+    ul_s(&u, " mapfail="); ul_d(&u, mapfail);
+    ul_s(&u, " inuse="); ul_d(&u, inuse);
+    ul_s(&u, " bad="); ul_d(&u, bad);
+    ul_c(&u, '\n'); emit(&u);
+    nsi(SYS_EXIT, (bad == 0 && mapfail == 0 && pages == want && inuse > 0) ? 0 : 1, 0, 0);
+}
+
+/* Arm J, in the child (A2.13): fill memory and swap, show the store is full,
+ * then force an allocation at fault time by growing the stack. Expected to be
+ * killed there (V4). `slots` is the partition's slot count. */
+static void arm_j_child(long slots) {
+    /* A2.13: 8 MiB, 1 MiB, 64 KiB, then 4 KiB mappings, each size until
+     * refused. Stopping short of VM_AREA_MAX (64) regions shows the last
+     * refusal was memory, not the region table. */
+    static const long sizes[4] = { CHUNK_PAGES, 256, 16, 1 };
+    long nregion = 0, npage = 0, last = 0;
+    char m[16];
+    mark(m);
+    for (int z = 0; z < 4; z++)
+        for (;;) {
+            long p = nsi6(SYS_MMAP, 0, sizes[z] * PG, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANON, -1, 0);
+            if (p < 0 && p > -4096) { last = p; break; }
+            /* A2.16: mark each page now, so the pages later chunks evict carry
+             * the marker and arm C's at-rest scan covers J's slots. */
+            for (long i = 0; i < sizes[z]; i++) {
+                volatile char *q = (volatile char *)(p + i * PG);
+                for (int k = 0; k < 16; k++) q[k] = m[k];
+            }
+            nregion++;
+            npage += sizes[z];
+        }
+    long nchunk = nregion;
+    long inuse = sp(SP_INUSE, 0, 0);
+    uline u; ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_J regions="); ul_d(&u, nchunk);
+    ul_s(&u, " pages="); ul_d(&u, npage);
+    ul_s(&u, " last="); ul_d(&u, last);
+    ul_s(&u, " full="); ul_d(&u, inuse == slots);
+    ul_s(&u, " memref="); ul_d(&u, nchunk < 64);
+    ul_c(&u, '\n'); emit(&u);
+    /* 256 KiB below this frame: vmm_stack_fault needs fresh frames. */
+    volatile char *fp = (volatile char *)__builtin_frame_address(0);
+    for (long k = 1; k <= 64; k++)
+        fp[-k * PG] = (char)k;
+    nsi(SYS_WRITE, 1, (long)"PRADYOS_MEM_J SURVIVED\n", 23);
+    nsi(SYS_EXIT, 0, 0, 0);
+}
+
+/* After J: a small process still runs. */
+static void arm_j2_child(long unused) {
+    (void)unused;
+    long n = 256;
+    long p = nsi6(SYS_MMAP, 0, n * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    long ok = !(p < 0 && p > -4096);
+    for (long i = 0; ok && i < n; i++) ((volatile unsigned long *)(p + i * PG))[3] = word(i, 3);
+    for (long i = 0; ok && i < n; i++)
+        if (((volatile unsigned long *)(p + i * PG))[3] != word(i, 3)) ok = 0;
+    nsi(SYS_EXIT, ok ? 0 : 1, 0, 0);
+}
+
+static long run_child(void (*fn)(long), long arg, int *status) {
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        fn(arg);
+        for (;;) { }
+    }
+    *status = -1;
+    long w = nsi(SYS_WAIT4, pid, (long)status, 0);
+    return w == pid;
+}
+
+struct ts { long sec, nsec; };
+static void nap_ms(long ms) {
+    struct ts t = { ms / 1000, (ms % 1000) * 1000000L };
+    nsi(SYS_NANOSLEEP, (long)&t, 0, 0);
+}
+
+/* A2.14: D and K children wait, idle, for MAIN's flag (word 0 of the shm
+ * segment). A2.16: at most 650 s, just under the gate's 720 s window, so the
+ * bound only catches a broken flag, never a slow A or J. 1 when seen. */
+static int wait_flag(volatile unsigned long *S) {
+    for (long i = 0; i < 6500; i++) {
+        if (S[0])
+            return 1;
+        nap_ms(100);
+    }
+    return 0;
+}
+static unsigned long dval(int v, long page) { return 0xD0D0D0D000000000ul + ((unsigned long)v << 16) + (unsigned long)page; }
+
+/* Arm D, in the child: after A, still reads V1, then writes V2. Exit 0 / 1 (V1 lost) / 2 (timeout). */
+static void arm_d_child(long sh) {
+    volatile unsigned long *S = (volatile unsigned long *)sh;
+    if (!wait_flag(S))
+        nsi(SYS_EXIT, 2, 0, 0);
+    int ok = 1;
+    for (long i = 0; i < SHM_PAGES; i++)
+        if (S[i * (PG / 8) + 1] != dval(1, i)) ok = 0;
+    for (long i = 0; i < SHM_PAGES; i++)
+        S[i * (PG / 8) + 1] = dval(2, i);
+    nsi(SYS_EXIT, ok ? 0 : 1, 0, 0);
+}
+
+/* Arm K, in the child: after A, the vDSO clock still advances. Exit 0 / 1 (frozen) / 2 (timeout). */
+static void arm_k_child(long sh) {
+    if (!wait_flag((volatile unsigned long *)sh))
+        nsi(SYS_EXIT, 2, 0, 0);
+    volatile unsigned long *v = (volatile unsigned long *)VDSO_USER_VA;
+    unsigned long a = v[0];
+    nap_ms(200);
+    unsigned long b = v[0];
+    nsi(SYS_EXIT, b > a ? 0 : 1, 0, 0);
+}
+
+/* Arm M (A2.14): a shootdown on swap-out, two CPUs. */
+#define M_P1 0x5151515151515151ul
+#define M_P2 0x2A2A2A2A2A2A2A2Aul
+#define M_ROUNDS 50
+#define M_FILL   64
+struct mctl { volatile long stop, ready, done, reads, stale; long page; };
+
+__attribute__((noreturn, force_align_arg_pointer)) static void m_reader(long arg) {
+    struct mctl *c = (struct mctl *)arg;
+    nsi(SYS_SCHED_CPU, 1, 1, 0);                 /* CPU 1 */
+    volatile unsigned long *pg = (volatile unsigned long *)c->page;
+    c->ready = 1;
+    while (!c->stop) {
+        unsigned long v = pg[7];
+        c->reads++;
+        if (v == M_P2) c->stale++;
+    }
+    c->done = 1;
+    nsi(SYS_THREAD_EXIT, 0, 0, 0);
+    for (;;) { }
+}
+
+static long map_anon(long pages) {
+    return nsi6(SYS_MMAP, 0, pages * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+}
+
+static void arm_m_child(long unused) {
+    (void)unused;
+    nsi(SYS_SCHED_CPU, 1, 0, 0);                 /* this thread: CPU 0 */
+    struct mctl *c = (struct mctl *)map_anon(1);
+    long page = map_anon(1);
+    long stk = map_anon(4);
+    volatile unsigned long *pg = (volatile unsigned long *)page;
+    for (long j = 0; j < PG / 8; j++) pg[j] = M_P1;
+    c->page = page;
+    sp(SP_WATCH, page, 0);
+    long tid = nsi6(SYS_THREAD_CREATE, (long)m_reader, stk + 4 * PG, (long)c, 0, 0, 0);
+    for (long i = 0; tid >= 0 && !c->ready && i < 300; i++) nap_ms(10);
+    long evicts = 0;
+    int ready_before = tid >= 0 && c->ready;     /* A2.16: no reader, no loop */
+    long reads0 = c->reads;
+    for (long r = 0; ready_before && r < M_ROUNDS; r++) {
+        if (sp(SP_EVICT, page, 0) == 0) evicts++;
+        long f = map_anon(M_FILL);              /* likely reuses the freed frame */
+        if (!(f < 0 && f > -4096)) {
+            for (long i = 0; i < M_FILL; i++)
+                for (long j = 0; j < PG / 8; j++)
+                    ((volatile unsigned long *)(f + i * PG))[j] = M_P2;
+            nsi(SYS_MUNMAP, f, M_FILL * PG, 0);
+        }
+        nap_ms(2);                               /* let the reader fault it back in */
+    }
+    long reads_during = c->reads - reads0;       /* A2.16: reads while evicting */
+    c->stop = 1;
+    for (long i = 0; !c->done && i < 300; i++) nap_ms(10);
+    long count = sp(SP_COUNT, page, 0);
+    uline u; ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_M stale="); ul_d(&u, c->stale);
+    ul_s(&u, " counted="); ul_d(&u, count >= 1);
+    ul_s(&u, " tid="); ul_d(&u, tid > 0);
+    ul_s(&u, " active="); ul_d(&u, ready_before && c->done && reads_during > 0);   /* A2.16 */
+    ul_s(&u, " evicts="); ul_d(&u, evicts);
+    ul_s(&u, " count="); ul_d(&u, count);
+    ul_s(&u, " reads="); ul_d(&u, c->reads);
+    ul_c(&u, '\n'); emit(&u);
+    nsi(SYS_EXIT, 0, 0, 0);
+}
+
+static long spawn(void (*fn)(long), long arg) {
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        fn(arg);
+        for (;;) { }
+    }
+    return pid;
+}
+
+static void role_main(void) {
+    long on = sp(SP_SWAPON, 0, 0);
+    { uline u; ul_init(&u); ul_s(&u, "PRADYOS_MEM_ON slots="); ul_d(&u, on); ul_c(&u, '\n'); emit(&u); }
+    if (on <= 0)
+        return;
+    /* A2.14: the shm segment, then the idle D and K children, before A. */
+    long shmid = nsi(SYS_SHMGET, IPC_PRIVATE, SHM_PAGES * PG, 0);
+    long sh = nsi(SYS_SHMAT, shmid, 0, 0);
+    int shm_ok = !(sh < 0 && sh > -4096);
+    volatile unsigned long *S = (volatile unsigned long *)sh;
+    long dpid = -1, kpid = -1;
+    if (shm_ok) {
+        S[0] = 0;
+        for (long i = 0; i < SHM_PAGES; i++) S[i * (PG / 8) + 1] = dval(1, i);
+        dpid = spawn(arm_d_child, sh);
+        kpid = spawn(arm_k_child, sh);
+    }
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        arm_a_child();
+        for (;;) { }
+    }
+    int status = -1;
+    long w = nsi(SYS_WAIT4, pid, (long)&status, 0);
+    long after = sp(SP_INUSE, 0, 0);
+    uline u; ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_B reaped="); ul_d(&u, w == pid);
+    ul_s(&u, " status="); ul_d(&u, status);
+    ul_s(&u, " inuse_after="); ul_d(&u, after);
+    ul_c(&u, '\n'); emit(&u);
+
+    /* A2.17 arm C2: A's slots, read before J rewrites them. */
+    char pm[16];
+    mark(pm);
+    long sc = sp(SP_SCAN, (long)pm, 0);
+    long chits = sc < 0 ? -1 : (long)((unsigned long)sc >> 32);
+    long cwr = sc < 0 ? sc : (long)((unsigned long)sc & 0xFFFFFFFFul);
+    uline c2; ul_init(&c2);
+    ul_s(&c2, "PRADYOS_MEM_C hits="); ul_d(&c2, chits);
+    ul_s(&c2, " written_ok="); ul_d(&c2, cwr >= 1000);
+    ul_s(&c2, " written="); ul_d(&c2, cwr);
+    ul_c(&c2, '\n'); emit(&c2);
+
+    int js = -1, j2 = -1;
+    sp(SP_MINFREE, 0, 0);                        /* A2.19: open the window */
+    long jr = run_child(arm_j_child, on, &js);
+    long jmin = sp(SP_MINFREE, 0, 0);
+    long jafter = sp(SP_INUSE, 0, 0);
+    long j2r = run_child(arm_j2_child, 0, &j2);
+    uline v; ul_init(&v);
+    ul_s(&v, "PRADYOS_MEM_J reaped="); ul_d(&v, jr);
+    ul_s(&v, " killed="); ul_d(&v, js != 0);
+    ul_s(&v, " inuse_after="); ul_d(&v, jafter);
+    ul_s(&v, " second="); ul_d(&v, j2r && j2 == 0);
+    ul_c(&v, '\n'); emit(&v);
+    uline fl; ul_init(&fl);                      /* A2.19: the floor held */
+    ul_s(&fl, "PRADYOS_MEM_J floor_ok="); ul_d(&fl, jmin >= 496 && jmin < 2048);
+    ul_s(&fl, " minfree="); ul_d(&fl, jmin);
+    ul_c(&fl, '\n'); emit(&fl);
+    if (shm_ok) {
+        S[0] = 1;                                /* release D and K */
+        int ds = -1, ks = -1;
+        long dw = nsi(SYS_WAIT4, dpid, (long)&ds, 0);
+        long kw = nsi(SYS_WAIT4, kpid, (long)&ks, 0);
+        int seen = 1;
+        for (long i = 0; i < SHM_PAGES; i++)
+            if (S[i * (PG / 8) + 1] != dval(2, i)) seen = 0;
+        uline d; ul_init(&d);
+        ul_s(&d, "PRADYOS_MEM_D reaped="); ul_d(&d, dw == dpid);
+        ul_s(&d, " status="); ul_d(&d, ds);
+        ul_s(&d, " seen="); ul_d(&d, seen);
+        ul_c(&d, '\n'); emit(&d);
+        uline k; ul_init(&k);
+        ul_s(&k, "PRADYOS_MEM_K reaped="); ul_d(&k, kw == kpid);
+        ul_s(&k, " status="); ul_d(&k, ks);
+        ul_c(&k, '\n'); emit(&k);
+    } else {
+        uline e; ul_init(&e); ul_s(&e, "PRADYOS_MEM_D shm="); ul_d(&e, sh); ul_c(&e, '\n'); emit(&e);
+    }
+    { int ms = -1; run_child(arm_m_child, 0, &ms); }   /* arm M prints its own line */
+    nsi(SYS_WRITE, 1, (long)"PRADYOS_MEM_MAIN_DONE\n", 22);
+}
+
+__asm__(".globl _start\n"
+        "_start:\n"
+        "  mov %rsp, %rdi\n"
+        "  and $-16, %rsp\n"
+        "  call mem_main\n"
+        "  ud2\n");
+
+__attribute__((noreturn, force_align_arg_pointer, used))
+void mem_main(long *spp) {
+    long argc = spp[0];
+    const char *role = (argc >= 2) ? (const char *)spp[2] : "NOARGS";
+    if (streq(role, "MAIN"))
+        role_main();
+    nsi(SYS_EXIT, 0, 0, 0);
+    for (;;) { }
+}

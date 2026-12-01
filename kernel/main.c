@@ -482,6 +482,7 @@ extern const unsigned char disktest_elf[], disktest_elf_end[];   /* DDR-1143 sec
 extern const unsigned char domcaptest_elf[], domcaptest_elf_end[]; /* DDR-1149 */
 extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 */
 extern const unsigned char swaptest_elf[], swaptest_elf_end[];     /* DDR-1190 A1.11 */
+extern const unsigned char memtest_elf[], memtest_elf_end[];       /* DDR-1190 A2 */
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
@@ -3641,6 +3642,23 @@ static void fs_test_thread(void *arg) {
                         sched_unblock(st);
                     }
                     kputs("[user] swap probes spawned (MAIN TAMPER REPLAY C2 LEDGER)\r\n");
+                }
+                /* DDR-1190 A2.7: C2.1 P1b, gate smoke-mempressure. MAIN is
+                 * sovereign: SWAP_PROBE_SWAPON changes global state (A2.5). */
+                if (probe_enabled("mem")) {
+                    uint64_t mlen = (uint64_t)((uintptr_t)memtest_elf_end -
+                                               (uintptr_t)memtest_elf);
+                    static const char mblob[] = "MEM\0MAIN";
+                    struct exec_args ea = { mblob, sizeof mblob, 2, 0 };
+                    struct tcb *mt = 0;
+                    if (elf_load_args((void *)(uintptr_t)memtest_elf, mlen,
+                                      "MEM", &ea, &mt) == ELF_OK && mt) {
+                        mt->is_sovereign = 1;             /* authority BEFORE the first run */
+                        sched_unblock(mt);
+                        kputs("[user] mem probe spawned (MAIN)\r\n");
+                    } else {
+                        kputs("[user] MEM probe FAILED to load\r\n");
+                    }
                 }
                 /* DDR-1037: POSIX poll(). One process -- unlike is_ipc/is_exec
                  * there is no per-process door here, so a second un-granted
