@@ -277,7 +277,7 @@ static int pc_defer(int mi, uint64_t ident, uint64_t off, const void *buf, uint3
         struct pc_ent *e = &g_pc[slot[k]];
         uint32_t at = (uint32_t)(pos % PC_PG);
         uint32_t n = PC_PG - at < end - pos ? PC_PG - at : (uint32_t)(end - pos);
-        memcpy((uint8_t *)(uintptr_t)e->frame + at, b, n);
+        (void)b;   /* MUTANT M5b */
         if (!e->dirty) { e->dirty = 1; e->dirty_t = g_ticks; }
         e->wgen++;
         e->use_t = g_ticks;
