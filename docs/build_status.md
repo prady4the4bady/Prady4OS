@@ -7569,3 +7569,84 @@ the 2026-11-22 entry are lifted.
   byte flipped at offset 4000, and a changed AAD. Mutants A1 to A3.
   - On the unfixed code, L1, L3 and L4 fail locally (vacuity checked).
   - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-28 — DDR-1190 A1.10, C2.1 P1a step 1 (the user-copy pin)
+
+- **What it adds:**
+  - `uaccess_pin(u, n, writable)`, which runs under the mm lock (or under the
+    caller's own hold of it). It swaps the range in, checks it with
+    `vmm_user_range_ok`, and raises `mm->uaccess_active` and
+    `t->uaccess_pins`. `uaccess_unpin` lowers both.
+  - `copyin_pinned` and `copyout_pinned` take no lock and never sleep. They
+    refuse unless this thread holds a pin and the range is present.
+  - The swap-in hook `swap_prefault_locked` (`kernel/mm/swap.h`) is a stub
+    that succeeds. No swap entry exists yet, so behaviour does not change.
+- **Converted callers:**
+  - `copyin`, `copyout` and `copyinstr` (one pin per page) pin, copy, then
+    unpin.
+  - `ledger_sign` pins its output buffer before `g_ledger_lock` and copies
+    with `copyout_pinned` under it.
+- **Step 1b:** `ring_frame` (io_uring, under the mm lock) and the three
+  `sys_thread` checks (now under one hold of the mm lock) swap in before they
+  check, through `swap_user_range_ok_locked`. `smoke-thread`,
+  `smoke-sysiouring` and `smoke-ledger` pass locally.
+- **Steps 3 to 8 (DDR-1190 A1.5, A1.6, A1.12):**
+  - `PTE_SW_SWAP` (bit 54) and the 32-slot RAM store in `kernel/mm/swap.c`,
+    sealed with the AEAD under the trusted `swap_ctr[]`;
+  - swap-in on a ring-3 not-present fault; a failure ends the process;
+  - the fork pre-pass (`sys_fork.c`), slot freeing in unmap and teardown, and
+    `mprotect` on a swap entry (`vmm.c`);
+  - the futex site (`fx_key`, A1.12 point 1);
+  - pins released at thread exit;
+  - `SYS_SWAP_PROBE` (NSI 125, ops 0 to 7);
+  - the `LOCKDEP=1` copy-under-spinlock detector in `uaccess.c`.
+
+  `kernel.bin` is 1,737,112 B (+8,192 B). smoke-shell 5/5, and smoke-thread,
+  smoke-ledger, smoke-mprotect, smoke-cowfork, smoke-sigsem, smoke-kill and
+  smoke-mapguard pass locally. These show only that nothing existing broke:
+  no swap-out happens until the probe runs.
+- **The gate (A1.12 point 11):** `smoke-swapent`, in shard 5. The probe
+  `user/swaptest.c` runs one process per role:
+  - MAIN runs arms N, N2, O, P and U;
+  - TAMPER, REPLAY and C2 must each be ended by `[swap] integrity FAIL` for
+    their own pid (`tools/ci/swapent_check.py`);
+  - LEDGER is sovereign and runs arm N3.
+
+  N3's `LOCKDEP=1` half runs in `smoke-lockdep`, which now also boots the swap
+  probes with `QEMU_RNG=1`.
+- **Found by the gate:** DDR-1211, the AEAD zero-tag fail-open, fixed in #173
+  `a93197d` before this PR. On the tree without the fix, TAMPER, REPLAY and C2
+  survived.
+- **Review fixes on #174 (DDR-1190 A1.12 point 12):**
+  - The ring-3 trap report (`idt.c`) now reads the bytes at `rip` before it
+    takes the console line lock. `smoke-lockdep` caught the copy under the
+    spinlock, 72 times on `c616f6b`.
+  - `swap_prefault_locked` walks only the mmap arena part of a range, and
+    does not walk a wrapping or out-of-range span. Before, `va=0` with
+    `len=SIZE_MAX` looped forever. New arm N4.
+- **Size:** the window is DDR-1183 A3's (the entry below).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-29 — DDR-1183 A3, the stage-2 read window 54 -> 55 chunks
+
+- **Why:** C2.1 P1a's `RCU_TORTURE=1` build is 1,769,880 B, 408 B over the
+  1,769,472 B gate. DDR-1190 A1.7 recorded this remedy in advance. The new
+  probe is smallest at `-O0`, so squeezing it does not apply.
+- **The change:**
+  - `mov cx, 55` and `KIMG_SIZE 55 * 0x8000` (`stage2.asm`);
+  - `KIMG_WINDOW` 0x1B8000 (`boot_info.h`);
+  - the size gate `-le 1802240`;
+  - `status_report.sh`, `CLAUDE.md` and `PRE_LAUNCH_CHECKLIST.md`, which the
+    docstate pairings read.
+
+  The 4 MiB kernel window (A2) is unchanged.
+- **Measured locally:**
+  - default 1,753,496 B (48,744 B under the new gate);
+  - `RCU_TORTURE=1` and `LOCKDEP=1` 1,769,880 B (32,360 B under);
+  - the RCU build's `__bss_end` at phys 0x600440, under the 0x800000 ceiling.
+- **Mutant S1'':** `mov cx, 54` with the rest at 55 fails the build with the
+  coupling message.
+- **Gates:** `smoke-shell` 5/5, `smoke-uefi`, `smoke-iso-x86` and
+  `smoke-swapent` pass locally. `smoke-rcu` in CI is the first boot whose
+  kernel bytes reach the 55th chunk.
+- QEMU (SeaBIOS and OVMF) only, not verified on real hardware.

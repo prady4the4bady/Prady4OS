@@ -394,6 +394,14 @@ disk read, so it must never run inside a spinlock. `ledger_sign`
 - **The audit.** The P1 PR reads every `copyin`, `copyout` and `copyinstr` call
   site reached with a spinlock held, not only grep's matches, and lists each
   one here with the same fix.
+  - **First pass, on `47b6f67`:** two scans found one site, `ledger_sign`
+    (`kernel/syscall/sys_ledger.c`, under `g_ledger_lock`). The first scan
+    looks for a copy written between `spin_lock` and `spin_unlock` in one
+    function. The second looks for any of the 157 functions that reach a user
+    copy through direct calls, called with a spinlock held.
+  - **Still to read by hand in P1a:** calls through function pointers (file
+    and fd ops, the syscall table) made with a spinlock held, and locks taken
+    by macros or by helpers that return holding them.
 - **The detector.** In the `LOCKDEP=1` build, a plain `copyin`, `copyout`
   or `copyinstr` reached with a spinlock held (DDR-1209 `ld_held`) records a
   lockdep report and refuses with `-EFAULT`, without swapping in. It fires
@@ -460,7 +468,215 @@ lock, which the `_pinned` copies do not hold, and proceeds as it does today:
 needs the swap-out count of `ubuf`'s page above 0 before the call. C2 needs a swapped-out page whose sealed copy was corrupted. Each
 condition fails on a tree without swap.
 
+### A1.11 P1 is built in two PRs, P1a and P1b
+
+P1 as A1.1 to A1.10 describe it is too large for one reviewable PR: the swap
+entry, five walkers, the pin API and its call sites, the AEAD store, a swap
+device on a second disk, reclaim, and about sixteen arms. It is split so each
+half is gated on its own.
+
+- **P1a, the swap entry and everything that must handle it.** Swap-outs come
+  from `SYS_SWAP_PROBE` (NSI 125), not from memory pressure. The probe's ops
+  are:
+  - swap out one named arena page;
+  - pin and unpin;
+  - ask reclaim to evict one named page (P1a's "reclaim" is that single
+    eviction, with the candidate rule and the pin check);
+  - corrupt a slot's sealed copy;
+  - read a page's swap-out count.
+
+  The store is a small RAM array of sealed slots, sealed with the AEAD exactly
+  as V1 says: nonce from the counter, the trusted `swap_ctr[]`, AAD of slot and
+  counter. Only the backend differs from P1b.
+
+  P1a carries:
+  - `PTE_SW_SWAP` and its encoding (A1.5, A1.10 point 1);
+  - the swap-in fault path;
+  - the fork pre-pass, unmap, teardown and `mprotect` handling (A1.6);
+  - `uaccess_pin`, `copyin_pinned`/`copyout_pinned`, the `tcb` field, the seven
+    call sites, the `ledger_sign` fix, the audit and the `LOCKDEP=1` detector
+    (A1.10 points 2, 3, 6);
+  - the uncatchable termination (A1.10 point 4).
+
+  Its gate is `smoke-swapent`, arms N, N2, N3, O, P, C2, and the tamper half of
+  C (a corrupted slot kills the touching process), with mutants M14, M14b,
+  M14c, M15, M16, M3b, M3c and M3d.
+  - **Vacuity:** every arm first needs a probe-made swap-out, which a tree
+    without P1a cannot make.
+- **P1b, the device and reclaim.** It adds:
+  - the `0x82` partition on a second virtio-blk disk (V3);
+  - the disk backend behind the same store interface;
+  - clock reclaim triggered by a failed frame allocation, with try-locks
+    (A1.6) and `tlb_shoot` (arm M).
+
+  Its gate is `smoke-mempressure`, arms A, B, C (the at-rest half: no pattern
+  in the raw partition), D, J, K and M, with mutants M1, M2, M3, M4, M10, M11
+  and M13. The probe store stays in the tree for P1a's arms.
+
+### A1.12 P1a as built: what the code adds beyond A1.4 to A1.11
+
+These points were found while building P1a, from the tree at `5a7a0d0`. They
+are design, recorded before the code that implements them.
+
+**1. An eighth swap-in site: `fx_key` (`kernel/proc/futex.c`).** A1.4 counts
+seven call sites. `fx_key` also resolves a user PTE under the mm lock, and
+refuses a page that is not present with `-EFAULT`. A futex word in a
+swapped-out arena page (a `pthread_mutex_t` in `malloc` memory) would then
+fail `FUTEX_WAIT` and `FUTEX_WAKE`. `fx_key` calls `swap_prefault_locked` on
+the word first. It holds the mm lock already, so no pin is needed: reclaim
+takes the same lock. No other caller of `vmm_resolve`, `vmm_resolve_pte` or
+`leaf_pte` reads a user page that can be swapped:
+- `elf.c` reads a fresh exec image;
+- the `munmap` test in `sys_mmap.c` checks `PTE_SW_SHMEM`, which a swap
+  entry never carries;
+- `mprot_exec_ok` reads bit 53 from the entry, as A1.6 requires;
+- the remaining callers are boot probes.
+
+**2. The ordering of a swap-out.** The probe's swap-out holds the mm lock
+throughout:
+1. Check the candidate rule.
+2. Refuse when `mm->uaccess_active` is nonzero (`skipped=pinned`).
+3. Allocate a slot and take the next counter value.
+4. Replace the PTE with the swap entry. The present bit is now clear.
+5. Run one `tlb_shoot`.
+6. Seal the frame into the slot.
+7. Free the frame.
+
+Sealing after the shootdown means no thread can write the page between the
+seal and the PTE change. A sibling thread that touches the page in that
+window faults, and waits for the mm lock in the swap-in path.
+
+**3. `munmap` and `MAP_FIXED` replacement.** `vmm_unmap_range_flush` skips a
+non-present leaf in pass 1, and pass 2 handles only `PTE_SW_DYING` leaves. A
+swap entry would therefore stay in the page table after `munmap`, and a later
+mapping at the same address could swap the old page back in. So pass 1 frees
+a swap entry's slot and rewrites the leaf as `PTE_SW_DYING` with address 0.
+Pass 2 then clears it and reclaims empty tables after the shootdown, as it
+does for every other leaf. Nothing is passed to `free_fn`, because the
+address is 0.
+
+**4. `mprotect` (`vmm_protect_range`).**
+- Pass 1 accepts a swap entry as a user page.
+- Pass 1b (copy before adding write) skips it, because the page has no frame
+  to share.
+- Pass 2 rewrites the kept flags and keeps the entry not present, with
+  `PTE_SW_SWAP` and the slot index.
+
+**5. Teardown.** `free_subtree` frees the slot of every swap entry it meets.
+
+**6. Pins and thread exit.** A thread that exits while it holds a pin (a
+probe that pinned and never unpinned) leaves `mm->uaccess_active` raised. Its
+address space would then never be reclaimed again. So `sched_exit_common`
+subtracts the exiting thread's `uaccess_pins` from its mm's
+`uaccess_active`.
+
+**7. Termination, per A1.10 point 4.**
+- **A failure in the ring-3 fault path** logs `[swap] integrity FAIL`, then
+  calls `sched_exit(-1)`, the call `signal_deliver` makes when it honours
+  `SIGKILL`. Signals are delivered only at syscall exit and at the timer
+  interrupt's return to ring 3. A fault path that only raised `SIGKILL` would
+  return to ring 3, re-fault on the same entry, and fail the tag check again
+  until the next tick.
+- **A failure in a pre-pass** (a syscall) raises `SIGKILL` on the calling
+  thread, and the syscall returns `-EFAULT`. `signal_deliver` honours the
+  `SIGKILL` at syscall exit, before ring 3 runs, and `sched_exit` ends every
+  thread of the group.
+- The `FAIL` line is printed once per slot.
+
+**8. Signal delivery may now sleep.** `signal_deliver` builds an
+`SA_SIGINFO` frame with `copyout`, so it may now sleep on the mm lock or
+swap the frame's page in. One of its two call sites is the timer interrupt's
+return to ring 3. That path already switches away, through `sched_tick` after
+the EOI and through `sched_exit`. The interrupted frame is a ring-3 frame, so
+the thread holds no kernel lock. Sleeping there uses the same switch.
+
+**9. `SYS_SWAP_PROBE` (NSI 125).** `a1` is the op and `a2` a page address in
+the caller's own arena. Every op acts on the caller's own mm only.
+
+| Op | Effect | Returns |
+|---|---|---|
+| 0 `EVICT` | the single eviction of P1a's reclaim: candidate rule, then the pin check, then the swap-out of point 2 | 0 swapped, 1 `skipped=pinned`, `-EINVAL` not a candidate, `-ENOSPC` store full, `-EOVERFLOW` counter exhausted |
+| 1 `PIN` | `uaccess_pin(a2, a3, 1)` | 0 or `-EFAULT` |
+| 2 `UNPIN` | `uaccess_unpin()` | 0 |
+| 3 `CORRUPT` | flips one byte of the sealed copy of `a2`'s slot | 0, or `-EINVAL` if `a2` is not swapped out |
+| 4 `COUNT` | the page's swap-out count | the count (0 if never swapped out) |
+| 5 `STATE` | whether `a2`'s leaf is a swap entry | 1 or 0 |
+| 6 `SNAP` | copies `a2`'s slot (the sealed copy, its tag and its stored counter) aside | 0, or `-EINVAL` if `a2` is not swapped out |
+| 7 `RESTORE` | puts the copy from `SNAP` back into `a2`'s current slot: a replay of an earlier sealed page with its earlier metadata | 0, or `-EINVAL` |
+
+`SNAP` and `RESTORE` exist for arm C's replay half and mutant M3c ("nonce taken
+from the on-disk counter"). So the RAM store keeps, next to each sealed copy,
+the counter value it was written under: the store's copy of V1's on-disk
+metadata, which swap-in never reads. Replaying an earlier copy then fails the
+tag check, because swap-in uses the trusted `swap_ctr[slot]`. Under M3c it
+would succeed.
+
+A1.11's "swap out one named page" and "ask reclaim to evict one named page"
+are the same op in P1a, because P1a's reclaim is exactly that single
+eviction. The page counts live in a 32-entry table keyed by address space and
+page. An entry is freed when its address space is torn down.
+
+**10. The RAM store.**
+- 32 slots. Each sealed copy is one PMM frame, taken at swap-out and freed
+  when the slot is freed.
+- `swap_ctr[]`, the tags and the slot bitmap are static. They come to about
+  1 KiB of BSS, which `kernel.bin` does not contain.
+- The key comes from `rng_bytes` at the first swap-out. If that fails,
+  swap-out is refused with `-EIO`.
+- The store's spinlock covers only slot allocation, freeing and the counter.
+  Sealing and opening run outside it, under the mm lock.
+- P1b puts the disk backend behind the same five store calls: allocate, write
+  sealed, read sealed, free, corrupt.
+
+**11. The gate as built.**
+- **`smoke-swapent`** boots the shipped kernel once, in a CI shard. The probe
+  `user/swaptest.c` runs one process per role:
+  - MAIN runs arms N, N2, O, P and U;
+  - TAMPER (one flipped byte), REPLAY (the slot's earlier copy and metadata put
+    back) and C2 (a handler on every catchable signal, then `read()` into the
+    page) are each meant to be killed;
+  - LEDGER is sovereign and runs arm N3.
+- **The kills are checked per process.** `tools/ci/swapent_check.py` requires
+  `[swap] integrity FAIL` lines for three distinct pids after the first
+  `armed` line, so a kill for another reason does not pass. `SURVIVED` and
+  `HANDLER` lines are forbidden.
+- **Arm U** is new: after a swapped-out page is unmapped, a `MAP_FIXED`
+  mapping at the same address reads zeros (point 3).
+- **Arm O** uses a private mapping of a read-only file. That page may become
+  executable, so the refusal depends on bit 53 alone. On an anonymous page,
+  `mprot_exec_ok` refuses whatever bit 53 says, and mutant M15 would pass. The
+  arm checks the refusal twice: on the swap entry, and after swap-in.
+- **N3's `LOCKDEP=1` half runs in `smoke-lockdep`.** CI's shard rule is that
+  no shard gate rebuilds the kernel. `smoke-lockdep` already boots the
+  `LOCKDEP=1` kernel in a flag-gate job of its own, so it gains the `swap`
+  probes, `QEMU_RNG=1` for the swap key, the N3 line, and the forbidden
+  `[uaccess] copy under spinlock`. Mutant M14c is run against `smoke-lockdep`.
+
+**12. Found on #174, before merge.**
+
+- **A second copy under a spinlock: the ring-3 trap report (`kernel/idt.c`).**
+  - **How it was found.** On `c616f6b`, `smoke-lockdep` (CI run 46318498591) printed `[uaccess] copy under spinlock depth=1` 72 times. Each time it came twice, just before a `[trap] user #PF … killing process` line.
+  - **The mechanism.** The report reads 16 bytes at the faulting `rip`, and 16 bytes at the start of its page, with plain `copyin`. Both reads ran after `console_line_trylock` had taken the console line lock (DDR-963, DDR-1210).
+  - **The consequence.** Since point 2, a plain copy may take the mm lock, and sleep on it, to swap a page in. So the default build could sleep while holding a spinlock.
+  - **Why the A1.10 audit missed it.** It followed callers of `spin_lock`, and this lock is taken through `console_line_trylock`. The `LOCKDEP=1` detector caught it, which is the case it exists for.
+  - **The fix.** Both reads move above the trylock, into local buffers; the report is still written by one `kwrite`. A ring-3 fault holds no kernel lock: the COW branch above it already sleeps on `mm_lock` in the same path. So the plain copy, and its pin, are allowed there.
+  - **Gate.** No new arm is needed. `smoke-lockdep` already forbids the report line, and every boot that kills a ring-3 process reaches this path, `WXVIOL` among them. Reverting the fix turns it red; mutant M17 does exactly that.
+- **An unbounded walk in `swap_prefault_locked` (Codex on #174).**
+  - **The defect.** The walk ran before the user-range check. With `va = 0` and `len = SIZE_MAX`, passed through `SYS_SWAP_PROBE`'s `PIN`, `va + len` does not wrap past `va`, so the overflow guard passed. The page loop then ran until its counter wrapped to 0, and never ended.
+  - **The fix.** The walk covers only the part of the range inside the mmap arena, the one region a swap entry can be in (A1.3). A range that wraps, or that leaves the user range, is not walked at all; `vmm_user_range_ok` refuses it next.
+  - **Arm N4.** `PIN` with `va = 0` and `len = -1` returns `-EFAULT` while a swap entry is live.
+  - **Mutant M18.** The old bound is put back, and the probe hangs, so N4's line never prints.
+
+**13. Two more fault-path defects (CodeRabbit on #174).** Both are introduced by P1a's swap-in block in `kernel/idt.c`, which runs before the stack-growth block.
+
+- **CR2 was read twice.** The swap-in block reads CR2, then takes the mm lock, and may sleep. The stack-growth block then read CR2 again. A sleep lets another fault on the same CPU overwrite CR2 (DDR-1181 §3.3 records why it is read before the lock). So the second read could grow the wrong page, or kill the process. The fix reads CR2 once, before both, and passes the saved value to each resolver.
+- **A fault another thread had already resolved killed the process.** Two threads touch the same swapped-out page. The first swaps it in under the mm lock. The second then gets 0 from `swap_in_locked`, because the leaf is present. It used to fall through to stack growth, which refuses an arena address, and it was killed. The fix: under the same hold of the mm lock, a not-present fault whose leaf is now present and user is retried. Any other leaf stays fatal. Stack growth already handles its own version of this race.
+- **The walk skips empty tables.** `swap_prefault_locked` and `swap_in_all_locked` now share one walker. It steps over an absent PML4, PDPT or PD entry whole, rather than page by page (CodeRabbit's note on the cost of an in-arena range). So a large pin over unmapped arena space costs one step per absent table.
+
+Not gated, stated: the CR2 reuse and the concurrent resolve both need two threads faulting on one CPU or one page at the same instant, which no gate can schedule. They are fixed by construction and reviewed.
+
 ### A1.9 Honesty labels
 
-Unchanged from section 6. Nothing in this amendment is built. It closes no open
+Unchanged from section 6. P1a (A1.11, A1.12) is being built on branch
+`c21-p1-swap`; nothing else in this amendment is built. It closes no open
 defect (OPEN-1/2/12/13, U1-U3). QEMU (TCG) only, not verified on real hardware.

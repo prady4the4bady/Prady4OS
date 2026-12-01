@@ -167,6 +167,8 @@ USER_DOMCAP_SRC := user/domcaptest.c     # DDR-1149: domain capabilities at subm
 USER_DOMCAP_ELF := build/domcaptest.elf
 USER_LEDGER_SRC := user/ledgertest.c     # DDR-1150: SYS_LEDGER (audit-head signing)
 USER_LEDGER_ELF := build/ledgertest.elf
+USER_SWAP_SRC   := user/swaptest.c       # DDR-1190 A1.11: SYS_SWAP_PROBE (C2.1 P1a)
+USER_SWAP_ELF   := build/swaptest.elf
 USER_MPROT_ELF := build/mprotecttest.elf
 USER_SLOW_SRC  := user/slowtest.c        # DDR-1068: still running when `wait` runs
 USER_SLOW_ELF  := build/slowtest.elf
@@ -252,7 +254,7 @@ USER_PIE_CFLAGS := --target=x86_64-elf -ffreestanding -fPIE -fno-asynchronous-un
   -nostdinc -nostdlib -Wall -Wextra -Werror \
   -Iuser/include -Ibuild/musl/include -I$(MUSL_DIR)/arch/x86_64 -I$(MUSL_DIR)/arch/generic -I$(MUSL_DIR)/include
 KERNEL_CS   := kernel/main.c kernel/console.c kernel/idt.c kernel/irq.c \
-               kernel/mm/kreloc.c kernel/mm/pmm.c kernel/mm/numa.c kernel/mm/kheap.c kernel/mm/vmm.c kernel/mm/vmm_cow.c kernel/mm/mm.c kernel/mm/tlb.c kernel/mm/uaccess.c kernel/cap.c \
+               kernel/mm/kreloc.c kernel/mm/pmm.c kernel/mm/numa.c kernel/mm/kheap.c kernel/mm/vmm.c kernel/mm/vmm_cow.c kernel/mm/mm.c kernel/mm/tlb.c kernel/mm/uaccess.c kernel/mm/swap.c kernel/cap.c \
                kernel/proc/sched.c kernel/proc/tss.c kernel/proc/fd.c kernel/proc/pipe.c kernel/proc/epoll.c kernel/proc/signal.c kernel/proc/kmutex.c kernel/proc/futex.c kernel/proc/rcu.c kernel/proc/lockdep.c kernel/ipc/ipc.c kernel/ipc/shm.c \
                kernel/ipc/bcast.c kernel/syscall/syscall.c kernel/syscall/sys_io.c kernel/syscall/sys_file.c kernel/syscall/sys_proc.c kernel/syscall/sys_mmap.c kernel/syscall/sys_exec.c kernel/syscall/sys_fork.c kernel/syscall/sys_thread.c kernel/syscall/sys_wait.c kernel/syscall/sys_io_uring.c kernel/acpi/acpi.c \
                kernel/drivers/pcie/pcie.c kernel/drivers/virtio/virtio_ring.c \
@@ -278,7 +280,7 @@ KERNEL_BIN  := build/kernel.bin
 KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/syscall_entry.o build/usermode.o build/main.o \
                build/console.o build/idt.o build/irq.o build/kreloc.o build/pmm.o build/numa.o build/kheap.o \
-               build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/cap.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/ipc.o build/shm.o \
+               build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/ipc.o build/shm.o \
                build/bcast.o build/syscall.o build/sys_io.o build/sys_file.o build/sys_proc.o build/sys_mmap.o build/sys_exec.o build/sys_fork.o build/sys_thread.o build/sys_wait.o build/sys_io_uring.o build/acpi.o build/pcie.o \
                build/virtio_ring.o build/virtio.o build/virtio_pci.o build/blk.o \
                build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/ahci.o build/rtc.o build/fwcfg.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
@@ -365,7 +367,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr
+.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -743,6 +745,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_DOMCAP_ELF) build/domcaptest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_LEDGER_SRC) -o build/ledgertest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_LEDGER_ELF) build/ledgertest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_SWAP_SRC) -o build/swaptest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SWAP_ELF) build/swaptest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_SLOW_SRC) -o build/slowtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SLOW_ELF) build/slowtest.o
 	nasm -Werror -f elf64 $(USER_ARGT_SRC) -o build/argtest.o
@@ -796,7 +800,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SFSROOT_ELF) build/sfsroottest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BIGWRITE_SRC) -o build/bigwritetest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_BIGWRITE_ELF) build/bigwritetest.o
-	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
+	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/user_image.asm    -o build/user_image.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/install_blobs.asm -o build/install_blobs.o   # DDR-1143
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/boot.asm          -o build/boot.o
@@ -821,6 +825,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(
 	$(CC) $(KCFLAGS) -c kernel/mm/vmm_cow.c    -o build/vmm_cow.o
 	$(CC) $(KCFLAGS) -c kernel/mm/mm.c         -o build/mm.o
 	$(CC) $(KCFLAGS) -c kernel/mm/tlb.c        -o build/tlb.o
+	$(CC) $(KCFLAGS) -c kernel/mm/swap.c       -o build/swap.o
 	$(CC) $(KCFLAGS) -c kernel/mm/tlb_probe.c  -o build/tlb_probe.o
 	$(CC) $(KCFLAGS) -c kernel/mm/uaccess.c    -o build/uaccess.o
 	$(CC) $(KCFLAGS) -c kernel/cap.c           -o build/cap.o
@@ -950,7 +955,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(
 	@# instead of packaging the rejected binary (CodeRabbit on #169).
 	python3 tools/kreloc/kreloc.py --slide-check $(KERNEL_ELF) $(KERNEL_BIN) build/kernel-slid.bin 0x200000 \
 	    || { rm -f $(KERNEL_BIN); exit 1; }
-	@test "$$(wc -c < $(KERNEL_BIN))" -le 1769472 || { echo "kernel.bin exceeds 1,769,472 B — the stage-2 read window (54x64 sectors from LBA 17; DDR-733, raised by DDR-827, DDR-960, DDR-1183, its A1 and its A2). Raise the chunk count in boot/stage2/stage2.asm (with KIMG_SIZE and this gate: the assertion below checks they agree). The 2 MiB disk image does NOT need to grow until 63 chunks. The kernel window is 4 MiB since DDR-1183 A2 (PT_HI and PT_HI2, ceiling 0x800000, checked next)."; exit 1; }
+	@test "$$(wc -c < $(KERNEL_BIN))" -le 1802240 || { echo "kernel.bin exceeds 1,802,240 B — the stage-2 read window (55x64 sectors from LBA 17; DDR-733, raised by DDR-827, DDR-960, DDR-1183, its A1, A2 and A3). Raise the chunk count in boot/stage2/stage2.asm (with KIMG_SIZE and this gate: the assertion below checks they agree). The 2 MiB disk image does NOT need to grow until 63 chunks. The kernel window is 4 MiB since DDR-1183 A2 (PT_HI and PT_HI2, ceiling 0x800000, checked next)."; exit 1; }
 	@c=$$(sed -n 's/^ *mov cx, \([0-9]*\) *; DDR-1183.*/\1/p' $(STAGE2_SRC)); \
 	 k=$$(sed -n 's/^KIMG_SIZE *equ \([0-9]*\) \* 0x8000.*/\1/p' $(STAGE2_SRC)); \
 	 g=$$(sed -n 's/.*wc -c < $$(KERNEL_BIN))" -le \([0-9]*\) .*/\1/p' Makefile); \
@@ -3848,6 +3853,10 @@ smoke-rcu: $(IMG) fat-image sfs-image
 	    { echo "[rcu] FAIL: the default kernel did not come back with its hash"; rc=1; } ; \
 	  exit $$rc
 
+# DDR-1190 A1.12 point 11: this boot also runs the swap probes (smoke-swapent's
+# roles). Arm N3's LOCKDEP half: ledger_sign into a swapped-out buffer returns
+# 58 with no `[uaccess] copy under spinlock` report (mutant M14c reddens it).
+# QEMU_RNG=1 gives the swap key a source (rng_bytes fails closed).
 # DDR-1209 (C1.4): lock-order checking. The kernel is REBUILT with LOCKDEP=1 and
 # runs the thread probe on four CPUs under the checker, so, like smoke-rcu, the
 # gate is in no shard and runs in ci.yml's `flag-gates` job; the default kernel
@@ -3912,9 +3921,9 @@ smoke-lockdep: $(IMG) fat-image sfs-image
 	$(MAKE) image LOCKDEP=1 || { echo "[lockdep] FAIL: the LOCKDEP=1 build failed; restoring the default kernel"; \
 	  touch kernel/proc/lockdep.c ; $(MAKE) image ; exit 1; }
 	SERIAL_LOG=$(CURDIR)/build/gatelogs/lockdep.log KEEP_SERIAL=1 \
-	TIMEOUT_S=300 QEMU_SMP=4 QEMU_PROBES=thread \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_LOCKDEP_B inv=1\nPRADYOS_LOCKDEP_C inv=1\nPRADYOS_LOCKDEP_D overlap=1 inv=0\nPRADYOS_LOCKDEP_E cross=1 inv=1\nPRADYOS_THREAD_DONE')" \
-	FORBIDDEN_SENTINEL="$$(printf 'LOCKDEP INVERSION\nLOCKDEP RECURSION')" \
+	TIMEOUT_S=300 QEMU_SMP=4 QEMU_PROBES=thread,swap QEMU_RNG=1 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_LOCKDEP_B inv=1\nPRADYOS_LOCKDEP_C inv=1\nPRADYOS_LOCKDEP_D overlap=1 inv=0\nPRADYOS_LOCKDEP_E cross=1 inv=1\nPRADYOS_THREAD_DONE\nPRADYOS_SWAP_N3 keygen=\nevict=0 count=1 sign=58 dom=1\nPRADYOS_SWAP_MAIN_DONE')" \
+	FORBIDDEN_SENTINEL="$$(printf 'LOCKDEP INVERSION\nLOCKDEP RECURSION\n[uaccess] copy under spinlock\nSURVIVED')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG) ; \
 	  rc=$$? ; \
 	  L=build/gatelogs/lockdep.log ; \
@@ -4658,6 +4667,28 @@ smoke-ledger: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf '$(LEDGER_NORNG)\n$(LEDGER_PLN)')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[ledger] PASS -- off-box verify, chain-bound heads, exact refusals, per-keygen pk, fail-closed keygen"
+
+# DDR-1190 A1.11/A1.12: C2.1 P1a, the swap entry (gate smoke-swapent).
+# Swap-outs come from SYS_SWAP_PROBE (NSI 125), never from memory pressure, so
+# every arm first needs a probe-made swap-out (evict=0), which a tree without
+# P1a cannot make (vacuity, A1.11). One boot of the shipped kernel: arms N, N2,
+# O, P, U, N3, the tamper and replay halves of C, and C2. TAMPER, REPLAY and C2
+# must each be ended by an `[swap] integrity FAIL` naming a distinct pid
+# (swapent_check.py); SURVIVED and HANDLER lines are forbidden. N3's LOCKDEP
+# half (no copy-under-spinlock report, A1.10 point 3) runs in smoke-lockdep,
+# which boots the LOCKDEP=1 kernel in a job of its own (A1.12 point 11).
+# Mutants: M14 N, M14b N2, M15 O, M16 P, M3b TAMPER, M3c REPLAY, M3d C2;
+# M14c is run against smoke-lockdep.
+SWAP_SENT := PRADYOS_SWAP_N evict=0 state=1 count=1 read=25 data=1 rest=1\nPRADYOS_SWAP_N2 pin=0 evict1=1 cnt0=0 evict2=0 cnt1=1 back=1\nPRADYOS_SWAP_O w=0 r=0 evict=0 x_entry=-13 ro_entry=0 state=1 back=1 x_after=-13\nPRADYOS_SWAP_P child ok=1\nPRADYOS_SWAP_P evict=0 reaped=1 status=0 parent=1\nPRADYOS_SWAP_U evict=0 unmap=0 same=1 state=0 zero=1\nPRADYOS_SWAP_N4 evict=0 pin=-14 back=1\nPRADYOS_SWAP_MAIN_DONE\nPRADYOS_SWAP_TAMPER armed evict=0 corrupt=0\nPRADYOS_SWAP_REPLAY armed evict1=0 snap=0 evict2=0 restore=0\nPRADYOS_SWAP_C2 armed handlers=30 evict=0 corrupt=0\nevict=0 count=1 sign=58 dom=1
+SWAP_FORB := SURVIVED\nPRADYOS_SWAP_C2 HANDLER\n[uaccess] copy under spinlock
+smoke-swapent: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	@SERIAL_LOG=$(CURDIR)/build/gatelogs/swapent.log KEEP_SERIAL=1 TIMEOUT_S=180 \
+	QEMU_PROBES=swap QEMU_RNG=1 \
+	EXTRA_SENTINEL="$$(printf '$(SWAP_SENT)')" FORBIDDEN_SENTINEL="$$(printf '$(SWAP_FORB)')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@python3 tools/ci/swapent_check.py build/gatelogs/swapent.log
+	@echo "[swapent] PASS -- N N2 O P U N3, tamper and replay killed, C2 uncatchable"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable
