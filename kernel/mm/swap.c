@@ -432,7 +432,7 @@ static void note_minfree(void) {
 }
 
 static int below_floor(void) {
-    return on_disk() && pmm_free_page_count() < SWAP_WMARK_MIN;
+    return 0;                                    /* MUTANT M10: no floor */
 }
 
 void *swap_frame_alloc(struct mm *own) {
