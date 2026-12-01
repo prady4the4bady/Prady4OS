@@ -1332,6 +1332,26 @@ before the push, together with M10 red.
 **Not gated.** A kernel allocation that starves while the floor holds is a
 separate failure: the floor bounds user memory only.
 
+### A2.20 Arm J's floor bound is the floor less a margin, not half of it (CodeRabbit on #175)
+
+**The finding.** A2.19 accepts any low-water mark from 256. A floor that
+regressed from 512 to 384 frames would leave about 383 and still print
+`floor_ok=1`. M10 (no floor) is caught; a weakened floor is not.
+
+**The margin, derived.** `swap_frame_alloc` refuses below 512 free frames,
+then allocates one frame and records the count. A healthy run therefore
+records at least 511, less whatever the *other* CPU allocates between this
+CPU's check and its record. During J only J's thread does user work; the
+other CPU runs idle and kernel threads. Measured locally: 511.
+
+**The change.** `F` is 1 when `496 <= N < 2048`: the floor, 512, less 16 frames
+for concurrent kernel allocations on the second CPU. A floor of 384 (or any
+floor below 497) now fails. M10 (`minfree=0`) fails as before, so its red result
+needs no rerun.
+
+**Not gated.** A floor raised above 512, and a regression of less than 16
+frames.
+
 ### A2.8 Honesty labels
 
 Unchanged from section 6. P1b is design only until its arms are green and its
