@@ -7819,3 +7819,25 @@ the 2026-11-22 entry are lifted.
   on its own.
 - CI on `1ee5b38` (before this fix) is green, 20 of 20: run 46447327770.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.17: arm C2, a slot scan between arms A and J (CodeRabbit on #175)
+
+- **The gap.** The at-rest scan runs after J, and J rewrites every slot, so
+  nothing A left on the disk reached it. Swap-in writing the plaintext back
+  to its slot passed every arm. CodeRabbit kept the thread open on this.
+- **`SWAP_PROBE_SCAN` (op 11).** Sovereign only, disk store only. It reads
+  every slot under the I/O mutex, one slot at a time, and returns
+  `(hits << 32) | written`. A hit is a slot whose first 16 bytes are the
+  caller's pattern.
+- **Arm C2.** MAIN scans right after the B line and prints
+  `PRADYOS_MEM_C hits=H written_ok=W1 written=W`. The gate requires
+  `hits=0 written_ok=1` (at least 1,000 slots written).
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,312 B.
+  `smoke-mempressure` passes with `PRADYOS_MEM_C hits=0 written_ok=1
+  written=12032`. The image is created fresh by every run, so those are A's
+  slots, not an older boot's.
+- **Mutant M3b** (swap-in writes the opened page back to its slot): A, B and
+  J pass; C2 is red with `hits=5022`, the gate's only failure.
+- **Mutant M3** (A2.16 correction): red at arm B, so it never reaches either
+  scan. It stays in the set; it is not counted as evidence for arm C.
+- QEMU (TCG) only, not verified on real hardware.

@@ -26,6 +26,8 @@ struct mm;
 #define SWAP_PROBE_INUSE    9   /* slots in use, all address spaces (arm B) */
 #define SWAP_PROBE_WATCH    10  /* start a zero count for va, so reclaim's
                                  * evictions of it are counted (arm M) */
+#define SWAP_PROBE_SCAN     11  /* A2.17: sovereign; (hits << 32) | written
+                                 * over every disk slot (arm C2) */
 
 /* Swap in every swapped-out page of [va, va+len). 0, or a negative errno; on
  * a failure the calling thread has been sent SIGKILL (A1.10 point 4). */

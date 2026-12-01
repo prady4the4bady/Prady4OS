@@ -41,6 +41,7 @@
 #define SP_EVICT    0
 #define SP_COUNT    4
 #define SP_WATCH    10
+#define SP_SCAN     11
 
 #define PROT_READ   1
 #define PROT_WRITE  2
@@ -350,6 +351,18 @@ static void role_main(void) {
     ul_s(&u, " status="); ul_d(&u, status);
     ul_s(&u, " inuse_after="); ul_d(&u, after);
     ul_c(&u, '\n'); emit(&u);
+
+    /* A2.17 arm C2: A's slots, read before J rewrites them. */
+    char pm[16];
+    mark(pm);
+    long sc = sp(SP_SCAN, (long)pm, 0);
+    long chits = sc < 0 ? -1 : (long)((unsigned long)sc >> 32);
+    long cwr = sc < 0 ? sc : (long)((unsigned long)sc & 0xFFFFFFFFul);
+    uline c2; ul_init(&c2);
+    ul_s(&c2, "PRADYOS_MEM_C hits="); ul_d(&c2, chits);
+    ul_s(&c2, " written_ok="); ul_d(&c2, cwr >= 1000);
+    ul_s(&c2, " written="); ul_d(&c2, cwr);
+    ul_c(&c2, '\n'); emit(&c2);
 
     int js = -1, j2 = -1;
     long jr = run_child(arm_j_child, on, &js);

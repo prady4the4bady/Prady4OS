@@ -739,6 +739,37 @@ static long probe_snap(struct tcb *t, long op, uint64_t va) {
     return r;
 }
 
+/* A2.17 arm C2: read every disk slot. A slot is written if any word is
+ * nonzero, and a hit if its first 16 bytes are the caller's pattern: disk_io
+ * moves whole slot-aligned pages, so a page in clear starts its slot. The I/O
+ * mutex is held for one slot at a time. (hits << 32) | written, or -errno. */
+static long probe_scan(uint64_t upat) {
+    struct tcb *t = current_thread;
+    if (!t || !t->is_sovereign)
+        return -EPERM;
+    if (!on_disk())
+        return -ENODEV;
+    uint8_t pat[16];
+    if (copyin(pat, (const void __user *)(uintptr_t)upat, sizeof pat) < 0)
+        return -EFAULT;
+    uint64_t hits = 0, written = 0;
+    for (uint32_t slot = 0; slot < g_nslots; slot++) {
+        kmutex_lock(&g_io_mx);
+        int bad = disk_io(0, slot, g_iobuf) != 0;
+        const uint64_t *w = (const uint64_t *)(uintptr_t)g_iobuf;
+        int nz = 0;
+        for (uint32_t i = 0; !bad && i < SWAP_PG / 8 && !nz; i++)
+            nz = w[i] != 0;
+        int hit = !bad && memcmp((const void *)(uintptr_t)g_iobuf, pat, sizeof pat) == 0;
+        kmutex_unlock(&g_io_mx);
+        if (bad)
+            return -EIO;
+        written += (uint64_t)nz;
+        hits += (uint64_t)hit;
+    }
+    return (long)((hits << 32) | written);
+}
+
 static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, long a6) {
     (void)a4; (void)a5; (void)a6;
     struct tcb *t = current_thread;
@@ -779,6 +810,8 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
         return (long)__atomic_load_n(&g_live, __ATOMIC_ACQUIRE);
     case SWAP_PROBE_WATCH:
         return count_watch(t->mm->cr3 & SW_ADDR, va);
+    case SWAP_PROBE_SCAN:
+        return probe_scan((uint64_t)a_va);
     default:
         return -EINVAL;
     }

@@ -4697,7 +4697,7 @@ smoke-swapent: $(IMG) fat-image sfs-image
 # DDR-1190 A2.7: C2.1 P1b, reclaim under memory pressure onto a type-0x82
 # partition (QEMU_SWAPDISK, tools/ci/mkswapimg.py). MAIN (sovereign) switches
 # swap on, then runs arm A in a child and arm B after reaping it.
-MEM_SENT := PRADYOS_MEM_ON slots=\nPRADYOS_MEM_B reaped=1 status=0 inuse_after=0\nlast=-12 full=1 memref=1\nPRADYOS_MEM_J reaped=1 killed=1 inuse_after=0 second=1\nPRADYOS_MEM_D reaped=1 status=0 seen=1\nPRADYOS_MEM_K reaped=1 status=0\nPRADYOS_MEM_M stale=0 counted=1 tid=1 active=1\nPRADYOS_MEM_MAIN_DONE
+MEM_SENT := PRADYOS_MEM_ON slots=\nPRADYOS_MEM_B reaped=1 status=0 inuse_after=0\nPRADYOS_MEM_C hits=0 written_ok=1\nlast=-12 full=1 memref=1\nPRADYOS_MEM_J reaped=1 killed=1 inuse_after=0 second=1\nPRADYOS_MEM_D reaped=1 status=0 seen=1\nPRADYOS_MEM_K reaped=1 status=0\nPRADYOS_MEM_M stale=0 counted=1 tid=1 active=1\nPRADYOS_MEM_MAIN_DONE
 MEM_FORB := [swap] integrity FAIL\nPRADYOS_MEM_J SURVIVED
 smoke-mempressure: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
