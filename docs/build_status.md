@@ -7878,3 +7878,15 @@ the 2026-11-22 entry are lifted.
 - **M10 locally:** `floor_ok=0 minfree=0`, the gate's only failure; every
   other arm passes.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.20: arm J's floor bound is the floor less 16 frames (CodeRabbit on #175)
+
+- **The finding.** A2.19 accepted any low-water mark from 256, so a floor that
+  regressed from 512 to 384 frames would still print `floor_ok=1`.
+- **The bound.** `floor_ok` is 1 when `496 <= minfree < 2048`: the 512-frame
+  floor less 16 frames for kernel allocations on the second CPU between one
+  user allocation's check and its record. A floor below 497 now fails.
+- **Locally:** zero warnings; `kernel.bin` 1,786,328 B. `smoke-shell` and
+  `smoke-mempressure` pass; J reads `floor_ok=1 minfree=511`. M10 left 0, so
+  it fails this bound as it failed the old one.
+- QEMU (TCG) only, not verified on real hardware.
