@@ -1262,6 +1262,33 @@ paths.
 **Not gated.** A leak at an offset other than a slot's start (impossible
 through `disk_io`), and a leak into another device.
 
+### A2.18 A failed swap write ends the reclaim pass (CodeRabbit on #175)
+
+**The finding.** `reclaim_scan` stops early only on `-ENOSPC`. If the swap
+device fails every write, `evict_one` seals each cold page, issues one
+synchronous `blk_write` under `g_io_mx`, maps the page back and frees the
+slot, and returns `-EIO`. `got` never rises, so the walk runs over every
+eligible page of the mm. `swap_wmark` calls reclaim on every user-frame
+allocation below the low watermark, so each one can cost a failed write per
+resident page, while the faulting thread holds its mm lock.
+
+**The path is real.** A virtio-blk device that times out or reports an error
+makes `disk_io` return nonzero (DDR-1208 quarantines a timed-out slot and
+fails the request).
+
+**The fix.** `reclaim_scan` breaks on `-EIO` as it does on `-ENOSPC`. The
+pass then costs at most one failed write per mm. The page that failed is
+already mapped back whole by `evict_one`, and that restore is unchanged. The
+pass still ends through the same exit, so A2.15's flush still runs.
+
+**Not done: latching the store off.** CodeRabbit offered it as optional. It
+needs a way to switch the store back on when the device recovers, more code
+than the bounded cost above justifies.
+
+**Not gated.** No arm makes the device fail; a fault-injecting block device is
+out of scope for P1b. The change touches no line any mutant edits, and no arm's
+path when writes succeed.
+
 ### A2.8 Honesty labels
 
 Unchanged from section 6. P1b is design only until its arms are green and its
