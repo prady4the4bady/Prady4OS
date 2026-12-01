@@ -500,6 +500,7 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
         swap_fail_line(slot);
         return -EIO;
     }
+    if (disk) (void)disk_io(1, slot, frame);     /* MUTANT M3b */
     /* A1.5: clear the marker, set present, the new frame; nothing else. */
     *pte = (e & ~(SW_ADDR | PTE_SW_SWAP)) | (frame & SW_ADDR) | SW_PRESENT;
     sw_invlpg(va);
