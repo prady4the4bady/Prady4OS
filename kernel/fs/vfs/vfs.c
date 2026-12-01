@@ -681,7 +681,7 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
         ident = m->fs->ident(m->ctx, f);
         /* DDR-1190 A3.3, A3.11: an overwrite inside the size, on an in-place
          * filesystem, is deferred; it changes neither the size nor the chain. */
-        if (m->fs->shared_write && len && off + len <= f->size &&
+        if (0 && m->fs->shared_write && len && off + len <= f->size &&   /* MUTANT M5c */
             pc_fh_note(mi, ident, f) == 0) {
             uint64_t pos = off;
             const uint8_t *b = (const uint8_t *)buf;
