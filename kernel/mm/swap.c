@@ -495,6 +495,7 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
                         (uint8_t *)(uintptr_t)frame) != 0;
         kmutex_unlock(&g_io_mx);
     }
+    if (!bad) memset((void *)(uintptr_t)frame, 0, SWAP_PG);   /* MUTANT M1 */
     if (bad) {
         pmm_free_page(frame);                    /* never mapped: tag first */
         swap_fail_line(slot);
