@@ -41,9 +41,9 @@ Older checkpoints are in `docs/archive/SESSION_HANDOFF-2026-10-17.md`.
 
 ## Next
 
-- **C2.1 P1a** (`c21-p1-swap`, PR open, the operator merges): swap entries with a RAM-backed probe store, every user page-table walker, the `uaccess_pin` API and the `ledger_sign` fix (DDR-1190 A1.10–A1.12). Its gate is `smoke-swapent`, with N3's `LOCKDEP=1` half in `smoke-lockdep`. Then **P1b**: the encrypted swap device and reclaim. The design is #172 `5a7a0d0` (A1 + A1.10); #171 `c6f7d33` was the C1.7 bookkeeping.
-- **#72 (DDR-1182, fd access mode):** `dev/phase1` merged in again as `53bd892` (docs only), green 20/20 (run 46176518096), clean; report in 7244376667. The operator merges it. Its zero-length-write Minor (`write(ro_fd, p, 0)` returns `-EBADF`) is a recorded follow-up.
-- **Then C2.1** (virtual memory extensions: swap and page replacement, page cache with write-back, huge pages and `mlock`). C1.6 P4 (shared text) and C1.5's memory PSI follow it.
+- **C2.1 P1b: #175** (`c21-p1b-reclaim`, open; the operator merges it, since it carries DDR-1183 A4, a boot-loader change). Disk swap store, reclaim under pressure, gate `smoke-mempressure` (arms A, B, C2, C, J, D, K, M; DDR-1190 Amendment 2 to A2.19). Its P1b mutants ran in CI on `97593a1` (table in #175 comment 7303269812): seven red, M10 survived, so A2.19 adds a floor measurement to arm J and M10 runs again. Not shown red by any mutant: the at-rest scan (arm C), arm D and arm K. P1a is merged (#174 `9c38e95`).
+- **#72 (DDR-1182, fd access mode)** is merged (`a0f864b`). Its zero-length-write Minor (`write(ro_fd, p, 0)` returns `-EBADF`) is a recorded follow-up.
+- **Then the rest of C2.1:** the page cache with dirty-page write-back, then huge pages and `mlock`. C1.6 P4 (shared text) and C1.5's memory PSI follow it.
 - The operator closes the parked drafts (7111929379 item 5); #88 is one.
 - DDR-1208 follow-up, not started: the virtqueue is not given back when a virtio-blk probe fails after queue setup (predates DDR-1208; noted on #148).
 
