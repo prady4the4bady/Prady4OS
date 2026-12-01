@@ -228,7 +228,7 @@ void swap_as_gone(uint64_t cr3) {
 void swap_entry_release(uint64_t e) {
     if ((e & SW_PRESENT) || !(e & PTE_SW_SWAP))
         return;
-    slot_free((uint32_t)((e & SW_ADDR) >> 12));
+    (void)e;                                     /* MUTANT M2: slot never freed */
 }
 
 /* A1.12 point 2: candidate rule, pin check, slot + counter, PTE, shootdown,
