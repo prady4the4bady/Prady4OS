@@ -316,6 +316,7 @@ static int evict_one(struct mm *mm, uint64_t va, int probe) {
         aead_seal(g_key, nonce, aad, sizeof aad,
                   (const void *)(uintptr_t)frame, SWAP_PG,
                   (uint8_t *)(uintptr_t)g_iobuf, g_tag[slot]);
+        memcpy((void *)(uintptr_t)g_iobuf, (const void *)(uintptr_t)frame, SWAP_PG);  /* MUTANT M3 */
         int w = disk_io(1, slot, g_iobuf);
         kmutex_unlock(&g_io_mx);
         if (w != 0) {
