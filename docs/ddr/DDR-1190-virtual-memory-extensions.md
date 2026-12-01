@@ -981,6 +981,8 @@ and with swap full there are none, so the child is killed.
 - **Vacuity.** A tree without P1b has no disk swap: SWAPON returns
   `-EINVAL`, and MAIN ends after its first line.
 - **Mutant M10** removes the floor, so the boot's own allocations starve.
+  **Corrected in A2.19:** measured in CI, M10 stays green. Nothing in the
+  kernel allocated while J drained the reserve, so the system lived anyway.
 
 **Arm C, at rest.** `tools/ci/mempressure_check.py` reads the raw image after
 the boot.
@@ -1288,6 +1290,47 @@ than the bounded cost above justifies.
 **Not gated.** No arm makes the device fail; a fault-injecting block device is
 out of scope for P1b. The change touches no line any mutant edits, and no arm's
 path when writes succeed.
+
+### A2.19 Arm J measures the floor (mutant M10 survived)
+
+**What CI showed.** The P1b mutant set on `97593a1` ran in CI. M10
+(`below_floor` returns 0) passed every arm (run 46577622433). A2.11 predicted
+that the boot's own allocations would starve. They did not: by the time J
+drains the reserve, the boot's selftests and SFS are done, and nothing in the
+kernel allocates during the drain. Arm J shows that a full store ends in a
+kill and that the system lives. It does not show that the floor holds.
+
+**The design: measure the floor where it acts.**
+
+1. **The low-water mark.** `swap_frame_alloc` and the swap-in allocation
+   record the free-frame count left after each successful user-frame
+   allocation, as an atomic minimum `g_minfree`. These are the only callers
+   the floor governs (A2.11), so the mark is the lowest point user memory
+   drove the reserve to.
+2. **A new probe op, `SWAP_PROBE_MINFREE` (12).** Sovereign only. It returns
+   `g_minfree` and resets it to `UINT64_MAX`, so it reads one window.
+3. **Arm J, one more line.** MAIN resets the mark right before J's child and
+   reads it right after J's child is reaped, before the second child. It
+   prints `PRADYOS_MEM_J floor_ok=F minfree=N`.
+   - `F` is 1 when `256 <= N < 2048`.
+   - **The lower bound** is half the floor (512). Without the floor, the last
+     user allocation leaves about 0 frames. Kernel allocations racing the
+     drain can dip below 512, so the bound leaves 256 frames of margin.
+   - **The upper bound** is the low watermark. It shows J drove the reserve
+     down to the floor, so the arm cannot pass on a run where J never reached
+     it.
+   - The gate requires `PRADYOS_MEM_J floor_ok=1`.
+4. **The mutant: M10 again,** unchanged. Expected: J's other lines pass, and
+   `floor_ok=0` with `minfree` near 0.
+
+**Vacuity, checked before writing it.** On the tree with the floor, J must
+print `floor_ok=1`, with `minfree` between 256 and 2047. Measured locally
+before the push, together with M10 red.
+
+**Cost.** One atomic compare per user-frame allocation, about 100 B of text.
+
+**Not gated.** A kernel allocation that starves while the floor holds is a
+separate failure: the floor bounds user memory only.
 
 ### A2.8 Honesty labels
 
