@@ -1359,3 +1359,138 @@ mutants are shown red in CI. QEMU (TCG, virtio-blk) only, not verified on real
 hardware. It closes no open defect (OPEN-1/2/12/13, U1 to U3). Memory pressure
 changes timing on paths those defects live on, so any new hang or `[apfreeze]`
 signature is a stop.
+
+## Amendment 3: P2 (the page cache) rechecked against `23eea36` (#175), before P2 is built
+
+Section 2 gives P2 one line: a page cache for file data, a write-back thread,
+`fsync` and `sync`. Section 4 gives it two arms, E and F. This amendment reads
+the tree after P1 (#174, #175) and records where the cache sits, what it may
+defer, and the gate. Nothing here is built.
+
+### A3.1 What the tree gives P2
+
+- **No block-layer funnel.** The filesystems call their device's `bd->read` and
+  `bd->write` directly (`sfs.c:134`, `fat32.c:49`, `ext4.c:42`), not
+  `blk_read`/`blk_write`. A cache below the filesystems would have to wrap
+  every driver.
+- **A per-file name exists.** Every filesystem implements `ident`
+  (DDR-1178 A4.2: FAT32, SFS, ext4, pdrive), a number naming the file within
+  its mount, stable across opens. `(mount, ident, page index)` is a cache key
+  with no new per-file state.
+- **Three write models.**
+  - **FAT32 and pdrive** overwrite in place (`shared_write = 1`).
+  - **SFS** is append-only: `sfs_write` refuses `off != size` with `-ENOSYS`.
+    It is copy-on-write: a write's blocks land out of place, then a journal
+    record names the new root, then the device is flushed (`sfs.c:214`, 389).
+  - **ext4** is read-only.
+- **A prepaid write path exists.** `vfs_write_prepaid` (DDR-1178 A4) writes
+  without charging the ADR-032 bucket, for write-back whose bytes were charged
+  earlier, and may run in a thread other than the writer's.
+- **No `fsync` or `sync` syscall.** NSI 126, 127 and 128 are free.
+- **Reclaim exists** (P1b): `swap_frame_alloc` reclaims user pages below the low
+  watermark (A2.10). The cache's frames are kernel frames, so P1b's reclaim does
+  not see them.
+
+### A3.2 Where the cache sits: above the filesystems, in the VFS
+
+`vfs_read` and `vfs_write` consult a cache keyed by `(mnt, ident, page)`.
+- **A miss** calls the filesystem's `read` for the whole page and keeps it.
+- **A hit** copies from the cached page and calls no filesystem op.
+- **A mount whose filesystem has no `ident`** is not cached: it passes through,
+  as today.
+
+**Why not below the filesystems.** SFS's crash consistency rests on order: its
+data blocks reach the disk before the journal record that names them, and the
+flush ends the transaction. A cache below SFS that deferred writes could put
+the record on disk before the data, which breaks replay. A cache above the
+filesystems hands each write to the filesystem whole, so every filesystem keeps
+its own ordering.
+
+### A3.3 What may be deferred: dirty pages on in-place filesystems only
+
+- **FAT32 and pdrive (`shared_write = 1`).** `write` copies into the cached page
+  and marks it dirty; the filesystem is not called. The ADR-032 bucket is
+  charged at `write`, as today. Write-back later calls `vfs_write_prepaid`.
+- **SFS.** Writes stay write-through: `write` calls `sfs_write` at once, then
+  updates the cached page. Deferring an SFS write would move it out of the
+  transaction it was made in (`vfs_txn_begin`/`commit`), and an append whose
+  space check fails later could no longer return its error to the writer.
+- **ext4.** Read-only; reads are cached.
+
+**This narrows section 3's V6.** V6 reads as if every file's writes were
+deferred. After this amendment only in-place filesystems defer; SFS is cached
+for reads only. The checklist line ("page cache with dirty-page write-back")
+holds for FAT32, which the CI gates mount. The operator may reject this
+narrowing; until then it stands.
+
+### A3.4 Write-back, `fsync` and `sync`
+
+- **The thread.** One kernel thread (`sched_create`), woken every second, writes
+  back each page dirty for at least 5 s (V6). It takes the mount lock per page,
+  as any VFS op does.
+- **`fsync(fd)`** (`SYS_FSYNC`, 126) writes back the file's dirty pages, then
+  calls `blk_flush` on the mount's device. It returns the first write error,
+  and a page whose write-back failed stays dirty.
+- **`sync()`** (`SYS_SYNC`, 127) does the same for every mount.
+- **Unmount** writes back first. A dirty page is never dropped silently.
+
+### A3.5 Coherence and invalidation
+
+- **A write** updates the cached page (in-place) or the filesystem then the
+  page (SFS), so a later `read` sees it.
+- **`truncate`, `unlink`, `rename` and unmount** drop the file's pages, after
+  writing back dirty ones on a live file.
+- **File-backed `MAP_SHARED`** (DDR-1178 A4) keeps its own frame table, as
+  today. A `read` of a range dirtied through such a mapping sees it after
+  `msync`, as today. P2 changes neither; unifying the two is recorded as a limit.
+
+### A3.6 Memory: a cap, and reclaim drops clean pages first
+
+- **A cap.** The cache holds at most 1/16 of the PMM's frames (about 1,800 in
+  CI). At the cap, a miss evicts the least recently used clean page; if every
+  page is dirty, the miss writes the oldest back first.
+- **Under pressure.** `swap_wmark` (A2.10) drops clean cache pages before it
+  evicts user pages. A dirty page is written back before its frame is freed.
+
+### A3.7 The gate: `smoke-pagecache`
+
+A probe op, `SYS_PCACHE_PROBE` (NSI 128, sovereign only), gives the probe two
+things:
+- **COUNT:** how many times the VFS called a filesystem's `read` on a mount;
+- **DISCARD:** drop every cached page of a mount, dirty pages included, without
+  writing them. A read after DISCARD shows what is on the device.
+
+The probe (`user/pcachetest.c`) runs on the FAT32 mount.
+
+| Arm | Assertion | Mutant |
+|---|---|---|
+| E | reading the same 4 KiB of a file twice: the second read adds 0 to COUNT, and both reads return the same bytes | M5: the cache is bypassed on read |
+| E2 | after `write`, a `read` of the same range returns the new bytes, before any write-back | M5b: `write` does not update the cached page |
+| F0 | after `write` and an immediate DISCARD, a `read` returns the OLD bytes: the write was deferred, not written through | M5c: in-place writes go straight to the filesystem |
+| F | after `write`, `fsync` and DISCARD, a `read` returns the NEW bytes | M6: `fsync` writes nothing back |
+| F2 | after `write`, 7 s of sleep and DISCARD, a `read` returns the NEW bytes | M6b: the write-back thread never writes |
+| G | `fsync` on an SFS file returns 0, and a read after DISCARD returns its data (write-through) | M6c: SFS writes are deferred, so the DISCARD loses them |
+
+**Vacuity, checked before writing.** On a tree without P2, E fails (every read
+calls the filesystem), F0 fails (writes go through, so the new bytes survive
+DISCARD; DISCARD does not exist, so the op returns `-ENOSYS` and the arm fails
+on that), and `fsync` returns `-ENOSYS`.
+
+### A3.8 Size
+
+About 4 to 6 KiB of text: the cache, the thread, three syscalls. The default
+build has 48,680 B of headroom (CI on `94c59e5`).
+
+### A3.9 Not gated
+
+- The 1/16 cap and the LRU eviction order (no arm fills the cache).
+- Dropping clean pages under memory pressure (A3.6): arm A of
+  `smoke-mempressure` creates no cached file pages.
+- A write-back failure leaving the page dirty (no arm makes the device fail).
+- `MAP_SHARED` coherence (A3.5), unchanged.
+
+### A3.10 Honesty labels
+
+P2 is design only until its arms are green and its mutants are shown red in CI.
+QEMU (TCG, virtio-blk) only, not verified on real hardware. It closes no open
+defect (OPEN-1/2/12/13, U1 to U3).
