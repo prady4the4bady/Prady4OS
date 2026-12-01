@@ -582,7 +582,7 @@ int vfs_read(cap_t cap, const struct vfs_file *f, uint64_t off, void *buf, uint3
         return -1;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     int r;
-    if (pc_on(m)) {
+    if (0 && pc_on(m)) {   /* MUTANT M5 */
         /* DDR-1190 A3.2: whole pages from the cache; a hit calls no fs op. */
         int mi = (int)(m - g_mounts);
         uint64_t ident = m->fs->ident(m->ctx, f);
