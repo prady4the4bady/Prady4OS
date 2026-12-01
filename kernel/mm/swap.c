@@ -243,11 +243,10 @@ static int evict_one(struct mm *mm, uint64_t va, int probe) {
         return -EINVAL;
     uint64_t e = *pte;
     if (!(e & SW_PRESENT) || !(e & VMM_USER) ||
-        (e & (PTE_SW_SHARED | PTE_SW_SHMEM | PTE_SW_COW | PTE_SW_DYING)))
+        (e & (PTE_SW_SHARED | PTE_SW_COW | PTE_SW_DYING)))   /* MUTANT M4: SHMEM dropped */
         return -EINVAL;                          /* V2: never swapped */
     uint64_t frame = e & SW_ADDR;
-    if (pmm_refcount_get(frame) != 1)
-        return -EINVAL;                          /* shared after fork */
+    /* MUTANT M4: refcount check dropped */
     if (__atomic_load_n(&mm->uaccess_active, __ATOMIC_ACQUIRE))
         return SWAP_SKIPPED_PINNED;              /* A1.10 point 2 */
     if (swap_key_init() < 0)
