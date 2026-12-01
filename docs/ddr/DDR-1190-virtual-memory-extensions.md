@@ -1494,3 +1494,32 @@ build has 48,680 B of headroom (CI on `94c59e5`).
 P2 is design only until its arms are green and its mutants are shown red in CI.
 QEMU (TCG, virtio-blk) only, not verified on real hardware. It closes no open
 defect (OPEN-1/2/12/13, U1 to U3).
+
+### A3.11 Refinements from reading `vfs.c` and `fat32.c`, before code
+
+- **Only overwrites are deferred.** `fat32_write` allocates clusters when a write
+  extends the file, and the first write to an empty file sets `f->cookie`, the
+  file's first cluster. A write-back that ran later from a copy of the open
+  file's `vfs_file` would allocate a second chain, or leave the caller's handle
+  with `cookie = 0`. So A3.3 narrows further:
+  - a write that ends at or below the file's size on disk is deferred: it only
+    overwrites clusters that already exist, and changes neither the size nor the
+    chain;
+  - a write that extends the file goes through at once (`fs->write`), then the
+    cached page is updated, as for SFS.
+- **The write-back handle.** Each cached file keeps one copy of its
+  `vfs_file`, taken at the first deferred write. Only overwrites use it, and an
+  overwrite never changes the first cluster, so the copy stays valid.
+- **`unlink` discards; it does not write back.** `vfs_unlink` takes a path. It
+  resolves the file under the mount lock (`fs->open`), takes its `ident`, and
+  drops the file's pages, dirty pages included, before calling `fs->unlink`.
+  Writing back a deleted file would write into freed clusters.
+- **`rename` and `truncate` write back first, then drop.** FAT32's `ident` is
+  the directory entry's location (`fat32_ident`), so a rename changes it.
+  Pages kept under the old `ident` would carry a handle whose directory entry
+  has moved, and a page past a truncated end would write into freed clusters.
+  Both therefore write the file's dirty pages back, drop all its pages, and only
+  then call the filesystem.
+- **A file's size in the cache.** Because extending writes go through, the
+  size on disk is always the file's true size, and `read` keeps using
+  `f->size` as today.
