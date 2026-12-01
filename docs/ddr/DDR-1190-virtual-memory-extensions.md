@@ -1649,3 +1649,56 @@ page always fails at that page, because only whole pages are cached.
   Both are linear in the cache size: 1/16 of PMM frames, 16,384 slots at
   1 GiB. An index and a clean-page LRU list are left to C2.1 P3, which
   rewrites reclaim.
+
+### A3.16 Review fixes on `a22f685` (CodeRabbit review 6133791202)
+
+- **A write through refreshes the write-back handle's size.**
+  - The failure: on FAT32, `fat32_write` writes `max(end, f->size)` into the
+    directory entry. Take one handle on a 4,096-byte file. It defers an
+    overwrite, then appends 4,096 bytes. The append goes through and sets the
+    entry to 8,192. The later write-back used the saved handle, size 4,096, and
+    set the entry back to 4,096, hiding the append. This needs one handle and
+    two writes within 5 s.
+  - The fix: after a successful write through on a cached mount, if the file
+    has a write-back handle, its size is raised to the writer's size, if
+    larger.
+  - New arm **X**:
+    1. a deferred overwrite at 600;
+    2. an append of 16 bytes of `G` at 8,192;
+    3. `fsync`;
+    4. the file reopened, and 16 bytes read at 8,192.
+
+    Sentinel `PRADYOS_PC_X grown=1`. New mutant **M7** removes the refresh and
+    must turn X red.
+- **A read past the reader's size writes back the file's dirty pages in that
+  range first.**
+  - The failure: on pdrive a read uses the file's current size. Take a reader
+    whose handle size is stale (0) while another handle has grown the file and
+    deferred an overwrite. Under A3.14 that reader went to the filesystem and
+    got the old byte.
+  - The fix: if any dirty page of the file lies in the part of the read past
+    `f->size`, the file is written back before the filesystem is read. A
+    write-back error is returned instead of stale bytes.
+  - FAT32 clamps to the descriptor's size, so its result is unchanged.
+  - Not gated: the probe runs on FAT32, where the case cannot occur, and pdrive
+    has no probe.
+- **FAT32 unlink tombstones the entry before freeing the chain.**
+  - The failure: `fat32_unlink` freed the cluster chain, then wrote the
+    tombstone. If the tombstone write failed, the file stayed, A3.14 kept its
+    dirty pages, and a later write-back wrote into clusters another file could
+    already own.
+  - The fix: the tombstone is written first. The chain is freed only if that
+    write succeeded. A failure between the two leaks the chain (`fsck`
+    reclaims it) instead of sharing it.
+  - Not gated: it needs a block-device write error, which no gate injects.
+- **Not changed, recorded as a limit: an open handle to an unlinked FAT32
+  file.**
+  - CodeRabbit's outside-diff Major on `sys_open`'s O_TRUNC pair
+    (unlink + create) traces to this.
+  - A FAT32 file is named by its directory slot (DDR-1178 A4.2), and FAT32
+    keeps no open-file references. After an unlink, a new file can take the
+    same slot. A handle to the old file then writes its stale first cluster
+    and size into the new file's entry, with or without the cache: a direct
+    `fat32_write` does exactly that.
+  - The cache neither adds the hazard nor closes it. Closing it needs
+    open-file references in the VFS, a change beyond C2.1 P2.
