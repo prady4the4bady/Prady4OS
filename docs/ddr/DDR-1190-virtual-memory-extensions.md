@@ -1523,3 +1523,17 @@ defect (OPEN-1/2/12/13, U1 to U3).
 - **A file's size in the cache.** Because extending writes go through, the
   size on disk is always the file's true size, and `read` keeps using
   `f->size` as today.
+
+### A3.12 Found by the first boot: the syscall table, and arm G
+
+- **The syscall table.** `MAX_SYSCALLS` was 128, so NSI 128
+  (`SYS_PCACHE_PROBE`) panicked at boot in `syscall_register()` (measured:
+  `PANIC: syscall_register() past MAX_SYSCALLS`, every local gate). The table
+  grows to 192 entries, 512 B of BSS. No other table is sized by the syscall
+  count.
+- **Arm G is not gated.** An SFS probe needs its own process rooted on the SFS
+  mount and an entry in `smnt_pid`, which the destructive SFS self-test waits
+  on before it reformats the volume. SFS writes are never deferred by
+  construction: `sfs_write` accepts only `off == size`, so the deferral
+  condition `off + len <= size` cannot hold for a write of at least one byte,
+  and SFS's `shared_write` is 0. Mutant M6c is therefore dropped with the arm.
