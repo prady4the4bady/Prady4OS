@@ -1597,3 +1597,55 @@ The rule below makes the cache serve only bytes a direct read would give.
 - **A write that goes through updates the cache whatever the file's `ident`.**
   The guard tested `ident != 0`, and pdrive's first file has `ident` 0, so its
   appends left a stale cached page. A flag now records that the mount is cached.
+
+### A3.15 A deferred write is all or nothing; arm S checks persistence; F2 polls
+
+CodeRabbit's second review of `7eed608` (review 6132414833) found that a
+deferred write spanning several pages could change the first page in the cache
+and then fail on a later one. The fallback wrote the cache back and then wrote
+the range through. If that direct write failed, the caller got an error while
+the cache, and possibly the device, held the new bytes of the first page.
+Under A3.14 this is not rare: an overwrite reaching the file's last, partial
+page always fails at that page, because only whole pages are cached.
+
+- **A deferred write changes no cached byte until every page is held.**
+  - First, every page of the range is brought into the cache (`pc_get`). If one
+    cannot be (a partial last page, no frame, no slot), the write goes through
+    and no cached byte has changed.
+  - Then, under one hold of `g_pc_lk`, every page is looked up again. If one
+    was evicted in between, nothing is copied and the write goes through.
+    Otherwise every page is copied and marked dirty.
+  - The fallback write-back of A3.3 is removed: there is no partly deferred
+    write left to write back.
+  - A write that goes through still updates the pages that are cached, only
+    when it succeeds (A3.5).
+- **A deferred write is at most 16 pages (64 KiB).** The second step copies
+  with interrupts off. A longer overwrite goes through and updates the cache
+  (A3.5). This bounds the time spent with interrupts off.
+- **Arm S checks persistence.** CodeRabbit's nit on the same review: arm S
+  checked only that `sync()` returns 0, which a handler that writes nothing
+  passes. Arm S now:
+  1. writes 16 bytes of `E` at offset 400 (deferred);
+  2. calls `sync()`;
+  3. calls DISCARD and reads the 16 bytes back.
+
+  The sentinel becomes `PRADYOS_PC_S sync=0 kept=1`. New mutant **M6c**:
+  `vfs_sync_all` writes nothing back. It must turn arm S red.
+- **Arm F2 polls instead of sleeping a fixed 7 s.** CodeRabbit's Minor on the
+  first review: a fixed sleep leaves about one thread period of slack.
+  - A new probe op, `VFS_PC_DIRTY` (2), returns the number of dirty cached
+    pages of the descriptor's file.
+  - F2 polls it every 250 ms, for at most 20 s, until it is 0, then calls
+    DISCARD and reads the bytes back.
+  - A stalled thread still fails the arm: it reaches the deadline and the read
+    shows the old bytes. The F2 sentinel is unchanged. Mutant M6b (the thread
+    never writes) must stay red.
+- **Mutant M5b moves.** `pc_rw` no longer writes, so M5b now removes the copy
+  in the new all-or-nothing step. Arm E2 must still turn red.
+- **Not changed, recorded as limits** (CodeRabbit Minors on the first review):
+  - a lookup scans the slot table under `g_pc_lk`;
+  - `vfs_pcache_shrink` rescans it for each frame it frees.
+
+  Both are linear in the cache size: 1/16 of PMM frames, 16,384 slots at
+  1 GiB. An index and a clean-page LRU list are left to C2.1 P3, which
+  rewrites reclaim.
