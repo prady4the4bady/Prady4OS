@@ -419,7 +419,7 @@ static void swap_wmark(struct mm *own) {
 /* A2.11: with swap full, reclaim cannot raise free frames, and user memory
  * would drain the reserve. Below the floor a user allocation fails instead. */
 static int below_floor(void) {
-    return on_disk() && pmm_free_page_count() < SWAP_WMARK_MIN;
+    return 0;                                    /* MUTANT M10: no floor */
 }
 
 void *swap_frame_alloc(struct mm *own) {
