@@ -1702,3 +1702,161 @@ page always fails at that page, because only whole pages are cached.
     `fat32_write` does exactly that.
   - The cache neither adds the hazard nor closes it. Closing it needs
     open-file references in the VFS, a change beyond C2.1 P2.
+
+### A3.17 Every filesystem's writes are deferred (operator decision 7324165408)
+
+The operator rejected the A3.3 and A3.11 narrowing on #177 (comment
+7324165408). V6 stands as written: every filesystem's writes are deferred, SFS
+included. SFS's crash safety must hold: data reaches the disk before the record
+that names it, and the write-back path keeps that order. This amendment replaces
+A3.3, A3.11's "only an overwrite inside the size" rule, and A3.12's "arm G is not
+gated".
+
+**What is deferred after A3.17**
+
+| Write | Where it waits |
+|---|---|
+| An overwrite of whole cached pages, on FAT32 and pdrive | the page cache (A3.3, A3.15), as before |
+| An append, on FAT32, pdrive and SFS | the file's **append buffer** (below) |
+| ext4 | none: read-only |
+
+A write still goes through in these cases. Each is a limit, recorded:
+
+- The filesystem refuses it. The refusal is returned at once (see
+  "Deciding errors at write time").
+- It is larger than the buffer's cap (64 KiB).
+- The buffer table is full, or no frame is free.
+- On FAT32 or pdrive, it straddles the device end (starts below it, ends past
+  it).
+- It overwrites a partial last page: such a page is not cached (A3.14).
+
+**The append buffer**
+
+- **Shape.**
+  - One per file `(mount, ident)`, at most 16 files at once (`PC_AB`).
+  - Each holds up to 16 frames (64 KiB) of bytes `[base, base + len)`.
+  - `base` is the file's size on the device when the buffer opened.
+  - It is dirty memory: never evicted, counted by the probe's `VFS_PC_DIRTY`.
+- **Which writes it takes.**
+  - FAT32 and pdrive: a write wholly inside `[base, base + 64 KiB)` that starts
+    at or below `base + len`. It may overwrite buffered bytes or extend them.
+  - SFS: only a write at exactly `base + len`. SFS is append-only, and any
+    other offset gets its own `-ENOSYS`.
+  - For SFS, the buffer keeps each write as its own **segment** (at most 4).
+- **When it is written back first.** A write the buffer cannot take, on a file
+  with a buffer, makes the buffer write back first. The write then proceeds as
+  without a buffer. A write-back error is returned to that writer.
+- **The writer's size.** The writer's `f->size` becomes `max(f->size, end)`.
+
+**Deciding errors at write time (A3.3's reason 2)**
+
+Two new optional ops:
+
+```c
+int  defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base,
+                   uint64_t old_end, uint64_t new_end, uint32_t nwrites);
+void defer_unreserve(void *ctx, uint64_t base, uint64_t end);
+```
+
+`defer_reserve` asks whether the filesystem would accept the buffered bytes
+`[base, new_end)` now. It moves the reservation from `old_end` to `new_end`.
+It returns 0, or the error the write itself would return. When it refuses, the
+write goes to the filesystem and returns that error as before.
+
+| Filesystem | `defer_reserve` decides |
+|---|---|
+| SFS | `-EPERM` for a versioned handle, `-ENOSYS` if `base` is not the inode's size, `-EFBIG` if extents + `nwrites` reach 4. Each buffered write stays one extent, so `smoke-vfs-bigwrite`'s pinned `rw=-38 ext5=-27` is unchanged. |
+| FAT32 | Clusters. The free-cluster count is counted by a FAT scan at mount and kept by `alloc_cluster` and `free_chain`. The extra clusters `new_end` needs are reserved. `alloc_cluster` refuses while free ≤ reserved. |
+| pdrive | Bytes against `PDRIVE_MAX_BYTES`, reserved the same way. `pd_write`'s growth check counts the reservation. |
+
+- **SFS has no space check today.** `alloc_run` bumps `next_free` with no bound
+  against `total_blocks`. No space error is lost by deferral, because none
+  exists. Recorded; not changed here.
+- **Errors left for write-back** are device I/O and memory (a frame for SFS
+  compression or for pdrive growth). On those the buffer stays dirty, and
+  `fsync`, `sync` and unmount return the error, as for FAT32 pages (A3.4).
+
+**Reads**
+
+- Bytes below `base`: as before, from the cache and the filesystem.
+- Bytes in `[base, base + len)`: from the buffer.
+  - FAT32 clamps to the reader's `f->size`, as its own read does. A new ops
+    flag, `size_by_handle`, marks that.
+  - SFS and pdrive read to the current size, which the buffer extends.
+
+**Write-back**
+
+- **Order within a file.** The buffer first, then the dirty pages. After the
+  buffer lands, the page write-back handle's size is raised to the new end
+  (`pc_fh_grow`), so the pages' write-back does not write the old size back
+  (A3.16). New mutant **M7** removes that raise and must turn arm X red.
+- **How the buffer is written.**
+  - FAT32 and pdrive: one `fs->write(base, len)`.
+  - SFS: one `fs->write` per segment, in order, each one extent.
+  - The reservation is released just before each write, under the mount lock,
+    so nothing else can take it. It is taken again if the write fails.
+- **Crash order on SFS.** `sfs_write` writes the extent's data blocks, then a
+  copy-on-write inode and the B+tree path. `sfs_commit` then calls
+  `sfs_write_super`, which issues a barrier before the superblock (DDR-1143
+  §10.2): data before the record that names it. The cache writes no SFS block
+  itself, so the driver's order holds. Not gated: proving it needs a power cut
+  between writes, which no gate can cause. `sfs_selftest_journal` already
+  covers the driver's order.
+- **When.**
+  - The thread: buffers older than 5 s.
+  - `fsync` (the file), `sync` (all), unmount.
+  - `rename` and `truncate` of the file.
+  - `txn_begin` (the mount).
+  - A write the buffer cannot take.
+- **Dropped unwritten** (the reservation is released): `unlink` after success,
+  and the probe's DISCARD.
+
+**Transactions (A3.3's reason 1)**
+
+- **`txn_begin` writes back** the mount's pages and buffers, then starts the
+  transaction. It returns the write-back error, if any, and starts none. A3.2
+  dropped them unwritten here. That was harmless while only FAT32 deferred and
+  only SFS has transactions; it is corrected.
+- **Inside a transaction** appends still go to buffers, marked with the
+  transaction.
+  - `txn_commit` writes them back inside the transaction (SFS holds the
+    superblock to commit), then calls `fs->txn_commit`.
+  - `txn_abort` drops them, then calls `fs->txn_abort`.
+  - So no deferred append crosses into or out of a transaction. Page reads
+    still bypass the cache inside a transaction (A3.11).
+
+**Gate arms**
+
+FAT32 arms, on the existing probe, after arm X:
+
+| Arm | Steps | Sentinel |
+|---|---|---|
+| A | append 16 `H` at the end; DISCARD; reopen; read there | `PRADYOS_PC_A deferred=1` (0 bytes) |
+| A2 | append; `fsync`; DISCARD; reopen; read | `PRADYOS_PC_A2 kept=1` |
+
+SFS arms, on a second instance of the probe run with argument `SFS`, rooted on
+the SFS mount, sovereign, its pid in `smnt_pid[6]`. The array grows to 7, so
+the destructive SFS self-test waits for it (A3.12's condition):
+
+| Arm | Steps | Sentinel |
+|---|---|---|
+| G | create `/PCG.TXT`; append 16 `G`; DISCARD; reopen; read at 0 | `PRADYOS_PC_G deferred=1` (0 bytes) |
+| G2 | append 16 `K`; `fsync`; DISCARD; reopen; read | `PRADYOS_PC_G2 kept=1` |
+
+The SFS instance prints `PRADYOS_PC_GDONE`.
+
+New mutants:
+
+| Mutant | Change | Must turn red |
+|---|---|---|
+| M8 | SFS `defer_reserve` refuses: SFS appends go through | arm G |
+| M9 | the append buffer path is skipped for FAT32 | arm A |
+| M9b | `fsync` skips the buffer | arm A2 |
+| M7 | (moved) no `pc_fh_grow` after the buffer write-back | arm X |
+
+**Not gated**
+
+- pdrive: it is a RAM volume with no probe.
+- The FAT32 cluster reservation under a full disk: no gate fills the FAT
+  volume.
+- The SFS crash order (above).
