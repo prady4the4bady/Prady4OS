@@ -240,7 +240,7 @@ static int pc_rw(struct vfs_mount *m, int mi, const struct vfs_file *f, uint64_t
         if (e->frame && e->valid && e->mnt == mi && e->ident == ident && e->pg == pg) {
             uint8_t *p = (uint8_t *)(uintptr_t)e->frame + at;
             if (to_page) {
-                memcpy(p, buf, n);
+                if (!dirty) memcpy(p, buf, n);   /* MUTANT M5b */
                 if (dirty) {
                     if (!e->dirty) { e->dirty = 1; e->dirty_t = g_ticks; }
                     e->wgen++;
