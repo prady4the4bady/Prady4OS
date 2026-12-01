@@ -7890,3 +7890,35 @@ the 2026-11-22 entry are lifted.
   `smoke-mempressure` pass; J reads `floor_ok=1 minfree=511`. M10 left 0, so
   it fails this bound as it failed the old one.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 Amendment 3, C2.1 P2: the page cache, write-back, fsync and sync
+
+- **The cache** (A3.2, `kernel/fs/vfs/vfs.c`): above the filesystems, keyed
+  `(mount, ident, page)`, at most 1/16 of the PMM's frames, allocated on first
+  use. A hit calls no filesystem op. Copies to and from cached frames run under
+  the cache lock, so evicting another mount's clean page cannot free a frame in
+  use.
+- **What is deferred** (A3.3, A3.11): only an overwrite inside the file's size
+  on an in-place filesystem (FAT32, pdrive). Extending writes, SFS (append-only)
+  and every other write go through, then update the cached page.
+- **Write-back** (A3.4): a kernel thread (`pcwb`) writes back pages dirty for
+  5 s; `SYS_FSYNC` (126) and `SYS_SYNC` (127) write back and flush the device;
+  unmount writes back first. A page stays dirty during its write and is cleared
+  only if no write came in meanwhile.
+- **Invalidation** (A3.11): `unlink` discards the file's pages; `rename` and
+  `truncate` write back, then drop; a transaction on the mount bypasses the
+  cache; `msync`'s write-back updates the cached pages.
+- **Memory** (A3.6): `swap_frame_alloc` drops clean cache pages below the low
+  watermark, before user pages are reclaimed.
+- **The syscall table** (A3.12): `MAX_SYSCALLS` 128 to 192; NSI 128 panicked at
+  boot.
+- **Gate `smoke-pagecache`** (shard 7, 300 s, strict; `user/pcachetest.c`,
+  sovereign, FAT32): E `first=1 second=0 same=1`; E2 `seen=1`; F0 `deferred=1`;
+  F `fsync=0 kept=1`; F2 `kept=1`; S `sync=0`. Arm G (SFS write-through) is not
+  gated (A3.12).
+- **Locally:** zero warnings; `kernel.bin` 1,802,712 B (32,296 B under
+  1,835,008 B). `smoke-shell`, `smoke-pagecache`, `smoke-fs`, `smoke-fs-rw`,
+  `smoke-fs-sfs-rw` and `smoke-fs-ext4` pass. One local boot reached the
+  proofs stamp at t=3064 against t=2700 on the P1b tree; one run each under
+  TCG, not verified as a regression.
+- QEMU (TCG) only, not verified on real hardware.

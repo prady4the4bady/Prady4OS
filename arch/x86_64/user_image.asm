@@ -620,3 +620,9 @@ global memtest_elf_end
 memtest_elf:
     incbin "build/memtest.elf"      ; DDR-1190 A2: smoke-mempressure
 memtest_elf_end:
+
+global pcachetest_elf
+global pcachetest_elf_end
+pcachetest_elf:
+    incbin "build/pcachetest.elf"   ; DDR-1190 A3: smoke-pagecache
+pcachetest_elf_end:

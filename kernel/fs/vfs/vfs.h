@@ -119,3 +119,16 @@ int  vfs_readdir(cap_t cap, int mnt, const char *path, int index, char *name, ui
  * private rather than one of g_mounts. */
 void vfs_yieldstall_arm(int hold);
 void vfs_yieldstall_wait(void);
+
+/* DDR-1190 Amendment 3 (C2.1 P2): the page cache. vfs_fsync writes back the
+ * file's deferred pages and flushes its device; vfs_sync_all does it for every
+ * mount. Both return 0 or the first error. vfs_pcache_shrink drops up to
+ * `want` clean pages and returns how many it freed (A3.6). vfs_pcache_probe:
+ * VFS_PC_COUNT returns the filesystem reads made on f's mount, VFS_PC_DISCARD
+ * drops every cached page of that mount unwritten (A3.7, a gate tool). */
+#define VFS_PC_COUNT   0
+#define VFS_PC_DISCARD 1
+int      vfs_fsync(const struct vfs_file *f);
+int      vfs_sync_all(void);
+uint64_t vfs_pcache_shrink(uint64_t want);
+long     vfs_pcache_probe(int op, const struct vfs_file *f);

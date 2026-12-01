@@ -246,3 +246,4 @@
 2	smoke-thread	240	strict
 2	smoke-schedclass	240	strict
 7	smoke-mempressure	720	strict
+7	smoke-pagecache	300	strict

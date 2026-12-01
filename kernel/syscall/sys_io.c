@@ -459,7 +459,37 @@ static long sys_dmesg(long ubuf, long max, long a3, long a4, long a5, long a6) {
     return (long)n;
 }
 
+/* ---- DDR-1190 A3.4, A3.7: fsync, sync, and the page-cache probe ---------- */
+
+static long sys_fsync(long a_fd, long a2, long a3, long a4, long a5, long a6) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    struct fd_entry *e = fd_get(current_thread, (int)a_fd);
+    if (!e || e->kind != FD_VFS || !e->file)
+        return -EBADF;
+    return vfs_fsync(e->file);
+}
+
+static long sys_sync(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    return vfs_sync_all();
+}
+
+/* Sovereign only: DISCARD drops dirty pages unwritten, a test tool (A3.7). */
+static long sys_pcache_probe(long a_op, long a_fd, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (!t || !t->is_sovereign)
+        return -EPERM;
+    struct fd_entry *e = fd_get(t, (int)a_fd);
+    if (!e || e->kind != FD_VFS || !e->file)
+        return -EBADF;
+    return vfs_pcache_probe((int)a_op, e->file);
+}
+
 void sys_io_register(void) {
+    syscall_register(SYS_FSYNC, sys_fsync);            /* DDR-1190 A3.4 */
+    syscall_register(SYS_SYNC, sys_sync);
+    syscall_register(SYS_PCACHE_PROBE, sys_pcache_probe);   /* A3.7 */
     syscall_register(SYS_READ, sys_read);
     syscall_register(SYS_WRITE, sys_write);
     syscall_register(SYS_WRITEV, sys_writev);

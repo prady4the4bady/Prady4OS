@@ -483,6 +483,7 @@ extern const unsigned char domcaptest_elf[], domcaptest_elf_end[]; /* DDR-1149 *
 extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 */
 extern const unsigned char swaptest_elf[], swaptest_elf_end[];     /* DDR-1190 A1.11 */
 extern const unsigned char memtest_elf[], memtest_elf_end[];       /* DDR-1190 A2 */
+extern const unsigned char pcachetest_elf[], pcachetest_elf_end[]; /* DDR-1190 A3 */
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
@@ -3658,6 +3659,21 @@ static void fs_test_thread(void *arg) {
                         kputs("[user] mem probe spawned (MAIN)\r\n");
                     } else {
                         kputs("[user] MEM probe FAILED to load\r\n");
+                    }
+                }
+                /* DDR-1190 A3.7: C2.1 P2, gate smoke-pagecache. Sovereign:
+                 * SYS_PCACHE_PROBE's DISCARD drops dirty pages unwritten. */
+                if (probe_enabled("pcache")) {
+                    uint64_t plen = (uint64_t)((uintptr_t)pcachetest_elf_end -
+                                               (uintptr_t)pcachetest_elf);
+                    struct tcb *pt = 0;
+                    if (elf_load((void *)(uintptr_t)pcachetest_elf, plen,
+                                 "PCACHE", &pt) == ELF_OK && pt) {
+                        pt->is_sovereign = 1;             /* authority BEFORE the first run */
+                        sched_unblock(pt);
+                        kputs("[user] pcache probe spawned\r\n");
+                    } else {
+                        kputs("[user] pcache probe FAILED to load\r\n");
                     }
                 }
                 /* DDR-1037: POSIX poll(). One process -- unlike is_ipc/is_exec
