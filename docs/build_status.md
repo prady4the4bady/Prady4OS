@@ -8004,6 +8004,37 @@ the 2026-11-22 entry are lifted.
     M6b (F2), M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T).
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-02 — DDR-1190 A3.20: FAT32 long-name checksum, read past the buffer, FAT32 geometry (#177)
+
+- **`smoke-rename` red on `968e949`** (shard 6, run
+  [46857436995](https://github.com/prady4the4bady/Prady4OS/actions/runs/46857436995/job/143378038501)):
+  - Locally it failed 2 of 3 runs. A run that created a file after the
+    `mv` showed the old long name opening the new file.
+  - Mechanism: a renamed or unlinked file's VFAT fragments stay on disk,
+    and `dir_scan` attached them to the next 8.3 record created in the
+    freed slot. It never checked the fragment checksum.
+  - Pre-existing since DDR-958; this PR's deferred writes changed when
+    `AETHER.TXT` is created, which exposed it.
+  - Fix: `dir_scan` checks the VFAT checksum against the 8.3 name; a
+    fragment with another checksum starts a new run.
+  - New arm 8 in `smoke-rename`: a file created after the `mv` must not
+    answer to the old long name.
+- **`vfs_read` with `off >= b1`** (CodeRabbit 4767977535, Major): the buffer
+  path now requires `off < b1`, so a read past the buffer cannot count
+  negative or write before the caller's buffer. New arms A0 (FAT32) and G0
+  (SFS).
+- **FAT32 mount** (CodeRabbit 4767867822): `num_fats == 0` and a volume
+  larger than its device are refused. Not gated; the reason is in A3.20.
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B, hash `504ace1c`.
+  - `smoke-rename` passes 5/5.
+  - `smoke-pagecache` prints all 18 sentinels.
+  - 17 more gates pass (the A3.19 list).
+  - `smoke-shell` passes 5/5.
+  - All 14 mutants are red: M5 to M11 as in A3.19, M19 (`smoke-rename`; in
+    this run the failing check was arm 6's, because `AETHER.TXT` took the
+    freed slot before the `cat`), and M20 (A0 and G0).
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-02 — DDR-1190 A3.19: review fixes on `883fe37` (#177, CodeRabbit review 6146292604 and 4766064159)
 
 - **Reservations count growth only and are given back exactly:**

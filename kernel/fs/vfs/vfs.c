@@ -996,7 +996,8 @@ int vfs_read(cap_t cap, const struct vfs_file *f, uint64_t off, void *buf, uint3
         }
     }
     int r;
-    if (ab && end > b0 && b1 > b0) {
+    /* A3.20: off < b1 too, or a read past the buffer counts e0 - off < 0. */
+    if (ab && end > b0 && off < b1 && b1 > b0) {   /* M20 */
         r = 0;
         if (off < b0) {
             r = vfs_read_dev(m, f, off, buf, (uint32_t)(b0 - off));

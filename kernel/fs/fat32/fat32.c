@@ -140,6 +140,7 @@ static int dir_scan(struct fat32_ctx *c, uint32_t dir_clus, const char *want, in
     if (want) comp_key(want, wlen, shortkey);
     char lfn[256];
     int have_lfn = 0;
+    uint8_t lfn_sum = 0;   /* DDR-1190 A3.20: the run's VFAT checksum */
     static const int LIDX[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
 
     uint32_t clus = dir_clus;
@@ -154,6 +155,12 @@ static int dir_scan(struct fat32_ctx *c, uint32_t dir_clus, const char *want, in
                 if ((attr & ATTR_LFN) == ATTR_LFN) {   /* VFAT long-name fragment */
                     int ord = de[0] & 0x1F;
                     if (ord >= 1 && ord <= 19) {
+                        /* DDR-1190 A3.20: a fragment with another checksum
+                         * starts a new run; the old one is not this name. */
+                        if (!have_lfn || de[13] != lfn_sum) {
+                            for (int k = 0; k < 256; k++) lfn[k] = 0;
+                            lfn_sum = de[13];
+                        }
                         int base = (ord - 1) * 13;
                         for (int k = 0; k < 13 && base + k < 255; k++) {
                             uint16_t ch = de[LIDX[k]] | ((uint16_t)de[LIDX[k] + 1] << 8);
@@ -167,7 +174,16 @@ static int dir_scan(struct fat32_ctx *c, uint32_t dir_clus, const char *want, in
                 if (attr & ATTR_VOLUME_ID) { have_lfn = 0; continue; }
 
                 /* Real 8.3 entry: its display name is the accumulated long name
-                 * (if any) else the formatted 8.3 name. */
+                 * (if any) else the formatted 8.3 name. DDR-1190 A3.20: the
+                 * long name belongs to this entry only if its checksum is this
+                 * 8.3 name's; fragments orphaned by a rename or unlink are not. */
+                if (have_lfn) {
+                    uint8_t sum = 0;
+                    for (int i = 0; i < 11; i++)
+                        sum = (uint8_t)(((sum & 1) << 7) + (sum >> 1) + de[i]);
+                    if (sum != lfn_sum)   /* M19 */
+                        have_lfn = 0;
+                }
                 char disp[256];
                 int dlen = 0;
                 if (have_lfn) {
@@ -267,6 +283,9 @@ static int fat32_mount(struct blk_device *bd, void **ctx_out) {
     /* DDR-1190 A3.19: the geometry must describe a volume whose FAT covers
      * its clusters, or the free-cluster scan below reads past the FAT. */
     if (!c->spc || (uint64_t)reserved + (uint64_t)c->num_fats * fatsz32 >= total_sec)
+        return fat32_mount_fail(c);
+    /* DDR-1190 A3.20: no FAT, or a volume larger than its device, is refused. */
+    if (!c->num_fats || (uint64_t)total_sec > bd->capacity_sectors)
         return fat32_mount_fail(c);
     c->total_clus = ((total_sec - c->data_start) / c->spc) + 2;
     if ((uint64_t)fatsz32 * 128 < c->total_clus)

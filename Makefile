@@ -1782,6 +1782,10 @@ smoke-rename: $(IMG) fat-image sfs-image
 	  printf 'echo MARK-LFN-6r2\n'; sleep 0.5; \
 	  printf 'cat /RENLFN.TXT\n'; sleep 0.6; \
 	  printf 'cat /LongFileName.txt\n'; sleep 0.6; \
+	  printf 'echo slot-probe-5q1 > /NEWSLOT.TXT\n'; sleep 0.6; \
+	  printf 'echo MARK-SLOT-5q1\n'; sleep 0.5; \
+	  printf 'cat /LongFileName.txt\n'; sleep 0.6; \
+	  printf 'cat /NEWSLOT.TXT\n'; sleep 0.6; \
 	  printf 'exit\n'; sleep 0.5 ) & \
 	timeout 90 qemu-system-x86_64 -M q35 \
 	    -drive if=none,format=raw,file=$(IMG),id=disk0 -device virtio-blk-pci,drive=disk0,bootindex=0 \
@@ -1817,6 +1821,11 @@ smoke-rename: $(IMG) fat-image sfs-image
 	@#    all pass under that bug because they use short names only.
 	@sed -n '/MARK-LFN-6r2/,$$p' build/rename_serial.log | grep -q 'long name read works' || { echo "[rename] FAIL: long-named file unreadable under its new name (DDR-958)"; tail -40 build/rename_serial.log; exit 1; }
 	@sed -n '/MARK-LFN-6r2/,$$p' build/rename_serial.log | grep -q 'cat: cannot open /LongFileName.txt' || { echo "[rename] FAIL: the OLD long name still resolves after mv (DDR-958)"; tail -40 build/rename_serial.log; exit 1; }
+	@# 8. DDR-1190 A3.20: the OLD long name's fragments stay on disk after the
+	@#    mv. A file created next can take the freed 8.3 slot; the fragments
+	@#    must not name it. Positional, after the marker printed post-create.
+	@sed -n '/MARK-SLOT-5q1/,$$p' build/rename_serial.log | grep -q 'cat: cannot open /LongFileName.txt' || { echo "[rename] FAIL: the OLD long name names a file created after mv (DDR-1190 A3.20)"; tail -40 build/rename_serial.log; exit 1; }
+	@sed -n '/MARK-SLOT-5q1/,$$p' build/rename_serial.log | grep -q 'slot-probe-5q1' || { echo "[rename] FAIL: the file created after mv is unreadable under its own name (DDR-1190 A3.20)"; tail -40 build/rename_serial.log; exit 1; }
 	@# 7. No fault attributable to this run. fat32_rename walks and rewrites
 	@#    directory sectors; a bad slot offset shows up as a fault, not a wrong
 	@#    string, and every assertion above would still pass.
@@ -4721,7 +4730,7 @@ smoke-mempressure: $(IMG) fat-image sfs-image
 #   F   after fsync, DISCARD keeps it                                (M6)
 #   F2  after 7 s, DISCARD keeps it (the write-back thread)          (M6b)
 #   S   sync() returns 0
-PC_SENT := PRADYOS_PC_E first=1 second=0 same=1\nPRADYOS_PC_E2 wrote=16 seen=1\nPRADYOS_PC_F0 deferred=1\nPRADYOS_PC_F fsync=0 kept=1\nPRADYOS_PC_F2 kept=1\nPRADYOS_PC_S sync=0 kept=1\nPRADYOS_PC_X grown=1\nPRADYOS_PC_A deferred=1\nPRADYOS_PC_A2 kept=1\nPRADYOS_PC_T0 noresv=1\nPRADYOS_PC_T deferred=1\nPRADYOS_PC_T2 kept=1\nPRADYOS_PC_DONE\nPRADYOS_PC_G deferred=1\nPRADYOS_PC_G2 kept=1\nPRADYOS_PC_GDONE
+PC_SENT := PRADYOS_PC_E first=1 second=0 same=1\nPRADYOS_PC_E2 wrote=16 seen=1\nPRADYOS_PC_F0 deferred=1\nPRADYOS_PC_F fsync=0 kept=1\nPRADYOS_PC_F2 kept=1\nPRADYOS_PC_S sync=0 kept=1\nPRADYOS_PC_X grown=1\nPRADYOS_PC_A0 pasteof=1\nPRADYOS_PC_A deferred=1\nPRADYOS_PC_A2 kept=1\nPRADYOS_PC_T0 noresv=1\nPRADYOS_PC_T deferred=1\nPRADYOS_PC_T2 kept=1\nPRADYOS_PC_DONE\nPRADYOS_PC_G0 pasteof=1\nPRADYOS_PC_G deferred=1\nPRADYOS_PC_G2 kept=1\nPRADYOS_PC_GDONE
 smoke-pagecache: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/pagecache.log KEEP_SERIAL=1 TIMEOUT_S=300 QEMU_PROBES=pcache \

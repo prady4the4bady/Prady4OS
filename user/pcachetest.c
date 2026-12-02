@@ -103,6 +103,9 @@ __attribute__((noreturn)) static void sfs_main(void) {
     /* G */
     for (int i = 0; i < 16; i++) b16[i] = 'G';
     long gw = nsi(SYS_WRITE, fd, (long)b16, 16);
+    /* G0 (A3.20): a read past the live buffer's end reads the device only. */
+    long g0 = pread_(fd, 24, b16, 4);
+    say("PRADYOS_PC_G0 pasteof=", gw == 16 && g0 == 0, 0, NONE, 0, NONE);
     long gd = probe(fd, PC_DISCARD);
     nsi(SYS_CLOSE, fd, 0, 0);
     fd = nsi(SYS_OPEN, (long)"/PCG.TXT", O_RDWR, 0);
@@ -221,6 +224,10 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void pc_main(long *spp)
     long ae = fd < 0 ? -1 : nsi(SYS_LSEEK, fd, 0, SEEK_END);
     for (int i = 0; i < 16; i++) b16[i] = 'H';
     long aw = ae < 0 ? -1 : pwrite_(fd, ae, b16, 16);
+    /* A0 (A3.20): a read past the live buffer's end reads the device only,
+     * which FAT32 clamps at the handle's size. */
+    r = ae < 0 ? -1 : pread_(fd, ae + 24, b16, 4);
+    say("PRADYOS_PC_A0 pasteof=", aw == 16 && r == 0, 0, NONE, 0, NONE);
     probe(fd, PC_DISCARD);
     nsi(SYS_CLOSE, fd, 0, 0);
     fd = nsi(SYS_OPEN, (long)"/PCACHE.TXT", O_RDWR, 0);
