@@ -2210,3 +2210,77 @@ fix.
   the cap (`2^32 > 0x0FFFFFF7`). That the `fat-image` volume still mounts
   is shown by the FAT gates (`smoke-rename`, `smoke-pagecache` and the
   others), run locally and in CI on the code commit.
+- **Local mount diagnostic, after the fix** (QEMU TCG, not a gate;
+  CodeRabbit 4772476302). The boot's FAT image was copied, its boot sector
+  patched, and attached as the FAT disk, with the SFS disk behind it:
+
+  | Image | `41fcd1a` | `bbea36f` |
+  |---|---|---|
+  | unpatched | not run | mounts FAT32 |
+  | `reserved = 0` | not run | refused; SFS mounts |
+  | the example above (count wraps to 0) | **mounts FAT32** | refused; SFS mounts |
+  | `reserved = 1`, same geometry (count `0xFFFFFFFF`) | refused | refused |
+
+  - The wrap row is the A3.21 case: it mounts before the fix and is refused
+    after it, before the free scan.
+  - The last row does not isolate the new `0x0FFFFFF7` cap. The older
+    FAT-size check (`fatsz32 * 128 < count`) refuses it on both builds.
+
+### A3.22 Found on `bbea36f`: writes that cross the end of the file are written through (CodeRabbit 4772601064)
+
+- **Mechanism.** On an in-place filesystem (FAT32, pdrive), `vfs_write`
+  defers a write in one of two ways:
+  - the append buffer (A3.17, A3.18) takes a write that starts at the
+    file's size `S`, or inside the partial last page `[P, S]`, where
+    `P = S & ~(PC_PG - 1)`;
+  - the page cache (A3.3, A3.11) takes a write that ends at or before `S`.
+- Two kinds of write fit neither, and go to `fs->write`:
+  - **Span:** `off < P` and `off + len > S`. Example: an 8,224-byte file,
+    64 bytes written at 8,190. A write ending at or before `S` (CodeRabbit's
+    two bytes at 8,191) already goes to the page cache. When `S` is a whole
+    number of pages, `P = S`, and the span is a write across the end.
+  - **Hole:** `off > S`. The buffer opens only at `S` or below.
+- The A3.20 limit ("a buffer that starts inside a whole page") is withdrawn.
+  The span does not need one: it splits at `P`.
+- **Fix, before any code:**
+  - **Span:** on an in-place filesystem with both paths on, a write with
+    `off < P` and `off + len > S` is done in two parts, in
+    order, under the mount lock:
+    1. `[off, P)` is a write that ends inside the size. It goes the usual
+       way: the page cache defers it.
+    2. `[P, off + len)` then starts at `P`. The append buffer takes it, as
+       an A3.18 tail buffer when `S` is partial, or as an append when
+       `P = S`.
+  - The result is the first part's count, plus the second's when the first
+    was whole and the second succeeded. A failed second part is a short
+    write: the first part is already done.
+  - **Hole:** on an in-place filesystem, a write at `off > S` opens a buffer
+    at `S`. The buffer holds zeros for `[S, off)`, then the data.
+    - The flush writes the zeros like any other byte, so the device gets a
+      hole of zeros, as `fs->write` would give.
+    - `defer_reserve` already reserves the growth past `S`.
+  - Unchanged: either part falls back to `fs->write` when its own path
+    refuses (a part over 16 pages for the cache, or over `PC_AB_MAX` for the
+    buffer, a full handle table, a failed reserve). These are the bounded
+    fallbacks of A3.11 and A3.17.
+  - SFS has neither case: `sfs_write` refuses `off != size` with `-ENOSYS`.
+- **New arms** (`smoke-pagecache`, FAT32):
+
+  | Arm | Steps | Sentinel |
+  |---|---|---|
+  | T3 | on `/PCACHE.TXT` (8,224 bytes after T2), write 64 bytes at 8,190; DISCARD; reopen; read 34 bytes at 8,190 and the size | `PRADYOS_PC_T3 deferred=1` (old bytes on both sides of `P`, size 8,224) |
+  | T4 | the same write; fsync; DISCARD; reopen; read 64 bytes at 8,190 | `PRADYOS_PC_T4 kept=1` |
+  | T5 | `/PCSPAN.TXT`, 4,096 bytes, fsynced; write 8 bytes at 4,092; DISCARD; reopen; read 8 bytes at 4,092 | `PRADYOS_PC_T5 deferred=1` (4 old bytes, size 4,096) |
+  | T6 | the same write; fsync; DISCARD; reopen; read 8 bytes at 4,092 | `PRADYOS_PC_T6 kept=1` |
+  | H0 | write 4 bytes at size + 100; DISCARD; reopen; read the size | `PRADYOS_PC_H0 deferred=1` (size unchanged) |
+  | H | the same write; fsync; DISCARD; reopen; read 104 bytes at the old size | `PRADYOS_PC_H kept=1` (100 zeros, then the data) |
+
+  - Vacuity: on `bbea36f`, T3, T5 and H0 are written through. The DISCARD
+    then finds nothing to drop, and each reads the new bytes or the new
+    size: `deferred=0`.
+  - T4, T6 and H check that the deferred bytes reach the device. They pass
+    on `bbea36f` too; they are not the mutants' arms.
+- **Mutants:**
+  - **M21**: the span split disabled. Expected red on T3 and T5.
+  - **M21b**: the hole buffer disabled. Expected red on H0.
+- `smoke-pagecache` goes from 18 to 24 sentinels.
