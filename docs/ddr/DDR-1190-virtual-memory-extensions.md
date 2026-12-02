@@ -2076,3 +2076,108 @@ fix.
     before they reach the device would drop them, and the later arms would
     then run on a file that does not exist on disk.
   - The comment that cites A3.11 for the seed is corrected.
+
+### A3.20 Found on `968e949`: a FAT32 long name moves to a new file, and two review fixes
+
+Written before the code. Each item names the evidence, the mechanism, and the
+fix.
+
+- **A FAT32 long name moves to the next file created in the freed slot.**
+  - Evidence:
+    - `build-and-boot (shard 6)` on `968e949` failed `smoke-rename`
+      ([run 46857436995](https://github.com/prady4the4bady/Prady4OS/actions/runs/46857436995/job/143378038501)):
+      `[rename] FAIL: the OLD long name still resolves after mv (DDR-958)`.
+      Shard 6 passed on `883fe37`.
+    - Locally on `968e949` the gate failed 2 of 3 runs. In three more runs
+      with `ls /` added after the last step, `ls` listed both
+      `LongFileName.txt` and `RENLFN.TXT` every time.
+    - A local run that created `/NEWSLOT.TXT` after the `mv` printed
+      `slot-probe-5q1`, the new file's bytes, for `cat /LongFileName.txt`.
+      `ls` then listed `LongFileName.txt`, not `NEWSLOT.TXT`. In a second
+      run, `/AETHER.TXT` (written by the AETHER agent at boot) took the slot
+      first and was listed as `LongFileName.txt` instead.
+  - Mechanism:
+    - `fat32_rename` copies the 8.3 record to a new slot and tombstones the
+      old one. The VFAT fragments before the old record stay on disk
+      (DDR-958 §3). The same holds for `fat32_unlink`.
+    - `dir_scan` drops collected fragments only when it steps over the
+      `0xE5` byte. `dir_alloc_slot` hands that `0xE5` slot to the next
+      create, so the byte is gone.
+    - `dir_scan` then attaches the old fragments to the new record. It never
+      checks the VFAT checksum that each fragment carries (byte 13), which
+      ties the fragment to one 8.3 name.
+    - The defect dates from DDR-958, not from this PR. This PR's deferred
+      writes changed when AETHER.TXT is created, so that create now often
+      falls between the `mv` and the gate's final `cat`.
+  - Fix, in `dir_scan`:
+    - Each fragment's checksum must equal the checksum of the 8.3 name that
+      follows: `sum = ((sum & 1) << 7) + (sum >> 1) + name[i]` over the
+      11 name bytes, 8 bits.
+    - A fragment whose checksum differs from the run before it starts a new
+      run.
+    - If the checksum fails, the record shows and matches its 8.3 name only.
+    - This also covers fragments orphaned by `fat32_unlink` and by other
+      tools. `fat32_create` writes no fragments, and the image tools write
+      correct checksums, so no valid long name is lost.
+  - New arm 8 in `smoke-rename`. After arm 6's last `cat`:
+    - create `/NEWSLOT.TXT` holding `slot-probe-5q1`;
+    - print `MARK-SLOT-5q1`;
+    - `cat /LongFileName.txt` must print `cat: cannot open /LongFileName.txt`;
+    - `cat /NEWSLOT.TXT` must print `slot-probe-5q1`.
+    - Both are checked after the marker only.
+    - Vacuity: the two local runs above are the unfixed tree. In both, the
+      old name opened a file after the create, so the first check fails
+      there.
+  - Mutant **M19**: the checksum comparison in `dir_scan` removed. Expected
+    red on arm 8. M12 to M18 already name P1 mutants in this record, so
+    the new ones take the next free numbers.
+- **`vfs_read` enters the buffer path for a read that starts past the
+  buffer** (CodeRabbit 4767977535, Major).
+  - The path was taken whenever `end > b0`. For `off >= b1`, `e0 = b1` is
+    below `off`. The count `e0 - off` went negative, and the A3.19 suffix
+    read wrote to `buf - (off - e0)`, before the caller's buffer, for
+    `end - e0` bytes.
+  - A read past EOF while a buffer is live therefore returns a negative
+    count. On pdrive, with a stale-size handle, it writes before `buf`.
+  - Fix: the buffer path requires `off < b1`. Then
+    `off <= s0 < e0 <= end`, and every subtraction is non-negative. A read
+    from `b1` on goes to `vfs_read_dev` alone, under the filesystem's own
+    EOF rule.
+  - New arms, each read while the append buffer is still live:
+
+    | Arm | Volume | Steps | Sentinel |
+    |---|---|---|---|
+    | A0 | FAT32 | after arm A's append at `ae`, read 4 bytes at `ae + 24` | `PRADYOS_PC_A0 pasteof=1` (the read returns 0) |
+    | G0 | SFS | after arm G's write of 16 bytes at 0, read 4 bytes at 24 | `PRADYOS_PC_G0 pasteof=1` |
+
+    - Vacuity: on `968e949`, A0 reads `e0 - off = -8`, plus 0 from the
+      device, because FAT32 clamps at the handle's size. G0 reads -8 plus
+      what the SFS device returns at 16 for a file with no bytes on disk.
+      Neither is 0.
+  - Mutant **M20**: the `off < b1` condition removed. Expected red on A0
+    and G0.
+  - `smoke-pagecache` goes from 16 to 18 sentinels.
+- **FAT32 mount checks the volume against the device** (CodeRabbit
+  4767867822).
+  - `total_sec > bd->capacity_sectors` refuses the mount. Every in-tree
+    block driver sets `capacity_sectors`.
+  - `num_fats == 0` refuses the mount. With no FAT, the free scan would
+    read the data region as a FAT.
+  - Not gated:
+    - The boot mounts one FAT volume, built well-formed by `fat-image`.
+    - A malformed-image arm needs a second FAT disk and a mount path for it,
+      and no gate has one.
+    - The checks are two comparisons on the boot sector, and the boot's own
+      volume must still mount. Every FAT gate checks that.
+- **Answered as limits, not changed:**
+  - CodeRabbit's Minor on review 6148818048: a write that spans the last
+    whole page and the partial last page is written through, not deferred.
+    - The data is correct, and the write-through updates any cached page.
+    - Deferring it needs a buffer that starts inside a whole page, which
+      neither A3.17 nor A3.18 has. This is carried to the handoff.
+  - 4766019065, the `O_APPEND` race:
+    - CodeRabbit confirmed it predates this PR (4767890714).
+    - A fix needs the file-wide end, including buffered appends, not the
+      handle's size. It is carried to the handoff, as in A3.19.
+  - 4766019014, `fat_set`'s ignored write errors: FAT32's runtime I/O
+    errors, carried as in A3.19.
