@@ -908,7 +908,7 @@ int vfs_create(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
 static int vfs_read_dev(struct vfs_mount *m, const struct vfs_file *f, uint64_t off,
                         void *buf, uint32_t len) {
     int r;
-    if (pc_on(m)) {
+    if (0 && pc_on(m)) {   /* MUTANT M5 */
         /* DDR-1190 A3.2: whole pages from the cache; a hit calls no fs op. */
         int mi = (int)(m - g_mounts);
         uint64_t ident = m->fs->ident(m->ctx, f);
