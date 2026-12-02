@@ -487,6 +487,8 @@ static int pc_ab_flush(struct vfs_mount *m, int mi, struct pc_ab *ab) {
     return rc;
 }
 
+static const uint8_t g_pc_zero[256];            /* A3.22: a hole's source */
+
 /* A3.17: take a write into the file's append buffer. 1 if taken or refused
  * here (*out is the result), 0 if the write goes the usual way. Mount lock
  * held. */
@@ -526,14 +528,20 @@ static int pc_ab_write(struct vfs_mount *m, int mi, struct vfs_file *f, uint64_t
     }
     /* Open a buffer: an append at the file's end, or, on an in-place
      * filesystem, a write that starts inside a partial last page (A3.18):
-     * the buffer then starts at that page and holds the device's tail. */
+     * the buffer then starts at that page and holds the device's tail. A
+     * write past the end there (A3.22) starts the buffer at the end, with
+     * zeros up to the write. */
     uint64_t base = off;
     int tail = 0;
     if (off != f->size) {
         uint64_t pstart = f->size & ~(uint64_t)(PC_PG - 1);
-        if (!shared || (f->size % PC_PG) == 0 || off < pstart || off > f->size)
-            return 0;
-        base = pstart; tail = 1;                             /* A3.18, M10 */
+        if (shared && off > f->size) {
+            base = f->size;                                  /* A3.22, M21b */
+        } else {
+            if (!shared || (f->size % PC_PG) == 0 || off < pstart || off > f->size)
+                return 0;
+            base = pstart; tail = 1;                         /* A3.18, M10 */
+        }
     }
     uint64_t be = end > f->size ? end : f->size;            /* buffer's end */
     if (be - base > PC_AB_MAX)
@@ -580,6 +588,13 @@ static int pc_ab_write(struct vfs_mount *m, int mi, struct vfs_file *f, uint64_t
                 g_pc_reads[mi]++;
                 ok = m->fs->read(m->ctx, f, base, (void *)(uintptr_t)fr, tn) == (int)tn;
             }
+        }
+        /* A3.22: the hole [size, off) holds zeros; the flush writes them. */
+        for (uint64_t z = f->size; ok && z < off; ) {
+            uint32_t k = off - z < sizeof g_pc_zero ? (uint32_t)(off - z)
+                                                    : (uint32_t)sizeof g_pc_zero;
+            ok = pc_ab_copy(ab, (uint32_t)(z - base), (void *)g_pc_zero, k, 1) == 0;
+            z += k;
         }
         if (ok && pc_ab_copy(ab, (uint32_t)(off - base), (void *)buf, len, 1) == 0) {
             ab->len = (uint32_t)(be - base);
@@ -1077,6 +1092,9 @@ static void budget_refill(void) {
     current_thread->fs_budget_tick = now;
 }
 
+static int vfs_write_part(struct vfs_mount *m, int mi, struct vfs_file *f,
+                          uint64_t off, const void *buf, uint32_t len);
+
 int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint32_t len) {
     struct vfs_mount *m = mnt_get(f->mnt);
     if (!m || !m->fs->write || !cap_ok(cap, CAP_FS_WRITE))
@@ -1096,9 +1114,34 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
          * because the number could not say. A caller can now read it. */
         return -EAGAIN;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    int mi = (int)(m - g_mounts);
+    int r;
+    /* DDR-1190 A3.22: a write from below the last page's start P to past
+     * the end is done as [off, P), which the page cache defers, then
+     * [P, end), which the append buffer takes. */
+    uint64_t ps = f->size & ~(uint64_t)(PC_PG - 1);
+    if (len && m->fs->shared_write && pc_ab_on(m) && pc_on(m) &&
+        off < ps && off + len > f->size) {                   /* M21 */
+        uint32_t hl = (uint32_t)(ps - off);
+        r = vfs_write_part(m, mi, f, off, buf, hl);
+        if (r == (int)hl) {
+            int t = vfs_write_part(m, mi, f, ps, (const uint8_t *)buf + hl, len - hl);
+            if (t > 0) r += t;
+        }
+    } else {
+        r = vfs_write_part(m, mi, f, off, buf, len);
+    }
+    mnt_unlock(m);
+    if (r > 0)
+        current_thread->fs_write_budget -= (uint64_t)r;
+    return r;
+}
+
+/* One write, deferred where a path takes it, else through. Mount lock held. */
+static int vfs_write_part(struct vfs_mount *m, int mi, struct vfs_file *f,
+                          uint64_t off, const void *buf, uint32_t len) {
     int r = -1;
     int done = 0;
-    int mi = (int)(m - g_mounts);
     uint64_t ident = 0;
     int cached = 0;
     /* DDR-1190 A3.17: an append waits in the file's append buffer. */
@@ -1136,9 +1179,6 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
             pc_fh_grow(mi, ident, f->size);               /* A3.16 */
         }
     }
-    mnt_unlock(m);
-    if (r > 0)
-        current_thread->fs_write_budget -= (uint64_t)r;
     return r;
 }
 

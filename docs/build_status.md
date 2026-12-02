@@ -8004,6 +8004,37 @@ the 2026-11-22 entry are lifted.
     M6b (F2), M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T).
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-02 — DDR-1190 A3.22: writes across the end of a FAT32 file are deferred (#177)
+
+- **Mechanism** (CodeRabbit 4772601064): on an in-place filesystem, the
+  append buffer took writes from the last page's start `P` on, and the page
+  cache took writes ending inside the size. Two kinds went to `fs->write`:
+  - a write from below `P` to past the end;
+  - a write past the end.
+- **Fix:**
+  - The first is split at `P`. The page cache takes `[off, P)`; the append
+    buffer takes `[P, end)`.
+  - The second opens a buffer at the end, zero-filled up to the write.
+  - Design first, on its own, in `d3fb072`.
+- **Gate:** `smoke-pagecache` gains arms T3, T4, T5, T6, H0 and H, and goes
+  from 18 to 24 sentinels.
+- **Mutants, local (QEMU TCG):**
+  - M21 (the split disabled): T3 and T5 print `deferred=0`, and the gate
+    fails.
+  - M21b (the hole buffer disabled): H0 prints `deferred=0`, and the gate
+    fails.
+- **Locally:** zero warnings; `kernel.bin` 1,823,192 B, hash `259ba4f3`.
+  - `smoke-pagecache` prints all 24 sentinels.
+  - `smoke-rename` passes 2/2.
+  - The 17 other FS gates from A3.20 pass: `smoke-fs`, `smoke-fs-rw`,
+    `smoke-fs-sfs-rw`, `smoke-fat32-multicluster`, `smoke-ftruncate`,
+    `smoke-fsrm`, `smoke-sfs-persist`, `smoke-sfs-gc`, `smoke-sfs-unlink`,
+    `smoke-sfs-dirs`, `smoke-rename-sfs`, `smoke-sfsroot`,
+    `smoke-aether-sfsroot`, `smoke-vfs-bigwrite`, `smoke-shm`,
+    `smoke-fs-budget` and `smoke-fs-liveness`.
+  - `smoke-shell` passes 5/5.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-02 — DDR-1190 A3.21: the FAT32 cluster count can no longer wrap (#177)
 
 - **Mechanism** (CodeRabbit 4770477789): `fat32_mount` counted clusters in

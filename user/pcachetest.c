@@ -268,6 +268,82 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void pc_main(long *spp)
     say("PRADYOS_PC_T2 kept=", t2w == 1 && t2f == 0 && r == 1 && one == 'T',
         0, NONE, 0, NONE);
 
+    /* T3 (A3.22): 64 bytes at FILE_LEN - 2 run from page 1 across the end
+     * (FILE_LEN + 32). Both parts are deferred, so DISCARD loses both. */
+    char sp[104];
+    for (int i = 0; i < 64; i++) sp[i] = 'U';
+    long t3w = fd < 0 ? -1 : pwrite_(fd, FILE_LEN - 2, sp, 64);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCACHE.TXT", O_RDWR, 0);
+    for (int i = 0; i < 34; i++) sp[i] = 0;
+    r = fd < 0 ? -1 : pread_(fd, FILE_LEN - 2, sp, 34);
+    long t3s = fd < 0 ? -1 : nsi(SYS_LSEEK, fd, 0, SEEK_END);
+    say("PRADYOS_PC_T3 deferred=", t3w == 64 && r == 34 && sp[0] == 'A' && sp[1] == 'A' &&
+        sp[2] == 'G' && t3s == FILE_LEN + 32, 0, NONE, 0, NONE);
+
+    /* T4 */
+    for (int i = 0; i < 64; i++) sp[i] = 'U';
+    long t4w = fd < 0 ? -1 : pwrite_(fd, FILE_LEN - 2, sp, 64);
+    long t4f = nsi(SYS_FSYNC, fd, 0, 0);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCACHE.TXT", O_RDWR, 0);
+    for (int i = 0; i < 64; i++) sp[i] = 0;
+    r = fd < 0 ? -1 : pread_(fd, FILE_LEN - 2, sp, 64);
+    say("PRADYOS_PC_T4 kept=", t4w == 64 && t4f == 0 && r == 64 && all(sp, 64, 'U'),
+        0, NONE, 0, NONE);
+    nsi(SYS_CLOSE, fd, 0, 0);
+
+    /* T5 (A3.22): a whole-page file; 8 bytes at 4092 cross its end. */
+    fd = nsi(SYS_OPEN, (long)"/PCSPAN.TXT", O_RDWR | O_CREAT | O_TRUNC, 0);
+    for (long i = 0; i < 4096; i++) page[i] = 'a';
+    long t5s = fd < 0 ? -1 : pwrite_(fd, 0, page, 4096);
+    long t5f = nsi(SYS_FSYNC, fd, 0, 0);
+    for (int i = 0; i < 8; i++) sp[i] = 'b';
+    long t5w = fd < 0 ? -1 : pwrite_(fd, 4092, sp, 8);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCSPAN.TXT", O_RDWR, 0);
+    for (int i = 0; i < 8; i++) sp[i] = 0;
+    r = fd < 0 ? -1 : pread_(fd, 4092, sp, 8);
+    say("PRADYOS_PC_T5 deferred=", t5s == 4096 && t5f == 0 && t5w == 8 && r == 4 &&
+        all(sp, 4, 'a'), 0, NONE, 0, NONE);
+
+    /* T6 */
+    for (int i = 0; i < 8; i++) sp[i] = 'b';
+    long t6w = fd < 0 ? -1 : pwrite_(fd, 4092, sp, 8);
+    long t6f = nsi(SYS_FSYNC, fd, 0, 0);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCSPAN.TXT", O_RDWR, 0);
+    for (int i = 0; i < 8; i++) sp[i] = 0;
+    r = fd < 0 ? -1 : pread_(fd, 4092, sp, 8);
+    say("PRADYOS_PC_T6 kept=", t6w == 8 && t6f == 0 && r == 8 && all(sp, 8, 'b'),
+        0, NONE, 0, NONE);
+
+    /* H0 (A3.22): 4 bytes 100 past the end (4100 after T6). */
+    long hs = fd < 0 ? -1 : nsi(SYS_LSEEK, fd, 0, SEEK_END);
+    for (int i = 0; i < 4; i++) sp[i] = 'c';
+    long h0w = hs < 0 ? -1 : pwrite_(fd, hs + 100, sp, 4);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCSPAN.TXT", O_RDWR, 0);
+    long h0s = fd < 0 ? -1 : nsi(SYS_LSEEK, fd, 0, SEEK_END);
+    say("PRADYOS_PC_H0 deferred=", hs == 4100 && h0w == 4 && h0s == hs, 0, NONE, 0, NONE);
+
+    /* H: the same write, fsynced; the hole reads as zeros. */
+    for (int i = 0; i < 4; i++) sp[i] = 'c';
+    long hw = hs < 0 ? -1 : pwrite_(fd, hs + 100, sp, 4);
+    long hf = nsi(SYS_FSYNC, fd, 0, 0);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCSPAN.TXT", O_RDWR, 0);
+    for (int i = 0; i < 104; i++) sp[i] = 'x';
+    r = fd < 0 || hs < 0 ? -1 : pread_(fd, hs, sp, 104);
+    say("PRADYOS_PC_H kept=", hw == 4 && hf == 0 && r == 104 && all(sp, 100, 0) &&
+        all(sp + 100, 4, 'c'), 0, NONE, 0, NONE);
+
     nsi(SYS_CLOSE, fd, 0, 0);
     say("PRADYOS_PC_DONE", NONE, 0, NONE, 0, NONE);
     nsi(SYS_EXIT, 0, 0, 0);
