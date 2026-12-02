@@ -2181,3 +2181,32 @@ fix.
       handle's size. It is carried to the handoff, as in A3.19.
   - 4766019014, `fat_set`'s ignored write errors: FAT32's runtime I/O
     errors, carried as in A3.19.
+
+### A3.21 Found on `41fcd1a`: the FAT32 cluster count can wrap (CodeRabbit 4770477789)
+
+- **Mechanism.** `fat32_mount` computes
+  `total_clus = (total_sec - data_start) / spc + 2` in 32 bits.
+  - Take `reserved = 0`, one FAT, `fatsz32 = 1`, `spc = 1` and
+    `total_sec = capacity_sectors = 0xFFFFFFFF`.
+  - Every A3.19 and A3.20 check passes, `data_start = 1`, and the count is
+    `0xFFFFFFFE + 2 = 2^32`, which wraps to 0.
+  - The FAT-size check `fatsz32 * 128 < total_clus` then passes for a
+    one-sector FAT, and the free scan is skipped. Later allocation walks a
+    FAT that cannot hold the volume's clusters.
+- **Fix, before any code:**
+  - `reserved == 0` refuses the mount. The FAT would then start in the boot
+    sector, which no FAT32 volume does.
+  - The count is computed in 64 bits. The mount is refused when it exceeds
+    `0x0FFFFFF7`, the cluster numbers FAT32 can name (0 to `0x0FFFFFF6`), or
+    when the FAT has fewer entries than the count. Only then is it stored
+    in the 32-bit `total_clus`.
+  - The cap also keeps `cl * 4` in the free scan inside 32 bits.
+- **Not gated**, for A3.20's reasons:
+  - The boot mounts one FAT volume, built well-formed by `fat-image`.
+  - A malformed-image arm needs a second FAT disk and a mount path for it,
+    and no gate has one.
+  - The boot's own volume must still mount, and every FAT gate checks that.
+- **Checked by arithmetic, not by a mount:** the example above now fails
+  the cap (`2^32 > 0x0FFFFFF7`). That the `fat-image` volume still mounts
+  is shown by the FAT gates (`smoke-rename`, `smoke-pagecache` and the
+  others), run locally and in CI on the code commit.
