@@ -1860,3 +1860,100 @@ New mutants:
 - The FAT32 cluster reservation under a full disk: no gate fills the FAT
   volume.
 - The SFS crash order (above).
+
+### A3.18 Found by the first boots of A3.17
+
+Three gaps in A3.17, each found by a local boot of `smoke-pagecache` and fixed
+before any commit of the code:
+
+- **A new handle sees the logical size.**
+  - The failure: the kernel's SFS self-test `[sfs] hier dirs` writes 15 bytes,
+    opens the file afresh and expects `size == 15`. `vfs_open` took the size
+    from the device inode, which is 0 while the bytes wait in the buffer.
+    Every gate's boot printed `[sfs] hier dirs FAIL`.
+  - The fix: `vfs_open` raises the size it returns to the buffer's end. This
+    holds for every filesystem.
+  - Not changed, recorded: `vfs_readdir`'s sizes are still the device's,
+    because a directory listing names no file identity.
+- **A write the buffer cannot take writes it back first, including a write
+  wholly below the device end.**
+  - A3.17 let a FAT32 write wholly below `base` go past the buffer. That
+    handle's size can include buffered bytes (previous fix). `fat32_write`
+    writes `max(end, f->size)` into the directory entry, so the entry could
+    name bytes the device does not hold yet.
+  - Writing the buffer back first means the filesystem's size is always one it
+    holds. Page write-back already caps its handle's size at the device end
+    while a buffer remains.
+- **A full buffer table makes room; it does not refuse.**
+  - The failure: arm G read `deferred=0`, while the A arms passed. A debug
+    boot (not committed) printed every buffer write-back and drop. The
+    kernel's SFS self-tests had filled all 16 slots with appends younger
+    than the 5 s age, so G's append found no slot and went through. The
+    probe's DISCARD then dropped those 16 buffers.
+  - The fix: with no free slot, the oldest buffer of the same mount (the only
+    mount whose lock is held) is written back to make room. Only when no
+    buffer of that mount exists, or its write-back fails, does the append go
+    through.
+- **The partial last page is deferred too** (CodeRabbit review 6139400402 on
+  `e99cd6e`).
+  - The gap: under A3.14 only whole pages are cached, so an overwrite of a
+    file's partial last page, such as a one-byte overwrite of a small FAT32
+    file, went through. That contradicts "every filesystem's writes are
+    deferred".
+  - The fix, on FAT32 and pdrive (in-place filesystems), lets the append
+    buffer start at the last page's boundary:
+    1. A write that starts inside the partial last page opens a buffer with
+       `base` = that page's first byte.
+    2. The buffer is filled with the device's bytes `[base, size)`. The read
+       must return all of them, or the buffer is not opened, so a short fill
+       never publishes zeros (A3.14's rule).
+    3. Overwrites inside the tail and appends past it then wait in the same
+       buffer.
+    4. Its write-back is one `fs->write(base, len)`, which rewrites the tail
+       in place and extends the file. The cluster reservation counts from
+       `base`, so it is generous by the tail's clusters.
+  - SFS has no in-place overwrite (`-ENOSYS`), so nothing changes there.
+  - Writes that still go through are bounded-resource fallbacks only: larger
+    than the cap, no slot after making room, or no frame.
+  - New FAT32 arms:
+
+    | Arm | Steps | Sentinel |
+    |---|---|---|
+    | T | a 1-byte overwrite inside the partial last page; DISCARD; read | `PRADYOS_PC_T deferred=1` (old byte) |
+    | T2 | the same overwrite; `fsync`; DISCARD; read | `PRADYOS_PC_T2 kept=1` (new byte) |
+
+    New mutant **M10**: the tail buffer is not opened, so the overwrite goes
+    through. It must turn T red. M9b (no buffer write-back) also turns T2
+    red.
+- **An SFS write-back that fails part way resumes; it never repeats**
+  (CodeRabbit on `e99cd6e`).
+  - Each segment `sfs_write` accepts leaves the pending part of the buffer
+    before the next is written: `sent` and `sseg` advance, and `[base,
+    base + sent)` is on the device.
+  - A later write-back resumes at the first segment not accepted, at offset
+    `base + sent`, which is the inode's size. So a committed segment is
+    never sent again, and SFS never sees it at a stale offset (it would
+    refuse with `-ENOSYS`).
+  - The reservation for the remaining range is taken again, as A3.17 says.
+- **The SFS free-space GC self-test fsyncs before each unlink.**
+  - The failure: `smoke-fs` failed on `[sfs] freelist persist OK`
+    (measured: `freelist ondisk runs=0`).
+  - The test writes 64 KiB to `/GC.TMP` and unlinks it, eleven times. It
+    expects the extent to reach the disk and its blocks to be reclaimed.
+  - Its writes now wait in the buffer, and an unlink drops a buffer before
+    write-back, so no block was allocated or freed. Its own
+    `free-space GC OK` (`grew=62`) then passed without exercising reclaim
+    at all.
+  - The fix: `vfs_fsync` after each write puts the extent on the device
+    before the unlink, as the test intends. Neither assertion changes.
+- **Arms A and A2 append at the file's actual end** (`lseek(fd, 0, SEEK_END)`),
+  not a fixed offset.
+  - Measured under M9b (no buffer write-back): X's append never reached the
+    device, so A2's fixed offset `FILE_LEN + 16` lay past the reopened end.
+    A2's write then went through with a gap, and A2 read back `kept=1` on a
+    broken kernel.
+  - With the actual end, each arm tests its own step whatever an earlier arm
+    left behind. M9b's own arm is A2.
+- **Measured** (local, QEMU TCG): before the tail fix, `smoke-pagecache`
+  printed all 13 sentinels, `G deferred=1` and `G2 kept=1` included. The
+  tail fix is measured with the full chain.
