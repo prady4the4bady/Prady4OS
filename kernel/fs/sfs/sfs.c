@@ -1063,6 +1063,33 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
     return (int)len;
 }
 
+/* DDR-1190 A3.17: may the VFS buffer an append of this file? The same three
+ * refusals sfs_write makes, decided now: a versioned handle is read-only,
+ * only the file's end takes a write, and the file holds at most 4 extents,
+ * counting the `nwrites` buffered writes not yet written (each will be one
+ * extent). SFS keeps no space account (alloc_run bumps next_free without a
+ * bound), so there is nothing to reserve. */
+static long sfs_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base,
+                              uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    (void)old_end; (void)new_end;
+    if (f->dirent_clus != 0)
+        return -EPERM;
+    uint64_t ip = pmm_alloc_page();
+    if (!ip)
+        return -ENOMEM;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    int rc = 0;
+    if (!inode_block_of(c, f->cookie, in))
+        rc = -EIO;
+    else if (base != in->size)
+        rc = -ENOSYS;
+    else if (in->extent_count + nwrites >= 4)
+        rc = -EFBIG;
+    pmm_free_page(ip);
+    return rc;
+}
+
 /* DDR-866 (item 20) — non-zero ftruncate.
  *
  * SFS stores content as up to 4 append-only extents, so a length change is a
@@ -1714,6 +1741,7 @@ static const struct vfs_fs_ops sfs_ops = {
     .umount     = sfs_umount,
     .truncate   = sfs_truncate,          /* DDR-866 */
     .ident = sfs_ident,     /* DDR-1178 A4.2 */
+    .defer_reserve = sfs_defer_reserve,  /* DDR-1190 A3.17 */
 };
 
 void sfs_register(void) {

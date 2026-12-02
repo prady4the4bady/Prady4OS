@@ -171,6 +171,8 @@ USER_SWAP_SRC   := user/swaptest.c       # DDR-1190 A1.11: SYS_SWAP_PROBE (C2.1 
 USER_SWAP_ELF   := build/swaptest.elf
 USER_MEM_SRC    := user/memtest.c        # DDR-1190 A2: reclaim under pressure (C2.1 P1b)
 USER_MEM_ELF    := build/memtest.elf
+USER_PC_SRC     := user/pcachetest.c     # DDR-1190 A3: the page cache (C2.1 P2)
+USER_PC_ELF     := build/pcachetest.elf
 USER_MPROT_ELF := build/mprotecttest.elf
 USER_SLOW_SRC  := user/slowtest.c        # DDR-1068: still running when `wait` runs
 USER_SLOW_ELF  := build/slowtest.elf
@@ -751,6 +753,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SWAP_ELF) build/swaptest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_MEM_SRC) -o build/memtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MEM_ELF) build/memtest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_PC_SRC) -o build/pcachetest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_PC_ELF) build/pcachetest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_SLOW_SRC) -o build/slowtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SLOW_ELF) build/slowtest.o
 	nasm -Werror -f elf64 $(USER_ARGT_SRC) -o build/argtest.o
@@ -804,7 +808,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SFSROOT_ELF) build/sfsroottest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BIGWRITE_SRC) -o build/bigwritetest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_BIGWRITE_ELF) build/bigwritetest.o
-	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
+	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/user_image.asm    -o build/user_image.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/install_blobs.asm -o build/install_blobs.o   # DDR-1143
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/boot.asm          -o build/boot.o
@@ -1778,6 +1782,10 @@ smoke-rename: $(IMG) fat-image sfs-image
 	  printf 'echo MARK-LFN-6r2\n'; sleep 0.5; \
 	  printf 'cat /RENLFN.TXT\n'; sleep 0.6; \
 	  printf 'cat /LongFileName.txt\n'; sleep 0.6; \
+	  printf 'echo slot-probe-5q1 > /NEWSLOT.TXT\n'; sleep 0.6; \
+	  printf 'echo MARK-SLOT-5q1\n'; sleep 0.5; \
+	  printf 'cat /LongFileName.txt\n'; sleep 0.6; \
+	  printf 'cat /NEWSLOT.TXT\n'; sleep 0.6; \
 	  printf 'exit\n'; sleep 0.5 ) & \
 	timeout 90 qemu-system-x86_64 -M q35 \
 	    -drive if=none,format=raw,file=$(IMG),id=disk0 -device virtio-blk-pci,drive=disk0,bootindex=0 \
@@ -1813,6 +1821,11 @@ smoke-rename: $(IMG) fat-image sfs-image
 	@#    all pass under that bug because they use short names only.
 	@sed -n '/MARK-LFN-6r2/,$$p' build/rename_serial.log | grep -q 'long name read works' || { echo "[rename] FAIL: long-named file unreadable under its new name (DDR-958)"; tail -40 build/rename_serial.log; exit 1; }
 	@sed -n '/MARK-LFN-6r2/,$$p' build/rename_serial.log | grep -q 'cat: cannot open /LongFileName.txt' || { echo "[rename] FAIL: the OLD long name still resolves after mv (DDR-958)"; tail -40 build/rename_serial.log; exit 1; }
+	@# 8. DDR-1190 A3.20: the OLD long name's fragments stay on disk after the
+	@#    mv. A file created next can take the freed 8.3 slot; the fragments
+	@#    must not name it. Positional, after the marker printed post-create.
+	@sed -n '/MARK-SLOT-5q1/,$$p' build/rename_serial.log | grep -q 'cat: cannot open /LongFileName.txt' || { echo "[rename] FAIL: the OLD long name names a file created after mv (DDR-1190 A3.20)"; tail -40 build/rename_serial.log; exit 1; }
+	@sed -n '/MARK-SLOT-5q1/,$$p' build/rename_serial.log | grep -q 'slot-probe-5q1' || { echo "[rename] FAIL: the file created after mv is unreadable under its own name (DDR-1190 A3.20)"; tail -40 build/rename_serial.log; exit 1; }
 	@# 7. No fault attributable to this run. fat32_rename walks and rewrites
 	@#    directory sectors; a bad slot offset shows up as a fault, not a wrong
 	@#    string, and every assertion above would still pass.
@@ -4708,6 +4721,23 @@ smoke-mempressure: $(IMG) fat-image sfs-image
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@python3 tools/ci/mempressure_check.py build/swap.img
 	@echo "[mempressure] PASS -- A (every page back), B (slots freed), C (no plaintext at rest), J (swap full: killed, system lives), D (shm), K (vDSO), M (shootdown, 2 CPUs)"
+
+# DDR-1190 Amendment 3 (C2.1 P2): the page cache. user/pcachetest.c, sovereign,
+# rooted on FAT32 (in place, so overwrites inside the size are deferred).
+#   E   a second read of the same 4 KiB makes no filesystem read     (M5)
+#   E2  an overwrite is visible before write-back                    (M5b)
+#   F0  an overwrite is deferred: DISCARD right after it loses it    (M5c)
+#   F   after fsync, DISCARD keeps it                                (M6)
+#   F2  after 7 s, DISCARD keeps it (the write-back thread)          (M6b)
+#   S   sync() returns 0
+PC_SENT := PRADYOS_PC_E first=1 second=0 same=1\nPRADYOS_PC_E2 wrote=16 seen=1\nPRADYOS_PC_F0 deferred=1\nPRADYOS_PC_F fsync=0 kept=1\nPRADYOS_PC_F2 kept=1\nPRADYOS_PC_S sync=0 kept=1\nPRADYOS_PC_X grown=1\nPRADYOS_PC_A0 pasteof=1\nPRADYOS_PC_A deferred=1\nPRADYOS_PC_A2 kept=1\nPRADYOS_PC_T0 noresv=1\nPRADYOS_PC_T deferred=1\nPRADYOS_PC_T2 kept=1\nPRADYOS_PC_T3 deferred=1\nPRADYOS_PC_T4 kept=1\nPRADYOS_PC_T5 deferred=1\nPRADYOS_PC_T6 kept=1\nPRADYOS_PC_H0 deferred=1\nPRADYOS_PC_H kept=1\nPRADYOS_PC_DONE\nPRADYOS_PC_G0 pasteof=1\nPRADYOS_PC_G deferred=1\nPRADYOS_PC_G2 kept=1\nPRADYOS_PC_GDONE
+smoke-pagecache: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	@SERIAL_LOG=$(CURDIR)/build/gatelogs/pagecache.log KEEP_SERIAL=1 TIMEOUT_S=300 QEMU_PROBES=pcache \
+	EXTRA_SENTINEL="$$(printf '$(PC_SENT)')" \
+	FORBIDDEN_SENTINEL="$$(printf 'PCACHE FAIL\npcache probe FAILED to load\npcache SFS probe FAILED to load')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[pagecache] PASS -- E (hit), E2 (visible), F0 (deferred), F (fsync), F2 (thread), S (sync), X (grown), A/A2 (FAT32 append), T0/T/T2 (tail page), T3-T6 (across the end), H0/H (hole), G/G2 (SFS append)"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable
