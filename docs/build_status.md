@@ -8004,6 +8004,25 @@ the 2026-11-22 entry are lifted.
     M6b (F2), M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T).
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-02 — DDR-1190 A3.21: the FAT32 cluster count can no longer wrap (#177)
+
+- **Mechanism** (CodeRabbit 4770477789): `fat32_mount` counted clusters in
+  32 bits. With `reserved = 0`, one 1-sector FAT, `spc = 1` and
+  `total_sec = 0xFFFFFFFF`, the count wrapped to 0, the FAT-size check
+  passed, and the free scan was skipped.
+- **Fix:**
+  - `reserved == 0` refuses the mount.
+  - The count is computed in 64 bits and refused above `0x0FFFFFF7` or above
+    the FAT's entries, before it is stored.
+- Not gated, for A3.20's reasons (no second FAT disk to mount a malformed
+  image).
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B, hash `36e146db`.
+  - `smoke-rename` passes 2/2.
+  - `smoke-pagecache` prints all 18 sentinels.
+  - The 17 other FS gates from A3.20 pass.
+  - `smoke-shell` passes 5/5.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-02 — DDR-1190 A3.20: FAT32 long-name checksum, read past the buffer, FAT32 geometry (#177)
 
 - **`smoke-rename` red on `968e949`** (shard 6, run

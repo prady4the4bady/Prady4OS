@@ -282,14 +282,18 @@ static int fat32_mount(struct blk_device *bd, void **ctx_out) {
     uint32_t total_sec = rd16(b, 19) ? rd16(b, 19) : rd32(b, 32);
     /* DDR-1190 A3.19: the geometry must describe a volume whose FAT covers
      * its clusters, or the free-cluster scan below reads past the FAT. */
-    if (!c->spc || (uint64_t)reserved + (uint64_t)c->num_fats * fatsz32 >= total_sec)
+    if (!reserved || !c->spc ||
+        (uint64_t)reserved + (uint64_t)c->num_fats * fatsz32 >= total_sec)
         return fat32_mount_fail(c);
     /* DDR-1190 A3.20: no FAT, or a volume larger than its device, is refused. */
     if (!c->num_fats || (uint64_t)total_sec > bd->capacity_sectors)
         return fat32_mount_fail(c);
-    c->total_clus = ((total_sec - c->data_start) / c->spc) + 2;
-    if ((uint64_t)fatsz32 * 128 < c->total_clus)
+    /* DDR-1190 A3.21: count in 64 bits; refuse a count FAT32 cannot name
+     * (0..0x0FFFFFF6) or its FAT cannot hold, before it is narrowed. */
+    uint64_t nclus = (uint64_t)(total_sec - c->data_start) / c->spc + 2;
+    if (nclus > 0x0FFFFFF7u || (uint64_t)fatsz32 * 128 < nclus)
         return fat32_mount_fail(c);
+    c->total_clus = (uint32_t)nclus;
     c->free_hint  = 2;
     /* DDR-1190 A3.17: count the free clusters once; alloc_cluster and
      * free_chain keep the count from here on. A3.19: a failed read fails
