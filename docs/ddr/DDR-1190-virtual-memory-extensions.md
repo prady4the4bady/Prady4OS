@@ -1359,3 +1359,153 @@ mutants are shown red in CI. QEMU (TCG, virtio-blk) only, not verified on real
 hardware. It closes no open defect (OPEN-1/2/12/13, U1 to U3). Memory pressure
 changes timing on paths those defects live on, so any new hang or `[apfreeze]`
 signature is a stop.
+
+## Amendment 4: P3 (working-set control) rechecked against `212ffa6`, before P3 is built
+
+Written before the code. P3 is section 2's row: a per-process soft limit
+(`memory.high`-like); reclaim takes from processes over their limit first.
+This amendment is based on `dev/phase1` = `212ffa6`, which has P1b but not
+P2 (#177, still open). P3 uses only P1b's reclaim, so it does not depend on
+the page cache. It merges after #177 (the work order), and the only overlap
+is this file, where both PRs append sections.
+
+### A4.1 What the tree gives P3
+
+- **One reclaim entry point.** `swap_reclaim(own)` walks the address-space
+  ring (A2.3). It try-locks each mm, and `reclaim_scan` takes at most
+  `SWAP_RECLAIM_BATCH` (32) frames per call. The scan is a second-chance clock
+  over the arena, two turns at most.
+- **Every caller of reclaim** goes through `swap_frame_alloc` (the
+  user-data-frame sites) and `swap_wmark` (A2.10). P3 changes only the order
+  in which `swap_reclaim` visits mms, so every caller gets the preference.
+- **No per-process resident count exists.** Resident arena pages enter at:
+  - the eager anonymous `mmap` fill (`sys_mmap.c`);
+  - the file `mmap` fill;
+  - COW copies and demand growth (`vmm_cow.c`);
+  - swap-in.
+
+  They leave through eviction, `munmap`, teardown and `exec`.
+
+### A4.2 The resident count: a walk, not a counter
+
+A counter would have to be exact at every site in A4.1, on code that is
+correct today, and a missed site skews it silently. P3 instead counts by
+walking the page tables:
+
+- `wset_resident(mm)` counts present user leaf PTEs in
+  `[VMM_MMAP_BASE, VMM_MMAP_TOP)`. That is the range reclaim scans (A1.3),
+  and it skips non-present upper levels as `reclaim_scan` does.
+- It runs only for an mm that has a limit, under that mm's lock, once per
+  `swap_reclaim` call.
+- A global count of mms with a limit (`g_wset_n`, atomic) skips the whole
+  phase when it is 0. With no limits set, reclaim costs what it costs today.
+- The cost is O(mapped arena pages) per limited mm per reclaim call. That is
+  recorded, not hidden. Section 6 still applies: under TCG, report
+  instruction counts, not speedups.
+
+### A4.3 The order: over-limit mms first
+
+`swap_reclaim` gains a first phase:
+
+1. If `g_wset_n > 0`, for each mm on the ring (try-lock, with the same skips
+   as today: `rc_hold`, `uaccess_active`) whose limit is nonzero:
+   - `rss = wset_resident(mm)`;
+   - if `rss > high`, `reclaim_scan(mm, min(rss - high, budget))`, where
+     `budget` is what is left of `SWAP_RECLAIM_BATCH`.
+2. The existing round-robin loop, for whatever budget remains.
+
+Two consequences:
+
+- An over-limit mm loses pages before any other, down to its limit, whether
+  or not its pages were recently used. Its first turn clears accessed bits;
+  the second evicts. That is `memory.high`'s meaning: above the limit, the
+  process is the preferred victim.
+- At or below its limit, it is treated like everyone else. The limit is
+  soft: nothing fails because of it, and no allocation is refused because a
+  process is over its limit.
+
+### A4.4 The interface: `SYS_MEM_SOFTLIMIT` (NSI 129)
+
+- **Signature:** `(pid, bytes) -> 0 | -EPERM | -EINVAL`.
+  - `pid` must be 0, the caller's own process. Any other value is `-EPERM`
+    in P3: a soft limit only makes its own process the preferred victim, so
+    setting your own needs no authority. Setting another process's limit is
+    left to C2.2 (cgroups-like groups) and recorded as a limit.
+  - `bytes` is rounded down to pages; 0 removes the limit.
+  - The value is stored in the mm (`wset_high`, pages) under `mm->lock`, and
+    `g_wset_n` is adjusted when the limit goes from 0 to nonzero or back.
+- **Number:** 124 and 125 are taken on `dev/phase1` (`SYS_PSI`,
+  `SYS_SWAP_PROBE`), and #177 takes 126 to 128. P3 takes 129, to be checked
+  against `syscall.h` again when #177 merges.
+- **Fork** copies the limit to the child, because the child is a copy of the
+  parent's memory. **`exec`** builds a new mm, so the limit is gone.
+- **Teardown:** the destroying `mm_put` lowers `g_wset_n` if the mm had a
+  limit.
+- `mm_create` zeroes the mm, so the new field needs no other initialiser
+  (rule 11 is for `struct tcb`; the mm is `memset`).
+
+### A4.5 Gate: arms G and G0 in `smoke-mempressure`
+
+**Arm G** (section 4's row):
+
+1. After arm A's process has exited and its slots are freed, two children
+   start. Each maps `N` pages and touches them, writes "ready" to a pipe,
+   then idles.
+   - G1 first sets a soft limit of `L` pages.
+   - G2 sets none.
+2. A third child, P, then allocates and touches `free + X` pages, so
+   reclaim must free about `X` pages from somewhere.
+3. Each of G1 and G2 then counts its own swap entries
+   (`SWAP_PROBE_SWAPPED`, new op 13: the PTEs of the caller's arena that
+   carry `PTE_SW_SWAP`) and reports.
+4. The parent prints `PRADYOS_MEM_G over=<s1> under=<s2> ok=<0|1>`. It
+   passes when `s1 >= (N - L) * 3/4` and `s2 * 2 < s1`.
+
+`N`, `L` and `X` are set from measurement before the arm is written. The
+starting point is `N = 1024`, `L = 128`, `X = 1024`. The bounds must hold on
+the fixed tree and fail on the unfixed one.
+
+**Vacuity check.** Before the arm is final, it is booted on `212ffa6` (no
+P3) with the limit call returning 0 and doing nothing:
+
+- G1 and G2 are equal and idle there, so the clock should take about the
+  same from each. The arm must read `ok=0`.
+- If it reads `ok=1`, the bounds are wrong and are changed before any code
+  is merged. The measured counts go in A4.7.
+
+**Arm G0:** a child calls `SYS_MEM_SOFTLIMIT(getppid(), 4096)` and must get
+`-EPERM`. It prints `PRADYOS_MEM_G0 eperm=1`.
+
+**Mutants:**
+
+| Mutant | What it breaks | Must turn red |
+|---|---|---|
+| M7 | `swap_reclaim`'s first phase skipped, so the limit is stored but reclaim ignores it | G |
+| M7b | the `pid != 0` refusal removed | G0 |
+
+Each mutant lands on a different arm.
+
+**Time.** G adds two 4 MiB children and one pressure pass to a gate with a
+720 s timeout. Arm A already takes free + 16 MiB, so G is about a quarter of
+A's swap traffic. The run time is measured; the timeout does not change
+unless the measurement says so.
+
+### A4.6 Size
+
+There is one new syscall, one probe op, one walk and a loop phase. The
+kernel's growth is measured on the build. The boot window is DDR-1183's 56
+chunks. The flag builds are already 472 B over it on #177 (blocker
+7337959595 on #45), so P3's own size is reported against both builds, and
+no code is squeezed to fit (operator, DDR-1183).
+
+### A4.7 Measured (filled in when built)
+
+Empty until the arm is booted: the vacuity run on `212ffa6`, the fixed run,
+and M7/M7b.
+
+### A4.8 Honesty labels
+
+- P3 is design only until arms G and G0 are green and M7 and M7b are shown
+  red in CI.
+- QEMU (TCG) only, not verified on real hardware.
+- It closes no open defect (OPEN-1/2/12/13, U1 to U3).
