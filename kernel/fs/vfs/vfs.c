@@ -125,6 +125,32 @@ static struct pc_fh   g_pc_fh[PC_FH];
 static uint64_t       g_pc_reads[VFS_MAX_MOUNTS];   /* fs->read calls (arm E) */
 static int            g_pc_thread;
 
+/* DDR-1190 A3.17: the append buffer. One per file with deferred appends: the
+ * bytes [base, base + len) wait in whole frames until write-back. [base,
+ * base + sent) already reached the device (a write-back that failed part way,
+ * SFS only). SFS keeps each write as its own segment, one extent each. The
+ * buffer belongs to its mount: it is changed only under that mount's lock;
+ * g_pc_lk guards the table. */
+#define PC_AB      16u                    /* files with an append buffer     */
+#define PC_AB_FR   16u                    /* frames per buffer (64 KiB)      */
+#define PC_AB_SEG  4u                     /* SFS: at most 4 extents          */
+#define PC_AB_MAX  (PC_AB_FR * PC_PG)
+struct pc_ab {
+    struct vfs_file vf;                   /* the writer's handle, for write-back */
+    uint64_t ident;
+    uint64_t base;                        /* the file's device size at open  */
+    uint64_t dirty_t;
+    uint64_t frame[PC_AB_FR];
+    uint32_t len;
+    uint32_t sent;
+    uint32_t seg[PC_AB_SEG];              /* SFS: relative end of each write */
+    uint8_t  nseg;
+    uint8_t  sseg;                        /* SFS: segments already written   */
+    int16_t  mnt;
+    uint8_t  used;
+};
+static struct pc_ab   g_pc_ab[PC_AB];
+
 static int pc_ready(void) {
     if (__atomic_load_n(&g_pc_init, __ATOMIC_ACQUIRE))
         return g_pc_init == 1;
@@ -337,6 +363,217 @@ static int pc_dirty_in(int mi, uint64_t ident, uint64_t from, uint64_t to) {
     return any;
 }
 
+/* ---- DDR-1190 A3.17: the append buffer ----------------------------------- */
+
+static void pc_thread_start(void);
+
+static int pc_ab_on(struct vfs_mount *m) {
+    return m->fs->ident && m->fs->defer_reserve && pc_ready();
+}
+
+static struct pc_ab *pc_ab_find(int mi, uint64_t ident) {   /* under g_pc_lk */
+    for (unsigned k = 0; k < PC_AB; k++)
+        if (g_pc_ab[k].used && g_pc_ab[k].mnt == mi && g_pc_ab[k].ident == ident)
+            return &g_pc_ab[k];
+    return 0;
+}
+
+static struct pc_ab *pc_ab_get(int mi, uint64_t ident) {
+    uint64_t fl = spin_lock_irqsave(&g_pc_lk);
+    struct pc_ab *ab = pc_ab_find(mi, ident);
+    spin_unlock_irqrestore(&g_pc_lk, fl);
+    return ab;
+}
+
+/* Copy n bytes between buf and the buffer at relative offset `at`. Into the
+ * buffer, every missing frame is allocated first, so a failure changes no
+ * byte. Mount lock held. 0, or -1 if a frame could not be had. */
+static int pc_ab_copy(struct pc_ab *ab, uint32_t at, void *buf, uint32_t n, int to_ab) {
+    if (!n)
+        return 0;
+    if (at + n > PC_AB_MAX)
+        return -1;
+    for (uint32_t fi = at / PC_PG; fi <= (at + n - 1) / PC_PG; fi++) {
+        if (ab->frame[fi])
+            continue;
+        if (!to_ab)
+            return -1;
+        uint64_t fr = pmm_alloc_page();
+        if (!fr)
+            return -1;
+        ab->frame[fi] = fr;
+    }
+    uint8_t *b = (uint8_t *)buf;
+    while (n) {
+        uint32_t fo = at % PC_PG;
+        uint32_t k = PC_PG - fo < n ? PC_PG - fo : n;
+        uint8_t *p = (uint8_t *)(uintptr_t)ab->frame[at / PC_PG] + fo;
+        if (to_ab) memcpy(p, b, k); else memcpy(b, p, k);
+        at += k; b += k; n -= k;
+    }
+    return 0;
+}
+
+/* Release a buffer and its frames. Mount lock held. */
+static void pc_ab_free(struct pc_ab *ab) {
+    uint64_t fr[PC_AB_FR];
+    for (unsigned i = 0; i < PC_AB_FR; i++) {
+        fr[i] = ab->frame[i];
+        ab->frame[i] = 0;
+    }
+    uint64_t fl = spin_lock_irqsave(&g_pc_lk);
+    ab->used = 0;
+    spin_unlock_irqrestore(&g_pc_lk, fl);
+    for (unsigned i = 0; i < PC_AB_FR; i++)
+        if (fr[i]) pmm_free_page(fr[i]);
+}
+
+/* Drop a buffer unwritten (unlink, DISCARD, transaction abort): its
+ * reservation is given back. Mount lock held. */
+static void pc_ab_drop(struct vfs_mount *m, struct pc_ab *ab) {
+    if (m->fs && m->fs->defer_unreserve && ab->len > ab->sent)
+        m->fs->defer_unreserve(m->ctx, ab->base + ab->sent, ab->base + ab->len);
+    pc_ab_free(ab);
+}
+
+/* A3.17: write the buffer back. FAT32 and pdrive: one write of the rest;
+ * SFS: one write per segment, in order, each one extent, so sfs_write keeps
+ * its own order (data, inode, B+tree, then the superblock after a barrier).
+ * The reservation is released just before the writes and taken again for
+ * whatever is left if one fails. Mount lock held. 0, or the first error. */
+static int pc_ab_flush(struct vfs_mount *m, int mi, struct pc_ab *ab) {
+    int shared = m->fs->shared_write;
+    int rc = 0;
+    if (m->fs->defer_unreserve)
+        m->fs->defer_unreserve(m->ctx, ab->base + ab->sent, ab->base + ab->len);
+    while (ab->sent < ab->len) {
+        uint32_t upto = shared ? ab->len : ab->seg[ab->sseg];
+        uint32_t n = upto - ab->sent;
+        unsigned order = 0;
+        while ((PC_PG << order) < n) order++;
+        uint64_t tmp = pmm_alloc_pages(order);
+        if (!tmp) { rc = -ENOMEM; break; }
+        (void)pc_ab_copy(ab, ab->sent, (void *)(uintptr_t)tmp, n, 0);
+        struct vfs_file vf = ab->vf;
+        vf.size = ab->base + ab->sent;          /* the device size now     */
+        int r = m->fs->write(m->ctx, &vf, ab->base + ab->sent,
+                             (const void *)(uintptr_t)tmp, n);
+        pmm_free_pages(tmp, order);
+        if (r < 0 || (uint32_t)r != n) { rc = r < 0 ? r : -EIO; break; }
+        ab->sent = upto;
+        if (!shared) ab->sseg++;
+    }
+    if (ab->sent == ab->len) {
+        pc_fh_grow(mi, ab->ident, ab->base + ab->len);       /* A3.17, M7 */
+        pc_ab_free(ab);
+        return 0;
+    }
+    if (m->fs->defer_reserve)               /* keep the rest reserved     */
+        (void)m->fs->defer_reserve(m->ctx, &ab->vf, ab->base + ab->sent,
+                                   ab->base + ab->sent, ab->base + ab->len,
+                                   (uint32_t)(ab->nseg - ab->sseg));
+    return rc;
+}
+
+/* A3.17: take a write into the file's append buffer. 1 if taken or refused
+ * here (*out is the result), 0 if the write goes the usual way. Mount lock
+ * held. */
+static int pc_ab_write(struct vfs_mount *m, int mi, struct vfs_file *f, uint64_t ident,
+                       uint64_t off, const void *buf, uint32_t len, int *out) {
+    int shared = m->fs->shared_write;
+    uint64_t end = off + len;
+    struct pc_ab *ab = pc_ab_get(mi, ident);
+    if (ab) {
+        uint64_t dev = ab->base + ab->sent, bend = ab->base + ab->len;
+        /* A write below the buffer is not taken either: the buffer lands
+         * first, so the filesystem never records a size naming bytes it
+         * does not hold yet (FAT32 writes max(end, f->size)). */
+        int take = shared
+            ? (off >= dev && off <= bend && end <= ab->base + PC_AB_MAX)
+            : (off == bend && ab->nseg < PC_AB_SEG && end <= ab->base + PC_AB_MAX);
+        if (take) {
+            uint64_t ne = end > bend ? end : bend;
+            if (m->fs->defer_reserve(m->ctx, f, dev, bend, ne,
+                                     (uint32_t)(ab->nseg - ab->sseg)) == 0) {
+                if (pc_ab_copy(ab, (uint32_t)(off - ab->base), (void *)buf, len, 1) == 0) {
+                    ab->len = (uint32_t)(ne - ab->base);
+                    if (!shared) ab->seg[ab->nseg++] = ab->len;
+                    if (end > f->size) f->size = end;
+                    *out = (int)len;
+                    return 1;
+                }
+                if (m->fs->defer_unreserve && ne > bend)
+                    m->fs->defer_unreserve(m->ctx, bend, ne);
+            }
+        }
+        /* The buffer cannot take it: write the buffer back first. */
+        int w = pc_ab_flush(m, mi, ab);
+        if (w) { *out = w; return 1; }
+    }
+    /* Open a buffer: an append at the file's end, or, on an in-place
+     * filesystem, a write that starts inside a partial last page (A3.18):
+     * the buffer then starts at that page and holds the device's tail. */
+    uint64_t base = off;
+    int tail = 0;
+    if (off != f->size) {
+        uint64_t pstart = f->size & ~(uint64_t)(PC_PG - 1);
+        if (!shared || (f->size % PC_PG) == 0 || off < pstart || off > f->size)
+            return 0;
+        base = pstart; tail = 1;                             /* A3.18, M10 */
+    }
+    uint64_t be = end > f->size ? end : f->size;            /* buffer's end */
+    if (be - base > PC_AB_MAX)
+        return 0;
+    if (m->fs->defer_reserve(m->ctx, f, base, base, be, 0) != 0)
+        return 0;
+    ab = 0;
+    for (int tries = 0; tries < 2 && !ab; tries++) {
+        struct pc_ab *old = 0;
+        uint64_t fl = spin_lock_irqsave(&g_pc_lk);
+        for (unsigned k = 0; k < PC_AB && !ab; k++) {
+            if (!g_pc_ab[k].used) {
+                ab = &g_pc_ab[k];
+                memset(ab, 0, sizeof *ab);
+                ab->used = 1; ab->mnt = (int16_t)mi; ab->ident = ident;
+            } else if (g_pc_ab[k].mnt == mi &&
+                       (!old || g_pc_ab[k].dirty_t < old->dirty_t)) {
+                old = &g_pc_ab[k];
+            }
+        }
+        spin_unlock_irqrestore(&g_pc_lk, fl);
+        /* A3.17: a full table makes room by writing back this mount's oldest
+         * buffer (the only mount whose lock is held); never by refusing. */
+        if (!ab && (!old || pc_ab_flush(m, mi, old) != 0))
+            break;
+    }
+    if (ab) {
+        ab->vf = *f; ab->base = base; ab->dirty_t = g_ticks;
+        int ok = 1;
+        if (tail) {                         /* the device's [base, size)   */
+            uint32_t tn = (uint32_t)(f->size - base);
+            uint64_t fr = pmm_alloc_page();
+            if (!fr) ok = 0;
+            else {
+                ab->frame[0] = fr;
+                g_pc_reads[mi]++;
+                ok = m->fs->read(m->ctx, f, base, (void *)(uintptr_t)fr, tn) == (int)tn;
+            }
+        }
+        if (ok && pc_ab_copy(ab, (uint32_t)(off - base), (void *)buf, len, 1) == 0) {
+            ab->len = (uint32_t)(be - base);
+            if (!shared) { ab->seg[0] = len; ab->nseg = 1; }
+            if (end > f->size) f->size = end;
+            *out = (int)len;
+            pc_thread_start();
+            return 1;
+        }
+        pc_ab_free(ab);
+    }
+    if (m->fs->defer_unreserve)
+        m->fs->defer_unreserve(m->ctx, base, be);
+    return 0;
+}
+
 /* A3.11: keep the latest handle of a file with deferred writes. 0, or -1 if
  * the handle table is full (the caller then writes through). */
 static int pc_fh_note(int mi, uint64_t ident, const struct vfs_file *f) {
@@ -361,6 +598,15 @@ static int pc_fh_note(int mi, uint64_t ident, const struct vfs_file *f) {
  * copied out under g_pc_lk into a bounce frame, so the filesystem never reads
  * a frame eviction could free. */
 static int pc_writeback(struct vfs_mount *m, int mi, uint64_t ident, int all) {
+    /* A3.17: the append buffer first, so the pages' write-back below sees
+     * the grown size. A buffer that is not written stays the device's end. */
+    struct pc_ab *ab = pc_ab_get(mi, ident);
+    if (ab && (all || g_ticks - ab->dirty_t >= PC_AGE_TICKS)) {
+        int w = pc_ab_flush(m, mi, ab);                          /* M9b */
+        if (w)
+            return w;
+        ab = pc_ab_get(mi, ident);
+    }
     uint64_t fl = spin_lock_irqsave(&g_pc_lk);
     struct pc_fh *h = pc_fh_find(mi, ident);
     struct vfs_file vf;
@@ -369,6 +615,8 @@ static int pc_writeback(struct vfs_mount *m, int mi, uint64_t ident, int all) {
     spin_unlock_irqrestore(&g_pc_lk, fl);
     if (!have)
         return 0;
+    if (ab && vf.size > ab->base + ab->sent)
+        vf.size = ab->base + ab->sent;        /* never name unwritten bytes */
     uint64_t bounce = pmm_alloc_page();
     if (!bounce)
         return -ENOMEM;
@@ -421,6 +669,16 @@ static int pc_writeback_mount(struct vfs_mount *m, int mi, int all) {
             if (r && !rc) rc = r;
         }
     }
+    for (unsigned k = 0; k < PC_AB; k++) {   /* A3.17: files with only a buffer */
+        uint64_t fl = spin_lock_irqsave(&g_pc_lk);
+        int go = g_pc_ab[k].used && g_pc_ab[k].mnt == mi;
+        uint64_t ident = g_pc_ab[k].ident;
+        spin_unlock_irqrestore(&g_pc_lk, fl);
+        if (go) {
+            int r = pc_writeback(m, mi, ident, all);
+            if (r && !rc) rc = r;
+        }
+    }
     return rc;
 }
 
@@ -444,6 +702,11 @@ static void pc_drop(int mi, int file, uint64_t ident) {
         if (g_pc_fh[k].used && g_pc_fh[k].mnt == mi && (!file || g_pc_fh[k].ident == ident))
             g_pc_fh[k].used = 0;
     spin_unlock_irqrestore(&g_pc_lk, fl);
+    for (unsigned k = 0; k < PC_AB; k++) {   /* A3.17: and append buffers */
+        struct pc_ab *ab = &g_pc_ab[k];
+        if (ab->used && ab->mnt == mi && (!file || ab->ident == ident))
+            pc_ab_drop(&g_mounts[mi], ab);
+    }
 }
 
 /* A3.6: drop clean pages, least recently used first, until `want` frames are
@@ -484,7 +747,7 @@ static void pc_thread(void *arg) {
             struct vfs_mount *m = &g_mounts[mi];
             if (!m->used || !mnt_lock_live(m))
                 continue;
-            if (m->fs && m->fs->write)            /* A3.14: under the lock */
+            if (m->fs && m->fs->write && !m->txn) /* A3.14: under the lock */
                 (void)pc_writeback_mount(m, mi, 0);
             mnt_unlock(m);
         }
@@ -611,6 +874,11 @@ int vfs_open(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
         return -1;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     int r = m->fs->open(m->ctx, path, out);
+    if (r == 0 && pc_ab_on(m)) {          /* DDR-1190 A3.17: the logical size */
+        struct pc_ab *ab = pc_ab_get((int)(m - g_mounts), m->fs->ident(m->ctx, out));
+        if (ab && ab->base + ab->len > out->size)
+            out->size = ab->base + ab->len;
+    }
     mnt_unlock(m);
     if (r == 0) out->mnt = mnt;
     return r;
@@ -636,11 +904,9 @@ int vfs_create(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     return r;
 }
 
-int vfs_read(cap_t cap, const struct vfs_file *f, uint64_t off, void *buf, uint32_t len) {
-    struct vfs_mount *m = mnt_get(f->mnt);
-    if (!m || !m->fs->read || !cap_ok(cap, CAP_FS_READ))
-        return -1;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+/* The device and the page cache, without the append buffer. Mount lock held. */
+static int vfs_read_dev(struct vfs_mount *m, const struct vfs_file *f, uint64_t off,
+                        void *buf, uint32_t len) {
     int r;
     if (pc_on(m)) {
         /* DDR-1190 A3.2: whole pages from the cache; a hit calls no fs op. */
@@ -667,20 +933,57 @@ int vfs_read(cap_t cap, const struct vfs_file *f, uint64_t off, void *buf, uint3
              * file back first; an error is returned, not stale bytes. */
             if (pc_dirty_in(mi, ident, pos, end)) {
                 int w = pc_writeback(m, mi, ident, 1);
-                if (w < 0) {
-                    mnt_unlock(m);
+                if (w < 0)
                     return pos == off ? w : (int)(pos - off);
-                }
             }
             g_pc_reads[mi]++;
             int k = m->fs->read(m->ctx, f, pos, b, (uint32_t)(end - pos));
-            if (k < 0 && pos == off) { mnt_unlock(m); return k; }
+            if (k < 0 && pos == off) return k;
             pos += k > 0 ? (uint64_t)k : 0;
         }
         r = (int)(pos - off);
     } else {
         r = m->fs->read(m->ctx, f, off, buf, len);
     }
+    return r;
+}
+
+int vfs_read(cap_t cap, const struct vfs_file *f, uint64_t off, void *buf, uint32_t len) {
+    struct vfs_mount *m = mnt_get(f->mnt);
+    if (!m || !m->fs->read || !cap_ok(cap, CAP_FS_READ))
+        return -1;
+    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    /* DDR-1190 A3.17: bytes in the append buffer come from it. FAT32 clamps
+     * to the reader's size, as its own read does; SFS and pdrive read to the
+     * current size, which the buffer extends. */
+    struct pc_ab *ab = 0;
+    uint64_t b0 = 0, b1 = 0, end = off + len;
+    if (len && pc_ab_on(m)) {
+        ab = pc_ab_get((int)(m - g_mounts), m->fs->ident(m->ctx, f));
+        if (ab) {
+            b0 = ab->base;
+            b1 = ab->base + ab->len;
+            if (m->fs->size_by_handle && b1 > f->size)
+                b1 = f->size;
+        }
+    }
+    int r;
+    if (ab && end > b0 && b1 > b0) {
+        r = 0;
+        if (off < b0) {
+            r = vfs_read_dev(m, f, off, buf, (uint32_t)(b0 - off));
+            if (r < 0 || (uint64_t)r < b0 - off)
+                goto out;                     /* short below the buffer     */
+        }
+        uint64_t s0 = off > b0 ? off : b0;
+        uint64_t e0 = end < b1 ? end : b1;
+        if (s0 < e0 && pc_ab_copy(ab, (uint32_t)(s0 - ab->base),
+                                  (uint8_t *)buf + (s0 - off), (uint32_t)(e0 - s0), 0) == 0)
+            r = (int)(e0 - off);
+    } else {
+        r = vfs_read_dev(m, f, off, buf, len);
+    }
+out:
     mnt_unlock(m);
     return r;
 }
@@ -754,7 +1057,12 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
     int mi = (int)(m - g_mounts);
     uint64_t ident = 0;
     int cached = 0;
-    if (pc_on(m)) {
+    /* DDR-1190 A3.17: an append waits in the file's append buffer. */
+    if (len && pc_ab_on(m)) {
+        ident = m->fs->ident(m->ctx, f);
+        done = pc_ab_write(m, mi, f, ident, off, buf, len, &r);
+    }
+    if (!done && pc_on(m)) {
         ident = m->fs->ident(m->ctx, f);
         cached = 1;
         /* DDR-1190 A3.3, A3.11: an overwrite inside the size, on an in-place
@@ -828,6 +1136,11 @@ int vfs_write_prepaid(struct vfs_file *f, uint64_t off, const void *buf, uint32_
     if (!m || !m->fs->write)
         return -1;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (pc_ab_on(m)) {                     /* A3.17: the buffer lands first */
+        struct pc_ab *ab = pc_ab_get((int)(m - g_mounts), m->fs->ident(m->ctx, f));
+        int w = ab ? pc_ab_flush(m, (int)(m - g_mounts), ab) : 0;
+        if (w) { mnt_unlock(m); return w; }
+    }
     int r = m->fs->write(m->ctx, f, off, buf, len);
     if (r > 0 && m->fs->ident && g_pc) {   /* DDR-1190 A3.5: msync write-back */
         int mi = (int)(m - g_mounts);
@@ -962,7 +1275,14 @@ int vfs_txn_begin(cap_t cap, int mnt) {
     if (!m || !m->fs->txn_begin || !cap_ok(cap, CAP_FS_WRITE))
         return -1;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
-    if (g_pc) pc_drop((int)(m - g_mounts), 0, 0);   /* DDR-1190 A3.2 */
+    if (g_pc) {
+        /* DDR-1190 A3.17: write the mount's deferred writes back first, so
+         * none of them is pulled into the transaction; on an error no
+         * transaction starts. Then drop the (clean) pages (A3.2). */
+        int w = pc_writeback_mount(m, (int)(m - g_mounts), 1);
+        if (w) { mnt_unlock(m); return w; }
+        pc_drop((int)(m - g_mounts), 0, 0);
+    }
     int r = m->fs->txn_begin(m->ctx);
     m->txn = 1;
     mnt_unlock(m);
@@ -974,7 +1294,14 @@ int vfs_txn_commit(cap_t cap, int mnt) {
     if (!m || !m->fs->txn_commit || !cap_ok(cap, CAP_FS_WRITE))
         return -1;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
-    if (g_pc) pc_drop((int)(m - g_mounts), 0, 0);   /* DDR-1190 A3.2 */
+    if (g_pc) {
+        /* A3.17: the transaction's buffered appends are written inside it
+         * (SFS holds the superblock to the commit); on an error the
+         * transaction stays open, for the caller to abort. */
+        int w = pc_writeback_mount(m, (int)(m - g_mounts), 1);
+        if (w) { mnt_unlock(m); return w; }
+        pc_drop((int)(m - g_mounts), 0, 0);
+    }
     int r = m->fs->txn_commit(m->ctx);
     m->txn = 0;
     mnt_unlock(m);
@@ -986,7 +1313,7 @@ int vfs_txn_abort(cap_t cap, int mnt) {
     if (!m || !m->fs->txn_abort || !cap_ok(cap, CAP_FS_WRITE))
         return -1;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
-    if (g_pc) pc_drop((int)(m - g_mounts), 0, 0);   /* DDR-1190 A3.2 */
+    if (g_pc) pc_drop((int)(m - g_mounts), 0, 0);   /* A3.2; A3.17: buffers too */
     int r = m->fs->txn_abort(m->ctx);
     m->txn = 0;
     mnt_unlock(m);
@@ -1046,6 +1373,9 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
                 if (g_pc[i].frame && g_pc[i].valid && g_pc[i].dirty &&
                     g_pc[i].mnt == f->mnt && g_pc[i].ident == ident)
                     n++;
+            struct pc_ab *ab = pc_ab_find(f->mnt, ident);   /* A3.17 */
+            if (ab)
+                n += (long)((ab->len + PC_PG - 1) / PC_PG);
             spin_unlock_irqrestore(&g_pc_lk, fl);
         }
         mnt_unlock(m);

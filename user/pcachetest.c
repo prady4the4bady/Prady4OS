@@ -11,8 +11,19 @@
  *   F2  an overwrite, then DIRTY polled until 0 (at most 20 s), DISCARD: the
  *       NEW bytes (the thread, V6; A3.15).
  *   S   an overwrite, sync() returns 0, DISCARD: the NEW bytes (A3.15).
- *   X   a deferred overwrite, then an append (through), fsync, reopen: the
- *       appended bytes are there, so the write-back kept the new size (A3.16).
+ *   X   a deferred overwrite, then an append, fsync, reopen: the appended
+ *       bytes are there, so the write-back kept the new size (A3.16, A3.17).
+ *   A   an append, DISCARD, reopen: the bytes are gone, so the append waited
+ *       in the append buffer (A3.17).
+ *   A2  an append, fsync, DISCARD, reopen: the bytes are there.
+ *   T   a 1-byte overwrite inside the partial last page, DISCARD: the old
+ *       byte, so the tail waited in the buffer (A3.18).
+ *   T2  the same overwrite, fsync, DISCARD: the new byte.
+ *
+ * Run with argument SFS (a second instance, rooted on the SFS mount), it runs
+ * the SFS arms instead (A3.17):
+ *   G   create, append, DISCARD, reopen: the bytes are gone (deferred).
+ *   G2  append, fsync, DISCARD, reopen: the bytes are there.
  *
  * DISCARD drops every cached page of the mount without writing it, so a read
  * after it shows what is on the device. The probe REPORTS and the gate JUDGES
@@ -23,6 +34,7 @@
 #define O_CREAT   0x40
 #define O_TRUNC   0x200
 #define SEEK_SET  0
+#define SEEK_END  2
 #define PC_COUNT   0
 #define PC_DISCARD 1
 #define PC_DIRTY   2
@@ -79,7 +91,51 @@ static int all(const char *b, long n, char c) {
 }
 static long probe(long fd, long op) { return nsi(SYS_PCACHE_PROBE, op, fd, 0); }
 
-__attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
+/* A3.17: the SFS arms, on the SFS root. */
+__attribute__((noreturn)) static void sfs_main(void) {
+    char b16[16];
+    long fd = nsi(SYS_OPEN, (long)"/PCG.TXT", O_RDWR | O_CREAT | O_TRUNC, 0);
+    if (fd < 0) fail("sfs open");
+
+    /* G */
+    for (int i = 0; i < 16; i++) b16[i] = 'G';
+    long gw = nsi(SYS_WRITE, fd, (long)b16, 16);
+    long gd = probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCG.TXT", O_RDWR, 0);
+    for (int i = 0; i < 16; i++) b16[i] = 0;
+    long r = fd < 0 ? -1 : pread_(fd, 0, b16, 16);
+    say("PRADYOS_PC_G deferred=", gw == 16 && gd == 0 && r == 0, 0, NONE, 0, NONE);
+
+    /* G2 */
+    for (int i = 0; i < 16; i++) b16[i] = 'K';
+    long kw = fd < 0 ? -1 : pwrite_(fd, 0, b16, 16);
+    long kf = nsi(SYS_FSYNC, fd, 0, 0);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCG.TXT", O_RDWR, 0);
+    for (int i = 0; i < 16; i++) b16[i] = 0;
+    r = fd < 0 ? -1 : pread_(fd, 0, b16, 16);
+    say("PRADYOS_PC_G2 kept=", kw == 16 && kf == 0 && r == 16 && all(b16, 16, 'K'),
+        0, NONE, 0, NONE);
+
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_PC_GDONE", NONE, 0, NONE, 0, NONE);
+    nsi(SYS_EXIT, 0, 0, 0);
+    for (;;) { }
+}
+
+__asm__(".globl _start\n"
+        "_start:\n"
+        "  mov %rsp, %rdi\n"
+        "  and $-16, %rsp\n"
+        "  call pc_main\n"
+        "  ud2\n");
+
+__attribute__((noreturn, force_align_arg_pointer, used)) void pc_main(long *spp) {
+    const char *role = spp[0] >= 2 ? (const char *)spp[2] : "";
+    if (role[0] == 'S' && role[1] == 'F' && role[2] == 'S' && role[3] == 0)
+        sfs_main();
     char page[4096];
     char b16[16];
 
@@ -152,6 +208,49 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     for (int i = 0; i < 16; i++) b16[i] = 0;
     r = fd < 0 ? -1 : pread_(fd, FILE_LEN, b16, 16);
     say("PRADYOS_PC_X grown=", xo == 16 && xa == 16 && xf == 0 && r == 16 && all(b16, 16, 'G'),
+        0, NONE, 0, NONE);
+
+    /* A: append at the file's actual end (FILE_LEN + 16 here), so each arm
+     * tests its own step even when an earlier one went wrong. */
+    long ae = fd < 0 ? -1 : nsi(SYS_LSEEK, fd, 0, SEEK_END);
+    for (int i = 0; i < 16; i++) b16[i] = 'H';
+    long aw = ae < 0 ? -1 : pwrite_(fd, ae, b16, 16);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCACHE.TXT", O_RDWR, 0);
+    r = fd < 0 || ae < 0 ? -1 : pread_(fd, ae, b16, 16);
+    say("PRADYOS_PC_A deferred=", aw == 16 && r == 0, 0, NONE, 0, NONE);
+
+    /* A2 */
+    long je = fd < 0 ? -1 : nsi(SYS_LSEEK, fd, 0, SEEK_END);
+    for (int i = 0; i < 16; i++) b16[i] = 'J';
+    long jw = je < 0 ? -1 : pwrite_(fd, je, b16, 16);
+    long jf = nsi(SYS_FSYNC, fd, 0, 0);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCACHE.TXT", O_RDWR, 0);
+    for (int i = 0; i < 16; i++) b16[i] = 0;
+    r = fd < 0 || je < 0 ? -1 : pread_(fd, je, b16, 16);
+    say("PRADYOS_PC_A2 kept=", jw == 16 && jf == 0 && r == 16 && all(b16, 16, 'J'),
+        0, NONE, 0, NONE);
+
+    /* T: the file is FILE_LEN + 32 bytes; its last page holds 32 ('G' from
+     * X, then 'J' from A2). One byte at FILE_LEN + 3 is a 'G'. */
+    char one = 'T';
+    long tw = fd < 0 ? -1 : pwrite_(fd, FILE_LEN + 3, &one, 1);
+    probe(fd, PC_DISCARD);
+    one = 0;
+    r = fd < 0 ? -1 : pread_(fd, FILE_LEN + 3, &one, 1);
+    say("PRADYOS_PC_T deferred=", tw == 1 && r == 1 && one == 'G', 0, NONE, 0, NONE);
+
+    /* T2 */
+    one = 'T';
+    long t2w = fd < 0 ? -1 : pwrite_(fd, FILE_LEN + 3, &one, 1);
+    long t2f = nsi(SYS_FSYNC, fd, 0, 0);
+    probe(fd, PC_DISCARD);
+    one = 0;
+    r = fd < 0 ? -1 : pread_(fd, FILE_LEN + 3, &one, 1);
+    say("PRADYOS_PC_T2 kept=", t2w == 1 && t2f == 0 && r == 1 && one == 'T',
         0, NONE, 0, NONE);
 
     nsi(SYS_CLOSE, fd, 0, 0);

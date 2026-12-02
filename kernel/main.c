@@ -2154,7 +2154,7 @@ static void fs_test_thread(void *arg) {
              * down REFORMATS this volume, so it waits on these before
              * umounting. 0 = that probe was never spawned. Locals, not a
              * writable global (DDR-826). */
-            uint32_t smnt_pid[6] = { 0, 0, 0, 0, 0, 0 }; /* DDR-1020: +actionhypo; DDR-1182: +accmode */
+            uint32_t smnt_pid[7] = { 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS */
             if (smnt >= 0) {
                 kputs("[sfs] mounted ");
                 kputs(vfs_fs_name(smnt));
@@ -3760,6 +3760,27 @@ static void fs_test_thread(void *arg) {
                         kputs("[user] ACTIONHYPO probe FAILED to load\r\n");
                     }
                 }
+                /* DDR-1190 A3.17: arms G and G2, the page cache's SFS deferral.
+                 * A second PCACHE instance run with argument SFS, rooted on the
+                 * SFS mount, sovereign (DISCARD drops buffers unwritten), and in
+                 * smnt_pid so the destructive umount below waits for it. */
+                if (probe_enabled("pcache")) {
+                    uint64_t plen = (uint64_t)((uintptr_t)pcachetest_elf_end -
+                                               (uintptr_t)pcachetest_elf);
+                    static const char pblob[] = "PCACHE\0SFS";
+                    struct exec_args pa = { pblob, sizeof pblob, 2, 0 };
+                    struct tcb *ps = 0;
+                    if (elf_load_args((void *)(uintptr_t)pcachetest_elf, plen,
+                                      "PCACHESFS", &pa, &ps) == ELF_OK && ps) {
+                        ps->is_sovereign = 1;         /* authority BEFORE the first run */
+                        ps->root_mnt = smnt;          /* SFS root before unblock */
+                        smnt_pid[6]  = ps->pid;       /* DDR-967 */
+                        sched_unblock(ps);
+                        kputs("[user] pcache SFS probe spawned (SFS-rooted)\r\n");
+                    } else {
+                        kputs("[user] pcache SFS probe FAILED to load\r\n");
+                    }
+                }
                 if (probe_enabled("ftruncate")) {
                     struct tcb *tp = 0;
                     uint64_t tlen = (uint64_t)((uintptr_t)ftrunctest_elf_end - (uintptr_t)ftrunctest_elf);
@@ -4177,16 +4198,23 @@ static void fs_test_thread(void *arg) {
                                 }
                             }
                             /* Warm up one cycle so a freed 16-run exists, then sample. */
+                            /* DDR-1190 A3.18: writes wait in the page cache now, and
+                             * a write unlinked before write-back never reaches the
+                             * disk -- this test would then pass without exercising
+                             * reclaim at all. vfs_fsync puts each 64K extent on the
+                             * device before the unlink, as the test intends. */
                             struct vfs_file gf;
                             if (gc_ok &&
                                 (vfs_create(cap, root_smnt, "/GC.TMP", &gf) != 0 ||
                                  vfs_write(cap, &gf, 0, (void *)(uintptr_t)gbuf, 65536) != 65536 ||
+                                 vfs_fsync(&gf) != 0 ||
                                  vfs_unlink(cap, root_smnt, "/GC.TMP") != 0))
                                 gc_ok = 0;
                             uint64_t nf0 = sfs_read_next_free(sbd);
                             for (int i = 0; gc_ok && i < 10; i++) {
                                 if (vfs_create(cap, root_smnt, "/GC.TMP", &gf) != 0 ||
                                     vfs_write(cap, &gf, 0, (void *)(uintptr_t)gbuf, 65536) != 65536 ||
+                                    vfs_fsync(&gf) != 0 ||
                                     vfs_unlink(cap, root_smnt, "/GC.TMP") != 0)
                                     gc_ok = 0;
                             }

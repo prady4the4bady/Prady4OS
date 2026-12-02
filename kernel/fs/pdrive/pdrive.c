@@ -40,6 +40,7 @@ struct pd_file {
 struct pd_ctx {
     struct pd_file f[PDRIVE_MAX_FILES];
     uint32_t       total_bytes;
+    uint32_t       resv_bytes;         /* DDR-1190 A3.17: promised to buffered appends */
 };
 
 /* The kernel's string.h has no strcmp — comparing two NUL-terminated names is
@@ -156,8 +157,8 @@ static int pd_write(void *ctx, struct vfs_file *vf, uint64_t off,
          * what it held a moment ago. */
         uint32_t newcap = (uint32_t)end;
         uint32_t delta  = newcap - f->cap;
-        if (c->total_bytes + delta > PDRIVE_MAX_BYTES)
-            return -1;                     /* volume full — refused, not truncated */
+        if (c->total_bytes + c->resv_bytes + delta > PDRIVE_MAX_BYTES)
+            return -1;                     /* volume full (A3.17: reservations count) */
 
         unsigned order = 0;
         while ((4096u << order) < newcap && order < 9)
@@ -245,6 +246,30 @@ static uint64_t pdrive_ident(void *ctx, const struct vfs_file *f) {
     return f->cookie;
 }
 
+/* DDR-1190 A3.17: reserve the bytes a buffered append [base, new_end) adds
+ * against the volume budget, so its write-back cannot find the volume full.
+ * The reservation is the whole range: generous when the file's capacity
+ * already covers part of it. A frame for growth can still be short at
+ * write-back; that error stays with the buffer and fsync returns it. */
+static int pd_defer_reserve(void *ctx, const struct vfs_file *vf, uint64_t base,
+                            uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
+    struct pd_ctx *c = (struct pd_ctx *)ctx;
+    (void)base; (void)nwrites;
+    if (vf->cookie >= PDRIVE_MAX_FILES || !c->f[vf->cookie].used ||
+        new_end > PDRIVE_MAX_BYTES || new_end < old_end)
+        return -1;
+    uint64_t add = new_end - old_end;
+    if ((uint64_t)c->total_bytes + c->resv_bytes + add > PDRIVE_MAX_BYTES)
+        return -1;
+    c->resv_bytes += (uint32_t)add;
+    return 0;
+}
+static void pd_defer_unreserve(void *ctx, uint64_t base, uint64_t end) {
+    struct pd_ctx *c = (struct pd_ctx *)ctx;
+    uint32_t n = end > base ? (uint32_t)(end - base) : 0;
+    c->resv_bytes = c->resv_bytes > n ? c->resv_bytes - n : 0;
+}
+
 static const struct vfs_fs_ops pdrive_ops = {
     .name     = "pdrive",
     .mount    = pd_mount,
@@ -257,6 +282,8 @@ static const struct vfs_fs_ops pdrive_ops = {
     .truncate = pd_truncate,
     .ident = pdrive_ident,     /* DDR-1178 A4.2 */
     .shared_write = 1,         /* DDR-1178 A4.2: writes in place */
+    .defer_reserve   = pd_defer_reserve,         /* DDR-1190 A3.17 */
+    .defer_unreserve = pd_defer_unreserve,
 };
 
 void pdrive_register(void) {

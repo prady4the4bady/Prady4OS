@@ -7959,3 +7959,47 @@ the 2026-11-22 entry are lifted.
   1,835,008 B). `smoke-shell`, `smoke-pagecache` (all eight sentinels),
   `smoke-fs`, `smoke-fs-rw`, `smoke-fs-sfs-rw` and `smoke-fs-ext4` pass.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A3.17 and A3.18: every filesystem's writes are deferred (#177, operator decision 7324165408)
+
+- **Append buffers** (A3.17, `kernel/fs/vfs/vfs.c`):
+  - an append on FAT32, pdrive or SFS waits in the file's buffer: up to
+    64 KiB, 16 files;
+  - reads and new opens see it (A3.18);
+  - write-back writes the buffer first, then the pages.
+- **SFS crash order:** each buffered SFS write is written back as its own
+  `sfs_write` (one extent each), so the driver's order holds: data, inode,
+  B+tree, barrier, superblock.
+- **Write-time errors** (`defer_reserve`):
+  - SFS refuses what `sfs_write` would (`-EPERM`, `-ENOSYS`, `-EFBIG`,
+    counting buffered writes as extents);
+  - FAT32 reserves clusters against a free count kept since mount;
+  - pdrive reserves bytes against its volume budget.
+- **Transactions:** `txn_begin` writes deferred data back instead of dropping
+  it (an A3.2 defect, harmless until SFS deferred).
+- **FAT32 unlink** tombstones before freeing (A3.16).
+- **Partial last page** (A3.18): on FAT32 and pdrive, an overwrite inside the
+  file's partial last page opens the buffer at that page, filled from the
+  device, so it is deferred too.
+- **A3.18 fixes:**
+  - new opens see buffered bytes;
+  - a write the buffer cannot take writes it back first;
+  - a full table writes back the mount's oldest buffer.
+- **Gate:**
+  - new FAT32 arms A, A2, T and T2;
+  - SFS arms G and G2, on a second, SFS-rooted probe instance (`smnt_pid[6]`);
+  - mutants M7 (moved), M8, M9, M9b and M10.
+- **SFS free-space GC self-test:** `vfs_fsync` before each unlink (A3.18), so
+  reclaim is still exercised; neither assertion changed.
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B (15,912 B under
+  1,835,008 B).
+  - `smoke-pagecache` prints all 15 sentinels.
+  - 17 more gates pass: `smoke-shell`, `smoke-fs`, `smoke-fs-rw`,
+    `smoke-fs-sfs-rw`, `smoke-fs-ext4`, `smoke-sfs-persist`,
+    `smoke-sfs-btree`, `smoke-sfs-unlink`, `smoke-sfs-dirs`,
+    `smoke-rename-sfs`, `smoke-vfs-bigwrite`, `smoke-ftruncate`,
+    `smoke-accmode`, `smoke-sfsroot`, `smoke-fsrm`, `smoke-sfs-gc`,
+    `smoke-aether-sfsroot`.
+  - Each mutant is red on its own arm: M5 (E), M5b (E2), M5c (F0), M6 (F),
+    M6b (F2), M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T).
+- QEMU (TCG) only, not verified on real hardware.

@@ -34,6 +34,9 @@ struct fat32_ctx {
     uint64_t scratch;              /* data/dir sector buffer (one PMM page)     */
     uint64_t fatbuf;               /* FAT sector buffer (one PMM page)          */
     uint64_t auxbuf;               /* FSInfo sector buffer (one PMM page)       */
+    uint32_t free_clus;            /* DDR-1190 A3.17: free clusters, counted at
+                                    * mount, kept by alloc_cluster/free_chain  */
+    uint32_t resv_clus;            /* A3.17: promised to buffered appends       */
 };
 
 static uint16_t rd16(const uint8_t *p, int o) { return p[o] | ((uint16_t)p[o + 1] << 8); }
@@ -256,6 +259,15 @@ static int fat32_mount(struct blk_device *bd, void **ctx_out) {
     uint32_t total_sec = rd16(b, 19) ? rd16(b, 19) : rd32(b, 32);
     c->total_clus = c->spc ? ((total_sec - c->data_start) / c->spc) + 2 : 0;
     c->free_hint  = 2;
+    /* DDR-1190 A3.17: count the free clusters once; alloc_cluster and
+     * free_chain keep the count from here on. */
+    for (uint32_t cl = 2; cl < c->total_clus; ) {
+        uint32_t sec = c->fat_start + (cl * 4) / 512;
+        uint8_t *fb = rd_fat(c, sec);
+        for (uint32_t off = (cl * 4) % 512; off < 512 && cl < c->total_clus; off += 4, cl++)
+            if ((rd32(fb, off) & 0x0FFFFFFFu) == 0)
+                c->free_clus++;
+    }
 
     *ctx_out = c;
     return 0;
@@ -361,6 +373,8 @@ static void fsinfo_adjust(struct fat32_ctx *c, int delta, uint32_t next_free) {
 /* Find a free cluster, mark it end-of-chain, and return it (0 if the disk is
  * full). Scans FAT sector by sector from free_hint, then wraps. */
 static uint32_t alloc_cluster(struct fat32_ctx *c) {
+    if (c->free_clus <= c->resv_clus)
+        return 0;                                /* A3.17: the rest is promised */
     uint32_t total = c->total_clus ? c->total_clus : 0x0FFFFFF0u;
     uint32_t start = c->free_hint < 2 ? 2 : c->free_hint;
     for (int pass = 0; pass < 2; pass++) {
@@ -374,6 +388,7 @@ static uint32_t alloc_cluster(struct fat32_ctx *c) {
             for (; off < 512 && cl < to; off += 4, cl++) {
                 if ((rd32(fb, off) & 0x0FFFFFFFu) == 0) {
                     fat_set(c, cl, 0x0FFFFFFFu);     /* clobbers fatbuf — done scanning */
+                    c->free_clus--;                  /* A3.17 */
                     c->free_hint = cl + 1;
                     fsinfo_adjust(c, -1, c->free_hint);
                     return cl;
@@ -389,6 +404,7 @@ static void free_chain(struct fat32_ctx *c, uint32_t clus) {
     while (valid_chain(clus)) {
         uint32_t nx = fat_next(c, clus);
         fat_set(c, clus, 0);
+        c->free_clus++;                          /* A3.17 */
         fsinfo_adjust(c, +1, clus);
         if (clus < c->free_hint) c->free_hint = clus;
         clus = nx;
@@ -737,6 +753,38 @@ static uint64_t fat32_ident(void *ctx, const struct vfs_file *f) {
     return ((uint64_t)f->dirent_clus << 16) | f->dirent_off;
 }
 
+/* DDR-1190 A3.17: reserve the clusters a buffered append [base, new_end)
+ * will need, so its write-back cannot run out of space. The count assumes the
+ * chain holds ceil(base / cluster) clusters, as fat32_write leaves it; a
+ * longer chain only makes the reservation generous. An empty file (no first
+ * cluster) is refused: its first write sets the handle's cookie, which a
+ * deferred write could not give back to the writer. */
+static uint32_t clus_for(struct fat32_ctx *c, uint64_t bytes) {
+    uint32_t csize = (uint32_t)c->spc * 512;
+    return csize ? (uint32_t)((bytes + csize - 1) / csize) : 0;
+}
+static uint32_t resv_for(struct fat32_ctx *c, uint64_t base, uint64_t end) {
+    uint32_t a = clus_for(c, base), b = clus_for(c, end);
+    return b > a ? b - a : 0;
+}
+static int fat32_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base,
+                               uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
+    struct fat32_ctx *c = (struct fat32_ctx *)ctx;
+    (void)nwrites;
+    if (f->cookie == 0 || new_end > 0xFFFFFFFFull)
+        return -1;
+    uint32_t add = resv_for(c, base, new_end) - resv_for(c, base, old_end);
+    if (c->free_clus < c->resv_clus || c->free_clus - c->resv_clus < add)
+        return -1;                               /* the write would find no space */
+    c->resv_clus += add;
+    return 0;
+}
+static void fat32_defer_unreserve(void *ctx, uint64_t base, uint64_t end) {
+    struct fat32_ctx *c = (struct fat32_ctx *)ctx;
+    uint32_t n = resv_for(c, base, end);
+    c->resv_clus = c->resv_clus > n ? c->resv_clus - n : 0;
+}
+
 static const struct vfs_fs_ops fat32_ops = {
     .name    = "fat32",
     .mount   = fat32_mount,
@@ -750,6 +798,9 @@ static const struct vfs_fs_ops fat32_ops = {
     .umount  = fat32_umount,
     .ident = fat32_ident,     /* DDR-1178 A4.2 */
     .shared_write = 1,         /* DDR-1178 A4.2: writes in place */
+    .defer_reserve   = fat32_defer_reserve,      /* DDR-1190 A3.17 */
+    .defer_unreserve = fat32_defer_unreserve,
+    .size_by_handle  = 1,      /* fat32_read clamps to the handle's size */
 };
 
 void fat32_register(void) {
