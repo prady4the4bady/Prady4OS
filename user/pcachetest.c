@@ -16,6 +16,8 @@
  *   A   an append, DISCARD, reopen: the bytes are gone, so the append waited
  *       in the append buffer (A3.17).
  *   A2  an append, fsync, DISCARD, reopen: the bytes are there.
+ *   T0  that overwrite's buffer exists and holds no reservation: the file
+ *       did not grow (A3.19).
  *   T   a 1-byte overwrite inside the partial last page, DISCARD: the old
  *       byte, so the tail waited in the buffer (A3.18).
  *   T2  the same overwrite, fsync, DISCARD: the new byte.
@@ -38,6 +40,7 @@
 #define PC_COUNT   0
 #define PC_DISCARD 1
 #define PC_DIRTY   2
+#define PC_RESV    3
 #define FILE_LEN   8192
 
 #define nsi pradyos_syscall
@@ -139,12 +142,15 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void pc_main(long *spp)
     char page[4096];
     char b16[16];
 
-    /* The file: 8 KiB of 'A', written as extending writes (through, A3.11). */
+    /* The file: 8 KiB of 'A'. The writes are appends, which wait in the
+     * append buffer (A3.17), so they are fsynced before the DISCARD below,
+     * or the DISCARD would drop them (A3.19). */
     long fd = nsi(SYS_OPEN, (long)"/PCACHE.TXT", O_RDWR | O_CREAT | O_TRUNC, 0);
     if (fd < 0) fail("open");
     for (long i = 0; i < 4096; i++) page[i] = 'A';
     if (pwrite_(fd, 0, page, 4096) != 4096 || pwrite_(fd, 4096, page, 4096) != 4096)
         fail("seed write");
+    if (nsi(SYS_FSYNC, fd, 0, 0) != 0) fail("seed fsync");
     if (probe(fd, PC_DISCARD) != 0) fail("discard op");
 
     /* E */
@@ -238,6 +244,8 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void pc_main(long *spp)
      * X, then 'J' from A2). One byte at FILE_LEN + 3 is a 'G'. */
     char one = 'T';
     long tw = fd < 0 ? -1 : pwrite_(fd, FILE_LEN + 3, &one, 1);
+    long tr = fd < 0 ? -1 : probe(fd, PC_RESV);
+    say("PRADYOS_PC_T0 noresv=", tw == 1 && tr == 0, 0, NONE, 0, NONE);
     probe(fd, PC_DISCARD);
     one = 0;
     r = fd < 0 ? -1 : pread_(fd, FILE_LEN + 3, &one, 1);

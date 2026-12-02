@@ -63,16 +63,16 @@ struct vfs_fs_ops {
      * shared mapping can be written back. SFS (append-only) and ext4 (no
      * write) leave it 0: their shared mappings are read-only. */
     int shared_write;
-    /* DDR-1190 A3.17: optional. defer_reserve: would the filesystem accept
-     * the buffered append [base, new_end) now? It moves the reservation from
-     * old_end to new_end (old_end == base: none held yet); nwrites is how
-     * many buffered writes are still unwritten. 0, or nonzero to refuse (the
-     * write then goes to `write`, which returns its own answer).
-     * defer_unreserve releases the reservation for [base, end). NULL
-     * defer_reserve: appends are not deferred on this filesystem. */
-    int  (*defer_reserve)(void *ctx, const struct vfs_file *f, uint64_t base,
+    /* DDR-1190 A3.17, A3.19: optional. defer_reserve: would the filesystem
+     * accept the buffered writes growing the file from old_end to new_end
+     * now? dev_end is the device's current end (old_end >= dev_end); nwrites
+     * is how many buffered writes are still unwritten. Returns the units it
+     * reserved (0 or more), or a negative value to refuse (the write then
+     * goes to `write`, which returns its own answer). defer_unreserve gives
+     * back exactly `units`. NULL defer_reserve: writes are not deferred. */
+    long (*defer_reserve)(void *ctx, const struct vfs_file *f, uint64_t dev_end,
                           uint64_t old_end, uint64_t new_end, uint32_t nwrites);
-    void (*defer_unreserve)(void *ctx, uint64_t base, uint64_t end);
+    void (*defer_unreserve)(void *ctx, uint64_t units);
     /* A3.17: 1 when `read` clamps to the handle's size (FAT32), not the
      * file's current size (SFS, pdrive). */
     int size_by_handle;
@@ -141,10 +141,13 @@ void vfs_yieldstall_wait(void);
  * cache fills and fallback reads on a cached mount only (a mount without the
  * cache counts none, nor do a filesystem's own internal reads), VFS_PC_DISCARD
  * drops every cached page of that mount unwritten (A3.7, a gate tool), and
- * VFS_PC_DIRTY returns how many cached pages of f's file are dirty (A3.15). */
+ * VFS_PC_DIRTY returns how many cached pages of f's file are dirty (A3.15),
+ * VFS_PC_RESV the units f's append buffer holds reserved, or -ENOENT if f has
+ * no buffer (A3.19). */
 #define VFS_PC_COUNT   0
 #define VFS_PC_DISCARD 1
 #define VFS_PC_DIRTY   2
+#define VFS_PC_RESV    3
 int      vfs_fsync(const struct vfs_file *f);
 int      vfs_sync_all(void);
 uint64_t vfs_pcache_shrink(uint64_t want);

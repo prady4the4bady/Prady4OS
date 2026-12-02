@@ -8003,3 +8003,48 @@ the 2026-11-22 entry are lifted.
   - Each mutant is red on its own arm: M5 (E), M5b (E2), M5c (F0), M6 (F),
     M6b (F2), M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T).
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-02 — DDR-1190 A3.19: review fixes on `883fe37` (#177, CodeRabbit review 6146292604 and 4766064159)
+
+- **Reservations count growth only and are given back exactly:**
+  - `defer_reserve` returns the units it reserved, and each buffer keeps
+    their sum;
+  - `defer_unreserve(units)` releases exactly that sum;
+  - a buffer opens with `old_end` at the device's end, so a tail overwrite
+    that does not grow the file reserves nothing, and 0 units are never
+    refused;
+  - pdrive counts only bytes past the file's capacity.
+- **Coherence:**
+  - a tail buffer writes the file back before filling over a dirty cached
+    page;
+  - buffer write-back updates cached pages;
+  - `vfs_read` looks the buffer up again after the read below it, and reads
+    past the buffer's end;
+  - `pc_drop` matches slots under `g_pc_lk`;
+  - `VFS_PC_DIRTY` counts only `[sent, len)`.
+- **FAT32 mount:**
+  - geometry checks (`spc`, data start, FAT size against the cluster count);
+  - a checked free-cluster scan;
+  - a refused mount frees its pages.
+- **Gate:**
+  - new arm T0 (a tail overwrite's buffer holds 0 units) and probe op
+    `VFS_PC_RESV`;
+  - new mutant M11;
+  - the probe's seed is fsynced before the first DISCARD.
+- **Answered as limits:** the `O_APPEND` offset race in `sys_write`, and
+  FAT32's ignored FAT write/read results at run time. Both are pre-existing
+  and carried to the handoff.
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B, unchanged, hash
+  `42fbeccb`.
+  - `smoke-pagecache` prints all 16 sentinels.
+  - 17 more gates pass: `smoke-fs`, `smoke-fs-rw`, `smoke-fs-sfs-rw`,
+    `smoke-fat32-multicluster`, `smoke-ftruncate`, `smoke-fsrm`,
+    `smoke-sfs-persist`, `smoke-sfs-gc`, `smoke-sfs-unlink`,
+    `smoke-sfs-dirs`, `smoke-rename-sfs`, `smoke-sfsroot`,
+    `smoke-aether-sfsroot`, `smoke-vfs-bigwrite`, `smoke-shm`,
+    `smoke-fs-budget`, `smoke-fs-liveness`.
+  - `smoke-shell` passes 5/5.
+  - All 12 mutants are red: M5 (E), M5b (E2), M5c (F0), M6 (F), M6b (F2),
+    M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T, T0), M11 (T0 only).
+- CI is blocked by the boot window (#45 7337959595).
+- QEMU (TCG) only, not verified on real hardware.

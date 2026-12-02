@@ -251,23 +251,28 @@ static uint64_t pdrive_ident(void *ctx, const struct vfs_file *f) {
  * The reservation is the whole range: generous when the file's capacity
  * already covers part of it. A frame for growth can still be short at
  * write-back; that error stays with the buffer and fsync returns it. */
-static int pd_defer_reserve(void *ctx, const struct vfs_file *vf, uint64_t base,
-                            uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
+static long pd_defer_reserve(void *ctx, const struct vfs_file *vf, uint64_t dev_end,
+                             uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
     struct pd_ctx *c = (struct pd_ctx *)ctx;
-    (void)base; (void)nwrites;
+    (void)dev_end; (void)nwrites;
     if (vf->cookie >= PDRIVE_MAX_FILES || !c->f[vf->cookie].used ||
         new_end > PDRIVE_MAX_BYTES || new_end < old_end)
         return -1;
-    uint64_t add = new_end - old_end;
+    /* A3.19: only bytes past the file's capacity, which is what pd_write
+     * charges; the capacity cannot change while the buffer exists. */
+    uint64_t cap = c->f[vf->cookie].cap;
+    uint64_t from = old_end > cap ? old_end : cap;
+    if (new_end <= from)
+        return 0;
+    uint64_t add = new_end - from;
     if ((uint64_t)c->total_bytes + c->resv_bytes + add > PDRIVE_MAX_BYTES)
         return -1;
     c->resv_bytes += (uint32_t)add;
-    return 0;
+    return (long)add;
 }
-static void pd_defer_unreserve(void *ctx, uint64_t base, uint64_t end) {
+static void pd_defer_unreserve(void *ctx, uint64_t units) {
     struct pd_ctx *c = (struct pd_ctx *)ctx;
-    uint32_t n = end > base ? (uint32_t)(end - base) : 0;
-    c->resv_bytes = c->resv_bytes > n ? c->resv_bytes - n : 0;
+    c->resv_bytes = c->resv_bytes > units ? c->resv_bytes - (uint32_t)units : 0;
 }
 
 static const struct vfs_fs_ops pdrive_ops = {

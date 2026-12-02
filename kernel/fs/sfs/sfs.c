@@ -1069,8 +1069,8 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
  * counting the `nwrites` buffered writes not yet written (each will be one
  * extent). SFS keeps no space account (alloc_run bumps next_free without a
  * bound), so there is nothing to reserve. */
-static int sfs_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base,
-                             uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
+static long sfs_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base,
+                              uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
     (void)old_end; (void)new_end;
     if (f->dirent_clus != 0)
