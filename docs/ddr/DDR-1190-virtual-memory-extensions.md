@@ -1957,3 +1957,122 @@ before any commit of the code:
 - **Measured** (local, QEMU TCG): before the tail fix, `smoke-pagecache`
   printed all 13 sentinels, `G deferred=1` and `G2 kept=1` included. The
   tail fix is measured with the full chain.
+
+### A3.19 Review fixes on `883fe37` (CodeRabbit review 6146292604 and 4766064159)
+
+Written before the code. Each item names the finding, the mechanism, and the
+fix.
+
+- **A reservation counts only growth, and is given back exactly**
+  (4766064159, 4766019023).
+  - The defect: a tail buffer (A3.18) starts at the partial last page, and
+    its reservation counted from that page, not from the device's end.
+    - FAT32 reserved the clusters the file already holds.
+    - pdrive reserved bytes inside the file's existing capacity.
+    - On a full volume, a one-byte overwrite of the tail was refused a
+      buffer and went through, so it was not deferred.
+    - The release was computed from a range too. A release from `base`
+      could exceed what was reserved; the clamp at 0 then hid the error by
+      taking from other buffers' reservations.
+  - The fix changes the op's shape, so release is exact by construction:
+    - `defer_reserve(ctx, f, dev_end, old_end, new_end, nwrites)` returns
+      the units it reserved (0 or more) for growth from `old_end` to
+      `new_end`, or a negative value to refuse. `dev_end` is the device's
+      current end; SFS checks it against the inode size as before.
+    - `defer_unreserve(ctx, units)` gives back exactly those units.
+    - The buffer keeps the sum it holds (`resv`) and the device's end when it
+      opened (`dend`). A buffer opens with `old_end = dend = f->size`, so a
+      tail write that does not grow the file reserves nothing.
+    - Write-back gives back `resv` just before the writes. If a write fails,
+      it reserves again from `max(dend, base + sent)`.
+    - A drop gives back `resv`.
+  - Per filesystem:
+    - FAT32: `clus(new_end) - clus(old_end)`, and 0 units is never refused.
+      This is still generous when the chain is longer than the size needs.
+    - pdrive: the bytes past `max(old_end, cap)`, which is exactly what
+      `pd_write` will charge. The file's capacity cannot change while a
+      buffer exists, because a write the buffer does not take writes it back
+      first (A3.18).
+    - SFS: 0 units; it keeps no space account (A3.17).
+  - New FAT32 arm **T0**:
+
+    | Arm | Steps | Sentinel |
+    |---|---|---|
+    | T0 | arm T's one-byte overwrite inside the partial last page, then a probe of that file's buffer reservation, before T's DISCARD | `PRADYOS_PC_T0 noresv=1`: a buffer exists and holds 0 units |
+
+    - The probe is `VFS_PC_RESV` (op 3). It returns the file's buffer's
+      `resv`, or `-ENOENT` if the file has no buffer. It is per file, so
+      buffers of other files on the mount cannot change it.
+    - New mutant **M11**: the buffer opens with `old_end = base` (the bug
+      above). It must turn T0 red.
+    - Before M11 counts, check that T0 is not vacuous. The file is
+      `FILE_LEN + 32` = 8,224 bytes, so its last page holds 32 bytes, and
+      FAT32's cluster is at most 4 KiB on the 64 MiB gate image. M11
+      therefore reserves at least one cluster. This is to be measured, not
+      assumed.
+  - Not gated: a literal full volume. Filling the 64 MiB gate image under
+    TCG costs too much time, and other probes share that image. T0 gates the
+    mechanism instead: a write that does not grow the file reserves nothing,
+    and 0 units is never refused.
+- **The tail buffer does not read the device under a dirty cached page**
+  (4766019029).
+  - A3.14 caches only whole pages, so the partial last page is normally
+    never cached. A page cached while the file was longer, or under a larger
+    handle size, can be.
+  - Before a tail buffer fills from the device, if `pc_dirty_in(base, be)`,
+    the file is written back first. If that write-back fails, no buffer is
+    opened and the write goes through. That path already updates cached
+    pages (`pc_update`).
+- **Buffer write-back updates cached pages** (4766019029).
+  - Once a segment is on the device, `pc_update` copies it into any valid
+    cached page over that range. A clean page can then never serve bytes
+    older than the device's.
+- **Mount-time FAT32 geometry is checked** (4766018991).
+  - A mount is refused when any of these holds:
+    - `spc == 0`;
+    - `total_sec <= data_start`;
+    - the FAT is too small to describe the clusters
+      (`fatsz * 128 < total_clus`).
+  - Without this check, a crafted BPB makes the free-cluster scan read past
+    the FAT.
+  - Every refusal frees the mount's three pages; before this, it leaked
+    them.
+- **The free-cluster scan checks its reads** (4766018998).
+  - The mount's FAT reads use a checked read. A failed read fails the mount,
+    instead of counting clusters from a stale buffer.
+  - Not changed, recorded: the runtime FAT reads (`rd_fat` in `fat_next`
+    and `alloc_cluster`) and `fat_set`'s writes (4766019014) still ignore
+    the device's result. This is pre-existing across FAT32 and out of this
+    PR's scope; it is carried to the handoff.
+- **`pc_drop` reads a buffer slot under `g_pc_lk`** (4766019039).
+  - Another mount's lock holder claims free slots under `g_pc_lk`. Reading
+    `used`, `mnt` and `ident` without that lock could race the claim.
+  - The match is now decided under the lock. A slot that matches belongs to
+    this mount, whose lock is held, so it cannot change before the drop.
+- **`vfs_read` re-finds the buffer after the read below it** (4766019059).
+  - The read below the buffer goes through `vfs_read_dev`. That function can
+    write the file back (A3.16, a dirty page in range), which writes and
+    frees the buffer.
+  - Copying from the old slot then read zeroed frames, which gave a short
+    read. A slot that another mount had reused meant another file's bytes.
+  - After that read, the buffer is looked up again. If it is gone, the rest
+    `[b0, end)` comes from `vfs_read_dev`.
+- **`vfs_read` reads past the buffer's end** (4766019050).
+  - A read that ends past `b1` now reads `[b1, end)` from `vfs_read_dev`.
+    Before, it returned short.
+  - FAT32's own size rule still applies there: it clamps to the reader's
+    size.
+- **`VFS_PC_DIRTY` counts only the unwritten part of a buffer** (4766019071).
+  - It counts the pages over `[sent, len)`, not over `[0, len)`. After a
+    partial SFS write-back, the written segments are no longer dirty.
+- **Answered as limits, not changed:**
+  - 4766019065, an `O_APPEND` race: `sys_write` reads the handle's size
+    before the mount lock, so two appenders through different handles can
+    pick the same offset. This is pre-existing and independent of the cache.
+    It is carried to the handoff.
+  - 4766019014, `fat_set`'s ignored write errors: as above.
+- The test seed is fsynced before the first DISCARD (4766019077).
+  - Under A3.17, the probe's seed writes wait in the buffer. A DISCARD
+    before they reach the device would drop them, and the later arms would
+    then run on a file that does not exist on disk.
+  - The comment that cites A3.11 for the seed is corrected.
