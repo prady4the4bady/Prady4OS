@@ -1553,3 +1553,196 @@ Fixed run and M23/M23b: filled in when built.
   red in CI.
 - QEMU (TCG) only, not verified on real hardware.
 - It closes no open defect (OPEN-1/2/12/13, U1 to U3).
+
+### A4.9 Arm J on the P3 layout: a COW-shared stack page touched first at the floor
+
+**What failed.** With arms G and G0 added to `user/memtest.c`, arm J died in
+two local runs before it printed `PRADYOS_MEM_J regions=... full=1 memref=1`
+(and later `floor_ok=0 minfree=0`). The kill was in `nsi6`, not in J's
+growth loop. That is a layout effect, so the operator ruled (#45 7444784660
+item 2): root-cause it in memtest, and do not resize frames.
+
+**Mechanism.**
+
+1. After the store fills, J calls the INUSE probe (`sp` → `nsi6`). That call
+   runs one frame deeper than the fill loop.
+2. With the new layout, its red-zone spill crossed into a stack page that was
+   still COW-shared with the parent since `fork`.
+3. That page's first write is a COW copy, and it came at the floor. The
+   copy's allocation found no frame, and the child was killed outside the
+   growth loop, before its report.
+
+So J's result depended on where the compiler put its stack frames, and not
+on the floor.
+
+**Fix (in memtest only).** At its start, `arm_j_child` writes 8 × 512 B below
+its own frame, while frames are still free. Every page those calls reach is
+copied then, not at the floor. The only allocation at the floor is then the
+growth the arm exists to measure.
+
+**Measured (local QEMU (TCG) only, not verified on real hardware).** After
+the fix, every run's kill lands in the growth loop, the J line prints and
+`floor_ok=1 minfree=511`. That held over five or more runs. CI evidence
+comes with the PR.
+
+The baseline with the feature unused (arms A–M against P1b) is recorded in
+A4.7 with the code.
+
+### A4.10 Arm G flips: the kmutex hand-off convoy, and the owed repayment
+
+**What failed.** Seven local runs of the first P3 build with arm G:
+
+| Run | over | under | ok |
+|---|---|---|---|
+| 1 | 672 | 192 | 1 |
+| 2 | 704 | 192 | 1 |
+| 3 | 672 | 192 | 1 |
+| 4 | 544 | 256 | 0 |
+| 5 | 576 | 256 | 0 |
+| 6 | 672 | 192 | 1 |
+| 7 | 608 | 224 | 0 |
+
+The predicted 896 (A4.7) never appeared, and the result flips between runs.
+Per #45 7444784660, a flipping arm is a failure, and the 672 bound is not
+lowered.
+
+**Instrumentation (a debug build, not committed).** It counted, in
+`reclaim_over_limit` and `swap_reclaim`:
+
+- the first phase's yield;
+- the ring loop's yield;
+- `rc_take` failures by cause;
+- for a failed trylock, the lock owner's pid, state and waiters;
+- a counter of hand-offs at reclaim's unlocks.
+
+Run 7's trace:
+
+```
+PRADYOS_MEM_G over=608 under=224 ok=0
+[wsetown] owner_pid=0x62 owner_same_mm=0x1 self_pid=0x64 ostate=0x0 waiters=0x0 handoffs=0x3..0xE
+[wsetdbg] calls=0x21 p1=0x260 ring=0x1C0 notok=0xE tl=0xE
+```
+
+- Every "not ok" was a failed trylock (`tl == notok`): never `rc_hold`,
+  never `uaccess_active`.
+- The owner was G1 itself (pid 0x62, same mm), in state 0, which is
+  `THREAD_READY`: owning the lock, not running.
+- Nobody waited behind it.
+- The hand-off counter rose by exactly one per failure.
+- The first phase got 0x260 (608) pages, and the ring loop took 0x1C0 (448)
+  from everyone else, G2 included.
+
+**Mechanism.** `kmutex_unlock` (`kernel/proc/kmutex.c`) hands the lock to the
+first waiter: it sets `m->owner = next` before `sched_unblock(next)`. The new
+owner owns the lock while it is READY, until it runs and releases it.
+
+1. P's reclaim (the first phase or the ring) holds G1's mm lock while it
+   scans G1.
+2. G1 wakes from its 100 ms `nanosleep`. Its syscall's `uaccess_pin` calls
+   `kmutex_lock(&mm->lock)` and blocks.
+3. P's unlock hands the lock to G1, which is now READY and owns it.
+4. P's next `swap_reclaim` tries G1, and `kmutex_trylock` fails, because
+   `owner` is set. A1.6 forbids reclaim to wait, so it skips G1, and the ring
+   loop takes the batch from others, G2 included.
+
+Whether step 2 falls inside P's episode depends on when G1's timer expires.
+So s1 flips between 896 (the first phase gets G1's whole excess) and less.
+
+The limit itself is not lost, only the moment of its enforcement: G1 stays
+over its limit after the episode, and nothing ever comes back to it.
+
+**Rejected fixes:**
+
+- **Lower the bound, or more `X`.** Forbidden (7444784660). It would also
+  leave the result timing-dependent.
+- **Make reclaim wait for the lock.** That breaks A1.6: reclaim runs from the
+  fault and allocation paths, which may hold another mm's lock. Waiting there
+  is a lock-order deadlock.
+- **Stop G1 from sleeping in the test.** That hides the mechanism, and any
+  real process with a limit that makes syscalls hits it.
+- **Change kmutex hand-off.** Hand-off is the kmutex's ownership protocol
+  (DDR-1181 §3.3): `kmutex_lock`'s wait loop relies on it, because
+  ownership passes before the wake. It is a kernel-wide lock property and
+  outside P3.
+
+**Design: owed repayment (the `memory.high` pattern).** Linux handles the
+same case for `memory.high` by charging the reclaim to the task that is over
+its limit, on its way back to user mode, rather than to whoever is
+allocating. Here:
+
+1. **Mark.** `struct mm` gains `uint32_t wset_owed` (atomic; `mm_create`
+   zeroes it with the rest of the struct). In `reclaim_over_limit`, when an
+   mm has a limit but `rc_take` refuses it (trylock failed, `rc_hold`, or
+   `uaccess_active`), the first phase sets `wset_owed = 1` and moves on. It
+   still never waits (A1.6).
+2. **Repay.** `syscall_dispatch` (`kernel/syscall/syscall.c`) calls
+   `swap_wset_repay()` after the checkpoint loop and before the handler.
+   - It does nothing unless `current_thread->mm` has `wset_owed` set. The
+     cost for every other syscall is one load.
+   - If the swap store is a disk and not full (the same test as
+     `swap_reclaim`), it takes its own mm's lock with `kmutex_lock`. It may
+     wait there, because it holds nothing: this is the top of a syscall, the
+     same point where the checkpoint blocks.
+   - It skips the repayment, leaving the flag set, if `rc_hold` or
+     `uaccess_active` is set on its mm (another thread of the process is in
+     a swap-in walk or a user copy).
+   - Otherwise it computes the excess once, `rss - wset_high`, and calls
+     `reclaim_scan` in batches of `SWAP_RECLAIM_BATCH` until the excess is
+     repaid or a batch frees nothing.
+   - It then clears `wset_owed` and unlocks.
+   - **The bound:** the total is at most the excess measured at entry, which
+     is at most the process's own mapped arena pages. The process pays only
+     for its own excess, and only once per mark.
+3. **Why the top of a syscall, not the IRQ return.** The timer's ring-3
+   return (`kernel/idt.c`, `signal_deliver`) runs in interrupt context, where
+   taking a kmutex is not allowed.
+   - **Limit:** a thread that never makes a syscall is not made to repay. Its
+     excess is still taken by any later first-phase pass that can lock its
+     mm, as before. This is recorded, not hidden.
+
+**Prediction.** G1 makes syscalls between P's episode and its count (the
+`nanosleep` loop, then the probes). Whether or not the convoy happened, G1
+ends at its limit before it counts:
+
+- s1 = N − L = 896 on every run;
+- s2 is what the ring loop took from G2. That was 192–256 in the seven runs.
+  The bound `s2 * 2 < s1` allows up to 447.
+
+**Gate bounds, set from the diagnostics.**
+
+- `s1 >= 672` stays (A4.5; operator: not lowered). Against the predicted
+  896, that is a 224-page (25%) margin. The only thing that can reduce s1 is
+  a page of G1 swapped back in before the count, and G1 touches nothing
+  after it reports ready.
+- `s2 * 2 < s1` stays. The fixed runs' s2 values are recorded in A4.7. If any
+  run's s2 comes within 25% of that bound, the bound is revisited here before
+  merging.
+
+**Runs required (7444784660 items 1 and 3).** At least three runs of G and J
+on the final tree, every one passing. A flip is a failure. They come with the
+baseline (arms A–M as on P1b, the feature unused) in A4.7.
+
+**Mutants (additions to A4.5's table):**
+
+| Mutant | What it breaks | Expected |
+|---|---|---|
+| M23 | first phase skipped (unchanged) | G red on every run: no mark is set, so no repayment, s1 ≈ s2 |
+| M23b | `pid != 0` refusal removed (unchanged) | G0 red |
+| M23c | `swap_wset_repay` returns at once | G red only on runs where the convoy happens |
+
+M23c is not a deterministic gate. Its red depends on the same timer timing
+the fix removes, and nothing in user space can force a hand-off. Its runs
+are recorded with their count of red runs, and it is labelled **not gated:
+timing-dependent**, as merge condition 3 allows (#45 7302991087). M23 is the
+G mutant that must turn red on G alone (7444784660 item 4).
+
+**Size.** One field, one function of about 40 lines, and a 2-line hook. It
+is measured on the build against DDR-1183 A5's 57-chunk window.
+
+**Honesty.**
+
+- QEMU (TCG) only, not verified on real hardware.
+- The convoy mechanism is shown by a debug trace on one failing run, plus
+  the pattern across seven runs. The fix's effect is shown only by the runs
+  recorded in A4.7.
+- It closes no open defect.
