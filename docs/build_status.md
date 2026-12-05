@@ -8199,3 +8199,23 @@ the 2026-11-22 entry are lifted.
   1,867,776 B. Its first evidence is #177 on this base.
 - QEMU (SeaBIOS and OVMF) only, not verified on real hardware. The operator
   merges.
+
+## 2026-12-05 — C2.1 P2 on the 57-chunk base; the stale-handle read comes from storage; A3.16 limit recorded
+
+- **Base.** DDR-1183 Amendment 5 (#178, 57 chunks) is merged into this branch
+  with a merge commit. Measured locally on that tree:
+  - default: 1,827,288 B;
+  - `LOCKDEP=1`: 1,847,768 B;
+  - `RCU_TORTURE=1`: 1,843,672 B.
+
+  All three now pass the 1,867,776 B gate, and image plus BSS is at least
+  2,011,968 B under 0x800000.
+- **`pcachetest` (CodeRabbit Minor 4813020368).** After the `fsync`, the probe
+  now discards the cached page (`PC_DISCARD`) before closing, so the read that
+  follows comes from storage, as the arm intends, and not from the cache.
+- **Recorded, per the operator (#45 7444821313 item 3).** DDR-1190 A3.16's
+  `O_TRUNC` unlink-plus-create stale-handle limit is accepted as a recorded
+  limit for C2.1 P2. VFS open-file references become a tracked item under C2.2
+  (checklist, handoff), with a new DDR after C2.1.
+- The mutants and CI evidence are rerun on this base and reported on #177.
+  QEMU (TCG) only, not verified on real hardware.

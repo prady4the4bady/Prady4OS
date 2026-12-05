@@ -399,6 +399,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void pc_main(long *spp)
     for (int i = 0; i < 4; i++) sp[i] = 'r';
     long rw = fd < 0 ? -1 : pwrite_(fd, 40, sp, 4);
     long rf = nsi(SYS_FSYNC, fd, 0, 0);
+    probe(fd, PC_DISCARD);              /* the read below comes from storage */
     nsi(SYS_CLOSE, fb, 0, 0);
     nsi(SYS_CLOSE, fd, 0, 0);
     fd = nsi(SYS_OPEN, (long)"/PCSTALE.TXT", O_RDWR, 0);

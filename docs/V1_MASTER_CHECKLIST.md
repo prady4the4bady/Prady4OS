@@ -141,6 +141,7 @@ Exit gate: memory-pressure gate (name TBD).
 ### C2.2 VFS layer and file semantics
 Status: TODO. Needs: C2.1.
 - [ ] one VFS over FAT32, SFS, ext4; inode and dentry caches; hard links
+- [ ] open-file references in the VFS (a tracked item, new DDR after C2.1; operator #45 7444821313 item 3). Until then, the limit DDR-1190 A3.16 records stands: the VFS keeps no open-file references, so after an unlink a new file can take the old one's identity, and a handle still open on the old file (the `O_TRUNC` unlink-plus-create case) sees the new one. Accepted as a recorded limit for C2.1 P2.
 - [ ] permissions, ACLs, file locking
 Exit gate: VFS and permissions gates (names TBD).
 
