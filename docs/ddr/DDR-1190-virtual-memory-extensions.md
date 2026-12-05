@@ -2233,24 +2233,31 @@ fix.
   - the append buffer (A3.17, A3.18) takes a write that starts at the
     file's size `S`, or inside the partial last page `[P, S]`, where
     `P = S & ~(PC_PG - 1)`;
-  - the page cache (A3.3, A3.11) takes a write that ends at or before `S`.
+  - the page cache (A3.3, A3.11) takes a write that ends at or before `S`,
+    but caches only whole pages (A3.14): a write that touches the partial
+    last page `[P, S)` is refused by `pc_get` and written through.
 - Two kinds of write fit neither, and go to `fs->write`:
-  - **Span:** `off < P` and `off + len > S`. Example: an 8,224-byte file,
-    64 bytes written at 8,190. A write ending at or before `S` (CodeRabbit's
-    two bytes at 8,191) already goes to the page cache. When `S` is a whole
-    number of pages, `P = S`, and the span is a write across the end.
+  - **Span:** `off < P` and `off + len > P`. Examples, on an 8,224-byte file:
+    64 bytes at 8,190 (across the end), and 2 bytes at 8,191 (inside the
+    size, but into the partial last page). When `S` is a whole number of
+    pages, `P = S`, and the span is a write across the end.
+  - *Correction (found on `d647a44`, CodeRabbit 4776118534).* The first
+    draft of this section had the condition `off + len > S` and said the
+    2-byte write at 8,191 "already goes to the page cache". That was wrong:
+    A3.14 keeps the partial page out of the cache, so that write went to
+    `fs->write`. The condition is `off + len > P`.
   - **Hole:** `off > S`. The buffer opens only at `S` or below.
 - The A3.20 limit ("a buffer that starts inside a whole page") is withdrawn.
   The span does not need one: it splits at `P`.
 - **Fix, before any code:**
   - **Span:** on an in-place filesystem with both paths on, a write with
-    `off < P` and `off + len > S` is done in two parts, in
+    `off < P` and `off + len > P` is done in two parts, in
     order, under the mount lock:
     1. `[off, P)` is a write that ends inside the size. It goes the usual
        way: the page cache defers it.
     2. `[P, off + len)` then starts at `P`. The append buffer takes it, as
-       an A3.18 tail buffer when `S` is partial, or as an append when
-       `P = S`.
+       an A3.18 tail buffer when `S` is partial (whether `off + len` is
+       inside `S` or past it), or as an append when `P = S`.
   - The result is the first part's count, plus the second's when the first
     was whole and the second succeeded. A failed second part is a short
     write: the first part is already done.
@@ -2272,15 +2279,127 @@ fix.
   | T4 | the same write; fsync; DISCARD; reopen; read 64 bytes at 8,190 | `PRADYOS_PC_T4 kept=1` |
   | T5 | `/PCSPAN.TXT`, 4,096 bytes, fsynced; write 8 bytes at 4,092; DISCARD; reopen; read 8 bytes at 4,092 | `PRADYOS_PC_T5 deferred=1` (4 old bytes, size 4,096) |
   | T6 | the same write; fsync; DISCARD; reopen; read 8 bytes at 4,092 | `PRADYOS_PC_T6 kept=1` |
+  | T7 | on `/PCACHE.TXT` (8,254 bytes after T4, `P` = 8,192), write 2 bytes at 8,191; DISCARD; reopen; read 2 bytes at 8,191 and the size | `PRADYOS_PC_T7 deferred=1` (the two `U`s from T4, size 8,254) |
+  | T8 | the same write; fsync; DISCARD; reopen; read 2 bytes at 8,191 | `PRADYOS_PC_T8 kept=1` |
   | H0 | write 4 bytes at size + 100; DISCARD; reopen; read the size | `PRADYOS_PC_H0 deferred=1` (size unchanged) |
   | H | the same write; fsync; DISCARD; reopen; read 104 bytes at the old size | `PRADYOS_PC_H kept=1` (100 zeros, then the data) |
 
   - Vacuity: on `bbea36f`, T3, T5 and H0 are written through. The DISCARD
     then finds nothing to drop, and each reads the new bytes or the new
-    size: `deferred=0`.
-  - T4, T6 and H check that the deferred bytes reach the device. They pass
+    size: `deferred=0`. On `d647a44`, T7 is written through (its end is
+    inside `S`, so the first condition did not split it): `deferred=0`.
+  - T4, T6, T8 and H check that the deferred bytes reach the device. They pass
     on `bbea36f` too; they are not the mutants' arms.
 - **Mutants:**
-  - **M21**: the span split disabled. Expected red on T3 and T5.
+  - **M21**: the span split disabled. Expected red on T3, T5 and T7.
   - **M21b**: the hole buffer disabled. Expected red on H0.
-- `smoke-pagecache` goes from 18 to 24 sentinels.
+- `smoke-pagecache` goes from 18 to 26 sentinels (A3.23 adds 2 more).
+
+### A3.23 Found on `d647a44`: a hole is filled from a stale handle's size (CodeRabbit 4776165808)
+
+- **Mechanism.** `f->size` is the handle's copy of the size, taken at open
+  and moved only by that handle's own writes. Another handle can grow the
+  file and write it back (fsync, or the age flush) without this handle
+  seeing it.
+  - Example (pdrive or FAT32): handles A and B open a 16-byte file. B
+    appends 8 bytes and fsyncs; the file is 24 bytes. A writes 4 bytes at 40.
+  - A3.22's hole path opens a buffer at A's `S` = 16 and fills `[16, 40)`
+    with zeros. The flush writes those zeros over B's 8 bytes.
+  - `fs->write` (the merge base) writes only `[40, 44)`, so B's bytes
+    survive. The hole buffer is the regression.
+  - The same happens after `pc_ab_flush` inside `pc_ab_write`: the flush
+    moves the device's end, and the open path then reads the handle's
+    `S`.
+  - The tail buffer (A3.18) and the span (A3.22) do not have this fault:
+    each writes only bytes it read from the device or was given.
+- **Fix, before any code:**
+  - New optional filesystem op `cur_size(ctx, f, &size)`: 0 and the file's
+    current size, or -1 when the filesystem cannot vouch for it.
+    - FAT32: read the handle's directory entry. -1 when the read fails, the
+      entry is free or deleted, or its first cluster is not the handle's
+      (the handle no longer names that file, or it opened the file empty and
+      another handle gave it clusters).
+    - pdrive: the table entry's size; -1 when the entry is not in use.
+    - SFS does not need it: `sfs_write` refuses `off != size`.
+  - In `pc_ab_write`, before a hole buffer is opened (`off > S`, in-place
+    filesystem), the size is refreshed under the mount lock:
+    - `cur_size` returns 0: the handle's `S` becomes the larger of the two.
+      If `off` is still past it, the hole buffer opens at the new `S`.
+      Otherwise the write is no longer a hole and takes the usual
+      decision (append, tail buffer, or the usual way).
+    - No `cur_size`, or -1: no hole buffer. The write goes the usual way,
+      to `fs->write` (the merge base's behaviour). This is a bounded
+      fallback like those of A3.11 and A3.17.
+  - Unchanged: the zeros written are only `[S, off)` with the refreshed
+    `S`, so bytes below the file's current end are never overwritten by
+    the fill.
+- **New arms** (`smoke-pagecache`, FAT32, file `/PCSTALE.TXT`):
+
+  | Arm | Steps | Sentinel |
+  |---|---|---|
+  | R0 | A creates it with 16 bytes, fsync; B opens it, writes 8 bytes at 16, fsync; A writes 4 bytes at 40; DISCARD on A; reopen A; read the size | `PRADYOS_PC_R0 deferred=1` (size 24: A's write was deferred, and DISCARD dropped it) |
+  | R | B writes 8 more bytes at 24, fsync (32); A (size 24) writes 4 bytes at 40, fsync; close both; reopen; read 44 bytes | `PRADYOS_PC_R kept=1` (16, 8 and 8 bytes of data, 8 zeros, then A's 4 bytes) |
+
+  - Vacuity: on `d647a44`, R fills `[24, 40)` with zeros, so B's second 8
+    bytes read as zeros: `kept=0`. R0 passes on `d647a44` (the hole buffer
+    is deferred there too); it guards the fallback, so that a refresh
+    which always fails, and writes every hole through, shows red.
+- **Mutants:**
+  - **M22**: the refreshed size not applied (A keeps its stale `S`).
+    Expected red on R.
+  - **M21b** (A3.22, the hole buffer disabled) also lands on R0.
+- `smoke-pagecache` goes from 26 to 28 sentinels.
+
+### A3.24 Found on `41fcd1a` and `d647a44`: the FAT32 free count makes boot 10 s slower, and `smoke-perrestore` fails
+
+- **Failing artefacts.** `build-and-boot (shard 4)` failed at
+  `smoke-perrestore` on `41fcd1a` (run 46894374464) and on `d647a44` (run
+  46971233710): "dock never listed both minimized windows". It passed on
+  `bbea36f` and on `dev/phase1`.
+- **How the gate fails.** The gate starts three click injectors at once.
+  The third waits for `PRADYOS_WM_DOCK n=2` for at most 60 s; on expiry it
+  clicks anyway (DDR-1036 recorded this fall-through and left it).
+  BETA's minimize line came this long after the gate started:
+
+  | Run | Head | BETA minimized | Result |
+  |---|---|---|---|
+  | 46641747821 | `dev/phase1` `212ffa6` | 47 s | pass |
+  | 46647819993 | `7eed608` (before A3.17) | 47 s | pass |
+  | 46830090611 | `883fe37` (A3.17) | 50 s | pass |
+  | 46921812098 | `bbea36f` | 53 s | pass |
+  | 46894374464 | `41fcd1a` | 64 s | fail |
+  | 46971233710 | `d647a44` | 67 s | fail |
+
+  Past 60 s, the third injector clicks BETA's dock tile before ALPHA is
+  minimized, and `n=2` never comes.
+- **Why boot is slower.** The gates that stop at their sentinel lost about
+  8 s from `883fe37` on (`smoke-syswait` 26-29 s before, 37-38 s after, in
+  CI). Locally (QEMU TCG, `smoke-syswait`, no ext4 disk, two runs each):
+
+  | Tree | `probe-block-begin` (guest ms) | Wall |
+  |---|---|---|
+  | `212ffa6` | 2,351; 2,324 | 27 s; 27 s |
+  | `d647a44` | 3,663; 3,668 | 37 s; 39 s |
+
+  The whole difference is before `[fs] mounted fat32`: four heartbeats
+  (2 s of guest time) on `d647a44`, none on `212ffa6`.
+- **Mechanism.** A3.17's free-cluster count, run at mount, reads the FAT
+  one sector per block request. The test volume's FAT is 1,009 sectors
+  (64 MiB, 512-byte clusters), so the mount makes about 1,009 virtio-blk
+  requests.
+- **Fix, before any code:** the count reads the FAT in runs of up to 64
+  sectors (the virtio-blk bounce, DDR-1208), into a 32 KiB buffer allocated
+  for the count and freed after it. If that allocation fails, the runs are
+  8 sectors, into the 4 KiB `fatbuf`. Unchanged:
+  - clusters 2 to `total_clus - 1` are counted, as before;
+  - a failed read fails the mount (A3.19);
+  - the count runs after the A3.19-A3.21 geometry checks, so a run never
+    reaches past the FAT (`fatsz32 * 128 >= nclus`, A3.21).
+- **Evidence for the fix, no new gate.** The fix changes how long the count
+  takes, not what it counts. Every existing FAT32 gate covers the count
+  (A3.17's `defer_reserve` refuses on a wrong one).
+  - Expected: `probe-block-begin` back near 2.3 s locally.
+  - Expected in CI: `smoke-perrestore` green, with BETA minimized well
+    inside 60 s.
+  - The injector's 60 s fall-through (DDR-1036) is not changed here: it is
+    a gate's behaviour, and changing it is the operator's (7302991087).
