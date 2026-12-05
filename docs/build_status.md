@@ -7891,6 +7891,23 @@ the 2026-11-22 entry are lifted.
   it fails this bound as it failed the old one.
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-05 — DDR-1036 §10.1: the dependent perrestore injectors fail closed
+
+- **The gap** (Codex on #179). The injectors start before QEMU, and 140 s is
+  shorter than QEMU's `timeout 150`. A `DOCK n=2` that first appeared late
+  would still have let the tile injector fall through and click stale
+  geometry.
+- **The change.** `mouse_inject.sh` gains an opt-in, `READY_FAIL_CLOSED=1`:
+  when the readiness wait expires, the injector prints one line, exits 1 and
+  does not click. The two dependent `smoke-perrestore` injectors set it. Every
+  other caller keeps the fall-through, and no assertion, sentinel or timeout
+  changes.
+- **Checked without QEMU:** with an empty log and `READY_TIMEOUT_S=1`, the flag
+  gives exit 1 and the `no click` line. Without the flag, the injector still
+  falls through to the click path. The three local `smoke-perrestore` runs and
+  CI on the PR head are reported in the PR. QEMU (TCG) only, not verified on
+  real hardware.
+
 ## 2026-12-05 — DDR-1036 §10: `smoke-perrestore`'s dependent injectors wait for their sentinel
 
 - **The race** (#177 `41fcd1a`, job 143507179040). Each injector waited at most

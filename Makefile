@@ -4258,12 +4258,14 @@ smoke-wmmin: $(IMG) fat-image sfs-image
 # DDR-1036 §10: the two dependent injectors wait up to 140 s for their
 # predecessor's sentinel (not the default 60 s from the gate's start), so a
 # slow boot cannot make them fall through and click before the dock is ready.
+# DDR-1036 §10.1: 140 s does not outlast QEMU's timeout 150, so they also set
+# READY_FAIL_CLOSED=1: on expiry they exit without clicking stale geometry.
 smoke-perrestore: $(IMG) fat-image sfs-image
 	@echo "[perrestore] dock gate: minimize BETA + ALPHA, restore ONLY BETA from its tile..."
 	@rm -f build/perrestore.log /tmp/pperr.sock
 	@GEOM_TITLE=BETA GEOM_FIELD=min bash tools/qemu_runner/mouse_inject.sh build/perrestore.log /tmp/pperr.sock PRADYOS_AMBIANCE_OK "PRADYOS_WM_MIN id=1" &
-	@READY_TIMEOUT_S=140 GEOM_TITLE=ALPHA GEOM_FIELD=min bash tools/qemu_runner/mouse_inject.sh build/perrestore.log /tmp/pperr.sock "PRADYOS_WM_MIN id=1" "PRADYOS_WM_DOCK n=2" &
-	@READY_TIMEOUT_S=140 GEOM_LINE=PRADYOS_WM_DOCK GEOM_TITLE=BETA GEOM_FIELD=tile bash tools/qemu_runner/mouse_inject.sh build/perrestore.log /tmp/pperr.sock "PRADYOS_WM_DOCK n=2" "PRADYOS_WM_UNMIN id=1" &
+	@READY_TIMEOUT_S=140 READY_FAIL_CLOSED=1 GEOM_TITLE=ALPHA GEOM_FIELD=min bash tools/qemu_runner/mouse_inject.sh build/perrestore.log /tmp/pperr.sock "PRADYOS_WM_MIN id=1" "PRADYOS_WM_DOCK n=2" &
+	@READY_TIMEOUT_S=140 READY_FAIL_CLOSED=1 GEOM_LINE=PRADYOS_WM_DOCK GEOM_TITLE=BETA GEOM_FIELD=tile bash tools/qemu_runner/mouse_inject.sh build/perrestore.log /tmp/pperr.sock "PRADYOS_WM_DOCK n=2" "PRADYOS_WM_UNMIN id=1" &
 	@timeout 150 qemu-system-x86_64 -machine q35 \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
