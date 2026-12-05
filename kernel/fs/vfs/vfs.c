@@ -533,6 +533,14 @@ static int pc_ab_write(struct vfs_mount *m, int mi, struct vfs_file *f, uint64_t
      * zeros up to the write. */
     uint64_t base = off;
     int tail = 0;
+    if (shared && off > f->size) {
+        /* A3.23: another handle may have grown the file; the hole starts
+         * at the file's current end, or there is no hole buffer. */
+        uint64_t cs;
+        if (!m->fs->cur_size || m->fs->cur_size(m->ctx, f, &cs) != 0)
+            return 0;
+        if (cs > f->size) f->size = cs;                      /* M22 */
+    }
     if (off != f->size) {
         uint64_t pstart = f->size & ~(uint64_t)(PC_PG - 1);
         if (shared && off > f->size) {
@@ -1116,12 +1124,12 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     int mi = (int)(m - g_mounts);
     int r;
-    /* DDR-1190 A3.22: a write from below the last page's start P to past
-     * the end is done as [off, P), which the page cache defers, then
-     * [P, end), which the append buffer takes. */
+    /* DDR-1190 A3.22: a write from below the last page's start P into
+     * that page (inside the size or past it) is done as [off, P), which the
+     * page cache defers, then [P, end), which the append buffer takes. */
     uint64_t ps = f->size & ~(uint64_t)(PC_PG - 1);
     if (len && m->fs->shared_write && pc_ab_on(m) && pc_on(m) &&
-        off < ps && off + len > f->size) {                   /* M21 */
+        off < ps && off + len > ps) {                        /* M21 */
         uint32_t hl = (uint32_t)(ps - off);
         r = vfs_write_part(m, mi, f, off, buf, hl);
         if (r == (int)hl) {

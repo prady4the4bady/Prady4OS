@@ -76,6 +76,10 @@ struct vfs_fs_ops {
     /* A3.17: 1 when `read` clamps to the handle's size (FAT32), not the
      * file's current size (SFS, pdrive). */
     int size_by_handle;
+    /* A3.23: optional. 0 and the file's current size in *size, or -1 when
+     * the filesystem cannot vouch for it (the handle no longer names the
+     * file). NULL: a write past a handle's size is not deferred. */
+    int (*cur_size)(void *ctx, const struct vfs_file *f, uint64_t *size);
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);

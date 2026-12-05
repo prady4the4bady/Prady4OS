@@ -4730,14 +4730,14 @@ smoke-mempressure: $(IMG) fat-image sfs-image
 #   F   after fsync, DISCARD keeps it                                (M6)
 #   F2  after 7 s, DISCARD keeps it (the write-back thread)          (M6b)
 #   S   sync() returns 0
-PC_SENT := PRADYOS_PC_E first=1 second=0 same=1\nPRADYOS_PC_E2 wrote=16 seen=1\nPRADYOS_PC_F0 deferred=1\nPRADYOS_PC_F fsync=0 kept=1\nPRADYOS_PC_F2 kept=1\nPRADYOS_PC_S sync=0 kept=1\nPRADYOS_PC_X grown=1\nPRADYOS_PC_A0 pasteof=1\nPRADYOS_PC_A deferred=1\nPRADYOS_PC_A2 kept=1\nPRADYOS_PC_T0 noresv=1\nPRADYOS_PC_T deferred=1\nPRADYOS_PC_T2 kept=1\nPRADYOS_PC_T3 deferred=1\nPRADYOS_PC_T4 kept=1\nPRADYOS_PC_T5 deferred=1\nPRADYOS_PC_T6 kept=1\nPRADYOS_PC_H0 deferred=1\nPRADYOS_PC_H kept=1\nPRADYOS_PC_DONE\nPRADYOS_PC_G0 pasteof=1\nPRADYOS_PC_G deferred=1\nPRADYOS_PC_G2 kept=1\nPRADYOS_PC_GDONE
+PC_SENT := PRADYOS_PC_E first=1 second=0 same=1\nPRADYOS_PC_E2 wrote=16 seen=1\nPRADYOS_PC_F0 deferred=1\nPRADYOS_PC_F fsync=0 kept=1\nPRADYOS_PC_F2 kept=1\nPRADYOS_PC_S sync=0 kept=1\nPRADYOS_PC_X grown=1\nPRADYOS_PC_A0 pasteof=1\nPRADYOS_PC_A deferred=1\nPRADYOS_PC_A2 kept=1\nPRADYOS_PC_T0 noresv=1\nPRADYOS_PC_T deferred=1\nPRADYOS_PC_T2 kept=1\nPRADYOS_PC_T3 deferred=1\nPRADYOS_PC_T4 kept=1\nPRADYOS_PC_T5 deferred=1\nPRADYOS_PC_T6 kept=1\nPRADYOS_PC_T7 deferred=1\nPRADYOS_PC_T8 kept=1\nPRADYOS_PC_H0 deferred=1\nPRADYOS_PC_H kept=1\nPRADYOS_PC_R0 deferred=1\nPRADYOS_PC_R kept=1\nPRADYOS_PC_DONE\nPRADYOS_PC_G0 pasteof=1\nPRADYOS_PC_G deferred=1\nPRADYOS_PC_G2 kept=1\nPRADYOS_PC_GDONE
 smoke-pagecache: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/pagecache.log KEEP_SERIAL=1 TIMEOUT_S=300 QEMU_PROBES=pcache \
 	EXTRA_SENTINEL="$$(printf '$(PC_SENT)')" \
 	FORBIDDEN_SENTINEL="$$(printf 'PCACHE FAIL\npcache probe FAILED to load\npcache SFS probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[pagecache] PASS -- E (hit), E2 (visible), F0 (deferred), F (fsync), F2 (thread), S (sync), X (grown), A/A2 (FAT32 append), T0/T/T2 (tail page), T3-T6 (across the end), H0/H (hole), G/G2 (SFS append)"
+	@echo "[pagecache] PASS -- E (hit), E2 (visible), F0 (deferred), F (fsync), F2 (thread), S (sync), X (grown), A/A2 (FAT32 append), T0/T/T2 (tail page), T3-T8 (into the last page), H0/H (hole), R0/R (stale handle), G/G2 (SFS append)"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable

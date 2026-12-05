@@ -293,6 +293,32 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void pc_main(long *spp)
     r = fd < 0 ? -1 : pread_(fd, FILE_LEN - 2, sp, 64);
     say("PRADYOS_PC_T4 kept=", t4w == 64 && t4f == 0 && r == 64 && all(sp, 64, 'U'),
         0, NONE, 0, NONE);
+
+    /* T7 (A3.22 corrected): the file is FILE_LEN + 62 now, so its last
+     * page starts at FILE_LEN. 2 bytes at FILE_LEN - 1 end inside the size
+     * but touch that partial page; both parts are deferred. */
+    sp[0] = sp[1] = 'V';
+    long t7w = fd < 0 ? -1 : pwrite_(fd, FILE_LEN - 1, sp, 2);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCACHE.TXT", O_RDWR, 0);
+    sp[0] = sp[1] = 0;
+    r = fd < 0 ? -1 : pread_(fd, FILE_LEN - 1, sp, 2);
+    long t7s = fd < 0 ? -1 : nsi(SYS_LSEEK, fd, 0, SEEK_END);
+    say("PRADYOS_PC_T7 deferred=", t7w == 2 && r == 2 && all(sp, 2, 'U') &&
+        t7s == FILE_LEN + 62, 0, NONE, 0, NONE);
+
+    /* T8 */
+    sp[0] = sp[1] = 'V';
+    long t8w = fd < 0 ? -1 : pwrite_(fd, FILE_LEN - 1, sp, 2);
+    long t8f = nsi(SYS_FSYNC, fd, 0, 0);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCACHE.TXT", O_RDWR, 0);
+    sp[0] = sp[1] = 0;
+    r = fd < 0 ? -1 : pread_(fd, FILE_LEN - 1, sp, 2);
+    say("PRADYOS_PC_T8 kept=", t8w == 2 && t8f == 0 && r == 2 && all(sp, 2, 'V'),
+        0, NONE, 0, NONE);
     nsi(SYS_CLOSE, fd, 0, 0);
 
     /* T5 (A3.22): a whole-page file; 8 bytes at 4092 cross its end. */
@@ -344,6 +370,43 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void pc_main(long *spp)
     say("PRADYOS_PC_H kept=", hw == 4 && hf == 0 && r == 104 && all(sp, 100, 0) &&
         all(sp + 100, 4, 'c'), 0, NONE, 0, NONE);
 
+    nsi(SYS_CLOSE, fd, 0, 0);
+
+    /* R0 (A3.23): handle A's size goes stale when handle B grows the file
+     * and fsyncs. A's write past its stale end is still deferred. */
+    fd = nsi(SYS_OPEN, (long)"/PCSTALE.TXT", O_RDWR | O_CREAT | O_TRUNC, 0);
+    for (int i = 0; i < 16; i++) sp[i] = 'p';
+    long r0a = fd < 0 ? -1 : pwrite_(fd, 0, sp, 16);
+    long r0f = nsi(SYS_FSYNC, fd, 0, 0);
+    long fb = nsi(SYS_OPEN, (long)"/PCSTALE.TXT", O_RDWR, 0);
+    for (int i = 0; i < 8; i++) sp[i] = 'q';
+    long r0b = fb < 0 ? -1 : pwrite_(fb, 16, sp, 8);
+    long r0g = nsi(SYS_FSYNC, fb, 0, 0);
+    for (int i = 0; i < 4; i++) sp[i] = 'r';
+    long r0w = fd < 0 ? -1 : pwrite_(fd, 40, sp, 4);
+    probe(fd, PC_DISCARD);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCSTALE.TXT", O_RDWR, 0);
+    long r0s = fd < 0 ? -1 : nsi(SYS_LSEEK, fd, 0, SEEK_END);
+    say("PRADYOS_PC_R0 deferred=", r0a == 16 && r0f == 0 && r0b == 8 && r0g == 0 &&
+        r0w == 4 && r0s == 24, 0, NONE, 0, NONE);
+
+    /* R: B grows it to 32 and fsyncs; A (size 24) writes at 40 and fsyncs.
+     * B's bytes survive; only [32, 40) is the hole. */
+    for (int i = 0; i < 8; i++) sp[i] = 's';
+    long rb = fb < 0 ? -1 : pwrite_(fb, 24, sp, 8);
+    long rg = nsi(SYS_FSYNC, fb, 0, 0);
+    for (int i = 0; i < 4; i++) sp[i] = 'r';
+    long rw = fd < 0 ? -1 : pwrite_(fd, 40, sp, 4);
+    long rf = nsi(SYS_FSYNC, fd, 0, 0);
+    nsi(SYS_CLOSE, fb, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/PCSTALE.TXT", O_RDWR, 0);
+    for (int i = 0; i < 44; i++) sp[i] = 'x';
+    r = fd < 0 ? -1 : pread_(fd, 0, sp, 44);
+    say("PRADYOS_PC_R kept=", rb == 8 && rg == 0 && rw == 4 && rf == 0 && r == 44 &&
+        all(sp, 16, 'p') && all(sp + 16, 8, 'q') && all(sp + 24, 8, 's') &&
+        all(sp + 32, 8, 0) && all(sp + 40, 4, 'r'), 0, NONE, 0, NONE);
     nsi(SYS_CLOSE, fd, 0, 0);
     say("PRADYOS_PC_DONE", NONE, 0, NONE, 0, NONE);
     nsi(SYS_EXIT, 0, 0, 0);

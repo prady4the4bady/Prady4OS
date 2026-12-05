@@ -8004,6 +8004,44 @@ the 2026-11-22 entry are lifted.
     M6b (F2), M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T).
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-05 — DDR-1190 A3.22 corrected, A3.23, A3.24: the partial last page, stale handle sizes, the FAT32 free count (#177)
+
+- **Mechanisms:**
+  - A3.22 corrected (CodeRabbit 4776118534): a write ending inside the size
+    but touching the partial last page was still written through, because
+    the page cache holds only whole pages (A3.14). The split condition is
+    now `off < P && off + len > P`.
+  - A3.23 (CodeRabbit 4776165808): a hole buffer filled zeros from the
+    handle's copy of the size, over bytes another handle had written and
+    synced. New optional op `cur_size` (FAT32: the directory entry; pdrive:
+    the table entry) refreshes the size before a hole buffer opens. Without
+    it, the hole goes to `fs->write`.
+  - A3.24: A3.17's FAT32 free count read the FAT one sector per request
+    (1,009 requests on the test volume). It added about 2 s of guest time
+    and 10 s of wall time to every boot, which pushed `smoke-perrestore`
+    past its injector's 60 s wait (runs 46894374464, 46971233710). The FAT
+    is now read in runs of 64 sectors.
+  - Design first, on its own, in `552dea2`.
+- **Gate:** `smoke-pagecache` gains T7, T8, R0 and R, and goes from 24 to 28
+  sentinels.
+- **Vacuity and mutants, local (QEMU TCG), each run read from its own failure
+  capture:**
+  - V7 (the old span condition): only T7 is red (`deferred=0`).
+  - M21 (the split disabled): T3, T5 and T7 are red.
+  - M21b (the hole buffer disabled): H0 and R0 are red.
+  - M22 (the refreshed size not applied): only R is red (`kept=0`).
+- **Locally:** zero warnings; `kernel.bin` 1,827,288 B, hash `340eea3d`.
+  - `smoke-pagecache` prints all 28 sentinels.
+  - Boot time:
+    - `smoke-syswait` 18 s, against 37-39 s on `d647a44` and 27 s on `212ffa6`;
+    - `probe-block-begin` at 1,664 ms in `smoke-pagecache`.
+  - `smoke-perrestore` passes: BETA minimized, then `DOCK n=2`, then BETA restored.
+  - The A3.22 list of FS gates passes, with `smoke-rename` and
+    `smoke-syswait`. `smoke-aether-sfsroot` passes when the ext4 disk is
+    attached (it needs `blk4`).
+  - `smoke-shell` passes 5/5.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-02 — DDR-1190 A3.22: writes across the end of a FAT32 file are deferred (#177)
 
 - **Mechanism** (CodeRabbit 4772601064): on an in-place filesystem, the

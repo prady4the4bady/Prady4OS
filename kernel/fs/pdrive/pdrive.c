@@ -275,6 +275,15 @@ static void pd_defer_unreserve(void *ctx, uint64_t units) {
     c->resv_bytes = c->resv_bytes > units ? c->resv_bytes - (uint32_t)units : 0;
 }
 
+/* DDR-1190 A3.23: the table entry's size, the file's current size. */
+static int pd_cur_size(void *ctx, const struct vfs_file *vf, uint64_t *size) {
+    struct pd_ctx *c = (struct pd_ctx *)ctx;
+    if (vf->cookie >= PDRIVE_MAX_FILES || !c->f[vf->cookie].used)
+        return -1;
+    *size = c->f[vf->cookie].size;
+    return 0;
+}
+
 static const struct vfs_fs_ops pdrive_ops = {
     .name     = "pdrive",
     .mount    = pd_mount,
@@ -289,6 +298,7 @@ static const struct vfs_fs_ops pdrive_ops = {
     .shared_write = 1,         /* DDR-1178 A4.2: writes in place */
     .defer_reserve   = pd_defer_reserve,         /* DDR-1190 A3.17 */
     .defer_unreserve = pd_defer_unreserve,
+    .cur_size        = pd_cur_size,              /* DDR-1190 A3.23 */
 };
 
 void pdrive_register(void) {

@@ -297,16 +297,26 @@ static int fat32_mount(struct blk_device *bd, void **ctx_out) {
     c->free_hint  = 2;
     /* DDR-1190 A3.17: count the free clusters once; alloc_cluster and
      * free_chain keep the count from here on. A3.19: a failed read fails
-     * the mount, never a count from a stale buffer. */
-    for (uint32_t cl = 2; cl < c->total_clus; ) {
-        uint32_t sec = c->fat_start + (cl * 4) / 512;
-        if (c->bd->read(c->bd, sec, (void *)(uintptr_t)c->fatbuf, 1) != 0)
+     * the mount, never a count from a stale buffer. A3.24: the FAT is read
+     * in runs of 64 sectors (the virtio-blk bounce), not one per request;
+     * 8 into fatbuf if the run buffer cannot be had. */
+    uint64_t runb = pmm_alloc_pages(3);
+    uint32_t run = runb ? 64u : 8u;
+    uint8_t *fb = (uint8_t *)(uintptr_t)(runb ? runb : c->fatbuf);
+    uint32_t fsec = (uint32_t)(((uint64_t)c->total_clus * 4 + 511) / 512);
+    for (uint32_t s = 0; s < fsec; s += run) {
+        uint32_t n = fsec - s < run ? fsec - s : run;
+        if (c->bd->read(c->bd, c->fat_start + s, fb, n) != 0) {
+            if (runb) pmm_free_pages(runb, 3);
             return fat32_mount_fail(c);
-        uint8_t *fb = (uint8_t *)(uintptr_t)c->fatbuf;
-        for (uint32_t off = (cl * 4) % 512; off < 512 && cl < c->total_clus; off += 4, cl++)
-            if ((rd32(fb, off) & 0x0FFFFFFFu) == 0)
+        }
+        for (uint32_t k = 0; k < n * 128; k++) {
+            uint32_t cl = s * 128 + k;
+            if (cl >= 2 && cl < c->total_clus && (rd32(fb, (int)(k * 4)) & 0x0FFFFFFFu) == 0)
                 c->free_clus++;
+        }
     }
+    if (runb) pmm_free_pages(runb, 3);
 
     *ctx_out = c;
     return 0;
@@ -823,6 +833,26 @@ static void fat32_defer_unreserve(void *ctx, uint64_t units) {
     c->resv_clus = c->resv_clus > units ? c->resv_clus - (uint32_t)units : 0;
 }
 
+/* DDR-1190 A3.23: the size in the handle's directory entry, if that entry
+ * is live and still names the handle's chain; -1 otherwise. */
+static int fat32_cur_size(void *ctx, const struct vfs_file *f, uint64_t *size) {
+    struct fat32_ctx *c = (struct fat32_ctx *)ctx;
+    if (f->dirent_clus < 2 || f->dirent_clus >= c->total_clus)
+        return -1;
+    uint32_t sec = clus_first_sector(c, f->dirent_clus) + f->dirent_off / 512;
+    uint32_t o   = f->dirent_off % 512;
+    if (c->bd->read(c->bd, sec, (void *)(uintptr_t)c->scratch, 1) != 0)
+        return -1;
+    const uint8_t *b = (const uint8_t *)(uintptr_t)c->scratch;
+    if (b[o] == 0 || b[o] == 0xE5)
+        return -1;                               /* free or deleted */
+    uint32_t fc = ((uint32_t)rd16(b, (int)o + 20) << 16) | rd16(b, (int)o + 26);
+    if (fc != f->cookie)
+        return -1;                               /* not this handle's chain */
+    *size = rd32(b, (int)o + 28);
+    return 0;
+}
+
 static const struct vfs_fs_ops fat32_ops = {
     .name    = "fat32",
     .mount   = fat32_mount,
@@ -839,6 +869,7 @@ static const struct vfs_fs_ops fat32_ops = {
     .defer_reserve   = fat32_defer_reserve,      /* DDR-1190 A3.17 */
     .defer_unreserve = fat32_defer_unreserve,
     .size_by_handle  = 1,      /* fat32_read clamps to the handle's size */
+    .cur_size        = fat32_cur_size,           /* DDR-1190 A3.23 */
 };
 
 void fat32_register(void) {
