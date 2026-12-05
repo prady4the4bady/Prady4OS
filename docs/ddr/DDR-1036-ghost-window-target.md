@@ -291,3 +291,42 @@ the whole time, and it is what made the first two runs confusing.
 
 `smoke-wmclose` was re-run green after the harness change, since the default
 path is shared by seven gates.
+## §10 — `smoke-perrestore`: the fall-through raced the dock (2026-12-05)
+
+**Approved** by the operator, #45 7444821313 item 2. The order is to keep every
+assertion unchanged and to show three passing runs out of three.
+
+**The failure, from CI** (#177, `41fcd1a`,
+[job 143507179040](https://github.com/prady4the4bady/Prady4OS/actions/runs/46894374464/job/143507179040)).
+`smoke-perrestore` starts three injectors at once. The second and third depend
+on the earlier clicks:
+
+1. BETA's minimize, waiting for `PRADYOS_AMBIANCE_OK`;
+2. ALPHA's minimize, waiting for `PRADYOS_WM_MIN id=1`;
+3. BETA's dock tile, waiting for `PRADYOS_WM_DOCK n=2`.
+
+Each injector's readiness wait is the default 60 s, measured from the gate's
+start, not from its predecessor's click. On that run BETA minimized 64 s in.
+The third injector's wait had already expired, so by (b) above it clicked
+anyway, at BETA's single-tile position (`tile=1793`). That restored BETA before
+ALPHA was minimized, so `DOCK n=2` never appeared and the gate failed. On a
+passing run (`968e949`, job 143378038468) BETA minimized at 53 s, the waits held,
+and the tile click landed at `tile=4996`.
+
+**The change.** The two dependent injectors get `READY_TIMEOUT_S=140`. That is
+longer than any point at which their sentinel can still appear inside the boot's
+own `timeout 150`, so they can no longer fire early. The first injector keeps
+the default: its sentinel `PRADYOS_AMBIANCE_OK` is the compositor's readiness
+line, and a run that has not reached it in 60 s fails on its own assertions.
+
+**What it does not change:**
+- no assertion, sentinel, expectation string or the QEMU `timeout 150`;
+- the fall-through for every other caller, which stays as recorded in (b).
+
+The gate can only get stricter: a click now waits for its precondition instead
+of guessing. If a sentinel never appears, the injector still falls through
+after 140 s, and the gate's own `grep` assertions fail as before.
+
+**Evidence.** Three consecutive local runs of `smoke-perrestore` on the change
+must pass, plus the CI run on the PR head. The results are in the PR. QEMU
+(TCG) only, not verified on real hardware.
