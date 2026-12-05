@@ -135,7 +135,7 @@ helper's second pass use it, and does not switch CR3 to reclaim.
 | D | P1 | a shm segment mapped by two processes keeps its data through the pressure of A (V2) | M4 | shared pages reclaimed |
 | E | P2 | a second read of the same file causes no `blk_read` (block-read counter unchanged) | M5 | the cache is bypassed on read |
 | F | P2 | after `write` + `fsync`, the data is on the device (read raw through the block layer) | M6 | `fsync` does not write back |
-| G | P3 | of two equal processes, the one over its soft limit has more pages swapped out | M7 | the limit is ignored by reclaim |
+| G | P3 | of two equal processes, the one over its soft limit has more pages swapped out | M23 (was M7; A4.5) | the limit is ignored by reclaim |
 | H | P4 | an `mlock`ed region takes no major fault under A's pressure | M8 | locked pages reclaimed |
 | I | P4 | a `MAP_HUGETLB` mapping is 2 MiB aligned and backed by one order-9 block, and every user consumer handles it: a `read()` into it succeeds (`vmm_user_range_ok`), a forked child sees its data, `munmap` returns its 512 frames, and reclaim leaves it resident | M9, M9b | the mapping falls back to 4 KiB pages silently; a walker still skips PS entries |
 | J | P1 | with swap full, the allocating process is killed and a second probe still runs (V4) | M10 | the fault path panics or hangs |
@@ -1449,21 +1449,25 @@ Two consequences:
 **Arm G** (section 4's row):
 
 1. After arm A's process has exited and its slots are freed, two children
-   start. Each maps `N` pages and touches them, writes "ready" to a pipe,
-   then idles.
+   start. Each maps `N` pages and touches them, sets its "ready" word in a
+   one-page SysV shm segment the parent made, then idles until the parent's
+   "go" word is set.
    - G1 first sets a soft limit of `L` pages.
    - G2 sets none.
-2. A third child, P, then allocates and touches `free + X` pages, so
-   reclaim must free about `X` pages from somewhere.
-3. Each of G1 and G2 then counts its own swap entries
-   (`SWAP_PROBE_SWAPPED`, new op 13: the PTEs of the caller's arena that
-   carry `PTE_SW_SWAP`) and reports.
+2. A third child, P, then allocates and touches `free - SWAP_WMARK_LOW + X`
+   pages. That is one `swap_wmark` episode, from just under the low mark up to
+   the high mark: about 1,024 frames (A4.7 has the measurements that changed
+   this from `free + X`).
+3. Each of G1 and G2 then counts its own swapped-out pages, one
+   `SWAP_PROBE_STATE` (op 5) call per page, which returns 1 when that page's
+   PTE is not present and carries `PTE_SW_SWAP`. No new probe op is needed;
+   the op 13 this list first named is dropped.
 4. The parent prints `PRADYOS_MEM_G over=<s1> under=<s2> ok=<0|1>`. It
    passes when `s1 >= (N - L) * 3/4` and `s2 * 2 < s1`.
 
-`N`, `L` and `X` are set from measurement before the arm is written. The
-starting point is `N = 1024`, `L = 128`, `X = 1024`. The bounds must hold on
-the fixed tree and fail on the unfixed one.
+`N`, `L` and `X` were set from measurement before the arm was written:
+`N = 1024`, `L = 128`, `X = 256` (A4.7). The bounds must hold on the fixed
+tree and fail on the unfixed one.
 
 **Vacuity check.** Before the arm is final, it is booted on `212ffa6` (no
 P3) with the limit call returning 0 and doing nothing:
@@ -1480,8 +1484,12 @@ P3) with the limit call returning 0 and doing nothing:
 
 | Mutant | What it breaks | Must turn red |
 |---|---|---|
-| M7 | `swap_reclaim`'s first phase skipped, so the limit is stored but reclaim ignores it | G |
-| M7b | the `pid != 0` refusal removed | G0 |
+| M23 | `swap_reclaim`'s first phase skipped, so the limit is stored but reclaim ignores it | G |
+| M23b | the `pid != 0` refusal removed | G0 |
+
+The names were M7/M7b (section 4). #177's A3 already uses M7 for a page-cache
+mutant, so P3's are renamed M23/M23b: they follow A3.22-A3.23's M21, M21b and M22 and collide
+with nothing on either branch.
 
 Each mutant lands on a different arm.
 
@@ -1492,7 +1500,7 @@ unless the measurement says so.
 
 ### A4.6 Size
 
-There is one new syscall, one probe op, one walk and a loop phase. The
+There is one new syscall, one walk and a loop phase (no probe op: A4.5). The
 kernel's growth is measured on the build. The boot window is DDR-1183's 56
 chunks. The flag builds are already 472 B over it on #177 (blocker
 7337959595 on #45), so P3's own size is reported against both builds, and
@@ -1500,12 +1508,48 @@ no code is squeezed to fit (operator, DDR-1183).
 
 ### A4.7 Measured (filled in when built)
 
-Empty until the arm is booted: the vacuity run on `212ffa6`, the fixed run,
-and M7/M7b.
+**Vacuity, on `212ffa6` (no P3; `SYS_MEM_SOFTLIMIT` returns `-ENOSYS`,
+`lim=-38`).** Local QEMU (TCG) only, not verified on real hardware. CI
+evidence comes with the PR.
+
+| Run | `X` | `want` | over | under | ok |
+|---|---|---|---|---|---|
+| 1 | 1024 | `free + X` | 1024 | 1024 | 0 |
+| 2 | 512 | `free + X` | 1024 | 1024 | 0 |
+| 3 | 256 | `free + X` | 1024 | 1024 | 0 |
+| 4 | 256 | `free - 2048 + X` | 448 | 448 | 0 |
+| 5 | 768 | `free - 2048 + X` | 800 | 800 | 0 |
+
+Runs 1-3 read `ok=0`, but no `X` could make the arm pass on a fixed tree.
+The mechanism is in `kernel/mm/swap.c`:
+
+- `swap_wmark` starts reclaim when free frames drop below
+  `SWAP_WMARK_LOW` (2048).
+- It reclaims until they reach `SWAP_WMARK_HIGH` (3072).
+- A pressure child that maps `free + X` therefore causes about
+  `X + 2048..3072` frames of reclaim, more than the 2,048 pages G1 and G2
+  hold together.
+- So both children lose all their pages, with or without a limit.
+
+Fix to the arm, made before any P3 code: P maps
+`free - SWAP_WMARK_LOW + X` pages, so reclaim runs one episode of about
+1,024 frames. Runs 4 and 5 show the round-robin clock taking equally from
+G1 and G2 (s1 = s2), which is the expected `ok=0` on the unfixed tree.
+
+`X = 256` is chosen:
+
+- On a fixed tree, G1 is 896 pages over its limit.
+- The first phase takes those 896 before the ring loop runs.
+- So `s1` should be about 896 (the bound is 672) and `s2` small.
+
+This is the prediction the fixed run must confirm. If it does not, the
+arm's bounds are revisited here before merging, not loosened in code.
+
+Fixed run and M23/M23b: filled in when built.
 
 ### A4.8 Honesty labels
 
-- P3 is design only until arms G and G0 are green and M7 and M7b are shown
+- P3 is design only until arms G and G0 are green and M23 and M23b are shown
   red in CI.
 - QEMU (TCG) only, not verified on real hardware.
 - It closes no open defect (OPEN-1/2/12/13, U1 to U3).
