@@ -7890,3 +7890,16 @@ the 2026-11-22 entry are lifted.
   `smoke-mempressure` pass; J reads `floor_ok=1 minfree=511`. M10 left 0, so
   it fails this bound as it failed the old one.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-05 — DDR-1036 §10: `smoke-perrestore`'s dependent injectors wait for their sentinel
+
+- **The race** (#177 `41fcd1a`, job 143507179040). Each injector waited at most
+  60 s, counted from the gate's start. BETA minimized 64 s in. The tile
+  injector had already fallen through and clicked BETA's single-tile position,
+  which restored BETA before ALPHA was minimized, so `DOCK n=2` never appeared.
+- **The change.** The ALPHA-minimize and BETA-tile injectors get
+  `READY_TIMEOUT_S=140`, inside the boot's own `timeout 150`. The first
+  injector, every assertion, every sentinel and the QEMU timeout are
+  unchanged. Approved by the operator, #45 7444821313 item 2.
+- **Evidence:** three local runs and CI on the PR head, reported in the PR.
+  QEMU (TCG) only, not verified on real hardware.
