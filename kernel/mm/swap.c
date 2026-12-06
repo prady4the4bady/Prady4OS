@@ -934,8 +934,7 @@ static long sys_mem_softlimit(long a_pid, long a_bytes, long a3, long a4, long a
     struct tcb *t = current_thread;
     if (!t || !t->mm)
         return -EPERM;
-    if (a_pid != 0)
-        return -EPERM;                           /* M23b: own process only (C2.2) */
+    (void)a_pid;                             /* MUTANT M23b: the pid != 0 refusal removed */
     if (a_bytes < 0)
         return -EINVAL;
     mm_lock(t);
