@@ -494,7 +494,7 @@ unsigned swap_reclaim(struct mm *own) {
     if (!on_disk() || store_full())
         return 0;                                /* RAM store, or A2.12: full */
     unsigned got = 0, n = mm_ring_count();
-    if (mm_wset_count())                         /* A4.2: no limits, no cost */
+    if (0 && mm_wset_count())                    /* MUTANT M23: first phase skipped */
         got = reclaim_over_limit(own);           /* M23 */
     for (unsigned i = 0; i < n && got < SWAP_RECLAIM_BATCH; i++) {
         struct mm *m = mm_ring_next();
