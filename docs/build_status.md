@@ -7927,7 +7927,7 @@ the 2026-11-22 entry are lifted.
   `SYS_MEM_SOFTLIMIT` (NSI 129; own process only, `pid != 0` is `-EPERM`).
   Reclaim's first phase takes from over-limit processes before the clock
   ring. When it cannot lock an over-limit mm, it marks it owed, and the
-  process repays its whole excess at its next syscall
+  process repays its whole excess at its next valid syscall
   (`swap_wset_repay()`, called from `syscall_dispatch`), under its own mm
   lock, in `SWAP_RECLAIM_BATCH` batches (A4.10). `fork` copies the limit.
 - **Why the repayment.** `kmutex_unlock` hands the lock to the woken waiter

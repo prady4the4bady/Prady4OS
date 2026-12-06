@@ -1438,7 +1438,12 @@ Two consequences:
   `SYS_SWAP_PROBE`), and #177 takes 126 to 128. P3 takes 129, to be checked
   against `syscall.h` again when #177 merges.
 - **Fork** copies the limit to the child, because the child is a copy of the
-  parent's memory. **`exec`** builds a new mm, so the limit is gone.
+  parent's memory. **`exec`** keeps the limit: `sys_execve` builds the new
+  image inside the same `t->mm` (`kernel/syscall/sys_exec.c`), and nothing
+  there clears `wset_high`. This is the POSIX rule for resource limits,
+  which survive `execve`. A process that wants the new image unlimited
+  clears the limit first, with `mem_softlimit(0, 0)`. A failed `exec`
+  changes nothing.
 - **Teardown:** the destroying `mm_put` lowers `g_wset_n` if the mm had a
   limit.
 - `mm_create` zeroes the mm, so the new field needs no other initialiser
@@ -1747,6 +1752,10 @@ allocating. Here:
    `swap_wset_repay()` after the checkpoint loop and before the handler.
    - It does nothing unless `current_thread->mm` has `wset_owed` set. The
      cost for every other syscall is one load.
+   - It runs only for a valid syscall number. An out-of-range number
+     returns `-ENOSYS` before it, as it does before the rate limit, the
+     budget and the checkpoint. A thread that makes only invalid syscalls
+     is the case of the limit in point 3 (it never makes a syscall).
    - If the swap store is a disk and not full (the same test as
      `swap_reclaim`), it takes its own mm's lock with `kmutex_lock`. It may
      wait there, because it holds nothing: this is the top of a syscall, the
