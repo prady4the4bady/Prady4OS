@@ -539,7 +539,7 @@ static int pc_ab_write(struct vfs_mount *m, int mi, struct vfs_file *f, uint64_t
         uint64_t cs;
         if (!m->fs->cur_size || m->fs->cur_size(m->ctx, f, &cs) != 0)
             return 0;
-        if (cs > f->size) f->size = cs;                      /* M22 */
+        if (0) f->size = cs;                      /* M22 */
     }
     if (off != f->size) {
         uint64_t pstart = f->size & ~(uint64_t)(PC_PG - 1);
