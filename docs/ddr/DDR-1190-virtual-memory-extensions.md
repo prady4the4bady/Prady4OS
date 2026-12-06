@@ -1760,6 +1760,13 @@ allocating. Here:
      `swap_reclaim`), it takes its own mm's lock with `kmutex_lock`. It may
      wait there, because it holds nothing: this is the top of a syscall, the
      same point where the checkpoint blocks.
+   - Correction (DDR-1212, CodeRabbit on #181): it held one thing, the
+     CPU's syscall-entry snapshot that `fork` reads. A sleep here let
+     another thread's entry rewrite it, so a forked child could start
+     at that thread's return point. DDR-1212 copies the snapshot into
+     the thread before anything in `syscall_dispatch` can wait; the
+     same defect was already reachable through `sys_fork`'s own
+     sleeps (mm lock, swap-in).
    - It skips the repayment, leaving the flag set, if `rc_hold` or
      `uaccess_active` is set on its mm (another thread of the process is in
      a swap-in walk or a user copy).
