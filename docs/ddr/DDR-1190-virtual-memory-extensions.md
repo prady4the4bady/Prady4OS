@@ -1506,7 +1506,7 @@ chunks. The flag builds are already 472 B over it on #177 (blocker
 7337959595 on #45), so P3's own size is reported against both builds, and
 no code is squeezed to fit (operator, DDR-1183).
 
-### A4.7 Measured (filled in when built)
+### A4.7 Measured
 
 **Vacuity, on `212ffa6` (no P3; `SYS_MEM_SOFTLIMIT` returns `-ENOSYS`,
 `lim=-38`).** Local QEMU (TCG) only, not verified on real hardware. CI
@@ -1545,12 +1545,80 @@ G1 and G2 (s1 = s2), which is the expected `ok=0` on the unfixed tree.
 This is the prediction the fixed run must confirm. If it does not, the
 arm's bounds are revisited here before merging, not loosened in code.
 
-Fixed run and M23/M23b: filled in when built.
+**Fixed runs, on the P3 tree with the owed repayment (A4.10).** Built on
+`212ffa6` plus P3, zero warnings at `-Werror`. Local QEMU (TCG) only, not
+verified on real hardware. Four consecutive runs of `smoke-mempressure`, every
+one passing, every one identical on arm G:
+
+| Run | G over | G under | G ok | G0 eperm | J floor_ok | J minfree |
+|---|---|---|---|---|---|---|
+| 1 | 901 | 256 | 1 | 1 | 1 | 511 |
+| 2 | 901 | 256 | 1 | 1 | 1 | 511 |
+| 3 | 901 | 256 | 1 | 1 | 1 | 511 |
+| 4 | 901 | 256 | 1 | 1 | 1 | 511 |
+
+- s1 = 901 against the bound 672: a 229-page margin. s2 = 256 against the
+  bound `s2 * 2 < s1` (up to 450): 194 pages short of it, so the bound stands
+  (A4.10's 25% rule).
+- The prediction was 896. The five extra pages are, as far as I can tell, the
+  arena's other mappings (the shared page and the arena's own small regions):
+  the repayment brings G1's whole resident set to its limit, not only region
+  N, so five more pages of N are taken. That reading is **not verified**; it
+  changes no bound.
+- Arm J passes on all four (`floor_ok=1 minfree=511`) with A4.9's pre-touch.
+- `smoke-mempressure` declares a forbidden sentinel, so it is not eligible
+  for early exit (`boot_test.sh`) and every run uses its full 720 s window.
+  The run time therefore says nothing about margin; the time to
+  `PRADYOS_MEM_MAIN_DONE` is not measured.
+
+**Baseline: arms A–M with the feature unused.** Arm G runs after arm M, so
+arms A–M run before any limit is set. One run on P1b's head (`94c59e5`, the
+code merged as `23eea36`) against fixed run 3:
+
+| Line | P1b `94c59e5` | P3 fixed run 3 |
+|---|---|---|
+| A | `free=27363 want=31459 mapfail=0 bad=0` | `free=27361 want=31457 mapfail=0 bad=0` |
+| B | `reaped=1 status=0 inuse_after=0` | same |
+| C | `hits=0 written_ok=1 written=12032` | same |
+| J | `regions=37 pages=38518 full=1 memref=1`, `killed=1 inuse_after=0 second=1`, `floor_ok=1 minfree=511` | `regions=31 pages=38512 full=1 memref=1`, same, same |
+| D | `reaped=1 status=0 seen=1` | same |
+| K | `reaped=1 status=0` | same |
+| M | `stale=0 counted=1 active=1 evicts=45 count=45` | `stale=0 counted=1 active=1 evicts=48 count=48` |
+
+Every pass/fail field matches. The counts that differ (`free`, J's `regions`,
+M's `evicts`) differ by the amounts that vary from run to run on either tree;
+that is a reading from one run each, not a measured distribution.
+
+**Mutants, each on the fixed tree with one change, run locally:**
+
+| Mutant | Runs | Result | Arm G | Arm G0 | Arms A–M |
+|---|---|---|---|---|---|
+| M23 (first phase skipped) | 1 | rc 2, **red on G only** | `over=352 under=352 ok=0` | `eperm=1` | all pass |
+| M23b (`pid != 0` refusal removed) | 1 | rc 2, **red on G0 only** | `over=901 under=256 ok=1` | `eperm=0` | all pass |
+| M23c (`swap_wset_repay` returns at once) | 3 | 1 of 3 red | 672/192 ok, 672/192 ok, **640/224 red** | `eperm=1` | all pass |
+
+- M23 is the G mutant 7444784660 item 4 asks for: it turns G red and nothing
+  else. With no first phase there is no mark and no repayment, and the clock
+  takes equally from G1 and G2 (s1 = s2 = 352).
+- M23c reproduces the pre-fix pattern of A4.10's seven runs (672 or less,
+  flipping). It is **not gated: timing-dependent** (A4.10). Its 1-of-3 red
+  rate is recorded, not relied on.
+- M23b and M23c first failed to build at `-Werror` (an unused parameter; an
+  always-true test). The mutant script was corrected so each compiles
+  cleanly; the kernel code under test did not change.
+
+**Size.** `kernel.bin` on the P3 tree: default 1,794,520 B; `LOCKDEP=1` and
+`RCU_TORTURE=1` 1,810,904 B each (the same size; checked by rebuilding after
+touching a source). Against DDR-1183 A4's 56-chunk gate (1,835,008 B, this
+PR's base): 40,488 B and 24,104 B of headroom. Against A5's 57-chunk gate
+(1,867,776 B, #178): 73,256 B and 56,872 B. P3 is 8,192 B over P1b's default
+build. CI evidence comes with the PR.
 
 ### A4.8 Honesty labels
 
-- P3 is design only until arms G and G0 are green and M23 and M23b are shown
-  red in CI.
+- P3 is built and passes locally (A4.7). It is labelled verified only when
+  arms G and G0 are green in CI on the PR head and M23 and M23b are shown red
+  in CI.
 - QEMU (TCG) only, not verified on real hardware.
 - It closes no open defect (OPEN-1/2/12/13, U1 to U3).
 
