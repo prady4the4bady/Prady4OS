@@ -65,6 +65,15 @@ running record of each change and its measurement.
    (#45 7302991087). Each raise is a DDR-1183 amendment, committed alone
    before the code, with the coupled numbers re-checked and the kernel
    window measured.
+6. **A raise is not verified until its new tail has booted.** This is
+   ADR-039's binding rule, kept unchanged: a window change is not verified
+   until a kernel larger than the *previous* window has been booted, and
+   ideally until the same kernel has been shown to fail at the old count. A
+   short read loses the tail of the image, so a gate that only exercises early
+   code passes against a broken load. A5 follows it: this PR's own builds
+   (1,786,328 B) are under the old 56-chunk window, so A5 records the new tail
+   (1,835,008 to 1,867,776 B) as not exercised here, and its first evidence is
+   #177's flag builds booting on this base.
 
 ### Which ceiling binds next
 
@@ -73,7 +82,7 @@ measured in A5 is a full 57-chunk window plus the largest BSS, 2,202,344 B in
 all. That is 1,991,960 B under the 4 MiB window. So the window will not bind
 first. The order is:
 
-1. **The 2 MiB disk image at 63 chunks.** Number 6 also binds at 64 chunks,
+1. **The 2 MiB disk image at 63 chunks.** Coupled number 6 (`KIMG_WINDOW`) also binds at 64 chunks,
    because the KIMG copy would then fill its 2 MiB page.
 2. **The kernel window at 0x800000**, far later.
 
