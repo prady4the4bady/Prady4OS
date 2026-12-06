@@ -1129,7 +1129,7 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
      * page cache defers, then [P, end), which the append buffer takes. */
     uint64_t ps = f->size & ~(uint64_t)(PC_PG - 1);
     if (len && m->fs->shared_write && pc_ab_on(m) && pc_on(m) &&
-        off < ps && off + len > ps) {                        /* M21 */
+        off < ps && off + len > f->size) {                        /* M21 */
         uint32_t hl = (uint32_t)(ps - off);
         r = vfs_write_part(m, mi, f, off, buf, hl);
         if (r == (int)hl) {
