@@ -291,3 +291,87 @@ the whole time, and it is what made the first two runs confusing.
 
 `smoke-wmclose` was re-run green after the harness change, since the default
 path is shared by seven gates.
+## §10 — `smoke-perrestore`: the fall-through raced the dock (2026-12-05)
+
+**Approved** by the operator, #45 7444821313 item 2. The order is to keep every
+assertion unchanged and to show three passing runs out of three.
+
+**The failure, from CI** (#177, `41fcd1a`,
+[job 143507179040](https://github.com/prady4the4bady/Prady4OS/actions/runs/46894374464/job/143507179040)).
+`smoke-perrestore` starts three injectors at once. The second and third depend
+on the earlier clicks:
+
+1. BETA's minimize, waiting for `PRADYOS_AMBIANCE_OK`;
+2. ALPHA's minimize, waiting for `PRADYOS_WM_MIN id=1`;
+3. BETA's dock tile, waiting for `PRADYOS_WM_DOCK n=2`.
+
+Each injector's readiness wait is the default 60 s, measured from the gate's
+start, not from its predecessor's click. On that run BETA minimized 64 s in.
+The third injector's wait had already expired, so by (b) above it clicked
+anyway, at BETA's single-tile position (`tile=1793`). That restored BETA before
+ALPHA was minimized, so `DOCK n=2` never appeared and the gate failed. On a
+passing run (`968e949`, job 143378038468) BETA minimized at 53 s, the waits held,
+and the tile click landed at `tile=4996`.
+
+**The change.** The two dependent injectors get `READY_TIMEOUT_S=140`. That is
+longer than any point at which their sentinel can still appear inside the boot's
+own `timeout 150`, so they can no longer fire early. The first injector keeps
+the default 60 s and its fall-through. That is safe for a different reason than
+the one first written here: if `PRADYOS_AMBIANCE_OK` arrives after 60 s, the
+injector stops waiting for it but then enters its own geometry wait
+(`mouse_inject.sh`, `while not resolve_geometry()`, bounded by
+`INJECT_TIMEOUT_S`, default 60 s, which starts after the readiness wait) and
+clicks BETA's live minimize box once BETA's geometry is published. If the
+geometry never appears, it exits without clicking. Its click has no precondition
+beyond BETA existing, which that wait already covers, so a late compositor
+cannot make it click the wrong target, and the two dependent injectors can still
+complete. No assertion enforces a 60 s readiness deadline; the gate checks the
+resulting events (`WM_MIN id=1`, `WM_MIN id=0`, `WM_DOCK n=2`, `WM_UNMIN id=1`).
+(Corrected 2026-12-06, CodeRabbit on #179: the earlier sentence said a run that
+had not reached the sentinel in 60 s "fails on its own assertions", which is not
+what the code does.)
+
+**What it does not change:**
+- no assertion, sentinel, expectation string or the QEMU `timeout 150`;
+- the fall-through for every other caller, which stays as recorded in (b).
+
+The gate can only get stricter: a click now waits for its precondition instead
+of guessing. If a sentinel never appears, the injector still falls through
+after 140 s, and the gate's own `grep` assertions fail as before.
+
+**Evidence.** Three consecutive local runs of `smoke-perrestore` on the change
+must pass, plus the CI run on the PR head. The results are in the PR. QEMU
+(TCG) only, not verified on real hardware.
+
+### §10.1 — 140 s does not outlast QEMU: the dependent injectors fail closed (2026-12-05)
+
+**The gap** (Codex on #179, finding 4813800273). §10 says 140 s is longer
+than any point at which the sentinel can still appear inside `timeout 150`.
+That is wrong, for two reasons:
+
+- the injectors start before the `timeout 150` line, so QEMU's 150 s ends
+  later than the injectors' clocks would suggest;
+- 140 < 150 in any case.
+
+If `PRADYOS_WM_DOCK n=2` first appears between 140 s and the end of QEMU's
+run, the third injector has already fallen through by (b). It resolves BETA's
+single-tile geometry and clicks it: the same race §10 set out to remove, now
+in a narrower window.
+
+**The change.** `mouse_inject.sh` gains an opt-in, `READY_FAIL_CLOSED=1`.
+When it is set and the readiness wait expires without the sentinel, the
+injector prints one line and exits 1 without clicking. Only the two dependent
+injectors of `smoke-perrestore` set it.
+
+- **Every other caller** keeps the fall-through recorded in (b), unchanged,
+  since other gates may depend on it.
+- **For `smoke-perrestore`,** a late sentinel can no longer produce a click
+  against stale geometry. If the precondition never appears in time, no
+  click happens, `PRADYOS_WM_UNMIN id=1` never appears, and the gate's
+  existing assertion fails loudly.
+- No assertion, sentinel, expectation string or QEMU timeout changes. The
+  140 s wait stays as approved.
+
+**Evidence.** The same as §10: three consecutive local passes on the change,
+and the CI run on the PR head, reported in the PR. QEMU (TCG) only, not
+verified on real hardware.
