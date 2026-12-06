@@ -40,12 +40,14 @@ void sys_rewrite_register(void);  /* kernel/syscall/sys_rewrite.c (DDR-842) */
 void sys_experiment_register(void); /* kernel/syscall/sys_experiment.c (DDR-1034) */
 void sys_audit_register(void);    /* kernel/syscall/sys_audit.c (DDR-842) */
 
-#define MAX_SYSCALLS 128  /* NSI-v2 table size (ADR-022). Raised 80->128 in the
+#define MAX_SYSCALLS 192  /* NSI-v2 table size (ADR-022). Raised 80->128 in the
                            * DDR-823 audit: NSI 77-87 are already sequenced and
                            * 80+ would have registered into the void. 128 is
                            * headroom, not a prediction — syscall_register()
                            * now panics rather than dropping silently, so the
-                           * next overflow announces itself at boot. */
+                           * next overflow announces itself at boot.
+                           * DDR-1190 A3.12: 128 -> 192, for NSI 128
+                           * (SYS_PCACHE_PROBE); the panic above fired at boot. */
 
 static syscall_fn table[MAX_SYSCALLS];
 /* syscall_kstack_top moved into the percpu area at [gs:16] (DDR-SMP-3b); the
