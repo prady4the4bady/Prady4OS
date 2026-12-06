@@ -40,9 +40,11 @@ PRADYOS_MEM_FS evict=0 reaped=1 status=-1 spin=1 parent=1
 - While it sleeps, any thread that enters a syscall on that CPU rewrites the
   slots. If the parent wakes on another CPU, it reads that CPU's slots. The
   child then starts with another thread's RIP, RSP and registers.
-- The `cli` at the top of `sched_create_user_clone` was the old guard ("the
-  snapshot must be read on the CPU that took the syscall"). It comes after the
-  sleeps, so it guards nothing.
+- The `cli` at the top of `sched_create_user_clone` was the old guard for
+  the snapshot ("the snapshot must be read on the CPU that took the
+  syscall"). It comes after the sleeps, so it cannot protect the snapshot.
+  It still has a job: it keeps the child BLOCKED-created until its frame is
+  built (cap-2a D3, the comment in `sched_create_user_clone`). It stays.
 - Syscalls run with IF clear (SFMASK), so a timer cannot open the window; only
   a voluntary sleep can. That is why arm P (DDR-1190 A1.6) never saw it: in
   `smoke-swapent` the swap store is RAM, swap-in is a copy, and fork never
@@ -91,9 +93,20 @@ after G0:
   (`SP_EVICT`), and forks. The fork's swap-in pre-pass sleeps in `blk_read`
   for each page, while the spinners' entries rewrite both CPUs' slots.
 - The child checks a stack canary and the 8 pages, and prints
-  `PRADYOS_MEM_FS child ok=1`. MAIN's wait is bounded (30 s, then `SIGKILL`),
-  so a child started elsewhere cannot hang the gate. MAIN prints
+  `PRADYOS_MEM_FS child ok=1`. MAIN polls with `WNOHANG` for about 30 s
+  (3000 naps of 10 ms; relative sleeps, not a wall-clock bound), then sends
+  `SIGKILL` and waits for the child with a blocking `wait4`. Only the QEMU
+  runner's own timeout (720 s for `smoke-mempressure`) bounds the whole
+  gate. MAIN prints
   `PRADYOS_MEM_FS evict=0 reaped=1 status=0 spin=1 parent=1`.
+- What `spin=1` shows, and what it does not: both spinners exited with
+  status 0. A spinner also exits after 20,000,000 yields with MAIN's flag
+  unset, and it does not check that its `SYS_SCHED_CPU` pin succeeded. So a
+  green run does not by itself prove that both CPUs' slots were rewritten
+  during the fork. Two things carry that instead: the pre-fork setup (two
+  spawns, 8 page fills, 8 evictions) is far shorter than 20,000,000 yields
+  under TCG; and mutant F1 (a late take after the sleeps) turned FS red in
+  CI, which a run without an overlap could not do.
 - Both lines are in `MEM_SENT`.
 
 **Vacuity.** The arm fails on the unfixed tree (section 1). A first version

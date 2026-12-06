@@ -2894,3 +2894,30 @@ is measured on the build against DDR-1183 A5's 57-chunk window.
   the pattern across seven runs. The fix's effect is shown only by the runs
   recorded in A4.7.
 - It closes no open defect.
+
+### A4.11 A stopped first phase ends the pass (CodeRabbit on #181, d758d17)
+
+**The finding.** `reclaim_over_limit` passed no stop pointer to
+`reclaim_scan`. If the scan of an over-limit mm stops on `-EIO`, the first
+phase moves on, and the ring loop in `swap_reclaim` then visits the same mm.
+`evict_one` mapped the failed page back and `rc_cursor` was left on it, so
+the second phase writes the same page again. One pass can then cost two
+failed writes for that mm, against A2.18's bound of one.
+
+**The path is real.** It needs only a limited mm over its limit and a
+failing device (A2.18's path, DDR-1208's failed request). Both phases run
+under the faulting thread's mm lock.
+
+**The fix.** `reclaim_over_limit(own, &stop)` passes the stop on to
+`reclaim_scan` and ends its loop when the scan stops. `swap_reclaim` returns
+what the first phase freed when it stopped, without running the ring loop.
+- `-EIO`: the pass costs one failed write, within A2.18's bound.
+- `-ENOSPC`: the store is full, so the ring loop could take nothing; A2.12's
+  entry test ends the next pass the same way.
+- Frames the first phase already freed stay counted in `got`. A scan that
+  ends without a stop still falls through to the ring loop, as before.
+
+**Not gated.** No arm makes the device fail or fills the store during arm G
+(A2.18's reason). The change moves no line M23 or M23b edits, and no arm's
+path when every write succeeds: `stop` is 0 there, and the code runs as
+before.
