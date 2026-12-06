@@ -1775,10 +1775,18 @@ allocating. Here:
      repaid or a batch frees nothing.
    - It then clears `wset_owed` and unlocks.
    - Exception (CodeRabbit on #181, review 6209896552): if the walk stopped
-     with excess left **and the store is now full** (a store that filled
-     during the repayment, `-ENOSPC`), the flag stays set. That is the same
-     rule as the entry test above: later syscalls stop at `store_full` for
-     one load each and repay once slots free.
+     with excess left **because the store was full** (`-ENOSPC`), the flag
+     stays set. That is the same rule as the entry test above: later
+     syscalls stop at `store_full` for one load each and repay once slots
+     free.
+   - The decision uses the reason the walk stopped, not the store's state
+     afterwards (CodeRabbit 4816807413). The repayment holds only its own
+     mm lock, so another CPU's swap-in can free a slot between the stop and
+     a re-check, and a re-check would then clear a debt that is still owed.
+     `reclaim_scan` reports its stop reason through an out-parameter
+     (`NULL` from the two reclaim callers, which do not need it), and the
+     repayment loop ends at the first batch that stops on an error, so a
+     failing device costs it one failed write, as in A2.18.
    - A device error (`-EIO`, A2.18) still clears the flag. Keeping it would
      cost one failed write on every syscall of that process for as long as
      the device fails; A2.18 bounded that cost per reclaim pass and refused
