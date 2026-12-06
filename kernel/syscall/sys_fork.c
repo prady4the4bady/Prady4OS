@@ -61,6 +61,7 @@ static long sys_fork(long a1, long a2, long a3, long a4, long a5, long a6) {
 
     /* DDR-1212: the parent's own copy of its entry registers, taken before
      * the waits above; the per-CPU slots may belong to another thread now. */
+    sched_fork_snap_take(parent);   /* MUTANT F1: retaken after the sleeps */
     struct tcb *child = sched_create_user_clone(parent, child_cr3, &parent->fork_snap);
     mm_unlock(parent);
     if (!child) {
