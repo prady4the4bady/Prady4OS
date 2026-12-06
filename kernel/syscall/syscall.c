@@ -146,6 +146,10 @@ long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
     if (num < 0 || num >= MAX_SYSCALLS || !table[num])
         return -ENOSYS;
     gs_discipline_check(num);                    /* DDR-1010: before any deref */
+    /* DDR-1212: fork's copy of the entry registers, taken here while IF is
+     * still clear (SFMASK) and before anything below can wait. */
+    if (num == SYS_FORK && current_thread)
+        sched_fork_snap_take(current_thread);
     /* AETHER rate limit (ADR-026 D7): agent processes get 60 syscalls / 1 s; an
      * over-budget agent is cleanly killed here and never reaches the handler.
      * Non-agents (init, PRISM, kernel) are exempt, so existing gates are intact.

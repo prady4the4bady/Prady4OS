@@ -7943,3 +7943,25 @@ the 2026-11-22 entry are lifted.
   gated: timing-dependent). `smoke-shell` passes.
 - **Limit:** a thread that never makes a syscall is not made to repay.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — DDR-1212: fork reads its entry registers from the thread
+
+- **Defect** (CodeRabbit on #181). `sys_fork` built the child's frame from
+  the CPU's syscall-entry slots after it may have slept (mm lock, swap-in from
+  the disk store, and P3's repayment). Any syscall entered on that CPU
+  meanwhile rewrote them, so the child could start at another thread's
+  return point. Artefact: on the unfixed tree, arm FS's child faulted at a
+  RIP inside memtest's string data.
+- **Fix.** `struct tcb` gains `fork_snap` (after `psi_yld`; zeroed in
+  `sched_create_state`). `syscall_dispatch` copies the entry slots into it for
+  `SYS_FORK` right after `gs_discipline_check`, before anything can wait;
+  `sched_create_user_clone` takes that copy instead of reading `this_cpu()`.
+- **Gate.** `smoke-mempressure` arm FS: one syscall spinner per CPU, eight
+  pages evicted to disk, then a fork; the child checks its stack canary and
+  the pages.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B (hash
+  changed). Three runs, all pass: FS `child ok=1 ... status=0`, G
+  `over=901 under=256`, J `floor_ok=1 minfree=511`. Mutant F1 (snapshot
+  retaken after the sleeps) red on FS only (child `#GP`). `smoke-shell`
+  passes.
+- QEMU (TCG) only, not verified on real hardware.

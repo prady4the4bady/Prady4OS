@@ -1700,6 +1700,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->dl_bw           = 0;
     t->dl_cpu          = -1;           /* DDR-1188 A5: no deadline yet */
     t->psi_yld         = 0;            /* DDR-1188 A6: not queued by a yield */
+    memset(&t->fork_snap, 0, sizeof t->fork_snap);   /* DDR-1212 */
 #if LOCKDEP
     t->ld.depth        = 0;            /* DDR-1209 D3: holds nothing yet */
     t->ld.lost         = 0;
@@ -1864,17 +1865,25 @@ struct tcb *sched_create_user(const char *name, uint64_t user_rip, uint64_t user
     return t;
 }
 
+void sched_fork_snap_take(struct tcb *t) {
+    struct percpu *pc = this_cpu();
+    t->fork_snap.rsp = pc->u_rsp;  t->fork_snap.rip = pc->u_rip;
+    t->fork_snap.rflags = pc->u_rflags;
+    t->fork_snap.rbx = pc->u_rbx;  t->fork_snap.rbp = pc->u_rbp;
+    t->fork_snap.r12 = pc->u_r12;  t->fork_snap.r13 = pc->u_r13;
+    t->fork_snap.r14 = pc->u_r14;  t->fork_snap.r15 = pc->u_r15;
+}
+
 struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
-                                    uint64_t entry, uint64_t user_rsp) {
-    /* cap-4: the syscall snapshot is per-CPU now (this_cpu()->u_*, written by
-     * syscall_entry.asm), so another CPU's syscalls can't clobber it. The cli
-     * guard stays anyway: a LOCAL preemption could migrate this thread to
-     * another CPU mid-fork, and the snapshot must be read on the CPU that took
-     * the syscall. BLOCKED-create (cap-2a D3) keeps the child unpickable until
-     * fully built. */
+                                    const struct usnap *snap) {
+    /* DDR-1212: the child's registers come from `snap`, the parent's own copy,
+     * taken at the top of syscall_dispatch. The per-CPU slots (cap-4) are NOT
+     * read here: sys_fork has slept by now (mm_lock, the swap-in pre-pass),
+     * and any syscall entered on this CPU meanwhile rewrote them. The cli
+     * guard stays for the BLOCKED-create (cap-2a D3), which keeps the child
+     * unpickable until fully built. */
     uint64_t fl;
     __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
-    struct percpu *pc = this_cpu();
 
     struct tcb *t = sched_create_state(user_launch, 0, parent->name, THREAD_BLOCKED);
     if (t) {
@@ -1883,8 +1892,8 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
         t->tgid        = t->pid;          /* DDR-1181 P1c: the child is a new group */
         t->parent_pid  = parent->tgid;    /* children belong to the PROCESS, so any
                                            * of the parent's threads can wait4 them */
-        t->user_rip    = entry;
-        t->user_stack  = user_rsp;
+        t->user_rip    = snap->rip;
+        t->user_stack  = snap->rsp;
         t->user_arg    = 0;               /* child RDI=0; RAX=0 (fork ret) via enter_user_mode */
         t->cr3         = child_cr3;
         t->fork_retval = 0;
@@ -1915,13 +1924,13 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
         t->forked = 1;
         struct regs *fr = &t->fork_regs;
         memset(fr, 0, sizeof *fr);
-        fr->rbx = pc->u_rbx;  fr->rbp = pc->u_rbp;
-        fr->r12 = pc->u_r12;  fr->r13 = pc->u_r13;
-        fr->r14 = pc->u_r14;  fr->r15 = pc->u_r15;
+        fr->rbx = snap->rbx;  fr->rbp = snap->rbp;
+        fr->r12 = snap->r12;  fr->r13 = snap->r13;
+        fr->r14 = snap->r14;  fr->r15 = snap->r15;
         fr->rax = 0;                              /* fork returns 0 in the child */
-        fr->rip = entry;                          /* = this CPU's u_rip          */
-        fr->rsp = user_rsp;                       /* = this CPU's u_rsp          */
-        fr->rflags = pc->u_rflags;                /* parent's flags (IF set)     */
+        fr->rip = snap->rip;                      /* the parent's return point   */
+        fr->rsp = snap->rsp;
+        fr->rflags = snap->rflags;                /* parent's flags (IF set)     */
         fr->cs = USER_CS_SEL;  fr->ss = USER_SS_SEL;
         /* Replace the fresh (empty) cap + fd tables with copies of the parent's. */
         struct mm *cm = 0;

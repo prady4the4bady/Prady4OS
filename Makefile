@@ -4702,7 +4702,7 @@ smoke-swapent: $(IMG) fat-image sfs-image
 # DDR-1190 A2.7: C2.1 P1b, reclaim under memory pressure onto a type-0x82
 # partition (QEMU_SWAPDISK, tools/ci/mkswapimg.py). MAIN (sovereign) switches
 # swap on, then runs arm A in a child and arm B after reaping it.
-MEM_SENT := PRADYOS_MEM_ON slots=\nPRADYOS_MEM_B reaped=1 status=0 inuse_after=0\nPRADYOS_MEM_C hits=0 written_ok=1\nlast=-12 full=1 memref=1\nPRADYOS_MEM_J reaped=1 killed=1 inuse_after=0 second=1\nPRADYOS_MEM_J floor_ok=1\nPRADYOS_MEM_D reaped=1 status=0 seen=1\nPRADYOS_MEM_K reaped=1 status=0\nPRADYOS_MEM_M stale=0 counted=1 tid=1 active=1\nok=1 lim=0 p=1 st=0/0\nPRADYOS_MEM_G0 eperm=1\nPRADYOS_MEM_MAIN_DONE
+MEM_SENT := PRADYOS_MEM_ON slots=\nPRADYOS_MEM_B reaped=1 status=0 inuse_after=0\nPRADYOS_MEM_C hits=0 written_ok=1\nlast=-12 full=1 memref=1\nPRADYOS_MEM_J reaped=1 killed=1 inuse_after=0 second=1\nPRADYOS_MEM_J floor_ok=1\nPRADYOS_MEM_D reaped=1 status=0 seen=1\nPRADYOS_MEM_K reaped=1 status=0\nPRADYOS_MEM_M stale=0 counted=1 tid=1 active=1\nok=1 lim=0 p=1 st=0/0\nPRADYOS_MEM_G0 eperm=1\nPRADYOS_MEM_FS child ok=1\nPRADYOS_MEM_FS evict=0 reaped=1 status=0 spin=1 parent=1\nPRADYOS_MEM_MAIN_DONE
 MEM_FORB := [swap] integrity FAIL\nPRADYOS_MEM_J SURVIVED
 smoke-mempressure: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
@@ -4712,7 +4712,7 @@ smoke-mempressure: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf '$(MEM_SENT)')" FORBIDDEN_SENTINEL="$$(printf '$(MEM_FORB)')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@python3 tools/ci/mempressure_check.py build/swap.img
-	@echo "[mempressure] PASS -- A (every page back), B (slots freed), C (no plaintext at rest), J (swap full: killed, system lives), D (shm), K (vDSO), M (shootdown, 2 CPUs), G (soft limit: the over-limit process loses pages first), G0 (another process's limit refused)"
+	@echo "[mempressure] PASS -- A (every page back), B (slots freed), C (no plaintext at rest), J (swap full: killed, system lives), D (shm), K (vDSO), M (shootdown, 2 CPUs), G (soft limit: the over-limit process loses pages first), G0 (another process's limit refused), FS (a fork that sleeps in swap-in starts its child at its own return point)"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable

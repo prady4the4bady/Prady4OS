@@ -110,7 +110,24 @@ thread: nothing parks one at a checkpoint, and the repayment needs the owed
 mark (A4.10), which is timing-dependent. Recorded, not hidden; the code
 comment at the take names the rule (before anything can wait).
 
-## 5. Labels
+## 5. Local evidence
+
+QEMU (TCG), `make smoke-mempressure` on the fixed tree; logs
+`build/gatelogs/fs_fixed_{1,2,3}.log` and `fs_mutF1.log` in that worktree.
+
+| Run | FS | G | J | Result |
+|---|---|---|---|---|
+| fixed 1 | `child ok=1`, `reaped=1 status=0 spin=1 parent=1` | 901/256 | floor_ok=1 | pass |
+| fixed 2 | same | 901/256 | floor_ok=1 | pass |
+| fixed 3 | same | 901/256 | floor_ok=1 | pass |
+| F1 | no `child ok` line; child pid 104 `#GP` at `rip=0x...0668`; `status=-1` | 901/256 | floor_ok=1 | red on FS only |
+
+- `kernel.bin` 1,794,520 B, zero warnings at `-Werror`; the hash changed
+  (`57b0251e...` to `cd3fd1b3...`); the size did not, within the image's
+  padding.
+- `smoke-shell` passes on the fixed kernel.
+
+## 6. Labels
 
 QEMU (TCG) only, not verified on real hardware. Verified only when arm FS is
 green in CI on the PR head and F1 is shown red in CI.

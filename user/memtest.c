@@ -31,6 +31,8 @@
 #include "uline.h"
 
 #define SYS_GETPID      2
+#define SYS_YIELD       3
+#define SYS_KILL       23
 #define SYS_EXIT        4
 #define SYS_WRITE       6
 #define SYS_MMAP       12
@@ -397,6 +399,74 @@ static long spawn(void (*fn)(long), long arg) {
     return pid;
 }
 
+/* DDR-1212 arm FS: a fork whose swap-in pre-pass sleeps on the disk must still
+ * start the child at the PARENT's return point. One spinner per CPU makes
+ * syscalls until MAIN raises S[0]; each entry rewrites that CPU's entry
+ * snapshot while MAIN's fork sleeps in blk_read. */
+#define FS_PAGES 8
+static void arm_fs_spin(long arg) {
+    volatile unsigned long *S = (volatile unsigned long *)(arg & ~1L);
+    nsi(SYS_SCHED_CPU, 1, arg & 1L, 0);
+    S[1 + (arg & 1L)] = 1;
+    for (long i = 0; i < 20000000L && !S[0]; i++)
+        nsi(SYS_YIELD, 0, 0, 0);
+    nsi(SYS_EXIT, 0, 0, 0);
+}
+static void arm_fs(void) {
+    long sid = nsi(SYS_SHMGET, IPC_PRIVATE, PG, 0);
+    long sw = nsi(SYS_SHMAT, sid, 0, 0);
+    if (sw < 0 && sw > -4096) {
+        uline e; ul_init(&e); ul_s(&e, "PRADYOS_MEM_FS shm="); ul_d(&e, sw); ul_c(&e, '\n'); emit(&e);
+        return;
+    }
+    volatile unsigned long *S = (volatile unsigned long *)sw;
+    S[0] = S[1] = S[2] = 0;
+    long s0 = spawn(arm_fs_spin, sw);
+    long s1 = spawn(arm_fs_spin, sw | 1L);
+    for (long i = 0; i < 300 && !(S[1] && S[2]); i++) nap_ms(10);
+    long pages = map_anon(FS_PAGES);
+    volatile unsigned long *w = (volatile unsigned long *)pages;
+    for (long j = 0; j < FS_PAGES * PG / 8; j++) w[j] = 0xF5F5000000000000ul + (unsigned long)j;
+    long ev = 0;
+    for (long p = 0; p < FS_PAGES; p++)
+        ev |= sp(SP_EVICT, pages + p * PG, 0);
+    volatile unsigned long canary = 0xF5C0DE5EEDul ^ (unsigned long)s0;
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        int ok = canary == (0xF5C0DE5EEDul ^ (unsigned long)s0);
+        for (long j = 0; j < FS_PAGES * PG / 8; j++)
+            if (w[j] != 0xF5F5000000000000ul + (unsigned long)j) { ok = 0; break; }
+        uline c; ul_init(&c); ul_s(&c, "PRADYOS_MEM_FS child ok="); ul_d(&c, ok); ul_c(&c, '\n'); emit(&c);
+        nsi(SYS_EXIT, 0, 0, 0);
+        for (;;) { }
+    }
+    int status = -1;
+    long r = -1;
+    for (long i = 0; pid > 0 && i < 3000; i++) {           /* at most 30 s */
+        r = nsi(SYS_WAIT4, pid, (long)&status, 1 /* WNOHANG */);
+        if (r == pid) break;
+        nap_ms(10);
+    }
+    int in_time = pid > 0 && r == pid;
+    if (pid > 0 && !in_time) {
+        nsi(SYS_KILL, pid, 9, 0);
+        nsi(SYS_WAIT4, pid, (long)&status, 0);
+    }
+    S[0] = 1;
+    int a = -1, b = -1;
+    long ra = nsi(SYS_WAIT4, s0, (long)&a, 0), rb = nsi(SYS_WAIT4, s1, (long)&b, 0);
+    int par = 1;
+    for (long j = 0; j < FS_PAGES * PG / 8; j++)
+        if (w[j] != 0xF5F5000000000000ul + (unsigned long)j) { par = 0; break; }
+    uline u; ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_FS evict="); ul_d(&u, ev);
+    ul_s(&u, " reaped="); ul_d(&u, in_time);
+    ul_s(&u, " status="); ul_d(&u, status);
+    ul_s(&u, " spin="); ul_d(&u, ra == s0 && rb == s1 && a == 0 && b == 0);
+    ul_s(&u, " parent="); ul_d(&u, par);
+    ul_c(&u, '\n'); emit(&u);
+}
+
 static void role_main(void) {
     long on = sp(SP_SWAPON, 0, 0);
     { uline u; ul_init(&u); ul_s(&u, "PRADYOS_MEM_ON slots="); ul_d(&u, on); ul_c(&u, '\n'); emit(&u); }
@@ -517,6 +587,7 @@ static void role_main(void) {
         long gr = run_child(arm_g0_child, me, &gs);
         uline e; ul_init(&e); ul_s(&e, "PRADYOS_MEM_G0 eperm="); ul_d(&e, gr && gs == 0); ul_c(&e, '\n'); emit(&e);
     }
+    arm_fs();                                    /* DDR-1212 */
     nsi(SYS_WRITE, 1, (long)"PRADYOS_MEM_MAIN_DONE\n", 22);
 }
 
