@@ -338,8 +338,12 @@ int swap_evict_locked(struct mm *mm, uint64_t va) {
 
 /* A2.2/A2.3: scan one mm from its cursor, in the arena, for at most two turns
  * (a fresh page has its accessed bit set, so the first turn may only clear
- * bits). Caller holds mm->lock. Returns the frames freed. */
-static unsigned reclaim_scan(struct mm *mm, unsigned want) {
+ * bits). Caller holds mm->lock. Returns the frames freed. If `stop` is not
+ * NULL, it receives 0, or -ENOSPC / -EIO when the walk ended on that error
+ * (DDR-1190 A4.10: the repayment decides on this, not on a later re-check). */
+static unsigned reclaim_scan(struct mm *mm, unsigned want, int *stop) {
+    if (stop)
+        *stop = 0;
     uint64_t cr3 = mm->cr3 & SW_ADDR;
     if (!cr3)
         return 0;
@@ -373,8 +377,11 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want) {
                 int r = evict_one(mm, va, 0);
                 if (r == 0)
                     got++;
-                else if (r == -ENOSPC || r == -EIO)
+                else if (r == -ENOSPC || r == -EIO) {
+                    if (stop)
+                        *stop = r;
                     break;                       /* A2.12 full; A2.18 the device fails */
+                }
             }
         }
         va += SWAP_PG;
@@ -433,7 +440,7 @@ static unsigned reclaim_over_limit(struct mm *own) {
                 uint64_t want = rss - hi;
                 if (want > SWAP_RECLAIM_BATCH - got)
                     want = SWAP_RECLAIM_BATCH - got;
-                got += reclaim_scan(m, (unsigned)want);
+                got += reclaim_scan(m, (unsigned)want, 0);
             }
         }
         if (held && m != own)
@@ -465,16 +472,19 @@ void swap_wset_repay(void) {
     uint64_t hi = __atomic_load_n(&mm->wset_high, __ATOMIC_ACQUIRE);
     uint64_t rss = hi ? wset_resident(mm) : 0;
     uint64_t left = rss > hi ? rss - hi : 0;
+    int stop = 0;
     while (left) {
         unsigned b = left < SWAP_RECLAIM_BATCH ? (unsigned)left : SWAP_RECLAIM_BATCH;
-        unsigned got = reclaim_scan(mm, b);      /* M23c */
-        if (!got)
-            break;
+        unsigned got = reclaim_scan(mm, b, &stop);   /* M23c */
         left -= got;
+        if (!got || stop)
+            break;                               /* nothing taken, or an error */
     }
-    /* A4.10: a store that filled during the walk keeps the debt (the entry
-     * test's rule); a device error (A2.18) or nothing left to take clears it. */
-    if (!left || !store_full())
+    /* A4.10: a walk that stopped on a full store keeps the debt (the entry
+     * test's rule), decided by its own stop reason: another CPU may free a
+     * slot before any re-check. A device error (A2.18) or nothing left to
+     * take clears it. */
+    if (!left || stop != -ENOSPC)
         __atomic_store_n(&mm->wset_owed, 0u, __ATOMIC_RELEASE);
     kmutex_unlock(&mm->lock);
 }
@@ -491,7 +501,7 @@ unsigned swap_reclaim(struct mm *own) {
             break;
         int held;
         if (rc_take(m, own, &held))
-            got += reclaim_scan(m, SWAP_RECLAIM_BATCH - got);
+            got += reclaim_scan(m, SWAP_RECLAIM_BATCH - got, 0);
         if (held && m != own)
             kmutex_unlock(&m->lock);
         mm_put(m);

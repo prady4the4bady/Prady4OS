@@ -8004,13 +8004,16 @@ the 2026-11-22 entry are lifted.
   cleared `wset_owed` even when `reclaim_scan` stopped on `-ENOSPC` with
   excess still resident, so the debt was dropped although the entry test
   keeps it for a full store.
-- **Fix.** The flag is cleared only when nothing is left or the store is not
-  full. A device error (`-EIO`, A2.18) still clears it, so a failing device
-  does not cost a write per syscall.
+- **Fix.** `reclaim_scan` reports why it stopped (an out-parameter). The
+  flag stays set when the walk stopped on `-ENOSPC` with excess left; it is
+  decided by that stop reason, not by re-checking the store afterwards,
+  which another CPU's swap-in can change first (CodeRabbit 4816807413). A
+  device error (`-EIO`, A2.18) still clears it and ends the loop, so a
+  failing device costs one failed write, not one per syscall.
 - **Not gated:** no arm fills the store during a repayment or makes the
   device fail.
-- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B (hash
-  changed). `smoke-mempressure` passes: G `over=901 under=256`, G0
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B (sha256
+  4115f4a01e4621d7, stop-reason build). `smoke-mempressure` passes: G `over=901 under=256`, G0
   `eperm=1`, J `floor_ok=1 minfree=511`, FS `child ok=1 ... status=0`.
   `smoke-shell` passes.
 - QEMU (TCG) only, not verified on real hardware.
