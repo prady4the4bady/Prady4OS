@@ -39,6 +39,7 @@
 #include "syscall.h"
 #include "uaccess.h"
 #include "blk.h"
+#include "vfs.h"           /* DDR-1190 A3.6: vfs_pcache_shrink */
 
 #define SW_PRESENT  0x1ull
 #define SW_ACCESSED 0x20ull                      /* SDM Vol. 3A §4.8, bit 5 */
@@ -540,6 +541,9 @@ static int below_floor(void) {
 }
 
 void *swap_frame_alloc(struct mm *own) {
+    uint64_t fr = pmm_free_page_count();
+    if (fr < SWAP_WMARK_LOW)                     /* DDR-1190 A3.6: clean cache first */
+        (void)vfs_pcache_shrink(SWAP_WMARK_HIGH - fr);
     swap_wmark(own);
     if (below_floor() && !swap_reclaim(own))
         return 0;

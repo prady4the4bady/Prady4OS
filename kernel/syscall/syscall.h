@@ -203,6 +203,9 @@
 #define SYS_SCHED_SETSCHED 122 /* DDR-1188 A4 S3: (tid=0, policy, prio) -> 0 | -EINVAL|-EPERM; 0 OTHER, 1 FIFO, 2 RR */
 #define SYS_SCHED_GRANT    123 /* DDR-1188 A4 S3: (pid, CAP_SCHED_RT) -> 0 | -EPERM|-ESRCH|-EINVAL */
 #define SYS_SWAP_PROBE     125 /* DDR-1190 A1.12: (op, va, len) -> P1a swap probe ops */
+#define SYS_FSYNC          126 /* DDR-1190 A3.4: (fd) -> 0 | -EBADF|-EIO|-ENOMEM */
+#define SYS_SYNC           127 /* DDR-1190 A3.4: () -> 0 | first error */
+#define SYS_PCACHE_PROBE   128 /* DDR-1190 A3.7: (op, fd) -> count | 0 | -errno; sovereign */
 #define SYS_PSI            124 /* DDR-1188 A6 P3: (res 0 cpu | 1 io, cpu) -> 0..100 | -EINVAL */
 #define SYS_MEM_SOFTLIMIT  129 /* DDR-1190 A4.4: (pid=0, bytes) -> 0 | -EPERM|-EINVAL; 0 bytes removes */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */

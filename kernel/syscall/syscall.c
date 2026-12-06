@@ -47,8 +47,9 @@ void sys_audit_register(void);    /* kernel/syscall/sys_audit.c (DDR-842) */
                            * headroom, not a prediction — syscall_register()
                            * now panics rather than dropping silently, so the
                            * next overflow announces itself at boot.
-                           * DDR-1190 A4.4: 128 -> 192, for NSI 129
-                           * (SYS_MEM_SOFTLIMIT); P2's NSI 128 needs it too. */
+                           * DDR-1190 A3.12: 128 -> 192, for NSI 128
+                           * (SYS_PCACHE_PROBE); the panic above fired at boot.
+                           * NSI 129 (SYS_MEM_SOFTLIMIT, A4.4) fits too. */
 
 static syscall_fn table[MAX_SYSCALLS];
 /* syscall_kstack_top moved into the percpu area at [gs:16] (DDR-SMP-3b); the

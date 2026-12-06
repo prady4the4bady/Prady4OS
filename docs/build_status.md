@@ -7891,6 +7891,283 @@ the 2026-11-22 entry are lifted.
   it fails this bound as it failed the old one.
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-01 — DDR-1190 Amendment 3, C2.1 P2: the page cache, write-back, fsync and sync
+
+- **The cache** (A3.2, `kernel/fs/vfs/vfs.c`): above the filesystems, keyed
+  `(mount, ident, page)`, at most 1/16 of the PMM's frames, allocated on first
+  use. A hit calls no filesystem op. Copies to and from cached frames run under
+  the cache lock, so evicting another mount's clean page cannot free a frame in
+  use.
+- **What is deferred** (A3.3, A3.11): only an overwrite inside the file's size
+  on an in-place filesystem (FAT32, pdrive). Extending writes, SFS (append-only)
+  and every other write go through, then update the cached page.
+- **Write-back** (A3.4): a kernel thread (`pcwb`) writes back pages dirty for
+  5 s; `SYS_FSYNC` (126) and `SYS_SYNC` (127) write back and flush the device;
+  unmount writes back first. A page stays dirty during its write and is cleared
+  only if no write came in meanwhile.
+- **Invalidation** (A3.11): `unlink` discards the file's pages; `rename` and
+  `truncate` write back, then drop; a transaction on the mount bypasses the
+  cache; `msync`'s write-back updates the cached pages.
+- **Memory** (A3.6): `swap_frame_alloc` drops clean cache pages below the low
+  watermark, before user pages are reclaimed.
+- **The syscall table** (A3.12): `MAX_SYSCALLS` 128 to 192; NSI 128 panicked at
+  boot.
+- **Gate `smoke-pagecache`** (shard 7, 300 s, strict; `user/pcachetest.c`,
+  sovereign, FAT32): E `first=1 second=0 same=1`; E2 `seen=1`; F0 `deferred=1`;
+  F `fsync=0 kept=1`; F2 `kept=1`; S `sync=0`. Arm G (SFS write-through) is not
+  gated (A3.12).
+- **Locally:** zero warnings; `kernel.bin` 1,802,712 B (32,296 B under
+  1,835,008 B). `smoke-shell`, `smoke-pagecache`, `smoke-fs`, `smoke-fs-rw`,
+  `smoke-fs-sfs-rw` and `smoke-fs-ext4` pass. One local boot reached the
+  proofs stamp at t=3064 against t=2700 on the P1b tree; one run each under
+  TCG, not verified as a regression.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A3.13 to A3.16: review fixes to the C2.1 P2 page cache (#177)
+
+- **Unmount** (A3.13, Codex P1): a write-back error keeps the mount and its
+  cache and is returned; teardown runs only after a successful write-back.
+- **Reads** (A3.14, Codex P2 and CodeRabbit): only whole 4 KiB pages are
+  cached; the cache serves only bytes inside the reader's `f->size`, and
+  anything past it goes to the filesystem's own size rule.
+- **Unlink** (A3.14): pages are dropped only after `fs->unlink` succeeds.
+- **Write-back size** (A3.14): the write-back handle keeps the largest size of
+  any deferred writer.
+- **Thread** (A3.14): checks `m->fs` under the mount lock.
+- **pdrive** (A3.14): a write through updates the cache whatever the file's
+  `ident`, including 0.
+- **Deferred writes** (A3.15) are all or nothing and at most 16 pages. Every
+  page is held first. The copy runs under one hold of the cache lock, so a
+  write that falls back to the filesystem and fails leaves no cached byte
+  changed. The partial write-back fallback is gone.
+- **Gate** (A3.15):
+  - arm S now checks persistence (`PRADYOS_PC_S sync=0 kept=1`; new mutant
+    M6c);
+  - arm F2 polls a new probe op, `VFS_PC_DIRTY` (2), for at most 20 s,
+    instead of a fixed 7 s sleep;
+  - M5b moves to the new copy.
+- **Write-back size** (A3.16): a write through raises the write-back handle's
+  size. Before this, a FAT32 write-back after an overwrite and an append wrote
+  the old size into the directory entry and hid the append. New arm X
+  (`PRADYOS_PC_X grown=1`), mutant M7.
+- **Reads past `f->size`** (A3.16): the file's dirty pages in that range are
+  written back before the filesystem is read. This matters for pdrive, which
+  reads to the current size. Not gated.
+- **FAT32 unlink** (A3.16): tombstones the entry before freeing the chain. Not
+  gated, since it needs a write error.
+- **Locally:** zero warnings; `kernel.bin` 1,806,808 B (28,200 B under
+  1,835,008 B). `smoke-shell`, `smoke-pagecache` (all eight sentinels),
+  `smoke-fs`, `smoke-fs-rw`, `smoke-fs-sfs-rw` and `smoke-fs-ext4` pass.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A3.17 and A3.18: every filesystem's writes are deferred (#177, operator decision 7324165408)
+
+- **Append buffers** (A3.17, `kernel/fs/vfs/vfs.c`):
+  - an append on FAT32, pdrive or SFS waits in the file's buffer: up to
+    64 KiB, 16 files;
+  - reads and new opens see it (A3.18);
+  - write-back writes the buffer first, then the pages.
+- **SFS crash order:** each buffered SFS write is written back as its own
+  `sfs_write` (one extent each), so the driver's order holds: data, inode,
+  B+tree, barrier, superblock.
+- **Write-time errors** (`defer_reserve`):
+  - SFS refuses what `sfs_write` would (`-EPERM`, `-ENOSYS`, `-EFBIG`,
+    counting buffered writes as extents);
+  - FAT32 reserves clusters against a free count kept since mount;
+  - pdrive reserves bytes against its volume budget.
+- **Transactions:** `txn_begin` writes deferred data back instead of dropping
+  it (an A3.2 defect, harmless until SFS deferred).
+- **FAT32 unlink** tombstones before freeing (A3.16).
+- **Partial last page** (A3.18): on FAT32 and pdrive, an overwrite inside the
+  file's partial last page opens the buffer at that page, filled from the
+  device, so it is deferred too.
+- **A3.18 fixes:**
+  - new opens see buffered bytes;
+  - a write the buffer cannot take writes it back first;
+  - a full table writes back the mount's oldest buffer.
+- **Gate:**
+  - new FAT32 arms A, A2, T and T2;
+  - SFS arms G and G2, on a second, SFS-rooted probe instance (`smnt_pid[6]`);
+  - mutants M7 (moved), M8, M9, M9b and M10.
+- **SFS free-space GC self-test:** `vfs_fsync` before each unlink (A3.18), so
+  reclaim is still exercised; neither assertion changed.
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B (15,912 B under
+  1,835,008 B).
+  - `smoke-pagecache` prints all 15 sentinels.
+  - 17 more gates pass: `smoke-shell`, `smoke-fs`, `smoke-fs-rw`,
+    `smoke-fs-sfs-rw`, `smoke-fs-ext4`, `smoke-sfs-persist`,
+    `smoke-sfs-btree`, `smoke-sfs-unlink`, `smoke-sfs-dirs`,
+    `smoke-rename-sfs`, `smoke-vfs-bigwrite`, `smoke-ftruncate`,
+    `smoke-accmode`, `smoke-sfsroot`, `smoke-fsrm`, `smoke-sfs-gc`,
+    `smoke-aether-sfsroot`.
+  - Each mutant is red on its own arm: M5 (E), M5b (E2), M5c (F0), M6 (F),
+    M6b (F2), M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-05 — DDR-1190 A3.22 corrected, A3.23, A3.24: the partial last page, stale handle sizes, the FAT32 free count (#177)
+
+- **Mechanisms:**
+  - A3.22 corrected (CodeRabbit 4776118534): a write ending inside the size
+    but touching the partial last page was still written through, because
+    the page cache holds only whole pages (A3.14). The split condition is
+    now `off < P && off + len > P`.
+  - A3.23 (CodeRabbit 4776165808): a hole buffer filled zeros from the
+    handle's copy of the size, over bytes another handle had written and
+    synced. New optional op `cur_size` (FAT32: the directory entry; pdrive:
+    the table entry) refreshes the size before a hole buffer opens. Without
+    it, the hole goes to `fs->write`.
+  - A3.24: A3.17's FAT32 free count read the FAT one sector per request
+    (1,009 requests on the test volume). It added about 2 s of guest time
+    and 10 s of wall time to every boot, which pushed `smoke-perrestore`
+    past its injector's 60 s wait (runs 46894374464, 46971233710). The FAT
+    is now read in runs of 64 sectors.
+  - Design first, on its own, in `552dea2`.
+- **Gate:** `smoke-pagecache` gains T7, T8, R0 and R, and goes from 24 to 28
+  sentinels.
+- **Vacuity and mutants, local (QEMU TCG), each run read from its own failure
+  capture:**
+  - V7 (the old span condition): only T7 is red (`deferred=0`).
+  - M21 (the split disabled): T3, T5 and T7 are red.
+  - M21b (the hole buffer disabled): H0 and R0 are red.
+  - M22 (the refreshed size not applied): only R is red (`kept=0`).
+- **Locally:** zero warnings; `kernel.bin` 1,827,288 B, hash `340eea3d`.
+  - `smoke-pagecache` prints all 28 sentinels.
+  - Boot time:
+    - `smoke-syswait` 18 s, against 37-39 s on `d647a44` and 27 s on `212ffa6`;
+    - `probe-block-begin` at 1,664 ms in `smoke-pagecache`.
+  - `smoke-perrestore` passes: BETA minimized, then `DOCK n=2`, then BETA restored.
+  - The A3.22 list of FS gates passes, with `smoke-rename` and
+    `smoke-syswait`. `smoke-aether-sfsroot` passes when the ext4 disk is
+    attached (it needs `blk4`).
+  - `smoke-shell` passes 5/5.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-02 — DDR-1190 A3.22: writes across the end of a FAT32 file are deferred (#177)
+
+- **Mechanism** (CodeRabbit 4772601064): on an in-place filesystem, the
+  append buffer took writes from the last page's start `P` on, and the page
+  cache took writes ending inside the size. Two kinds went to `fs->write`:
+  - a write from below `P` to past the end;
+  - a write past the end.
+- **Fix:**
+  - The first is split at `P`. The page cache takes `[off, P)`; the append
+    buffer takes `[P, end)`.
+  - The second opens a buffer at the end, zero-filled up to the write.
+  - Design first, on its own, in `d3fb072`.
+- **Gate:** `smoke-pagecache` gains arms T3, T4, T5, T6, H0 and H, and goes
+  from 18 to 24 sentinels.
+- **Mutants, local (QEMU TCG):**
+  - M21 (the split disabled): T3 and T5 print `deferred=0`, and the gate
+    fails.
+  - M21b (the hole buffer disabled): H0 prints `deferred=0`, and the gate
+    fails.
+- **Locally:** zero warnings; `kernel.bin` 1,823,192 B, hash `259ba4f3`.
+  - `smoke-pagecache` prints all 24 sentinels.
+  - `smoke-rename` passes 2/2.
+  - The 17 other FS gates from A3.20 pass: `smoke-fs`, `smoke-fs-rw`,
+    `smoke-fs-sfs-rw`, `smoke-fat32-multicluster`, `smoke-ftruncate`,
+    `smoke-fsrm`, `smoke-sfs-persist`, `smoke-sfs-gc`, `smoke-sfs-unlink`,
+    `smoke-sfs-dirs`, `smoke-rename-sfs`, `smoke-sfsroot`,
+    `smoke-aether-sfsroot`, `smoke-vfs-bigwrite`, `smoke-shm`,
+    `smoke-fs-budget` and `smoke-fs-liveness`.
+  - `smoke-shell` passes 5/5.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-02 — DDR-1190 A3.21: the FAT32 cluster count can no longer wrap (#177)
+
+- **Mechanism** (CodeRabbit 4770477789): `fat32_mount` counted clusters in
+  32 bits. With `reserved = 0`, one 1-sector FAT, `spc = 1` and
+  `total_sec = 0xFFFFFFFF`, the count wrapped to 0, the FAT-size check
+  passed, and the free scan was skipped.
+- **Fix:**
+  - `reserved == 0` refuses the mount.
+  - The count is computed in 64 bits and refused above `0x0FFFFFF7` or above
+    the FAT's entries, before it is stored.
+- Not gated, for A3.20's reasons (no second FAT disk to mount a malformed
+  image).
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B, hash `36e146db`.
+  - `smoke-rename` passes 2/2.
+  - `smoke-pagecache` prints all 18 sentinels.
+  - The 17 other FS gates from A3.20 pass.
+  - `smoke-shell` passes 5/5.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-02 — DDR-1190 A3.20: FAT32 long-name checksum, read past the buffer, FAT32 geometry (#177)
+
+- **`smoke-rename` red on `968e949`** (shard 6, run
+  [46857436995](https://github.com/prady4the4bady/Prady4OS/actions/runs/46857436995/job/143378038501)):
+  - Locally it failed 2 of 3 runs. A run that created a file after the
+    `mv` showed the old long name opening the new file.
+  - Mechanism: a renamed or unlinked file's VFAT fragments stay on disk,
+    and `dir_scan` attached them to the next 8.3 record created in the
+    freed slot. It never checked the fragment checksum.
+  - Pre-existing since DDR-958; this PR's deferred writes changed when
+    `AETHER.TXT` is created, which exposed it.
+  - Fix: `dir_scan` checks the VFAT checksum against the 8.3 name; a
+    fragment with another checksum starts a new run.
+  - New arm 8 in `smoke-rename`: a file created after the `mv` must not
+    answer to the old long name.
+- **`vfs_read` with `off >= b1`** (CodeRabbit 4767977535, Major): the buffer
+  path now requires `off < b1`, so a read past the buffer cannot count
+  negative or write before the caller's buffer. New arms A0 (FAT32) and G0
+  (SFS).
+- **FAT32 mount** (CodeRabbit 4767867822): `num_fats == 0` and a volume
+  larger than its device are refused. Not gated; the reason is in A3.20.
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B, hash `504ace1c`.
+  - `smoke-rename` passes 5/5.
+  - `smoke-pagecache` prints all 18 sentinels.
+  - 17 more gates pass (the A3.19 list).
+  - `smoke-shell` passes 5/5.
+  - All 14 mutants are red: M5 to M11 as in A3.19, M19 (`smoke-rename`; in
+    this run the failing check was arm 6's, because `AETHER.TXT` took the
+    freed slot before the `cat`), and M20 (A0 and G0).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-02 — DDR-1190 A3.19: review fixes on `883fe37` (#177, CodeRabbit review 6146292604 and 4766064159)
+
+- **Reservations count growth only and are given back exactly:**
+  - `defer_reserve` returns the units it reserved, and each buffer keeps
+    their sum;
+  - `defer_unreserve(units)` releases exactly that sum;
+  - a buffer opens with `old_end` at the device's end, so a tail overwrite
+    that does not grow the file reserves nothing, and 0 units are never
+    refused;
+  - pdrive counts only bytes past the file's capacity.
+- **Coherence:**
+  - a tail buffer writes the file back before filling over a dirty cached
+    page;
+  - buffer write-back updates cached pages;
+  - `vfs_read` looks the buffer up again after the read below it, and reads
+    past the buffer's end;
+  - `pc_drop` matches slots under `g_pc_lk`;
+  - `VFS_PC_DIRTY` counts only `[sent, len)`.
+- **FAT32 mount:**
+  - geometry checks (`spc`, data start, FAT size against the cluster count);
+  - a checked free-cluster scan;
+  - a refused mount frees its pages.
+- **Gate:**
+  - new arm T0 (a tail overwrite's buffer holds 0 units) and probe op
+    `VFS_PC_RESV`;
+  - new mutant M11;
+  - the probe's seed is fsynced before the first DISCARD.
+- **Answered as limits:** the `O_APPEND` offset race in `sys_write`, and
+  FAT32's ignored FAT write/read results at run time. Both are pre-existing
+  and carried to the handoff.
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B, unchanged, hash
+  `42fbeccb`.
+  - `smoke-pagecache` prints all 16 sentinels.
+  - 17 more gates pass: `smoke-fs`, `smoke-fs-rw`, `smoke-fs-sfs-rw`,
+    `smoke-fat32-multicluster`, `smoke-ftruncate`, `smoke-fsrm`,
+    `smoke-sfs-persist`, `smoke-sfs-gc`, `smoke-sfs-unlink`,
+    `smoke-sfs-dirs`, `smoke-rename-sfs`, `smoke-sfsroot`,
+    `smoke-aether-sfsroot`, `smoke-vfs-bigwrite`, `smoke-shm`,
+    `smoke-fs-budget`, `smoke-fs-liveness`.
+  - `smoke-shell` passes 5/5.
+  - All 12 mutants are red: M5 (E), M5b (E2), M5c (F0), M6 (F), M6b (F2),
+    M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T, T0), M11 (T0 only).
+- CI is blocked by the boot window (#45 7337959595).
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-05 — DDR-1036 §10.1: the dependent perrestore injectors fail closed
 
 - **The gap** (Codex on #179). The injectors start before QEMU, and 140 s is
@@ -7952,6 +8229,26 @@ the 2026-11-22 entry are lifted.
   1,867,776 B. Its first evidence is #177 on this base.
 - QEMU (SeaBIOS and OVMF) only, not verified on real hardware. The operator
   merges.
+
+## 2026-12-05 — C2.1 P2 on the 57-chunk base; the stale-handle read comes from storage; A3.16 limit recorded
+
+- **Base.** DDR-1183 Amendment 5 (#178, 57 chunks) is merged into this branch
+  with a merge commit. Measured locally on that tree:
+  - default: 1,827,288 B;
+  - `LOCKDEP=1`: 1,847,768 B;
+  - `RCU_TORTURE=1`: 1,843,672 B.
+
+  All three now pass the 1,867,776 B gate, and image plus BSS is at least
+  2,011,968 B under 0x800000.
+- **`pcachetest` (CodeRabbit Minor 4813020368).** After the `fsync`, the probe
+  now discards the cached page (`PC_DISCARD`) before closing, so the read that
+  follows comes from storage, as the arm intends, and not from the cache.
+- **Recorded, per the operator (#45 7444821313 item 3).** DDR-1190 A3.16's
+  `O_TRUNC` unlink-plus-create stale-handle limit is accepted as a recorded
+  limit for C2.1 P2. VFS open-file references become a tracked item under C2.2
+  (checklist, handoff), with a new DDR after C2.1.
+- The mutants and CI evidence are rerun on this base and reported on #177.
+  QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-06 — C2.1 P3: working-set control (DDR-1190 Amendment 4)
 
