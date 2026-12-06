@@ -204,6 +204,7 @@
 #define SYS_SCHED_GRANT    123 /* DDR-1188 A4 S3: (pid, CAP_SCHED_RT) -> 0 | -EPERM|-ESRCH|-EINVAL */
 #define SYS_SWAP_PROBE     125 /* DDR-1190 A1.12: (op, va, len) -> P1a swap probe ops */
 #define SYS_PSI            124 /* DDR-1188 A6 P3: (res 0 cpu | 1 io, cpu) -> 0..100 | -EINVAL */
+#define SYS_MEM_SOFTLIMIT  129 /* DDR-1190 A4.4: (pid=0, bytes) -> 0 | -EPERM|-EINVAL; 0 bytes removes */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */
 #define SYS_RENAME         95  /* (oldpath, newpath) -> 0 | -ENOENT|-EPERM|-EIO */

@@ -7890,3 +7890,26 @@ the 2026-11-22 entry are lifted.
   `smoke-mempressure` pass; J reads `floor_ok=1 minfree=511`. M10 left 0, so
   it fails this bound as it failed the old one.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — C2.1 P3: working-set control (DDR-1190 Amendment 4)
+
+- **What it adds.** A per-process soft limit on resident pages,
+  `SYS_MEM_SOFTLIMIT` (NSI 129; own process only, `pid != 0` is `-EPERM`).
+  Reclaim's first phase takes from over-limit processes before the clock
+  ring. When it cannot lock an over-limit mm, it marks it owed, and the
+  process repays its whole excess at its next syscall
+  (`swap_wset_repay()`, called from `syscall_dispatch`), under its own mm
+  lock, in `SWAP_RECLAIM_BATCH` batches (A4.10). `fork` copies the limit.
+- **Why the repayment.** `kmutex_unlock` hands the lock to the woken waiter
+  before it runs, and reclaim only trylocks, so a woken process could own its
+  lock while READY and be skipped: arm G flipped across seven runs (A4.10).
+- **Gate.** `smoke-mempressure` gains arms G (`s1 >= 672`, `s2 * 2 < s1`) and
+  G0 (`-EPERM` for another pid); arm J's stack page is touched before the
+  floor test (A4.9).
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B
+  (`LOCKDEP=1` and `RCU_TORTURE=1` 1,810,904 B). Four runs, all pass,
+  G `over=901 under=256`, J `floor_ok=1 minfree=511`. Arms A–M match a P1b
+  run. Mutants: M23 red on G only, M23b red on G0 only, M23c red 1 of 3 (not
+  gated: timing-dependent). `smoke-shell` passes.
+- **Limit:** a thread that never makes a syscall is not made to repay.
+- QEMU (TCG) only, not verified on real hardware.

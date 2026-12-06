@@ -47,6 +47,11 @@ struct mm {
                                          * read and written under `lock` */
     uint32_t       rc_hold;             /* A2.2: >0 while a multi-page swap-in
                                          * walk runs; reclaim skips the mm (atomic) */
+    uint64_t       wset_high;           /* DDR-1190 A4.4: soft limit, pages; 0 =
+                                         * none. Set by mm_wset_set (atomic) */
+    uint32_t       wset_owed;           /* DDR-1190 A4.10: 1 when reclaim's first
+                                         * phase could not lock this over-limit
+                                         * mm; its own thread repays (atomic) */
 };
 
 /* Take/release the current thread's mm lock. A kernel thread has no mm and
@@ -70,3 +75,14 @@ void mm_put(struct mm *mm);
  * never returned. NULL when the ring holds no such mm. */
 struct mm *mm_ring_next(void);
 unsigned   mm_ring_count(void);           /* mms on the ring, for one full turn */
+
+/* DDR-1190 A4.3: the next mm after `prev` (NULL: the first) that has a soft
+ * limit, with a reference taken. The clock hand does not move. The caller
+ * still holds its reference on `prev`. NULL after one turn of the ring. */
+struct mm *mm_ring_next_limited(struct mm *prev);
+
+/* DDR-1190 A4.4: set the soft limit (pages, 0 = none). The caller holds
+ * mm->lock, or the mm is not shared yet (fork). mm_wset_count() is the
+ * number of mms with a limit; reclaim skips its first phase when it is 0. */
+void       mm_wset_set(struct mm *mm, uint64_t pages);
+unsigned   mm_wset_count(void);

@@ -70,6 +70,38 @@ unsigned mm_ring_count(void) {
     return __atomic_load_n(&g_mm_ring_n, __ATOMIC_RELAXED);
 }
 
+/* DDR-1190 A4.3/A4.4: the mms with a soft limit. */
+static uint32_t g_wset_n;
+
+struct mm *mm_ring_next_limited(struct mm *prev) {
+    struct mm *got = 0;
+    uint64_t fl = spin_lock_irqsave(&g_mm_ring_lock);
+    /* `prev` holds a reference, so it is still on the ring. */
+    struct mm *p = prev ? prev->rc_next : g_mm_ring;
+    for (unsigned i = 0; p && i < g_mm_ring_n; i++, p = p->rc_next) {
+        if (prev && p == g_mm_ring)
+            break;                          /* one turn from the ring's head */
+        if (__atomic_load_n(&p->wset_high, __ATOMIC_RELAXED) && get_live(p)) {
+            got = p;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&g_mm_ring_lock, fl);
+    return got;
+}
+
+void mm_wset_set(struct mm *mm, uint64_t pages) {
+    uint64_t old = __atomic_exchange_n(&mm->wset_high, pages, __ATOMIC_RELEASE);
+    if (!old && pages)
+        __atomic_add_fetch(&g_wset_n, 1, __ATOMIC_ACQ_REL);
+    else if (old && !pages)
+        __atomic_sub_fetch(&g_wset_n, 1, __ATOMIC_ACQ_REL);
+}
+
+unsigned mm_wset_count(void) {
+    return __atomic_load_n(&g_wset_n, __ATOMIC_ACQUIRE);
+}
+
 struct mm *mm_create(uint64_t cr3) {
     struct mm *mm = (struct mm *)kmalloc(sizeof *mm);
     if (!mm)
@@ -97,6 +129,8 @@ void mm_put(struct mm *mm) {
     /* DDR-1190 A2.3: off the ring first. From here on reclaim cannot take a
      * reference (the count is 0), and after this it cannot find the mm. */
     ring_unlink(mm);
+    if (mm->wset_high)
+        __atomic_sub_fetch(&g_wset_n, 1, __ATOMIC_ACQ_REL);   /* A4.4 */
     shm_writeback_vmas(mm);            /* DDR-1178 A4.4: dirty file pages first */
     shm_release_vmas(mm);              /* DDR-1178 A2.2: exit is a detach */
     if (mm->cr3)

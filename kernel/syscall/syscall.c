@@ -20,6 +20,7 @@
 #include "sys_io_uring.h" /* SYS_IO_URING_* handlers (PROC-E) */
 #include "aether.h"       /* AETHER syscalls + per-agent rate limit (Layer 6) */
 #include "percpu.h"       /* DDR-SMP-3a: %gs:0 probe from syscall context */
+#include "swap.h"         /* DDR-1190 A4.10: swap_wset_repay */
 
 void sys_aether_register(void);   /* kernel/syscall/sys_aether.c */
 void sys_socket_register(void);   /* kernel/syscall/sys_socket.c (ADR-027) */
@@ -40,12 +41,14 @@ void sys_rewrite_register(void);  /* kernel/syscall/sys_rewrite.c (DDR-842) */
 void sys_experiment_register(void); /* kernel/syscall/sys_experiment.c (DDR-1034) */
 void sys_audit_register(void);    /* kernel/syscall/sys_audit.c (DDR-842) */
 
-#define MAX_SYSCALLS 128  /* NSI-v2 table size (ADR-022). Raised 80->128 in the
+#define MAX_SYSCALLS 192  /* NSI-v2 table size (ADR-022). Raised 80->128 in the
                            * DDR-823 audit: NSI 77-87 are already sequenced and
                            * 80+ would have registered into the void. 128 is
                            * headroom, not a prediction — syscall_register()
                            * now panics rather than dropping silently, so the
-                           * next overflow announces itself at boot. */
+                           * next overflow announces itself at boot.
+                           * DDR-1190 A4.4: 128 -> 192, for NSI 129
+                           * (SYS_MEM_SOFTLIMIT); P2's NSI 128 needs it too. */
 
 static syscall_fn table[MAX_SYSCALLS];
 /* syscall_kstack_top moved into the percpu area at [gs:16] (DDR-SMP-3b); the
@@ -170,6 +173,7 @@ long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
      * in a loop because a spurious wake must not resume a frozen agent. */
     while (current_thread && current_thread->checkpointed)
         sched_block();
+    swap_wset_repay();                           /* DDR-1190 A4.10 */
     return table[num](a1, a2, a3, a4, a5, a6);
 }
 

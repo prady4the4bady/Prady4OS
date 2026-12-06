@@ -48,6 +48,9 @@ void swap_as_gone(uint64_t cr3);
  * NULL); every other mm is try-locked. Returns the frames freed; 0 with the
  * RAM store. Process context, no spinlock held. */
 unsigned swap_reclaim(struct mm *own);
+/* DDR-1190 A4.10: repay an owed soft-limit excess. Called at the top of every
+ * syscall with no lock held; one load when nothing is owed. */
+void swap_wset_repay(void);
 /* A2.2: ptnode_alloc, and on failure one reclaim pass and one retry. For the
  * user-data-frame sites only, with `own`'s mm lock held. */
 void    *swap_frame_alloc(struct mm *own);
