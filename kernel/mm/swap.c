@@ -472,7 +472,10 @@ void swap_wset_repay(void) {
             break;
         left -= got;
     }
-    __atomic_store_n(&mm->wset_owed, 0u, __ATOMIC_RELEASE);
+    /* A4.10: a store that filled during the walk keeps the debt (the entry
+     * test's rule); a device error (A2.18) or nothing left to take clears it. */
+    if (!left || !store_full())
+        __atomic_store_n(&mm->wset_owed, 0u, __ATOMIC_RELEASE);
     kmutex_unlock(&mm->lock);
 }
 

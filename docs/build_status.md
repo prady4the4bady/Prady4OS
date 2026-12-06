@@ -7965,3 +7965,20 @@ the 2026-11-22 entry are lifted.
   retaken after the sleeps) red on FS only (child `#GP`). `smoke-shell`
   passes.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — DDR-1190 A4.10: a store that fills during repayment keeps the debt
+
+- **Finding** (CodeRabbit on #181, review 6209896552). `swap_wset_repay`
+  cleared `wset_owed` even when `reclaim_scan` stopped on `-ENOSPC` with
+  excess still resident, so the debt was dropped although the entry test
+  keeps it for a full store.
+- **Fix.** The flag is cleared only when nothing is left or the store is not
+  full. A device error (`-EIO`, A2.18) still clears it, so a failing device
+  does not cost a write per syscall.
+- **Not gated:** no arm fills the store during a repayment or makes the
+  device fail.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B (hash
+  changed). `smoke-mempressure` passes: G `over=901 under=256`, G0
+  `eperm=1`, J `floor_ok=1 minfree=511`, FS `child ok=1 ... status=0`.
+  `smoke-shell` passes.
+- QEMU (TCG) only, not verified on real hardware.
