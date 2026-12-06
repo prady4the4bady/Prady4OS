@@ -338,8 +338,12 @@ int swap_evict_locked(struct mm *mm, uint64_t va) {
 
 /* A2.2/A2.3: scan one mm from its cursor, in the arena, for at most two turns
  * (a fresh page has its accessed bit set, so the first turn may only clear
- * bits). Caller holds mm->lock. Returns the frames freed. */
-static unsigned reclaim_scan(struct mm *mm, unsigned want) {
+ * bits). Caller holds mm->lock. Returns the frames freed. If `stop` is not
+ * NULL, it receives 0, or -ENOSPC / -EIO when the walk ended on that error
+ * (DDR-1190 A4.10: the repayment decides on this, not on a later re-check). */
+static unsigned reclaim_scan(struct mm *mm, unsigned want, int *stop) {
+    if (stop)
+        *stop = 0;
     uint64_t cr3 = mm->cr3 & SW_ADDR;
     if (!cr3)
         return 0;
@@ -373,8 +377,11 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want) {
                 int r = evict_one(mm, va, 0);
                 if (r == 0)
                     got++;
-                else if (r == -ENOSPC || r == -EIO)
+                else if (r == -ENOSPC || r == -EIO) {
+                    if (stop)
+                        *stop = r;
                     break;                       /* A2.12 full; A2.18 the device fails */
+                }
             }
         }
         va += SWAP_PG;
@@ -385,20 +392,117 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want) {
     return got;
 }
 
+/* DDR-1190 A4.2: present user leaves in the arena, the range reclaim_scan
+ * walks. Caller holds mm->lock. O(mapped arena pages); runs only for an mm
+ * with a soft limit. */
+static uint64_t wset_resident(struct mm *mm) {
+    uint64_t cr3 = mm->cr3 & SW_ADDR, n = 0;
+    if (!cr3)
+        return 0;
+    for (uint64_t va = VMM_MMAP_BASE; va < VMM_MMAP_TOP; ) {
+        uint64_t e4 = ((uint64_t *)(uintptr_t)cr3)[(va >> 39) & 0x1FF];
+        if (!(e4 & SW_PRESENT) || (e4 & SW_PS)) { va = (va | ((1ull << 39) - 1)) + 1; continue; }
+        uint64_t e3 = ((uint64_t *)(uintptr_t)(e4 & SW_ADDR))[(va >> 30) & 0x1FF];
+        if (!(e3 & SW_PRESENT) || (e3 & SW_PS)) { va = (va | ((1ull << 30) - 1)) + 1; continue; }
+        uint64_t e2 = ((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF];
+        if (!(e2 & SW_PRESENT) || (e2 & SW_PS)) { va = (va | ((1ull << 21) - 1)) + 1; continue; }
+        const uint64_t *pt = (const uint64_t *)(uintptr_t)(e2 & SW_ADDR);
+        for (unsigned i = (unsigned)((va >> 12) & 0x1FF); i < 512; i++) {
+            uint64_t e = __atomic_load_n(&pt[i], __ATOMIC_RELAXED);
+            if ((e & SW_PRESENT) && (e & VMM_USER))
+                n++;
+        }
+        va = (va | ((1ull << 21) - 1)) + 1;
+    }
+    return n;
+}
+
+/* Lock `m` for reclaim (own is already held). 1 when reclaim may scan it. */
+static int rc_take(struct mm *m, struct mm *own, int *held) {
+    *held = (m == own) || kmutex_trylock(&m->lock);   /* A1.6: never wait */
+    return *held && !__atomic_load_n(&m->rc_hold, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&m->uaccess_active, __ATOMIC_ACQUIRE);
+}
+
+/* DDR-1190 A4.3: the first phase. Each mm over its soft limit gives up to its
+ * excess, before the ring loop takes from anyone. */
+static unsigned reclaim_over_limit(struct mm *own) {
+    unsigned got = 0, n = mm_ring_count();
+    struct mm *m = mm_ring_next_limited(0);
+    for (unsigned i = 0; m && i < n && got < SWAP_RECLAIM_BATCH; i++) {
+        int held, ok = rc_take(m, own, &held);
+        uint64_t hi = __atomic_load_n(&m->wset_high, __ATOMIC_ACQUIRE);
+        if (!ok && hi)                           /* A4.10: the owner repays */
+            __atomic_store_n(&m->wset_owed, 1u, __ATOMIC_RELEASE);
+        if (ok && hi) {
+            uint64_t rss = wset_resident(m);
+            if (rss > hi) {
+                uint64_t want = rss - hi;
+                if (want > SWAP_RECLAIM_BATCH - got)
+                    want = SWAP_RECLAIM_BATCH - got;
+                got += reclaim_scan(m, (unsigned)want, 0);
+            }
+        }
+        if (held && m != own)
+            kmutex_unlock(&m->lock);
+        struct mm *nx = mm_ring_next_limited(m);
+        mm_put(m);
+        m = nx;
+    }
+    mm_put(m);                                   /* NULL-safe */
+    return got;
+}
+
+/* DDR-1190 A4.10: the top of a syscall, no lock held. An mm the first phase
+ * could not lock (a kmutex hand-off left its own thread owning the lock while
+ * READY) gives its whole excess here, from its own thread, which may wait for
+ * its own lock. At most the excess measured on entry. */
+void swap_wset_repay(void) {
+    struct mm *mm = current_thread ? current_thread->mm : 0;
+    if (!mm || !__atomic_load_n(&mm->wset_owed, __ATOMIC_ACQUIRE))
+        return;
+    if (!on_disk() || store_full())
+        return;                                  /* nothing can be repaid now */
+    kmutex_lock(&mm->lock);
+    if (__atomic_load_n(&mm->rc_hold, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&mm->uaccess_active, __ATOMIC_ACQUIRE)) {
+        kmutex_unlock(&mm->lock);                /* owed stays set */
+        return;
+    }
+    uint64_t hi = __atomic_load_n(&mm->wset_high, __ATOMIC_ACQUIRE);
+    uint64_t rss = hi ? wset_resident(mm) : 0;
+    uint64_t left = rss > hi ? rss - hi : 0;
+    int stop = 0;
+    while (left) {
+        unsigned b = left < SWAP_RECLAIM_BATCH ? (unsigned)left : SWAP_RECLAIM_BATCH;
+        unsigned got = reclaim_scan(mm, b, &stop);   /* M23c */
+        left -= got;
+        if (!got || stop)
+            break;                               /* nothing taken, or an error */
+    }
+    /* A4.10: a walk that stopped on a full store keeps the debt (the entry
+     * test's rule), decided by its own stop reason: another CPU may free a
+     * slot before any re-check. A device error (A2.18) or nothing left to
+     * take clears it. */
+    if (!left || stop != -ENOSPC)
+        __atomic_store_n(&mm->wset_owed, 0u, __ATOMIC_RELEASE);
+    kmutex_unlock(&mm->lock);
+}
+
 unsigned swap_reclaim(struct mm *own) {
     if (!on_disk() || store_full())
         return 0;                                /* RAM store, or A2.12: full */
     unsigned got = 0, n = mm_ring_count();
+    if (mm_wset_count())                         /* A4.2: no limits, no cost */
+        got = reclaim_over_limit(own);           /* M23 */
     for (unsigned i = 0; i < n && got < SWAP_RECLAIM_BATCH; i++) {
         struct mm *m = mm_ring_next();
         if (!m)
             break;
-        int mine = (m == own);
-        int held = mine || kmutex_trylock(&m->lock);   /* A1.6: never wait */
-        if (held && !__atomic_load_n(&m->rc_hold, __ATOMIC_ACQUIRE) &&
-            !__atomic_load_n(&m->uaccess_active, __ATOMIC_ACQUIRE))
-            got += reclaim_scan(m, SWAP_RECLAIM_BATCH - got);
-        if (held && !mine)
+        int held;
+        if (rc_take(m, own, &held))
+            got += reclaim_scan(m, SWAP_RECLAIM_BATCH - got, 0);
+        if (held && m != own)
             kmutex_unlock(&m->lock);
         mm_put(m);
     }
@@ -837,6 +941,23 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
     }
 }
 
+/* ---- SYS_MEM_SOFTLIMIT (NSI 129, DDR-1190 A4.4) ---------------------------- */
+static long sys_mem_softlimit(long a_pid, long a_bytes, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (!t || !t->mm)
+        return -EPERM;
+    if (a_pid != 0)
+        return -EPERM;                           /* M23b: own process only (C2.2) */
+    if (a_bytes < 0)
+        return -EINVAL;
+    mm_lock(t);
+    mm_wset_set(t->mm, (uint64_t)a_bytes / SWAP_PG);
+    mm_unlock(t);
+    return 0;
+}
+
 void swap_register(void) {
     syscall_register(SYS_SWAP_PROBE, sys_swap_probe);
+    syscall_register(SYS_MEM_SOFTLIMIT, sys_mem_softlimit);
 }

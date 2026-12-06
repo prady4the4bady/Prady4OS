@@ -135,7 +135,7 @@ helper's second pass use it, and does not switch CR3 to reclaim.
 | D | P1 | a shm segment mapped by two processes keeps its data through the pressure of A (V2) | M4 | shared pages reclaimed |
 | E | P2 | a second read of the same file causes no `blk_read` (block-read counter unchanged) | M5 | the cache is bypassed on read |
 | F | P2 | after `write` + `fsync`, the data is on the device (read raw through the block layer) | M6 | `fsync` does not write back |
-| G | P3 | of two equal processes, the one over its soft limit has more pages swapped out | M7 | the limit is ignored by reclaim |
+| G | P3 | of two equal processes, the one over its soft limit has more pages swapped out | M23 (was M7; A4.5) | the limit is ignored by reclaim |
 | H | P4 | an `mlock`ed region takes no major fault under A's pressure | M8 | locked pages reclaimed |
 | I | P4 | a `MAP_HUGETLB` mapping is 2 MiB aligned and backed by one order-9 block, and every user consumer handles it: a `read()` into it succeeds (`vmm_user_range_ok`), a forked child sees its data, `munmap` returns its 512 frames, and reclaim leaves it resident | M9, M9b | the mapping falls back to 4 KiB pages silently; a walker still skips PS entries |
 | J | P1 | with swap full, the allocating process is killed and a second probe still runs (V4) | M10 | the fault path panics or hangs |
@@ -1359,3 +1359,494 @@ mutants are shown red in CI. QEMU (TCG, virtio-blk) only, not verified on real
 hardware. It closes no open defect (OPEN-1/2/12/13, U1 to U3). Memory pressure
 changes timing on paths those defects live on, so any new hang or `[apfreeze]`
 signature is a stop.
+
+## Amendment 4: P3 (working-set control) rechecked against `212ffa6`, before P3 is built
+
+Written before the code. P3 is section 2's row: a per-process soft limit
+(`memory.high`-like); reclaim takes from processes over their limit first.
+This amendment is based on `dev/phase1` = `212ffa6`, which has P1b but not
+P2 (#177, still open). P3 uses only P1b's reclaim, so it does not depend on
+the page cache. It merges after #177 (the work order), and the only overlap
+is this file, where both PRs append sections.
+
+### A4.1 What the tree gives P3
+
+- **One reclaim entry point.** `swap_reclaim(own)` walks the address-space
+  ring (A2.3). It try-locks each mm, and `reclaim_scan` takes at most
+  `SWAP_RECLAIM_BATCH` (32) frames per call. The scan is a second-chance clock
+  over the arena, two turns at most.
+- **Every caller of reclaim** goes through `swap_frame_alloc` (the
+  user-data-frame sites) and `swap_wmark` (A2.10). P3 changes only the order
+  in which `swap_reclaim` visits mms, so every caller gets the preference.
+- **No per-process resident count exists.** Resident arena pages enter at:
+  - the eager anonymous `mmap` fill (`sys_mmap.c`);
+  - the file `mmap` fill;
+  - COW copies and demand growth (`vmm_cow.c`);
+  - swap-in.
+
+  They leave through eviction, `munmap`, teardown and `exec`.
+
+### A4.2 The resident count: a walk, not a counter
+
+A counter would have to be exact at every site in A4.1, on code that is
+correct today, and a missed site skews it silently. P3 instead counts by
+walking the page tables:
+
+- `wset_resident(mm)` counts present user leaf PTEs in
+  `[VMM_MMAP_BASE, VMM_MMAP_TOP)`. That is the range reclaim scans (A1.3),
+  and it skips non-present upper levels as `reclaim_scan` does.
+- It runs only for an mm that has a limit, under that mm's lock, once per
+  `swap_reclaim` call.
+- A global count of mms with a limit (`g_wset_n`, atomic) skips the whole
+  phase when it is 0. With no limits set, reclaim costs what it costs today.
+- The cost is O(mapped arena pages) per limited mm per reclaim call. That is
+  recorded, not hidden. Section 6 still applies: under TCG, report
+  instruction counts, not speedups.
+
+### A4.3 The order: over-limit mms first
+
+`swap_reclaim` gains a first phase:
+
+1. If `g_wset_n > 0`, for each mm on the ring (try-lock, with the same skips
+   as today: `rc_hold`, `uaccess_active`) whose limit is nonzero:
+   - `rss = wset_resident(mm)`;
+   - if `rss > high`, `reclaim_scan(mm, min(rss - high, budget))`, where
+     `budget` is what is left of `SWAP_RECLAIM_BATCH`.
+2. The existing round-robin loop, for whatever budget remains.
+
+Two consequences:
+
+- An over-limit mm loses pages before any other, down to its limit, whether
+  or not its pages were recently used. Its first turn clears accessed bits;
+  the second evicts. That is `memory.high`'s meaning: above the limit, the
+  process is the preferred victim.
+- At or below its limit, it is treated like everyone else. The limit is
+  soft: nothing fails because of it, and no allocation is refused because a
+  process is over its limit.
+
+### A4.4 The interface: `SYS_MEM_SOFTLIMIT` (NSI 129)
+
+- **Signature:** `(pid, bytes) -> 0 | -EPERM | -EINVAL`.
+  - `pid` must be 0, the caller's own process. Any other value is `-EPERM`
+    in P3: a soft limit only makes its own process the preferred victim, so
+    setting your own needs no authority. Setting another process's limit is
+    left to C2.2 (cgroups-like groups) and recorded as a limit.
+  - `bytes` is rounded down to pages; 0 removes the limit.
+  - The value is stored in the mm (`wset_high`, pages) under `mm->lock`, and
+    `g_wset_n` is adjusted when the limit goes from 0 to nonzero or back.
+- **Number:** 124 and 125 are taken on `dev/phase1` (`SYS_PSI`,
+  `SYS_SWAP_PROBE`), and #177 takes 126 to 128. P3 takes 129, to be checked
+  against `syscall.h` again when #177 merges.
+- **Fork** copies the limit to the child, because the child is a copy of the
+  parent's memory. **`exec`** keeps the limit: `sys_execve` builds the new
+  image inside the same `t->mm` (`kernel/syscall/sys_exec.c`), and nothing
+  there clears `wset_high`. This is the POSIX rule for resource limits,
+  which survive `execve`. A process that wants the new image unlimited
+  clears the limit first, with `mem_softlimit(0, 0)`. A failed `exec`
+  changes nothing.
+- **Teardown:** the destroying `mm_put` lowers `g_wset_n` if the mm had a
+  limit.
+- `mm_create` zeroes the mm, so the new field needs no other initialiser
+  (rule 11 is for `struct tcb`; the mm is `memset`).
+
+### A4.5 Gate: arms G and G0 in `smoke-mempressure`
+
+**Arm G** (section 4's row):
+
+1. After arm A's process has exited and its slots are freed, two children
+   start. Each maps `N` pages and touches them, sets its "ready" word in a
+   one-page SysV shm segment the parent made, then idles until the parent's
+   "go" word is set.
+   - G1 first sets a soft limit of `L` pages.
+   - G2 sets none.
+2. A third child, P, then allocates and touches `free - SWAP_WMARK_LOW + X`
+   pages. That is one `swap_wmark` episode, from just under the low mark up to
+   the high mark: about 1,024 frames (A4.7 has the measurements that changed
+   this from `free + X`).
+3. Each of G1 and G2 then counts its own swapped-out pages, one
+   `SWAP_PROBE_STATE` (op 5) call per page, which returns 1 when that page's
+   PTE is not present and carries `PTE_SW_SWAP`. No new probe op is needed;
+   the op 13 this list first named is dropped.
+4. The parent prints `PRADYOS_MEM_G over=<s1> under=<s2> ok=<0|1>`. It
+   passes when `s1 >= (N - L) * 3/4` and `s2 * 2 < s1`.
+
+`N`, `L` and `X` were set from measurement before the arm was written:
+`N = 1024`, `L = 128`, `X = 256` (A4.7). The bounds must hold on the fixed
+tree and fail on the unfixed one.
+
+**Vacuity check.** Before the arm is final, it is booted on `212ffa6` (no
+P3) with the limit call returning 0 and doing nothing:
+
+- G1 and G2 are equal and idle there, so the clock should take about the
+  same from each. The arm must read `ok=0`.
+- If it reads `ok=1`, the bounds are wrong and are changed before any code
+  is merged. The measured counts go in A4.7.
+
+**Arm G0:** a child calls `SYS_MEM_SOFTLIMIT(getppid(), 4096)` and must get
+`-EPERM`. It prints `PRADYOS_MEM_G0 eperm=1`.
+
+**Mutants:**
+
+| Mutant | What it breaks | Must turn red |
+|---|---|---|
+| M23 | `swap_reclaim`'s first phase skipped, so the limit is stored but reclaim ignores it | G |
+| M23b | the `pid != 0` refusal removed | G0 |
+
+The names were M7/M7b (section 4). #177's A3 already uses M7 for a page-cache
+mutant, so P3's are renamed M23/M23b: they follow A3.22-A3.23's M21, M21b and M22 and collide
+with nothing on either branch.
+
+Each mutant lands on a different arm.
+
+**Time.** G adds two 4 MiB children and one pressure pass to a gate with a
+720 s timeout. Arm A already takes free + 16 MiB, so G is about a quarter of
+A's swap traffic. The run time is measured; the timeout does not change
+unless the measurement says so.
+
+### A4.6 Size
+
+There is one new syscall, one walk and a loop phase (no probe op: A4.5). The
+kernel's growth is measured on the build. The boot window is DDR-1183's 56
+chunks. The flag builds are already 472 B over it on #177 (blocker
+7337959595 on #45), so P3's own size is reported against both builds, and
+no code is squeezed to fit (operator, DDR-1183).
+
+### A4.7 Measured
+
+**Vacuity, on `212ffa6` (no P3; `SYS_MEM_SOFTLIMIT` returns `-ENOSYS`,
+`lim=-38`).** Local QEMU (TCG) only, not verified on real hardware. CI
+evidence comes with the PR.
+
+| Run | `X` | `want` | over | under | ok |
+|---|---|---|---|---|---|
+| 1 | 1024 | `free + X` | 1024 | 1024 | 0 |
+| 2 | 512 | `free + X` | 1024 | 1024 | 0 |
+| 3 | 256 | `free + X` | 1024 | 1024 | 0 |
+| 4 | 256 | `free - 2048 + X` | 448 | 448 | 0 |
+| 5 | 768 | `free - 2048 + X` | 800 | 800 | 0 |
+
+Runs 1-3 read `ok=0`, but no `X` could make the arm pass on a fixed tree.
+The mechanism is in `kernel/mm/swap.c`:
+
+- `swap_wmark` starts reclaim when free frames drop below
+  `SWAP_WMARK_LOW` (2048).
+- It reclaims until they reach `SWAP_WMARK_HIGH` (3072).
+- A pressure child that maps `free + X` therefore causes about
+  `X + 2048..3072` frames of reclaim, more than the 2,048 pages G1 and G2
+  hold together.
+- So both children lose all their pages, with or without a limit.
+
+Fix to the arm, made before any P3 code: P maps
+`free - SWAP_WMARK_LOW + X` pages, so reclaim runs one episode of about
+1,024 frames. Runs 4 and 5 show the round-robin clock taking equally from
+G1 and G2 (s1 = s2), which is the expected `ok=0` on the unfixed tree.
+
+`X = 256` is chosen:
+
+- On a fixed tree, G1 is 896 pages over its limit.
+- The first phase takes those 896 before the ring loop runs.
+- So `s1` should be about 896 (the bound is 672) and `s2` small.
+
+This is the prediction the fixed run must confirm. If it does not, the
+arm's bounds are revisited here before merging, not loosened in code.
+
+**Fixed runs, on the P3 tree with the owed repayment (A4.10).** Built on
+`212ffa6` plus P3, zero warnings at `-Werror`. Local QEMU (TCG) only, not
+verified on real hardware. Four consecutive runs of `smoke-mempressure`, every
+one passing, every one identical on arm G:
+
+| Run | G over | G under | G ok | G0 eperm | J floor_ok | J minfree |
+|---|---|---|---|---|---|---|
+| 1 | 901 | 256 | 1 | 1 | 1 | 511 |
+| 2 | 901 | 256 | 1 | 1 | 1 | 511 |
+| 3 | 901 | 256 | 1 | 1 | 1 | 511 |
+| 4 | 901 | 256 | 1 | 1 | 1 | 511 |
+
+- s1 = 901 against the bound 672: a 229-page margin. s2 = 256 against the
+  bound `s2 * 2 < s1` (up to 450): 194 pages short of it, so the bound stands
+  (A4.10's 25% rule).
+- The prediction was 896. The five extra pages are, as far as I can tell, the
+  arena's other mappings (the shared page and the arena's own small regions):
+  the repayment brings G1's whole resident set to its limit, not only region
+  N, so five more pages of N are taken. That reading is **not verified**; it
+  changes no bound.
+- Arm J passes on all four (`floor_ok=1 minfree=511`) with A4.9's pre-touch.
+- `smoke-mempressure` declares a forbidden sentinel, so it is not eligible
+  for early exit (`boot_test.sh`) and every run uses its full 720 s window.
+  The run time therefore says nothing about margin; the time to
+  `PRADYOS_MEM_MAIN_DONE` is not measured.
+
+**Baseline: arms A–M with the feature unused.** Arm G runs after arm M, so
+arms A–M run before any limit is set. One run on P1b's head (`94c59e5`, the
+code merged as `23eea36`) against fixed run 3:
+
+| Line | P1b `94c59e5` | P3 fixed run 3 |
+|---|---|---|
+| A | `free=27363 want=31459 mapfail=0 bad=0` | `free=27361 want=31457 mapfail=0 bad=0` |
+| B | `reaped=1 status=0 inuse_after=0` | same |
+| C | `hits=0 written_ok=1 written=12032` | same |
+| J | `regions=37 pages=38518 full=1 memref=1`, `killed=1 inuse_after=0 second=1`, `floor_ok=1 minfree=511` | `regions=31 pages=38512 full=1 memref=1`, same, same |
+| D | `reaped=1 status=0 seen=1` | same |
+| K | `reaped=1 status=0` | same |
+| M | `stale=0 counted=1 active=1 evicts=45 count=45` | `stale=0 counted=1 active=1 evicts=48 count=48` |
+
+Every pass/fail field matches. The counts that differ (`free`, J's `regions`,
+M's `evicts`) differ by the amounts that vary from run to run on either tree;
+that is a reading from one run each, not a measured distribution.
+
+**Mutants, each on the fixed tree with one change, run locally:**
+
+| Mutant | Runs | Result | Arm G | Arm G0 | Arms A–M |
+|---|---|---|---|---|---|
+| M23 (first phase skipped) | 1 | rc 2, **red on G only** | `over=352 under=352 ok=0` | `eperm=1` | all pass |
+| M23b (`pid != 0` refusal removed) | 1 | rc 2, **red on G0 only** | `over=901 under=256 ok=1` | `eperm=0` | all pass |
+| M23c (`swap_wset_repay` returns at once) | 3 | 1 of 3 red | 672/192 ok, 672/192 ok, **640/224 red** | `eperm=1` | all pass |
+
+- M23 is the G mutant 7444784660 item 4 asks for: it turns G red and nothing
+  else. With no first phase there is no mark and no repayment, and the clock
+  takes equally from G1 and G2 (s1 = s2 = 352).
+- M23c reproduces the pre-fix pattern of A4.10's seven runs (672 or less,
+  flipping). It is **not gated: timing-dependent** (A4.10). Its 1-of-3 red
+  rate is recorded, not relied on.
+- M23b and M23c first failed to build at `-Werror` (an unused parameter; an
+  always-true test). The mutant script was corrected so each compiles
+  cleanly; the kernel code under test did not change.
+
+**Size.** `kernel.bin` on the P3 tree: default 1,794,520 B; `LOCKDEP=1` and
+`RCU_TORTURE=1` 1,810,904 B each (the same size; checked by rebuilding after
+touching a source). Against DDR-1183 A4's 56-chunk gate (1,835,008 B, this
+PR's base): 40,488 B and 24,104 B of headroom. Against A5's 57-chunk gate
+(1,867,776 B, #178): 73,256 B and 56,872 B. P3 is 8,192 B over P1b's default
+build. CI evidence comes with the PR.
+
+### A4.8 Honesty labels
+
+- P3 is built and passes locally (A4.7). It is labelled verified only when
+  arms G and G0 are green in CI on the PR head and M23 and M23b are shown red
+  in CI.
+- QEMU (TCG) only, not verified on real hardware.
+- It closes no open defect (OPEN-1/2/12/13, U1 to U3).
+
+### A4.9 Arm J on the P3 layout: a COW-shared stack page touched first at the floor
+
+**What failed.** With arms G and G0 added to `user/memtest.c`, arm J died in
+two local runs before it printed `PRADYOS_MEM_J regions=... full=1 memref=1`
+(and later `floor_ok=0 minfree=0`). The kill was in `nsi6`, not in J's
+growth loop. That is a layout effect, so the operator ruled (#45 7444784660
+item 2): root-cause it in memtest, and do not resize frames.
+
+**Mechanism.**
+
+1. After the store fills, J calls the INUSE probe (`sp` → `nsi6`). That call
+   runs one frame deeper than the fill loop.
+2. With the new layout, its red-zone spill crossed into a stack page that was
+   still COW-shared with the parent since `fork`.
+3. That page's first write is a COW copy, and it came at the floor. The
+   copy's allocation found no frame, and the child was killed outside the
+   growth loop, before its report.
+
+So J's result depended on where the compiler put its stack frames, and not
+on the floor.
+
+**Fix (in memtest only).** At its start, `arm_j_child` writes 8 × 512 B below
+its own frame, while frames are still free. Every page those calls reach is
+copied then, not at the floor. The only allocation at the floor is then the
+growth the arm exists to measure.
+
+**Measured (local QEMU (TCG) only, not verified on real hardware).** After
+the fix, every run's kill lands in the growth loop, the J line prints and
+`floor_ok=1 minfree=511`. That held over five or more runs. CI evidence
+comes with the PR.
+
+The baseline with the feature unused (arms A–M against P1b) is recorded in
+A4.7 with the code.
+
+### A4.10 Arm G flips: the kmutex hand-off convoy, and the owed repayment
+
+**What failed.** Seven local runs of the first P3 build with arm G:
+
+| Run | over | under | ok |
+|---|---|---|---|
+| 1 | 672 | 192 | 1 |
+| 2 | 704 | 192 | 1 |
+| 3 | 672 | 192 | 1 |
+| 4 | 544 | 256 | 0 |
+| 5 | 576 | 256 | 0 |
+| 6 | 672 | 192 | 1 |
+| 7 | 608 | 224 | 0 |
+
+The predicted 896 (A4.7) never appeared, and the result flips between runs.
+Per #45 7444784660, a flipping arm is a failure, and the 672 bound is not
+lowered.
+
+**Instrumentation (a debug build, not committed).** It counted, in
+`reclaim_over_limit` and `swap_reclaim`:
+
+- the first phase's yield;
+- the ring loop's yield;
+- `rc_take` failures by cause;
+- for a failed trylock, the lock owner's pid, state and waiters;
+- a counter of hand-offs at reclaim's unlocks.
+
+Run 7's trace:
+
+```
+PRADYOS_MEM_G over=608 under=224 ok=0
+[wsetown] owner_pid=0x62 owner_same_mm=0x1 self_pid=0x64 ostate=0x0 waiters=0x0 handoffs=0x3..0xE
+[wsetdbg] calls=0x21 p1=0x260 ring=0x1C0 notok=0xE tl=0xE
+```
+
+- Every "not ok" was a failed trylock (`tl == notok`): never `rc_hold`,
+  never `uaccess_active`.
+- The owner was G1 itself (pid 0x62, same mm), in state 0, which is
+  `THREAD_READY`: owning the lock, not running.
+- Nobody waited behind it.
+- The hand-off counter rose by exactly one per failure.
+- The first phase got 0x260 (608) pages, and the ring loop took 0x1C0 (448)
+  from everyone else, G2 included.
+
+**Mechanism.** `kmutex_unlock` (`kernel/proc/kmutex.c`) hands the lock to the
+first waiter: it sets `m->owner = next` before `sched_unblock(next)`. The new
+owner owns the lock while it is READY, until it runs and releases it.
+
+1. P's reclaim (the first phase or the ring) holds G1's mm lock while it
+   scans G1.
+2. G1 wakes from its 100 ms `nanosleep`. Its syscall's `uaccess_pin` calls
+   `kmutex_lock(&mm->lock)` and blocks.
+3. P's unlock hands the lock to G1, which is now READY and owns it.
+4. P's next `swap_reclaim` tries G1, and `kmutex_trylock` fails, because
+   `owner` is set. A1.6 forbids reclaim to wait, so it skips G1, and the ring
+   loop takes the batch from others, G2 included.
+
+Whether step 2 falls inside P's episode depends on when G1's timer expires.
+So s1 flips between 896 (the first phase gets G1's whole excess) and less.
+
+The limit itself is not lost, only the moment of its enforcement: G1 stays
+over its limit after the episode, and nothing ever comes back to it.
+
+**Rejected fixes:**
+
+- **Lower the bound, or more `X`.** Forbidden (7444784660). It would also
+  leave the result timing-dependent.
+- **Make reclaim wait for the lock.** That breaks A1.6: reclaim runs from the
+  fault and allocation paths, which may hold another mm's lock. Waiting there
+  is a lock-order deadlock.
+- **Stop G1 from sleeping in the test.** That hides the mechanism, and any
+  real process with a limit that makes syscalls hits it.
+- **Change kmutex hand-off.** Hand-off is the kmutex's ownership protocol
+  (DDR-1181 §3.3): `kmutex_lock`'s wait loop relies on it, because
+  ownership passes before the wake. It is a kernel-wide lock property and
+  outside P3.
+
+**Design: owed repayment (the `memory.high` pattern).** Linux handles the
+same case for `memory.high` by charging the reclaim to the task that is over
+its limit, on its way back to user mode, rather than to whoever is
+allocating. Here:
+
+1. **Mark.** `struct mm` gains `uint32_t wset_owed` (atomic; `mm_create`
+   zeroes it with the rest of the struct). In `reclaim_over_limit`, when an
+   mm has a limit but `rc_take` refuses it (trylock failed, `rc_hold`, or
+   `uaccess_active`), the first phase sets `wset_owed = 1` and moves on. It
+   still never waits (A1.6).
+2. **Repay.** `syscall_dispatch` (`kernel/syscall/syscall.c`) calls
+   `swap_wset_repay()` after the checkpoint loop and before the handler.
+   - It does nothing unless `current_thread->mm` has `wset_owed` set. The
+     cost for every other syscall is one load.
+   - It runs only for a valid syscall number. An out-of-range number
+     returns `-ENOSYS` before it, as it does before the rate limit, the
+     budget and the checkpoint. A thread that makes only invalid syscalls
+     is the case of the limit in point 3 (it never makes a syscall).
+   - If the swap store is a disk and not full (the same test as
+     `swap_reclaim`), it takes its own mm's lock with `kmutex_lock`. It may
+     wait there, because it holds nothing: this is the top of a syscall, the
+     same point where the checkpoint blocks.
+   - Correction (DDR-1212, CodeRabbit on #181): it held one thing, the
+     CPU's syscall-entry snapshot that `fork` reads. A sleep here let
+     another thread's entry rewrite it, so a forked child could start
+     at that thread's return point. DDR-1212 copies the snapshot into
+     the thread before anything in `syscall_dispatch` can wait; the
+     same defect was already reachable through `sys_fork`'s own
+     sleeps (mm lock, swap-in).
+   - It skips the repayment, leaving the flag set, if `rc_hold` or
+     `uaccess_active` is set on its mm (another thread of the process is in
+     a swap-in walk or a user copy).
+   - Otherwise it computes the excess once, `rss - wset_high`, and calls
+     `reclaim_scan` in batches of `SWAP_RECLAIM_BATCH` until the excess is
+     repaid or a batch frees nothing.
+   - It then clears `wset_owed` and unlocks.
+   - Exception (CodeRabbit on #181, review 6209896552): if the walk stopped
+     with excess left **because the store was full** (`-ENOSPC`), the flag
+     stays set. That is the same rule as the entry test above: later
+     syscalls stop at `store_full` for one load each and repay once slots
+     free.
+   - The decision uses the reason the walk stopped, not the store's state
+     afterwards (CodeRabbit 4816807413). The repayment holds only its own
+     mm lock, so another CPU's swap-in can free a slot between the stop and
+     a re-check, and a re-check would then clear a debt that is still owed.
+     `reclaim_scan` reports its stop reason through an out-parameter
+     (`NULL` from the two reclaim callers, which do not need it), and the
+     repayment loop ends at the first batch that stops on an error, so a
+     failing device costs it one failed write, as in A2.18.
+   - A device error (`-EIO`, A2.18) still clears the flag. Keeping it would
+     cost one failed write on every syscall of that process for as long as
+     the device fails; A2.18 bounded that cost per reclaim pass and refused
+     to latch the store off. The next first-phase pass re-marks the mm, or
+     takes its excess.
+   - Not gated: no arm fills the store during a repayment, and no arm makes
+     the device fail (A2.18). Recorded, not hidden.
+   - **The bound:** the total is at most the excess measured at entry, which
+     is at most the process's own mapped arena pages. The process pays only
+     for its own excess, and only once per mark.
+3. **Why the top of a syscall, not the IRQ return.** The timer's ring-3
+   return (`kernel/idt.c`, `signal_deliver`) runs in interrupt context, where
+   taking a kmutex is not allowed.
+   - **Limit:** a thread that never makes a syscall is not made to repay. Its
+     excess is still taken by any later first-phase pass that can lock its
+     mm, as before. This is recorded, not hidden.
+
+**Prediction.** G1 makes syscalls between P's episode and its count (the
+`nanosleep` loop, then the probes). Whether or not the convoy happened, G1
+ends at its limit before it counts:
+
+- s1 = N − L = 896 on every run;
+- s2 is what the ring loop took from G2. That was 192–256 in the seven runs.
+  The bound `s2 * 2 < s1` allows up to 447.
+
+**Gate bounds, set from the diagnostics.**
+
+- `s1 >= 672` stays (A4.5; operator: not lowered). Against the predicted
+  896, that is a 224-page (25%) margin. The only thing that can reduce s1 is
+  a page of G1 swapped back in before the count, and G1 touches nothing
+  after it reports ready.
+- `s2 * 2 < s1` stays. The fixed runs' s2 values are recorded in A4.7. If any
+  run's s2 comes within 25% of that bound, the bound is revisited here before
+  merging.
+
+**Runs required (7444784660 items 1 and 3).** At least three runs of G and J
+on the final tree, every one passing. A flip is a failure. They come with the
+baseline (arms A–M as on P1b, the feature unused) in A4.7.
+
+**Mutants (additions to A4.5's table):**
+
+| Mutant | What it breaks | Expected |
+|---|---|---|
+| M23 | first phase skipped (unchanged) | G red on every run: no mark is set, so no repayment, s1 ≈ s2 |
+| M23b | `pid != 0` refusal removed (unchanged) | G0 red |
+| M23c | `swap_wset_repay` returns at once | G red only on runs where the convoy happens |
+
+M23c is not a deterministic gate. Its red depends on the same timer timing
+the fix removes, and nothing in user space can force a hand-off. Its runs
+are recorded with their count of red runs, and it is labelled **not gated:
+timing-dependent**, as merge condition 3 allows (#45 7302991087). M23 is the
+G mutant that must turn red on G alone (7444784660 item 4).
+
+**Size.** One field, one function of about 40 lines, and a 2-line hook. It
+is measured on the build against DDR-1183 A5's 57-chunk window.
+
+**Honesty.**
+
+- QEMU (TCG) only, not verified on real hardware.
+- The convoy mechanism is shown by a debug trace on one failing run, plus
+  the pattern across seven runs. The fix's effect is shown only by the runs
+  recorded in A4.7.
+- It closes no open defect.
