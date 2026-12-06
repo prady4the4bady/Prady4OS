@@ -316,8 +316,20 @@ and the tile click landed at `tile=4996`.
 **The change.** The two dependent injectors get `READY_TIMEOUT_S=140`. That is
 longer than any point at which their sentinel can still appear inside the boot's
 own `timeout 150`, so they can no longer fire early. The first injector keeps
-the default: its sentinel `PRADYOS_AMBIANCE_OK` is the compositor's readiness
-line, and a run that has not reached it in 60 s fails on its own assertions.
+the default 60 s and its fall-through. That is safe for a different reason than
+the one first written here: if `PRADYOS_AMBIANCE_OK` arrives after 60 s, the
+injector stops waiting for it but then enters its own geometry wait
+(`mouse_inject.sh`, `while not resolve_geometry()`, bounded by
+`INJECT_TIMEOUT_S`, default 60 s, which starts after the readiness wait) and
+clicks BETA's live minimize box once BETA's geometry is published. If the
+geometry never appears, it exits without clicking. Its click has no precondition
+beyond BETA existing, which that wait already covers, so a late compositor
+cannot make it click the wrong target, and the two dependent injectors can still
+complete. No assertion enforces a 60 s readiness deadline; the gate checks the
+resulting events (`WM_MIN id=1`, `WM_MIN id=0`, `WM_DOCK n=2`, `WM_UNMIN id=1`).
+(Corrected 2026-12-06, CodeRabbit on #179: the earlier sentence said a run that
+had not reached the sentinel in 60 s "fails on its own assertions", which is not
+what the code does.)
 
 **What it does not change:**
 - no assertion, sentinel, expectation string or the QEMU `timeout 150`;
