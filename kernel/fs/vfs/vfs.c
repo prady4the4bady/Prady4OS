@@ -544,7 +544,7 @@ static int pc_ab_write(struct vfs_mount *m, int mi, struct vfs_file *f, uint64_t
     if (off != f->size) {
         uint64_t pstart = f->size & ~(uint64_t)(PC_PG - 1);
         if (shared && off > f->size) {
-            base = f->size;                                  /* A3.22, M21b */
+            return 0;                                  /* A3.22, M21b */
         } else {
             if (!shared || (f->size % PC_PG) == 0 || off < pstart || off > f->size)
                 return 0;
