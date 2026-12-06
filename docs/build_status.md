@@ -7921,6 +7921,38 @@ the 2026-11-22 entry are lifted.
 - **Evidence:** three local runs and CI on the PR head, reported in the PR.
   QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-05 — DDR-1183 Amendment 5: stage-2 window 56 -> 57 chunks
+
+- **Authorised by** the operator, #45 7444821313 item 1. `KRELOC_RESERVE` is
+  unchanged.
+- **Why.** C2.1 P2 (#177, `a27a46c`) is over the 1,835,008 B gate in its flag
+  builds, measured locally:
+  - `LOCKDEP=1`: 1,847,768 B, 12,760 B over;
+  - `RCU_TORTURE=1`: 1,843,672 B, 8,664 B over.
+- **The change:**
+  - `mov cx, 57` and `KIMG_SIZE equ 57 * 0x8000`;
+  - the size gate `-le 1867776`, in `Makefile` and
+    `tools/ci/status_report.sh`;
+  - `KIMG_WINDOW` 0x1C8000.
+
+  The live size and headroom pairings in `CLAUDE.md`, `SESSION_HANDOFF.md`
+  and `docs/PRE_LAUNCH_CHECKLIST.md` are recomputed against 1,867,776 B. The
+  kernel sizes are unchanged.
+- **The 4 MiB kernel-window check** (image plus BSS ≤ 0x800000) passes for
+  every build measured, on this tree and on #177. The worst case is a full
+  window plus #177's `LOCKDEP=1` BSS, which is 1,991,960 B under (DDR-1183 A5
+  table).
+- **Locally:**
+  - `make image` builds with zero warnings;
+  - `kernel.bin` is 1,786,328 B (sha256 `92d0d9a9…`) and passes the coupling
+    assertion;
+  - mutant S1'''' (`mov cx, 56`, with `KIMG_SIZE` and the gate at 57) fails
+    the build with the coupling message.
+- **Not exercised by this PR:** the window's new tail, 1,835,008 to
+  1,867,776 B. Its first evidence is #177 on this base.
+- QEMU (SeaBIOS and OVMF) only, not verified on real hardware. The operator
+  merges.
+
 ## 2026-12-06 — C2.1 P3: working-set control (DDR-1190 Amendment 4)
 
 - **What it adds.** A per-process soft limit on resident pages,

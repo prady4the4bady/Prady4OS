@@ -313,3 +313,91 @@ until about 63 chunks, where the 2 MiB disk image also binds.
 
 QEMU (SeaBIOS and OVMF) only, not verified on real hardware. The operator
 merges this, because it is a boot-loader change (#45 7240686448).
+
+## Amendment 5 (2026-12-05): 56 -> 57 chunks
+
+**Authorised by** the operator, #45 7444821313 item 1: 56 -> 57 chunks.
+`KRELOC_RESERVE` is not shrunk.
+
+**Why, measured.** C2.1 P2 (#177, DDR-1190 A3: the page cache and
+`pcachetest.elf`) passes the 56-chunk gate in its default build, but not in
+the two flag builds. The measurement was taken locally on #177's head
+`a27a46c`. The kernel was rebuilt for each build after touching
+`kernel/main.c`, and each build was identified by its hash.
+
+| Build | Size | Against the 1,835,008 B gate |
+|---|---|---|
+| default | 1,827,288 B | 7,720 B under |
+| `LOCKDEP=1` (the binding build) | 1,847,768 B | **12,760 B over**; the build fails at the size gate |
+| `RCU_TORTURE=1` | 1,843,672 B | **8,664 B over** |
+
+The overshoot is larger than in A3 and A4, which each missed by less than a
+page. That is because P2 adds kernel code (the page cache, write-back and the
+`SYS_FSYNC`/`O_TRUNC` paths) as well as a probe. The rule A1, A3 and A4
+followed applies again: raise the window, do not squeeze code. Those
+amendments also measured that the ring-3 probes only grow at higher
+optimisation levels.
+
+**Decision:**
+- `mov cx, 57` and `KIMG_SIZE equ 57 * 0x8000`;
+- the size gate `-le 1867776`, in `Makefile` and `tools/ci/status_report.sh`;
+- `KIMG_WINDOW` 0x1C8000.
+
+This PR carries the window only. #177 is then brought onto it and its
+evidence is re-run on the new base.
+
+**The coupled numbers, re-checked** (the table in section 1):
+
+| # | Number | Before | After |
+|---|---|---|---|
+| 1 | chunk count and `KIMG_SIZE` (`stage2.asm`) | 56 | **57** |
+| 2 | size gate (`Makefile`, `status_report.sh`) | 1,835,008 B | **1,867,776 B** |
+| 3 | disk image | 2 MiB | unchanged; it holds 63 chunks from LBA 17 |
+| 4 | DDR-831 scratch sector 4095 | read ends at LBA 3601 | read ends at LBA 3665; still clear |
+| 5 | installer `17 + kernel sectors < 4096` | holds | holds (3665 < 4096) |
+| 6 | `KIMG_WINDOW` (`kernel/boot_info.h`) | 0x1C0000 | **0x1C8000**. 8 MiB + 0x1C8000 = 0x9C8000, still inside its 2 MiB page (which ends at 0xA00000) and below the 16 MiB PMM floor. |
+| 7 | kernel window, 0x400000..0x800000 (A2) | ceiling 0x800000 | unchanged; measured below |
+
+**The 4 MiB kernel window at 57 chunks (operator item 1, measured).** The
+Makefile fails any build whose `__bss_end` (image plus BSS, physical) passes
+0x800000. Each build below was measured locally with the 57-chunk code
+applied:
+
+| Tree | Build | `kernel.bin` | `__bss_end` phys | Under 0x800000 |
+|---|---|---|---|---|
+| this PR (`212ffa6` + A5) | default | 1,786,328 B | 0x600440 | 2,096,064 B |
+| this PR | `LOCKDEP=1` | 1,802,712 B | 0x608240 | 2,063,808 B |
+| this PR | `RCU_TORTURE=1` | 1,802,712 B | 0x6084c0 | 2,063,168 B |
+| #177 `a27a46c` + A5 | default | 1,827,288 B | 0x60bec0 | 2,048,320 B |
+| #177 `a27a46c` + A5 | `LOCKDEP=1` | 1,847,768 B | 0x614cc0 | 2,011,968 B |
+| #177 `a27a46c` + A5 | `RCU_TORTURE=1` | 1,843,672 B | 0x613f40 | 2,015,424 B |
+
+The worst case is a full 57-chunk window (1,867,776 B) plus the largest BSS
+measured. That BSS is 334,568 B: #177 `LOCKDEP=1` gives 0x614cc0 − 0x400000 −
+1,847,768. The total is 2,202,344 B, which is **1,991,960 B under** the 4 MiB
+window. The check passes with room to spare. The window, not the BSS, is
+still what binds the next raise.
+
+**The UEFI path** loads the exact file size into A2's 4 MiB window. It is
+unaffected.
+
+**Gate and mutant.** As in A3 and A4, no new gate is needed.
+- The coupling assertion already fails a build whose three numbers disagree.
+- Mutant S1'''' (`mov cx, 56`, with `KIMG_SIZE` and the gate at 57) must fail
+  the build. It is checked locally before the code commit.
+- Every BIOS-path gate boots through the 57-chunk read, because stage 2 reads
+  all 57 chunks on every boot.
+- **What this PR does not exercise:** the new tail, 1,835,008 to 1,867,776 B.
+  This PR's own builds are at most 1,802,712 B and do not reach it. The first
+  evidence for the tail is #177 on this base, through `smoke-lockdep` booting
+  the 1,847,768 B `LOCKDEP=1` kernel. Its last 12,760 B lie in the 57th chunk.
+
+**Headroom after** (this PR's tree):
+- the default build has 81,448 B under the new gate;
+- `RCU_TORTURE=1` has 65,064 B.
+
+On #177 the binding `LOCKDEP=1` build has 20,008 B. The 2 MiB disk image binds
+at 63 chunks, and no page-table change is needed before then.
+
+QEMU (SeaBIOS and OVMF) only, not verified on real hardware. The operator
+merges this, because it is a boot-loader change (#45 7444821313).
