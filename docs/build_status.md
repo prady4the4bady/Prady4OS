@@ -7891,6 +7891,36 @@ the 2026-11-22 entry are lifted.
   it fails this bound as it failed the old one.
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-05 — DDR-1036 §10.1: the dependent perrestore injectors fail closed
+
+- **The gap** (Codex on #179). The injectors start before QEMU, and 140 s is
+  shorter than QEMU's `timeout 150`. A `DOCK n=2` that first appeared late
+  would still have let the tile injector fall through and click stale
+  geometry.
+- **The change.** `mouse_inject.sh` gains an opt-in, `READY_FAIL_CLOSED=1`:
+  when the readiness wait expires, the injector prints one line, exits 1 and
+  does not click. The two dependent `smoke-perrestore` injectors set it. Every
+  other caller keeps the fall-through, and no assertion, sentinel or timeout
+  changes.
+- **Checked without QEMU:** with an empty log and `READY_TIMEOUT_S=1`, the flag
+  gives exit 1 and the `no click` line. Without the flag, the injector still
+  falls through to the click path. The three local `smoke-perrestore` runs and
+  CI on the PR head are reported in the PR. QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-05 — DDR-1036 §10: `smoke-perrestore`'s dependent injectors wait for their sentinel
+
+- **The race** (#177 `41fcd1a`, job 143507179040). Each injector waited at most
+  60 s, counted from the gate's start. BETA minimized 64 s in. The tile
+  injector had already fallen through and clicked BETA's single-tile position,
+  which restored BETA before ALPHA was minimized, so `DOCK n=2` never appeared.
+- **The change.** The ALPHA-minimize and BETA-tile injectors get
+  `READY_TIMEOUT_S=140`, inside the boot's own `timeout 150`. The first
+  injector, every assertion, every sentinel and the QEMU timeout are
+  unchanged. Approved by the operator, #45 7444821313 item 2.
+- **Evidence:** three local runs and CI on the PR head, reported in the PR.
+  QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-06 — C2.1 P3: working-set control (DDR-1190 Amendment 4)
 
 - **What it adds.** A per-process soft limit on resident pages,
