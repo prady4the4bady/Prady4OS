@@ -8252,8 +8252,9 @@ the 2026-11-22 entry are lifted.
 
 ## 2026-12-06 — C2.1 P3: working-set control (DDR-1190 Amendment 4)
 
-- **What it adds.** A per-process soft limit on resident pages,
-  `SYS_MEM_SOFTLIMIT` (NSI 129; own process only, `pid != 0` is `-EPERM`).
+- **What it adds.** A per-process soft limit on resident pages in the mmap
+  arena (`wset_resident` counts only `VMM_MMAP_BASE..VMM_MMAP_TOP`; stack
+  and image pages do not count toward it), `SYS_MEM_SOFTLIMIT` (NSI 129; own process only, `pid != 0` is `-EPERM`).
   Reclaim's first phase takes from over-limit processes before the clock
   ring. When it cannot lock an over-limit mm, it marks it owed, and the
   process tries to repay its whole excess at its next valid syscall
@@ -8318,4 +8319,19 @@ the 2026-11-22 entry are lifted.
   4115f4a01e4621d7, stop-reason build). `smoke-mempressure` passes: G `over=901 under=256`, G0
   `eperm=1`, J `floor_ok=1 minfree=511`, FS `child ok=1 ... status=0`.
   `smoke-shell` passes.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — DDR-1190 A4.11: a stopped first phase ends the reclaim pass
+
+- **What changed.** `reclaim_over_limit` now passes its scan's stop reason
+  out, and `swap_reclaim` ends the pass when the first phase stopped
+  (`-EIO` or `-ENOSPC`), keeping what it freed. Before, the ring loop could
+  write the same failed page of a limited mm a second time in one pass,
+  against A2.18's bound of one failed write (CodeRabbit 4818286895).
+- **Not gated:** no arm makes the device fail or fills the store during
+  arm G. When every write succeeds `stop` is 0 and the code runs as before;
+  mutant M23 removes the whole first phase, so it is unaffected.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,839,576 B (sha256
+  29465b94630e1335, on the P2 merge). `smoke-mempressure` and `smoke-shell`
+  pass.
 - QEMU (TCG) only, not verified on real hardware.

@@ -427,10 +427,11 @@ static int rc_take(struct mm *m, struct mm *own, int *held) {
 
 /* DDR-1190 A4.3: the first phase. Each mm over its soft limit gives up to its
  * excess, before the ring loop takes from anyone. */
-static unsigned reclaim_over_limit(struct mm *own) {
+static unsigned reclaim_over_limit(struct mm *own, int *stop) {
     unsigned got = 0, n = mm_ring_count();
     struct mm *m = mm_ring_next_limited(0);
-    for (unsigned i = 0; m && i < n && got < SWAP_RECLAIM_BATCH; i++) {
+    *stop = 0;                                   /* A4.11: a stopped scan ends it */
+    for (unsigned i = 0; m && i < n && got < SWAP_RECLAIM_BATCH && !*stop; i++) {
         int held, ok = rc_take(m, own, &held);
         uint64_t hi = __atomic_load_n(&m->wset_high, __ATOMIC_ACQUIRE);
         if (!ok && hi)                           /* A4.10: the owner repays */
@@ -441,7 +442,7 @@ static unsigned reclaim_over_limit(struct mm *own) {
                 uint64_t want = rss - hi;
                 if (want > SWAP_RECLAIM_BATCH - got)
                     want = SWAP_RECLAIM_BATCH - got;
-                got += reclaim_scan(m, (unsigned)want, 0);
+                got += reclaim_scan(m, (unsigned)want, stop);
             }
         }
         if (held && m != own)
@@ -494,8 +495,11 @@ unsigned swap_reclaim(struct mm *own) {
     if (!on_disk() || store_full())
         return 0;                                /* RAM store, or A2.12: full */
     unsigned got = 0, n = mm_ring_count();
+    int stop = 0;
     if (mm_wset_count())                         /* A4.2: no limits, no cost */
-        got = reclaim_over_limit(own);           /* M23 */
+        got = reclaim_over_limit(own, &stop);    /* M23 */
+    if (stop)
+        return got;                              /* A4.11: A2.18's one failed write */
     for (unsigned i = 0; i < n && got < SWAP_RECLAIM_BATCH; i++) {
         struct mm *m = mm_ring_next();
         if (!m)
