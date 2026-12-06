@@ -7959,9 +7959,12 @@ the 2026-11-22 entry are lifted.
   `SYS_MEM_SOFTLIMIT` (NSI 129; own process only, `pid != 0` is `-EPERM`).
   Reclaim's first phase takes from over-limit processes before the clock
   ring. When it cannot lock an over-limit mm, it marks it owed, and the
-  process repays its whole excess at its next valid syscall
+  process tries to repay its whole excess at its next valid syscall
   (`swap_wset_repay()`, called from `syscall_dispatch`), under its own mm
-  lock, in `SWAP_RECLAIM_BATCH` batches (A4.10). `fork` copies the limit.
+  lock, in `SWAP_RECLAIM_BATCH` batches (A4.10). The repayment can stop
+  early: a full store (`-ENOSPC`) leaves excess resident and the debt set
+  for the next syscall; a device error (`-EIO`) also stops it but clears
+  the debt. `fork` copies the limit.
 - **Why the repayment.** `kmutex_unlock` hands the lock to the woken waiter
   before it runs, and reclaim only trylocks, so a woken process could own its
   lock while READY and be skipped: arm G flipped across seven runs (A4.10).
@@ -7993,9 +7996,11 @@ the 2026-11-22 entry are lifted.
   the pages.
 - **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B (hash
   changed). Three runs, all pass: FS `child ok=1 ... status=0`, G
-  `over=901 under=256`, J `floor_ok=1 minfree=511`. Mutant F1 (snapshot
-  retaken after the sleeps) red on FS only (child `#GP`). `smoke-shell`
-  passes.
+  `over=901 under=256`, J `floor_ok=1 minfree=511`. Mutant F1
+  (`sys_fork` retakes the snapshot from `this_cpu()` after its sleeps, the
+  old per-CPU read in effect) red on FS only (child `#GP`). FS gates that
+  read, not where the take sits: a take after the checkpoint loop or the
+  repayment still passes FS (DDR-1212, not gated). `smoke-shell` passes.
 - QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-06 — DDR-1190 A4.10: a store that fills during repayment keeps the debt

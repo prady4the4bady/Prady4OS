@@ -99,8 +99,10 @@ after G0:
 **Vacuity.** The arm fails on the unfixed tree (section 1). A first version
 in `smoke-swapent` (RAM store) passed on the unfixed tree and was dropped.
 
-**Mutant F1.** `sched_create_user_clone` builds the frame from
-`this_cpu()->u_*` again (the old read). Must be red on arm FS.
+**Mutant F1.** `sys_fork` calls `sched_fork_snap_take(parent)` again just
+before `sched_create_user_clone`, after its sleeps, so the frame comes from
+the per-CPU slots as they are then (the old `this_cpu()->u_*` read, in
+effect; branch `mut/p3-F1`, f5b1cf0). Must be red on arm FS.
 
 **Not gated.** A snapshot taken after the checkpoint loop or after the
 repayment (still before the handler) passes FS, because FS's sleep is inside
