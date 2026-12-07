@@ -859,7 +859,7 @@ static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, ui
             /* A5.3 point 2: anonymous MAP_SHARED leaves shm at 0 and marks
              * its leaves instead; shared pages are never swapped, so every
              * one is a present leaf the walk counts. */
-            if (v->shm || swap_leaf_count_locked(t->mm, addr, end, PTE_SW_SHMEM))
+            if (v->shm)
                 return -ENOMEM;                  /* M8f; shared: never evicted (V2) */
             *lo = addr;
             *hi = end;
