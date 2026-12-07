@@ -889,7 +889,7 @@ static long sys_munlock_locked(struct tcb *t, long a_addr, long a_len) {
     long r = mlock_range(t, a_addr, a_len, &lo, &hi);
     if (r)
         return r;
-    return swap_leaf_mark_locked(t->mm, lo, hi, PTE_SW_LOCKED, 0);   /* M8c */
+    return 0;
 }
 
 /* DDR-1181 §3.3: every change to the address space holds the mm lock. The
