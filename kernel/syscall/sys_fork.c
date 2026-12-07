@@ -59,9 +59,9 @@ static long sys_fork(long a1, long a2, long a3, long a4, long a5, long a6) {
         return -ENOMEM;
     }
 
-    /* cap-4: the entry snapshot is per-CPU (this syscall's own CPU). */
-    struct tcb *child = sched_create_user_clone(parent, child_cr3,
-                                                this_cpu()->u_rip, this_cpu()->u_rsp);
+    /* DDR-1212: the parent's own copy of its entry registers, taken before
+     * the waits above; the per-CPU slots may belong to another thread now. */
+    struct tcb *child = sched_create_user_clone(parent, child_cr3, &parent->fork_snap);
     mm_unlock(parent);
     if (!child) {
         vmm_destroy_address_space(child_cr3);

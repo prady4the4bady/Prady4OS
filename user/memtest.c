@@ -30,6 +30,9 @@
  * (DDR-1056). Freestanding, no writable globals (user.ld). */
 #include "uline.h"
 
+#define SYS_GETPID      2
+#define SYS_YIELD       3
+#define SYS_KILL       23
 #define SYS_EXIT        4
 #define SYS_WRITE       6
 #define SYS_MMAP       12
@@ -55,6 +58,12 @@
 #define SP_WATCH    10
 #define SP_SCAN     11
 #define SP_MINFREE  12
+#define SP_STATE    5
+#define SYS_MEM_SOFTLIMIT 129      /* DDR-1190 A4.4 */
+#define G_N   1024L                /* A4.5: pages per G child */
+#define G_L   128L                 /* A4.5: G1's soft limit, pages */
+#define G_X   256L                 /* A4.5: pressure past the low mark */
+#define G_LOW 2048L                /* SWAP_WMARK_LOW */
 
 #define PROT_READ   1
 #define PROT_WRITE  2
@@ -160,6 +169,13 @@ static void arm_j_child(long slots) {
     long nregion = 0, npage = 0, last = 0;
     char m[16];
     mark(m);
+    /* DDR-1190 A4.9: the calls after the fill (the INUSE probe, the report)
+     * run deeper than the loop. Write that stack now, while frames are free:
+     * a page still shared with the parent since fork is copied here, not at
+     * the floor. The only allocation at the floor is then the growth below. */
+    volatile char *top = (volatile char *)__builtin_frame_address(0);
+    for (long k = 1; k <= 8; k++)
+        top[-k * 512] = 0;
     for (int z = 0; z < 4; z++)
         for (;;) {
             long p = nsi6(SYS_MMAP, 0, sizes[z] * PG, PROT_READ | PROT_WRITE,
@@ -325,6 +341,55 @@ static void arm_m_child(long unused) {
     nsi(SYS_EXIT, 0, 0, 0);
 }
 
+/* A4.5 arm G: G1 (limit G_L) and G2 (none) each map and touch G_N pages,
+ * report ready, idle until P's pressure is over, then count their own
+ * swapped-out pages with SWAP_PROBE_STATE. W: [0] go, [1..2] ready,
+ * [3..4] swapped, [5] G1's limit result, [6..7] swapped before P runs. */
+static void arm_g_child(long arg) {
+    volatile long *W = (volatile long *)(arg & ~1L);
+    int lim = (int)(arg & 1L);
+    if (lim)
+        W[5] = nsi(SYS_MEM_SOFTLIMIT, 0, G_L * PG, 0);
+    long p = nsi6(SYS_MMAP, 0, G_N * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (p < 0 && p > -4096)
+        nsi(SYS_EXIT, 3, 0, 0);
+    for (long i = 0; i < G_N; i++) ((volatile unsigned long *)(p + i * PG))[3] = word(i, 3);
+    long s0 = 0;
+    for (long i = 0; i < G_N; i++) s0 += sp(SP_STATE, p + i * PG, 0) == 1;
+    W[lim ? 6 : 7] = s0;
+    W[lim ? 1 : 2] = 1;
+    for (long i = 0; i < 6000 && !W[0]; i++) nap_ms(100);
+    long s = 0;
+    for (long i = 0; i < G_N; i++) s += sp(SP_STATE, p + i * PG, 0) == 1;
+    W[lim ? 3 : 4] = s;
+    nsi(SYS_EXIT, W[0] ? 0 : 2, 0, 0);
+}
+/* A4.5 arm G0: another process's limit is refused (-EPERM = -1). `arg` is
+ * the parent's pid (no getppid here). */
+static void arm_g0_child(long ppid) {
+    long r = nsi(SYS_MEM_SOFTLIMIT, ppid, 4096, 0);
+    nsi(SYS_EXIT, r == -1 ? 0 : 1, 0, 0);
+}
+/* A4.5 arm G, the pressure child P: free + G_X pages, touched once. */
+static void arm_gp_child(long unused) {
+    (void)unused;
+    struct meminfo mi;
+    mi.free_pages = 0;
+    nsi(SYS_MEMINFO, (long)&mi, 0, 0);
+    /* Below SWAP_WMARK_LOW (2048) reclaim runs to SWAP_WMARK_HIGH (3072):
+     * stop X pages under the low mark, so one episode (~1024 frames)
+     * is all the reclaim this arm causes. */
+    long want = (long)mi.free_pages - G_LOW + G_X, pages = 0;
+    while (pages < want) {
+        long n = want - pages < CHUNK_PAGES ? want - pages : CHUNK_PAGES;
+        long p = nsi6(SYS_MMAP, 0, n * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (p < 0 && p > -4096) break;
+        for (long i = 0; i < n; i++) ((volatile unsigned long *)(p + i * PG))[3] = word(i, 3);
+        pages += n;
+    }
+    nsi(SYS_EXIT, pages == want ? 0 : 1, 0, 0);
+}
+
 static long spawn(void (*fn)(long), long arg) {
     long pid = nsi(SYS_FORK, 0, 0, 0);
     if (pid == 0) {
@@ -332,6 +397,74 @@ static long spawn(void (*fn)(long), long arg) {
         for (;;) { }
     }
     return pid;
+}
+
+/* DDR-1212 arm FS: a fork whose swap-in pre-pass sleeps on the disk must still
+ * start the child at the PARENT's return point. One spinner per CPU makes
+ * syscalls until MAIN raises S[0]; each entry rewrites that CPU's entry
+ * snapshot while MAIN's fork sleeps in blk_read. */
+#define FS_PAGES 8
+static void arm_fs_spin(long arg) {
+    volatile unsigned long *S = (volatile unsigned long *)(arg & ~1L);
+    nsi(SYS_SCHED_CPU, 1, arg & 1L, 0);
+    S[1 + (arg & 1L)] = 1;
+    for (long i = 0; i < 20000000L && !S[0]; i++)
+        nsi(SYS_YIELD, 0, 0, 0);
+    nsi(SYS_EXIT, 0, 0, 0);
+}
+static void arm_fs(void) {
+    long sid = nsi(SYS_SHMGET, IPC_PRIVATE, PG, 0);
+    long sw = nsi(SYS_SHMAT, sid, 0, 0);
+    if (sw < 0 && sw > -4096) {
+        uline e; ul_init(&e); ul_s(&e, "PRADYOS_MEM_FS shm="); ul_d(&e, sw); ul_c(&e, '\n'); emit(&e);
+        return;
+    }
+    volatile unsigned long *S = (volatile unsigned long *)sw;
+    S[0] = S[1] = S[2] = 0;
+    long s0 = spawn(arm_fs_spin, sw);
+    long s1 = spawn(arm_fs_spin, sw | 1L);
+    for (long i = 0; i < 300 && !(S[1] && S[2]); i++) nap_ms(10);
+    long pages = map_anon(FS_PAGES);
+    volatile unsigned long *w = (volatile unsigned long *)pages;
+    for (long j = 0; j < FS_PAGES * PG / 8; j++) w[j] = 0xF5F5000000000000ul + (unsigned long)j;
+    long ev = 0;
+    for (long p = 0; p < FS_PAGES; p++)
+        ev |= sp(SP_EVICT, pages + p * PG, 0);
+    volatile unsigned long canary = 0xF5C0DE5EEDul ^ (unsigned long)s0;
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        int ok = canary == (0xF5C0DE5EEDul ^ (unsigned long)s0);
+        for (long j = 0; j < FS_PAGES * PG / 8; j++)
+            if (w[j] != 0xF5F5000000000000ul + (unsigned long)j) { ok = 0; break; }
+        uline c; ul_init(&c); ul_s(&c, "PRADYOS_MEM_FS child ok="); ul_d(&c, ok); ul_c(&c, '\n'); emit(&c);
+        nsi(SYS_EXIT, 0, 0, 0);
+        for (;;) { }
+    }
+    int status = -1;
+    long r = -1;
+    for (long i = 0; pid > 0 && i < 3000; i++) {           /* at most 30 s */
+        r = nsi(SYS_WAIT4, pid, (long)&status, 1 /* WNOHANG */);
+        if (r == pid) break;
+        nap_ms(10);
+    }
+    int in_time = pid > 0 && r == pid;
+    if (pid > 0 && !in_time) {
+        nsi(SYS_KILL, pid, 9, 0);
+        nsi(SYS_WAIT4, pid, (long)&status, 0);
+    }
+    S[0] = 1;
+    int a = -1, b = -1;
+    long ra = nsi(SYS_WAIT4, s0, (long)&a, 0), rb = nsi(SYS_WAIT4, s1, (long)&b, 0);
+    int par = 1;
+    for (long j = 0; j < FS_PAGES * PG / 8; j++)
+        if (w[j] != 0xF5F5000000000000ul + (unsigned long)j) { par = 0; break; }
+    uline u; ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_FS evict="); ul_d(&u, ev);
+    ul_s(&u, " reaped="); ul_d(&u, in_time);
+    ul_s(&u, " status="); ul_d(&u, status);
+    ul_s(&u, " spin="); ul_d(&u, ra == s0 && rb == s1 && a == 0 && b == 0);
+    ul_s(&u, " parent="); ul_d(&u, par);
+    ul_c(&u, '\n'); emit(&u);
 }
 
 static void role_main(void) {
@@ -414,6 +547,47 @@ static void role_main(void) {
         uline e; ul_init(&e); ul_s(&e, "PRADYOS_MEM_D shm="); ul_d(&e, sh); ul_c(&e, '\n'); emit(&e);
     }
     { int ms = -1; run_child(arm_m_child, 0, &ms); }   /* arm M prints its own line */
+    {   /* A4.5 arm G */
+        long gid = nsi(SYS_SHMGET, IPC_PRIVATE, PG, 0);
+        long gw = nsi(SYS_SHMAT, gid, 0, 0);
+        if (gw < 0 && gw > -4096) {
+            uline e; ul_init(&e); ul_s(&e, "PRADYOS_MEM_G shm="); ul_d(&e, gw); ul_c(&e, '\n'); emit(&e);
+        } else {
+            volatile long *W = (volatile long *)gw;
+            for (int i = 0; i < 8; i++) W[i] = 0;
+            W[5] = -99;
+            long g1 = spawn(arm_g_child, gw | 1L);
+            long g2 = spawn(arm_g_child, gw);
+            for (long i = 0; i < 3000 && !(W[1] && W[2]); i++) nap_ms(100);
+            struct meminfo gm;
+            gm.free_pages = 0;
+            nsi(SYS_MEMINFO, (long)&gm, 0, 0);
+            int ps = -1;
+            long pr = run_child(arm_gp_child, 0, &ps);
+            W[0] = 1;
+            int s1s = -1, s2s = -1;
+            nsi(SYS_WAIT4, g1, (long)&s1s, 0);
+            nsi(SYS_WAIT4, g2, (long)&s2s, 0);
+            long s1 = W[3], s2 = W[4];
+            uline g; ul_init(&g);
+            ul_s(&g, "PRADYOS_MEM_G over="); ul_d(&g, s1);
+            ul_s(&g, " under="); ul_d(&g, s2);
+            ul_s(&g, " ok="); ul_d(&g, s1 >= (G_N - G_L) * 3 / 4 && s2 * 2 < s1);
+            ul_s(&g, " lim="); ul_d(&g, W[5]);
+            ul_s(&g, " p="); ul_d(&g, pr && ps == 0);
+            ul_s(&g, " st="); ul_d(&g, s1s); ul_c(&g, '/'); ul_d(&g, s2s);
+            ul_s(&g, " pre="); ul_d(&g, W[6]); ul_c(&g, '/'); ul_d(&g, W[7]);
+            ul_s(&g, " free="); ul_d(&g, (long)gm.free_pages);
+            ul_c(&g, '\n'); emit(&g);
+        }
+    }
+    {   /* A4.5 arm G0 */
+        int gs = -1;
+        long me = nsi(SYS_GETPID, 0, 0, 0);
+        long gr = run_child(arm_g0_child, me, &gs);
+        uline e; ul_init(&e); ul_s(&e, "PRADYOS_MEM_G0 eperm="); ul_d(&e, gr && gs == 0); ul_c(&e, '\n'); emit(&e);
+    }
+    arm_fs();                                    /* DDR-1212 */
     nsi(SYS_WRITE, 1, (long)"PRADYOS_MEM_MAIN_DONE\n", 22);
 }
 

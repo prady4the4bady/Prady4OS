@@ -8249,3 +8249,89 @@ the 2026-11-22 entry are lifted.
   (checklist, handoff), with a new DDR after C2.1.
 - The mutants and CI evidence are rerun on this base and reported on #177.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — C2.1 P3: working-set control (DDR-1190 Amendment 4)
+
+- **What it adds.** A per-process soft limit on resident pages in the mmap
+  arena (`wset_resident` counts only `VMM_MMAP_BASE..VMM_MMAP_TOP`; stack
+  and image pages do not count toward it), `SYS_MEM_SOFTLIMIT` (NSI 129; own process only, `pid != 0` is `-EPERM`).
+  Reclaim's first phase takes from over-limit processes before the clock
+  ring. When it cannot lock an over-limit mm, it marks it owed, and the
+  process tries to repay its whole excess at its next valid syscall
+  (`swap_wset_repay()`, called from `syscall_dispatch`), under its own mm
+  lock, in `SWAP_RECLAIM_BATCH` batches (A4.10). The repayment can stop
+  early: a full store (`-ENOSPC`) leaves excess resident and the debt set
+  for the next syscall; a device error (`-EIO`) also stops it but clears
+  the debt. `fork` copies the limit.
+- **Why the repayment.** `kmutex_unlock` hands the lock to the woken waiter
+  before it runs, and reclaim only trylocks, so a woken process could own its
+  lock while READY and be skipped: arm G flipped across seven runs (A4.10).
+- **Gate.** `smoke-mempressure` gains arms G (`s1 >= 672`, `s2 * 2 < s1`) and
+  G0 (`-EPERM` for another pid); arm J's stack page is touched before the
+  floor test (A4.9).
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B
+  (`LOCKDEP=1` and `RCU_TORTURE=1` 1,810,904 B). Four runs, all pass,
+  G `over=901 under=256`, J `floor_ok=1 minfree=511`. Arms A–M match a P1b
+  run. Mutants: M23 red on G only, M23b red on G0 only, M23c red 1 of 3 (not
+  gated: timing-dependent). `smoke-shell` passes.
+- **Limit:** a thread that never makes a syscall is not made to repay.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — DDR-1212: fork reads its entry registers from the thread
+
+- **Defect** (CodeRabbit on #181). `sys_fork` built the child's frame from
+  the CPU's syscall-entry slots after it may have slept (mm lock, swap-in from
+  the disk store, and P3's repayment). Any syscall entered on that CPU
+  meanwhile rewrote them, so the child could start at another thread's
+  return point. Artefact: on the unfixed tree, arm FS's child faulted at a
+  RIP inside memtest's string data.
+- **Fix.** `struct tcb` gains `fork_snap` (after `psi_yld`; zeroed in
+  `sched_create_state`). `syscall_dispatch` copies the entry slots into it for
+  `SYS_FORK` right after `gs_discipline_check`, before anything can wait;
+  `sched_create_user_clone` takes that copy instead of reading `this_cpu()`.
+- **Gate.** `smoke-mempressure` arm FS: one syscall spinner per CPU, eight
+  pages evicted to disk, then a fork; the child checks its stack canary and
+  the pages.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B (hash
+  changed). Three runs, all pass: FS `child ok=1 ... status=0`, G
+  `over=901 under=256`, J `floor_ok=1 minfree=511`. Mutant F1
+  (`sys_fork` retakes the snapshot from `this_cpu()` after its sleeps, the
+  old per-CPU read in effect) red on FS only (child `#GP`). FS gates that
+  read, not where the take sits: a take after the checkpoint loop or the
+  repayment still passes FS (DDR-1212, not gated). `smoke-shell` passes.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — DDR-1190 A4.10: a store that fills during repayment keeps the debt
+
+- **Finding** (CodeRabbit on #181, review 6209896552). `swap_wset_repay`
+  cleared `wset_owed` even when `reclaim_scan` stopped on `-ENOSPC` with
+  excess still resident, so the debt was dropped although the entry test
+  keeps it for a full store.
+- **Fix.** `reclaim_scan` reports why it stopped (an out-parameter). The
+  flag stays set when the walk stopped on `-ENOSPC` with excess left; it is
+  decided by that stop reason, not by re-checking the store afterwards,
+  which another CPU's swap-in can change first (CodeRabbit 4816807413). A
+  device error (`-EIO`, A2.18) still clears it and ends the loop, so a
+  failing device costs one failed write, not one per syscall.
+- **Not gated:** no arm fills the store during a repayment or makes the
+  device fail.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B (sha256
+  4115f4a01e4621d7, stop-reason build). `smoke-mempressure` passes: G `over=901 under=256`, G0
+  `eperm=1`, J `floor_ok=1 minfree=511`, FS `child ok=1 ... status=0`.
+  `smoke-shell` passes.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — DDR-1190 A4.11: a stopped first phase ends the reclaim pass
+
+- **What changed.** `reclaim_over_limit` now passes its scan's stop reason
+  out, and `swap_reclaim` ends the pass when the first phase stopped
+  (`-EIO` or `-ENOSPC`), keeping what it freed. Before, the ring loop could
+  write the same failed page of a limited mm a second time in one pass,
+  against A2.18's bound of one failed write (CodeRabbit 4818286895).
+- **Not gated:** no arm makes the device fail or fills the store during
+  arm G. When every write succeeds `stop` is 0 and the code runs as before;
+  mutant M23 removes the whole first phase, so it is unaffected.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,839,576 B (sha256
+  29465b94630e1335, on the P2 merge). `smoke-mempressure` and `smoke-shell`
+  pass.
+- QEMU (TCG) only, not verified on real hardware.

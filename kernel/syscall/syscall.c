@@ -20,6 +20,7 @@
 #include "sys_io_uring.h" /* SYS_IO_URING_* handlers (PROC-E) */
 #include "aether.h"       /* AETHER syscalls + per-agent rate limit (Layer 6) */
 #include "percpu.h"       /* DDR-SMP-3a: %gs:0 probe from syscall context */
+#include "swap.h"         /* DDR-1190 A4.10: swap_wset_repay */
 
 void sys_aether_register(void);   /* kernel/syscall/sys_aether.c */
 void sys_socket_register(void);   /* kernel/syscall/sys_socket.c (ADR-027) */
@@ -47,7 +48,8 @@ void sys_audit_register(void);    /* kernel/syscall/sys_audit.c (DDR-842) */
                            * now panics rather than dropping silently, so the
                            * next overflow announces itself at boot.
                            * DDR-1190 A3.12: 128 -> 192, for NSI 128
-                           * (SYS_PCACHE_PROBE); the panic above fired at boot. */
+                           * (SYS_PCACHE_PROBE); the panic above fired at boot.
+                           * NSI 129 (SYS_MEM_SOFTLIMIT, A4.4) fits too. */
 
 static syscall_fn table[MAX_SYSCALLS];
 /* syscall_kstack_top moved into the percpu area at [gs:16] (DDR-SMP-3b); the
@@ -145,6 +147,10 @@ long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
     if (num < 0 || num >= MAX_SYSCALLS || !table[num])
         return -ENOSYS;
     gs_discipline_check(num);                    /* DDR-1010: before any deref */
+    /* DDR-1212: fork's copy of the entry registers, taken here while IF is
+     * still clear (SFMASK) and before anything below can wait. */
+    if (num == SYS_FORK && current_thread)
+        sched_fork_snap_take(current_thread);
     /* AETHER rate limit (ADR-026 D7): agent processes get 60 syscalls / 1 s; an
      * over-budget agent is cleanly killed here and never reaches the handler.
      * Non-agents (init, PRISM, kernel) are exempt, so existing gates are intact.
@@ -172,6 +178,7 @@ long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
      * in a loop because a spurious wake must not resume a frozen agent. */
     while (current_thread && current_thread->checkpointed)
         sched_block();
+    swap_wset_repay();                           /* DDR-1190 A4.10 */
     return table[num](a1, a2, a3, a4, a5, a6);
 }
 

@@ -57,6 +57,12 @@ struct vm_area {
 
 struct mm;                     /* DDR-1181: kernel/mm/mm.h */
 
+/* DDR-1212: the user registers fork's child resumes with, as syscall_entry.asm
+ * saved them. */
+struct usnap {
+    uint64_t rsp, rip, rflags, rbx, rbp, r12, r13, r14, r15;
+};
+
 struct tcb {
     uint64_t   rsp;            /* saved stack pointer (offset 0; asm relies on it) */
     uint64_t   kstack_base;    /* base of the thread's kernel stack               */
@@ -315,6 +321,11 @@ struct tcb {
     /* DDR-1188 A6 P1: set while this thread is queued by its own yield();
      * psi_tick does not count it as stalled. Initialised in sched_create_state. */
     uint32_t   psi_yld;
+    /* DDR-1212: fork's copy of this thread's syscall-entry registers, taken
+     * by syscall_dispatch before anything can wait. The per-CPU slots it is
+     * copied from belong to whichever thread entered a syscall on that CPU
+     * last. Initialised in sched_create_state. */
+    struct usnap fork_snap;
 #if LOCKDEP
     /* DDR-1209 D3: the spinlocks this thread holds, checking build only. Last,
      * so no offset above it moves; initialised in sched_create_state. */
@@ -407,7 +418,11 @@ struct tcb *sched_create_user(const char *name, uint64_t user_rip, uint64_t user
  * the cap table (cap_fork) and fd table (fd_clone). Returns the child, or 0 on
  * OOM (any partial child is destroyed). */
 struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
-                                    uint64_t entry, uint64_t user_rsp);
+                                    const struct usnap *snap);
+/* DDR-1212: copy this CPU's syscall-entry snapshot into t->fork_snap. Called
+ * by syscall_dispatch for SYS_FORK while IF is still clear and before any
+ * wait, so the slots are still this thread's. */
+void        sched_fork_snap_take(struct tcb *t);
 /* Unlink a never-run / reaped thread from the ready ring and free its kstack,
  * cap table, open files, and TCB. Not for the currently running thread. */
 void        sched_destroy(struct tcb *t);
