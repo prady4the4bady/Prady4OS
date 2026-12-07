@@ -249,8 +249,6 @@ static int evict_one(struct mm *mm, uint64_t va, int probe) {
     uint64_t frame = e & SW_ADDR;
     if (pmm_refcount_get(frame) != 1)
         return -EINVAL;                          /* shared after fork */
-    if (e & PTE_SW_LOCKED)
-        return -EBUSY;                           /* DDR-1190 A5.2: mlock (M8) */
     if (__atomic_load_n(&mm->uaccess_active, __ATOMIC_ACQUIRE))
         return SWAP_SKIPPED_PINNED;              /* A1.10 point 2 */
     if (swap_key_init() < 0)
