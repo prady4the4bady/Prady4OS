@@ -103,10 +103,13 @@ after G0:
   status 0. A spinner also exits after 20,000,000 yields with MAIN's flag
   unset, and it does not check that its `SYS_SCHED_CPU` pin succeeded. So a
   green run does not by itself prove that both CPUs' slots were rewritten
-  during the fork. Two things carry that instead: the pre-fork setup (two
+  during the fork. Two things support the arm's sensitivity, without proving
+  overlap on both CPUs in any given green run: the pre-fork setup (two
   spawns, 8 page fills, 8 evictions) is far shorter than 20,000,000 yields
-  under TCG; and mutant F1 (a late take after the sleeps) turned FS red in
-  CI, which a run without an overlap could not do.
+  under TCG, so the spinners are normally still running at the fork; and
+  mutant F1 (a late take after the sleeps) turned FS red in CI in the runs
+  recorded, which shows the arm detects a late snapshot when an overlap
+  occurs. Neither shows which CPUs' slots were rewritten in a passing run.
 - Both lines are in `MEM_SENT`.
 
 **Vacuity.** The arm fails on the unfixed tree (section 1). A first version
