@@ -3038,41 +3038,78 @@ This amendment is based on `dev/phase1` = `bf93d1f` (#181, P3).
 
 ### A5.4 Gate: arms H0 to H4 in `smoke-mempressure`
 
-The probe is `user/memtest.c`, as for arms A to M and G. One child process runs
-the H arms. It maps two areas of 16 pages each: **L**, to be locked, and **U**, a
-control left unlocked. It fills both with a pattern.
+The probe is `user/memtest.c`, as for arms A to M and G. One child process, the
+holder, runs the H arms. MAIN forks it, and it maps two areas of 16 pages
+each: **L**, to be locked, and **U**, a control left unlocked. It fills both
+with a pattern. The holder sets a soft limit of 8 pages on itself
+(`SYS_MEM_SOFTLIMIT`, A4.4), so reclaim's first phase (A4.3) scans its arena
+directly, as arm G's limited child does.
+
+The pressure comes from MAIN, not from the holder: MAIN runs arm G's pressure
+child (`arm_gp_child`, one reclaim episode). A fork from the holder would make
+every page of L and U copy-on-write, and `evict_one` refuses a COW page
+(`-EINVAL`), so U could never be evicted and H would prove nothing.
+
+The arms run in this order: H0, H, H1, H2, H4, H3.
 
 | Arm | Assertion | Mutant | What the mutant breaks |
 |---|---|---|---|
 | H0 | `mlock(L)` returns 0, then `SWAP_PROBE_EVICT` on a page of L returns `-EBUSY` | M8 | `evict_one` ignores the bit |
-| H | under arm A's kind of pressure, every page of L stays resident (`SWAP_PROBE_STATE`) and keeps its pattern, while at least one page of U is swapped out | M8 | the same: L is reclaimed |
-| H1 | `mlock` of one more page (a 17th) returns `-ENOMEM` | M8b | the limit check removed |
-| H2 | `munlock` of one page of L returns 0, then `SWAP_PROBE_EVICT` on that page returns 0 | M8c | `munlock` does not clear the bit |
-| H3 | the child forks, and its own child sleeps. `SWAP_PROBE_EVICT` on a page of L returns `-EINVAL` (COW-shared, refcount 2). The child then writes that page (a COW break) and reaps its child, and `SWAP_PROBE_EVICT` on the page returns `-EBUSY` | M8d | the COW break drops the bit |
-| H4 | `mprotect` of L to read-only and back to read-write, then `SWAP_PROBE_EVICT` on a page of L returns `-EBUSY` | M8e | `vmm_protect_range`'s mask drops the bit |
+| H | after MAIN's pressure, every page of L is resident (`SWAP_PROBE_STATE` 0) and keeps its pattern, and at least one page of U is a swap entry | M8 | the same: L is reclaimed |
+| H1 | `mlock` of one page of U (a 17th page) returns `-ENOMEM` | M8b | the limit check removed |
+| H2 | `munlock` of the last page of L returns 0, then `SWAP_PROBE_EVICT` on that page returns 0 | M8c | `munlock` does not clear the bit |
+| H4 | `mprotect` of the first page of L to read-only and back to read-write, a write to it, then `SWAP_PROBE_EVICT` on it returns `-EBUSY` | M8e | `vmm_protect_range`'s mask drops the bit |
+| H3 | the holder forks a child that exits. `SWAP_PROBE_EVICT` on the first page of L returns `-EINVAL` (COW). The holder writes that page (the COW break), reaps the child, and `SWAP_PROBE_EVICT` on the page returns `-EBUSY` | M8d | the COW break drops the bit |
+
+**Why this order.**
+
+- **H4 before H3.** After H3's fork, every writable private page of the holder
+  carries `PTE_SW_COW`, and `vmm_protect_range` refuses write on a COW page
+  (`mprotect` returns `-EACCES`). So H4 must run while L is still the holder's
+  alone. H3 runs last.
+- **The limit is removed before H1** (`SYS_MEM_SOFTLIMIT` with 0 bytes). While
+  it is set, a repayment (A4.10) can run at the top of any holder syscall and
+  evict an unlocked page. After H2's `munlock`, that could evict the page
+  before H2's own probe, which would then return `-EINVAL` and fail H2 for a
+  reason that is not M8c's.
+- **H4 and H3 use only the first page of L**, which H2 leaves locked. H2's
+  page is swapped out by H2 itself.
 
 **Vacuity, checked arm by arm before the code:**
 
 - **On today's tree** every arm fails: `mlock` is `-ENOSYS`.
 - **H's control U.** Without it, H would pass on a tree where pressure never
-  reaches the arena. U requires at least one eviction from an area of the same
-  age and size.
+  reaches the holder. U requires at least one eviction from an area of the
+  same age and size in the same arena, under the same limit.
 - **H2.** It checks that the page becomes evictable again, not only that
   `munlock` returns 0.
-- **H3.** The write must be a real COW break. The arm requires `-EINVAL` from
-  `SWAP_PROBE_EVICT` before the write, which A5.2's check order makes mean
-  "COW-shared". If the fork walk ever stopped making the page COW, the first
-  probe would return `-EBUSY`, and H3 would fail rather than pass.
+- **H3.** The first probe must return `-EINVAL`, which A5.2's check order makes
+  mean "COW". If the fork stopped marking the page COW, that probe would return
+  `-EBUSY`, and H3 would fail rather than pass. H3 does not depend on timing:
+  if the child exits before the write, the page is still COW (the bit stays
+  until a write), and the sole-owner branch of `vmm_cow_fault` builds the leaf
+  from the same `newflags` as the copy branch. M8d removes the bit from both.
 - **H4.** `mprotect` must rebuild the leaf. Read-only and back is the
-  `vmm_protect_range` path; the arm checks that the page is writable after.
-- **M8 lands on H0 and H**, and on no other arm: H1 to H4 still see `-EBUSY`
-  only from the bit. Every other mutant lands on its own arm.
+  `vmm_protect_range` path, and the write after it shows the page is writable.
+
+**Which arms each mutant reaches.** M8 removes the only source of `-EBUSY`, so
+it is red on H0, H, H4 and H3: each of those expects `-EBUSY` or a resident
+locked page. It leaves H1 and H2 green. M8b, M8c, M8d and M8e each reach only
+their own arm: H1, H2, H3 and H4. Every mutant's set of red arms differs from
+every other's, so each arm is shown to depend on its own code. (The first draft
+of this section, in `db5d3fe`, said M8 reached H0 and H only. That was wrong.)
 
 **Not gated, recorded:**
 
 - **Agents' `-EPERM`.** `memtest` is sovereign, not an agent, and making the
   probe an agent is its own change.
 - **The prefault's error path** (a failing swap device; A2.18's reason).
+
+**Locked pages and the soft limit.** `wset_resident` counts locked pages, so
+an mm whose locked pages alone exceed its soft limit stays over it. The first
+phase then scans its arena twice per reclaim episode and takes only what is
+unlocked. That cost is bounded (`reclaim_scan` stops after two turns) and is
+recorded, not changed: the limit counts what the process holds.
 
 ### A5.5 Size
 
