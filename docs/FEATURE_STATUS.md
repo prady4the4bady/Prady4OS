@@ -40,6 +40,9 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | NUMA topology / alloc / steal | gated | `smoke-numa`, `smoke-numa-alloc`, `smoke-numa-steal` | Node-local memory and scheduling |
 | COW fork, shared-PTE accounting | gated | `smoke-cowfork`, `smoke-sharedpte` | Cheap fork |
 | Demand-paged user stack | gated | `smoke-stack-demand` | Stacks grow on use; guard page kills overflow |
+| Swap: swap entries, an encrypted disk swap store (AEAD per page), clock reclaim under memory pressure (DDR-1190 A1 and A2, C2.1 P1a #174, P1b #175) | gated (emulated-verified; not verified on real hardware) | `smoke-swapent`, `smoke-mempressure` A–M | A failing swap device is not gated (A2.18); no mutant shows arm C (at-rest scan), D or K red |
+| Page cache with dirty-page write-back, `fsync` (126), `sync` (127) (DDR-1190 A3, C2.1 P2 #177) | gated (emulated-verified; not verified on real hardware) | `smoke-pagecache` | Writes are deferred on every filesystem (A3.17); a write the buffer cannot take (over 64 KiB, table full, a partial last page) goes through. ext4 is read-only. No VFS open-file references (A3.16, accepted; C2.2) |
+| Working-set control: a per-process soft resident limit, `SYS_MEM_SOFTLIMIT` (129), reclaimed first; fork entry snapshot (DDR-1190 A4, DDR-1212, C2.1 P3 #181) | gated (emulated-verified; not verified on real hardware) | `smoke-mempressure` G, G0, J, FS | Own process only (another process's limit waits for C2.2 capabilities); counts mmap-arena pages only; repayment (A4.10) and A4.11 are not gated |
 | Kernel W^X + CR0.WP | gated | `smoke-wxkernel` | Kernel text is not writable, even from ring 0 |
 | SMEP / SMAP | gated | `smoke-smep`, `smoke-smap` | Kernel cannot execute or read user pages by accident |
 | Spectre/Meltdown mitigations, exposure line | gated | `smoke-mitigations`, `smoke-cpuexposure` | States whether this CPU is exposed |
