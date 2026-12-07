@@ -131,8 +131,7 @@ int vmm_cow_fault(uint64_t cr3, uint64_t fault_va) {
 
     uint64_t frame = e & PG_ADDR;
     uint64_t newflags = VMM_PRESENT | VMM_RW | PTE_SW_EVERW   /* DDR-1189 A4: write granted */
-                      | (e & (VMM_USER | VMM_NX))
-                      | (e & PTE_SW_LOCKED);   /* DDR-1190 A5.2: the lock stays (M8d) */
+                      | (e & (VMM_USER | VMM_NX));
 
     if (pmm_refcount_get(frame) > 1) {
         /* A2.2/A2.16: the faulting thread's mm, or NULL before the scheduler
