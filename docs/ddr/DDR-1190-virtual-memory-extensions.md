@@ -3006,11 +3006,16 @@ This amendment is based on `dev/phase1` = `bf93d1f` (#181, P3).
   1. `len` is rounded up to pages, and `addr` must be page-aligned (`-EINVAL`
      otherwise, and for `len == 0`).
   2. `[addr, addr + len)` must lie inside one arena area (`tcb.vma[]`) that is
-     private: `shm == 0`. Both shared kinds set `shm` to the object plus 1
-     (`sys_mmap.c`: anonymous `MAP_SHARED` and file `MAP_SHARED`); a private
-     area, anonymous or a `MAP_PRIVATE` file copy, has `shm == 0`. Otherwise
-     `-ENOMEM` (the range is not a private mapping). Locking a shared area is a
-     recorded limit: those pages are never evicted anyway (V2).
+     private. File `MAP_SHARED`, `shm_open` and `shmat` areas set `shm` to the
+     object plus 1. **Anonymous `MAP_SHARED` does not**: it leaves `shm == 0`
+     and marks every leaf `PTE_SW_SHMEM` (`sys_mmap.c`, the `shared` branch).
+     So the test is both: `shm == 0` and no leaf of the range carries
+     `PTE_SW_SHMEM`. A shared page is never swapped out (V2), so every leaf of
+     a shared range is present and the walk sees it. Otherwise `-ENOMEM` (the
+     range is not a private mapping). Locking a shared area is a recorded
+     limit: those pages are never evicted anyway. (`db5d3fe` said both shared
+     kinds set `shm`; CodeRabbit 4826552720 found that anonymous `MAP_SHARED`
+     does not, and that `mlock` then returned 0 for it.)
   3. An agent (`tcb.is_agent`) gets `-EPERM` (V5).
   4. **The limit.** If `mlock_count(mm)` plus the range's pages not yet locked
      exceeds `MLOCK_MAX_PAGES` (16, 64 KiB, V5), `-ENOMEM`. There is no
@@ -3050,7 +3055,7 @@ child (`arm_gp_child`, one reclaim episode). A fork from the holder would make
 every page of L and U copy-on-write, and `evict_one` refuses a COW page
 (`-EINVAL`), so U could never be evicted and H would prove nothing.
 
-The arms run in this order: H0, H, H1, H2, H4, H3.
+The arms run in this order: H0, H, H1, H2, H5, H4, H3.
 
 | Arm | Assertion | Mutant | What the mutant breaks |
 |---|---|---|---|
@@ -3058,6 +3063,7 @@ The arms run in this order: H0, H, H1, H2, H4, H3.
 | H | after MAIN's pressure, every page of L is resident (`SWAP_PROBE_STATE` 0) and keeps its pattern, and at least one page of U is a swap entry | M8 | the same: L is reclaimed |
 | H1 | `mlock` of one page of U (a 17th page) returns `-ENOMEM` | M8b | the limit check removed |
 | H2 | `munlock` of the last page of L returns 0, then `SWAP_PROBE_EVICT` on that page returns 0 | M8c | `munlock` does not clear the bit |
+| H5 | `mlock` of a one-page anonymous `MAP_SHARED` area returns `-ENOMEM` | M8f | the `PTE_SW_SHMEM` leaf test removed |
 | H4 | `mprotect` of the first page of L to read-only and back to read-write, a write to it, then `SWAP_PROBE_EVICT` on it returns `-EBUSY` | M8e | `vmm_protect_range`'s mask drops the bit |
 | H3 | the holder forks a child that exits. `SWAP_PROBE_EVICT` on the first page of L returns `-EINVAL` (COW). The holder writes that page (the COW break), reaps the child, and `SWAP_PROBE_EVICT` on the page returns `-EBUSY` | M8d | the COW break drops the bit |
 
@@ -3072,6 +3078,10 @@ The arms run in this order: H0, H, H1, H2, H4, H3.
   evict an unlocked page. After H2's `munlock`, that could evict the page
   before H2's own probe, which would then return `-EINVAL` and fail H2 for a
   reason that is not M8c's.
+- **H5 after H2.** With all 16 pages of L locked (at H1), the limit alone
+  returns `-ENOMEM` for any one more page, so H5 would pass with the leaf test
+  removed. After H2 unlocks one page, 15 are locked, and M8f's `mlock`
+  succeeds.
 - **H4 and H3 use only the first page of L**, which H2 leaves locked. H2's
   page is swapped out by H2 itself.
 
@@ -3094,8 +3104,8 @@ The arms run in this order: H0, H, H1, H2, H4, H3.
 
 **Which arms each mutant reaches.** M8 removes the only source of `-EBUSY`, so
 it is red on H0, H, H4 and H3: each of those expects `-EBUSY` or a resident
-locked page. It leaves H1 and H2 green. M8b, M8c, M8d and M8e each reach only
-their own arm: H1, H2, H3 and H4. Every mutant's set of red arms differs from
+locked page. It leaves H1, H2 and H5 green. M8b, M8c, M8d, M8e and M8f each
+reach only their own arm: H1, H2, H3, H4 and H5. Every mutant's set of red arms differs from
 every other's, so each arm is shown to depend on its own code. (The first draft
 of this section, in `db5d3fe`, said M8 reached H0 and H only. That was wrong.)
 
