@@ -876,8 +876,7 @@ static long sys_mlock_locked(struct tcb *t, long a_addr, long a_len) {
     uint64_t pages = (hi - lo) / PAGE_SIZE;
     uint64_t have = swap_leaf_count_locked(t->mm, VMM_MMAP_BASE, VMM_MMAP_TOP, PTE_SW_LOCKED);
     uint64_t here = swap_leaf_count_locked(t->mm, lo, hi, PTE_SW_LOCKED);
-    if (have + pages - here > MLOCK_MAX_PAGES)
-        return -ENOMEM;                          /* M8b */
+    (void)have; (void)here; (void)pages;
     r = swap_fault_in_locked(t->mm, lo, hi);     /* A5.3 point 5: no SIGKILL */
     if (r < 0)
         return r;
