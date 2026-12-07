@@ -2921,3 +2921,167 @@ what the first phase freed when it stopped, without running the ring loop.
 (A2.18's reason). The change moves no line M23 or M23b edits, and no arm's
 path when every write succeeds: `stop` is 0 there, and the code runs as
 before.
+
+## Amendment 5: P4a (`mlock`) rechecked against `bf93d1f`, before it is built
+
+Written before the code. Section 2's P4 row holds two features. This amendment
+splits it:
+
+- **P4a** is `mlock` and `munlock`, designed here.
+- **P4b** is 2 MiB huge pages for `MAP_HUGETLB`. It gets its own amendment, for
+  two reasons:
+  - **Scope.** Every user page-table walker must first handle a PS entry
+    (section 2): `vmm_user_range_ok`, the fork walk, `unmap_range`, reclaim, and
+    `vmm_cow` and `vmm_protect_range`. That is a separate change, with its own
+    mutants (M9, M9b).
+  - **Size.** On `f624ce0`, CI printed the `LOCKDEP=1` kernel at 1,860,056 B
+    against the 1,867,776 B gate (run 47740645305), 7,720 B of headroom. P4b's
+    walker changes may not fit. Raising the stage-2 chunk count is a boot-loader
+    change, so it is the operator's (7302991087). P4b's amendment measures the
+    cost before asking.
+
+This amendment is based on `dev/phase1` = `bf93d1f` (#181, P3).
+
+### A5.1 What the tree gives P4a
+
+- **Reclaim reaches a page through one function.** `evict_one(mm, va, probe)`
+  (`kernel/mm/swap.c`) applies the candidate rule (section 2, V2) and is called
+  by the clock scan (`reclaim_scan`) and by `SWAP_PROBE_EVICT`. A refusal there
+  covers every eviction.
+- **Only the mmap arena is ever evicted** (A1.3: `evict_one` refuses outside
+  `[VMM_MMAP_BASE, VMM_MMAP_TOP)`). So a lock matters only for arena pages.
+  Stack and image pages are never swapped today.
+- **`mmap` is eager** (`sys_mmap.c`: demand paging is deferred). After `mmap`,
+  every page of an area is present unless reclaim has since swapped it out.
+- **Swap-in of a range exists, but it kills on failure.**
+  `swap_prefault_locked(mm, va, len, writable)` walks the range with
+  `swap_walk_locked` under `mm->lock`. When the walk fails, it raises an
+  uncatchable `SIGKILL` (A1.10 point 4: it serves user copies, which then
+  return `-EFAULT`).
+- **`SWAP_PROBE_STATE` reports only "is this leaf a swap entry"** (1 or 0). It
+  cannot show that a page is COW-shared.
+- **`munmap` is whole-area**: partial `munmap` is deferred.
+- **`exec` builds a new address space** and destroys the old one
+  (`sys_exec.c`). Every PTE of the old image goes with it.
+- **The fork walk rebuilds each child leaf from an explicit mask**
+  (`vmm_cow.c`, the `childflags` lines). A bit not in that mask is not copied.
+- **PTE bits 58:52 are ignored by the MMU.** 52 (`PTE_SW_SHMEM`), 53
+  (`PTE_SW_EVERW`) and 54 (`PTE_SW_SWAP`) are taken; 55 is free.
+
+### A5.2 The lock is a PTE bit, and the count is a walk
+
+- **`PTE_SW_LOCKED` = bit 55**, on a present user leaf in the arena. This
+  follows `PTE_SW_EVERW` (DDR-1189 A4): per page, no new per-frame or per-area
+  state, so it needs no area splitting for a partial `mlock`.
+- **`evict_one` refuses a leaf that carries it**, with `-EBUSY`, a new code
+  distinct from the candidate rule's `-EINVAL`. The check comes **after** the
+  candidate rule and the reference-count check. So `-EBUSY` means "evictable
+  but for the lock", and a COW-shared page still answers `-EINVAL`. Arm H3
+  relies on that order. `reclaim_scan` already treats any refusal other than
+  `-ENOSPC` and `-EIO` as "skip this page".
+- **The locked count is a walk, not a counter** (A4.2's reason: a counter must
+  be exact at every site that adds or removes a leaf, and a missed site skews it
+  silently). `mlock_count(mm)` counts present arena leaves that carry the bit.
+  It runs only inside `mlock`, under `mm->lock`. The cost is O(mapped arena
+  pages) per `mlock` call, recorded.
+- **Every rebuild of a user leaf must carry the bit**, as for EVERW:
+  - **`vmm_cow_fault`** (the COW break). The new leaf's flags are built
+    fresh; they gain `e & PTE_SW_LOCKED`. A locked page made COW by a fork
+    stays locked in the parent once the parent writes it.
+  - **`vmm_protect_range`**. Its mask gains `PTE_SW_LOCKED`, so `mprotect` on
+    a locked page keeps the lock.
+  - **`map_core`** keeps the bit when it is passed in its flags (its mask gains
+    it). No path passes it today, so nothing changes.
+- **Fork does not copy it.** The `childflags` mask does not include bit 55, so
+  the child's leaves are unlocked. This is POSIX: memory locks are not
+  inherited by `fork`.
+- **A locked page made COW by fork** is not a reclaim candidate anyway
+  (`PTE_SW_COW`, refcount 2). It needs no special case.
+- **`munmap` and `exec` need no change.** The leaves go with the area or the
+  address space, and the count is a walk, so nothing is left to correct.
+
+### A5.3 The interface: `SYS_MLOCK` (130) and `SYS_MUNLOCK` (131)
+
+- **`mlock(addr, len) -> 0 | -EINVAL | -ENOMEM | -EPERM | -EIO`.**
+  1. `len` is rounded up to pages, and `addr` must be page-aligned (`-EINVAL`
+     otherwise, and for `len == 0`).
+  2. `[addr, addr + len)` must lie inside one arena area (`tcb.vma[]`) that is
+     private: `shm == 0`. Both shared kinds set `shm` to the object plus 1
+     (`sys_mmap.c`: anonymous `MAP_SHARED` and file `MAP_SHARED`); a private
+     area, anonymous or a `MAP_PRIVATE` file copy, has `shm == 0`. Otherwise
+     `-ENOMEM` (the range is not a private mapping). Locking a shared area is a
+     recorded limit: those pages are never evicted anyway (V2).
+  3. An agent (`tcb.is_agent`) gets `-EPERM` (V5).
+  4. **The limit.** If `mlock_count(mm)` plus the range's pages not yet locked
+     exceeds `MLOCK_MAX_PAGES` (16, 64 KiB, V5), `-ENOMEM`. There is no
+     override in P4a. V5's "more needs a `RES_SCHED`-style capability" would
+     add a bit to `kernel/cap.h`, and the capability model is the operator's
+     (7302991087). It is recorded as a limit and left to that decision.
+  5. **Prefault, then lock.** A new entry, `swap_fault_in_locked(mm, lo, hi)`,
+     runs the same walk as `swap_prefault_locked` (`swap_walk_locked`) but
+     returns the walk's error instead of raising `SIGKILL`. `mlock` is not a
+     user copy, so a failed swap-in is the caller's error to handle, not a
+     reason to end the process. A later touch of a page that could not be
+     brought back gets the fault path's own outcome (V1: `SIGBUS` on a bad
+     tag). Only if the walk succeeds does `mlock` set the bit on every leaf in
+     the range. All of this runs under `mm->lock`, and reclaim only try-locks
+     it (A1.6), so no page can be evicted between the walk and the bit. A
+     failed walk (`-EIO`, `-ENOMEM`) returns that error with no page locked:
+     all or nothing.
+  6. A TLB shootdown is not needed: bit 55 is ignored by the MMU.
+- **`munlock(addr, len) -> 0 | -EINVAL | -ENOMEM`.** The same range checks
+  (1 and 2), then the bit is cleared on every leaf in the range. Unlocking a
+  page that is not locked is not an error.
+- **Numbers.** `syscall.h` on `bf93d1f` defines up to 129 (`SYS_MEM_SOFTLIMIT`);
+  130 and 131 are free, and `MAX_SYSCALLS` is 192.
+- **Not provided:** `mlockall`, `munlockall`, `MCL_FUTURE`, `mlock2`. Recorded.
+
+### A5.4 Gate: arms H0 to H4 in `smoke-mempressure`
+
+The probe is `user/memtest.c`, as for arms A to M and G. One child process runs
+the H arms. It maps two areas of 16 pages each: **L**, to be locked, and **U**, a
+control left unlocked. It fills both with a pattern.
+
+| Arm | Assertion | Mutant | What the mutant breaks |
+|---|---|---|---|
+| H0 | `mlock(L)` returns 0, then `SWAP_PROBE_EVICT` on a page of L returns `-EBUSY` | M8 | `evict_one` ignores the bit |
+| H | under arm A's kind of pressure, every page of L stays resident (`SWAP_PROBE_STATE`) and keeps its pattern, while at least one page of U is swapped out | M8 | the same: L is reclaimed |
+| H1 | `mlock` of one more page (a 17th) returns `-ENOMEM` | M8b | the limit check removed |
+| H2 | `munlock` of one page of L returns 0, then `SWAP_PROBE_EVICT` on that page returns 0 | M8c | `munlock` does not clear the bit |
+| H3 | the child forks, and its own child sleeps. `SWAP_PROBE_EVICT` on a page of L returns `-EINVAL` (COW-shared, refcount 2). The child then writes that page (a COW break) and reaps its child, and `SWAP_PROBE_EVICT` on the page returns `-EBUSY` | M8d | the COW break drops the bit |
+| H4 | `mprotect` of L to read-only and back to read-write, then `SWAP_PROBE_EVICT` on a page of L returns `-EBUSY` | M8e | `vmm_protect_range`'s mask drops the bit |
+
+**Vacuity, checked arm by arm before the code:**
+
+- **On today's tree** every arm fails: `mlock` is `-ENOSYS`.
+- **H's control U.** Without it, H would pass on a tree where pressure never
+  reaches the arena. U requires at least one eviction from an area of the same
+  age and size.
+- **H2.** It checks that the page becomes evictable again, not only that
+  `munlock` returns 0.
+- **H3.** The write must be a real COW break. The arm requires `-EINVAL` from
+  `SWAP_PROBE_EVICT` before the write, which A5.2's check order makes mean
+  "COW-shared". If the fork walk ever stopped making the page COW, the first
+  probe would return `-EBUSY`, and H3 would fail rather than pass.
+- **H4.** `mprotect` must rebuild the leaf. Read-only and back is the
+  `vmm_protect_range` path; the arm checks that the page is writable after.
+- **M8 lands on H0 and H**, and on no other arm: H1 to H4 still see `-EBUSY`
+  only from the bit. Every other mutant lands on its own arm.
+
+**Not gated, recorded:**
+
+- **Agents' `-EPERM`.** `memtest` is sovereign, not an agent, and making the
+  probe an agent is its own change.
+- **The prefault's error path** (a failing swap device; A2.18's reason).
+
+### A5.5 Size
+
+P4a adds two syscalls, a walk and three mask changes. The estimate is under
+2 KiB, measured before the PR, in all four builds (default, `LOCKDEP=1`,
+`RCU_TORTURE=1`, `ZANCHOR_TEST=1`).
+
+### A5.6 Honesty labels
+
+QEMU (TCG) only, not verified on real hardware. The 64 KiB limit has no
+override in P4a. No open defect (OPEN-1, OPEN-2, OPEN-12, OPEN-13, U1–U3) is
+affected or closed.
