@@ -840,6 +840,61 @@ static long sys_msync_locked(long a_addr, long a_len, long a_flags, long a4, lon
     return -ENOMEM;                              /* POSIX: not one mapping */
 }
 
+/* ---- DDR-1190 Amendment 5 (P4a): mlock / munlock --------------------------
+ * A lock is PTE_SW_LOCKED on each leaf (A5.2); evict_one refuses it. The
+ * locked count is a walk, run here only. No mlockall, MCL_FUTURE or mlock2. */
+#define MLOCK_MAX_PAGES 16u                      /* 64 KiB, no override (A5.3 point 4) */
+
+/* A5.3 points 1-2: [addr, addr + len rounded up) inside one private area. */
+static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, uint64_t *hi) {
+    uint64_t addr = (uint64_t)a_addr, len = (uint64_t)a_len;
+    if ((addr & 0xFFFull) || len == 0 || len > VMM_MMAP_TOP)
+        return -EINVAL;
+    uint64_t end = addr + ((len + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1));
+    if (end < addr || addr < VMM_MMAP_BASE || end > VMM_MMAP_TOP)
+        return -ENOMEM;
+    for (int i = 0; i < VM_AREA_MAX; i++) {
+        struct vm_area *v = &t->mm->vma[i];
+        if (v->npages && addr >= v->base && end <= v->base + v->npages * PAGE_SIZE) {
+            /* A5.3 point 2: anonymous MAP_SHARED leaves shm at 0 and marks
+             * its leaves instead; shared pages are never swapped, so every
+             * one is a present leaf the walk counts. */
+            if (v->shm || swap_leaf_count_locked(t->mm, addr, end, PTE_SW_SHMEM))
+                return -ENOMEM;                  /* M8f; shared: never evicted (V2) */
+            *lo = addr;
+            *hi = end;
+            return 0;
+        }
+    }
+    return -ENOMEM;                              /* not one mapping */
+}
+
+static long sys_mlock_locked(struct tcb *t, long a_addr, long a_len) {
+    uint64_t lo, hi;
+    long r = mlock_range(t, a_addr, a_len, &lo, &hi);
+    if (r)
+        return r;
+    if (t->is_agent)
+        return -EPERM;                           /* V5 */
+    uint64_t pages = (hi - lo) / PAGE_SIZE;
+    uint64_t have = swap_leaf_count_locked(t->mm, VMM_MMAP_BASE, VMM_MMAP_TOP, PTE_SW_LOCKED);
+    uint64_t here = swap_leaf_count_locked(t->mm, lo, hi, PTE_SW_LOCKED);
+    if (have + pages - here > MLOCK_MAX_PAGES)
+        return -ENOMEM;                          /* M8b */
+    r = swap_fault_in_locked(t->mm, lo, hi);     /* A5.3 point 5: no SIGKILL */
+    if (r < 0)
+        return r;
+    return swap_leaf_mark_locked(t->mm, lo, hi, PTE_SW_LOCKED, 1);
+}
+
+static long sys_munlock_locked(struct tcb *t, long a_addr, long a_len) {
+    uint64_t lo, hi;
+    long r = mlock_range(t, a_addr, a_len, &lo, &hi);
+    if (r)
+        return r;
+    return swap_leaf_mark_locked(t->mm, lo, hi, PTE_SW_LOCKED, 0);   /* M8c */
+}
+
 /* DDR-1181 §3.3: every change to the address space holds the mm lock. The
  * bodies above are unchanged; they run with it held. */
 static long sys_mmap(long a1, long a2, long a3, long a4, long a5, long a6) {
@@ -890,6 +945,24 @@ static long sys_shmdt(long a1, long a2, long a3, long a4, long a5, long a6) {
     return rc;
 }
 
+static long sys_mlock(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    mm_lock(t);
+    long rc = sys_mlock_locked(t, a1, a2);
+    mm_unlock(t);
+    return rc;
+}
+
+static long sys_munlock(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    mm_lock(t);
+    long rc = sys_munlock_locked(t, a1, a2);
+    mm_unlock(t);
+    return rc;
+}
+
 void sys_mmap_register(void) {
     syscall_register(SYS_MMAP,     sys_mmap);
     syscall_register(SYS_MUNMAP,   sys_munmap);
@@ -900,4 +973,6 @@ void sys_mmap_register(void) {
     syscall_register(SYS_SHMCTL,   sys_shmctl_impl);
     syscall_register(SYS_SHM_OPEN, sys_shm_open_impl);  /* DDR-1178 A3 */
     syscall_register(SYS_MSYNC,    sys_msync);          /* DDR-1178 A4 */
+    syscall_register(SYS_MLOCK,    sys_mlock);          /* DDR-1190 A5 */
+    syscall_register(SYS_MUNLOCK,  sys_munlock);
 }

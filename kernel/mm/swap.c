@@ -249,6 +249,8 @@ static int evict_one(struct mm *mm, uint64_t va, int probe) {
     uint64_t frame = e & SW_ADDR;
     if (pmm_refcount_get(frame) != 1)
         return -EINVAL;                          /* shared after fork */
+    if (e & PTE_SW_LOCKED)
+        return -EBUSY;                           /* DDR-1190 A5.2: mlock (M8) */
     if (__atomic_load_n(&mm->uaccess_active, __ATOMIC_ACQUIRE))
         return SWAP_SKIPPED_PINNED;              /* A1.10 point 2 */
     if (swap_key_init() < 0)
@@ -393,14 +395,14 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want, int *stop) {
     return got;
 }
 
-/* DDR-1190 A4.2: present user leaves in the arena, the range reclaim_scan
- * walks. Caller holds mm->lock. O(mapped arena pages); runs only for an mm
- * with a soft limit. */
-static uint64_t wset_resident(struct mm *mm) {
+/* DDR-1190 A4.2: present user leaves of [lo, hi) that carry every bit of
+ * `bit` (0: any leaf). Caller holds mm->lock. O(mapped pages of the range).
+ * A5.2: the locked count is this walk with PTE_SW_LOCKED, not a counter. */
+static uint64_t leaf_count(struct mm *mm, uint64_t lo, uint64_t hi, uint64_t bit) {
     uint64_t cr3 = mm->cr3 & SW_ADDR, n = 0;
     if (!cr3)
         return 0;
-    for (uint64_t va = VMM_MMAP_BASE; va < VMM_MMAP_TOP; ) {
+    for (uint64_t va = lo & ~0xFFFull; va < hi; ) {
         uint64_t e4 = ((uint64_t *)(uintptr_t)cr3)[(va >> 39) & 0x1FF];
         if (!(e4 & SW_PRESENT) || (e4 & SW_PS)) { va = (va | ((1ull << 39) - 1)) + 1; continue; }
         uint64_t e3 = ((uint64_t *)(uintptr_t)(e4 & SW_ADDR))[(va >> 30) & 0x1FF];
@@ -408,14 +410,48 @@ static uint64_t wset_resident(struct mm *mm) {
         uint64_t e2 = ((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF];
         if (!(e2 & SW_PRESENT) || (e2 & SW_PS)) { va = (va | ((1ull << 21) - 1)) + 1; continue; }
         const uint64_t *pt = (const uint64_t *)(uintptr_t)(e2 & SW_ADDR);
-        for (unsigned i = (unsigned)((va >> 12) & 0x1FF); i < 512; i++) {
-            uint64_t e = __atomic_load_n(&pt[i], __ATOMIC_RELAXED);
-            if ((e & SW_PRESENT) && (e & VMM_USER))
+        uint64_t end = (va | ((1ull << 21) - 1)) + 1;
+        for (; va < end && va < hi; va += SWAP_PG) {
+            uint64_t e = __atomic_load_n(&pt[(va >> 12) & 0x1FF], __ATOMIC_RELAXED);
+            if ((e & SW_PRESENT) && (e & VMM_USER) && (e & bit) == bit)
                 n++;
         }
-        va = (va | ((1ull << 21) - 1)) + 1;
+        va = end;
     }
     return n;
+}
+
+/* The arena's present user leaves: the range reclaim_scan walks. Only for an
+ * mm with a soft limit. A5.4: locked pages count (recorded). */
+static uint64_t wset_resident(struct mm *mm) {
+    return leaf_count(mm, VMM_MMAP_BASE, VMM_MMAP_TOP, 0);
+}
+
+uint64_t swap_leaf_count_locked(struct mm *mm, uint64_t lo, uint64_t hi, uint64_t bit) {
+    return mm ? leaf_count(mm, lo, hi, bit) : 0;
+}
+
+/* DDR-1190 A5.3: set (`on`) or clear `bit` on every leaf of [lo, hi). Setting
+ * needs every leaf present (mlock prefaulted them under the same lock), else
+ * -ENOMEM and nothing changes. Atomic: the CPU may set A/D concurrently. */
+int swap_leaf_mark_locked(struct mm *mm, uint64_t lo, uint64_t hi, uint64_t bit, int on) {
+    uint64_t cr3 = mm->cr3 & SW_ADDR;
+    if (on)
+        for (uint64_t va = lo; va < hi; va += SWAP_PG) {
+            uint64_t *pte = sw_leaf(cr3, va);
+            if (!pte || !(*pte & SW_PRESENT) || !(*pte & VMM_USER))
+                return -ENOMEM;
+        }
+    for (uint64_t va = lo; va < hi; va += SWAP_PG) {
+        uint64_t *pte = sw_leaf(cr3, va);
+        if (!pte || !(*pte & SW_PRESENT))
+            continue;                            /* munlock: a swap entry has no lock */
+        if (on)
+            __atomic_fetch_or(pte, bit, __ATOMIC_RELEASE);
+        else
+            __atomic_fetch_and(pte, ~bit, __ATOMIC_RELEASE);
+    }
+    return 0;
 }
 
 /* Lock `m` for reclaim (own is already held). 1 when reclaim may scan it. */
@@ -686,6 +722,17 @@ int swap_prefault_locked(struct mm *mm, uint64_t va, uint64_t len, int writable)
         return r;
     }
     return 0;
+}
+
+/* DDR-1190 A5.3: mlock's prefault. swap_prefault_locked's walk, clamped to
+ * the arena, but the error is returned, not answered with SIGKILL: mlock is
+ * not a user copy, and a failed lock is the caller's to handle. */
+int swap_fault_in_locked(struct mm *mm, uint64_t lo, uint64_t hi) {
+    if (!mm || !__atomic_load_n(&g_live, __ATOMIC_ACQUIRE))
+        return 0;                                /* no slot in use: no swap entry */
+    if (lo < VMM_MMAP_BASE) lo = VMM_MMAP_BASE;
+    if (hi > VMM_MMAP_TOP)  hi = VMM_MMAP_TOP;
+    return lo < hi ? swap_walk_locked(mm, lo, hi) : 0;
 }
 
 /* A1.6: fork's pre-pass. Every swap entry of the arena comes back in. */

@@ -42,6 +42,11 @@
  * Vol. 3A ch. 4, 4-KByte PTE format; AMD APM Vol. 2 sec. 5.4). Distinct from
  * PTE_SW_DYING (bit 11). A not-present leaf without it is "never mapped". */
 #define PTE_SW_SWAP   (1ull << 54)
+/* DDR-1190 A5.2: bit 55 marks a present user leaf in the mmap arena that
+ * mlock locked. evict_one refuses it (-EBUSY). Every rebuild of a user leaf
+ * carries it (vmm_cow_fault, vmm_protect_range, map_core); the fork walk
+ * does not copy it to the child (POSIX: locks are not inherited). */
+#define PTE_SW_LOCKED (1ull << 55)
 
 /* User virtual range = PML4 slot 1 = [512 GiB, 1 TiB) (ADR-021). The ELF loader
  * mirrors these as its own USER_MIN/USER_MAX; any user pointer the kernel copies

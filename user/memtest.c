@@ -60,6 +60,14 @@
 #define SP_MINFREE  12
 #define SP_STATE    5
 #define SYS_MEM_SOFTLIMIT 129      /* DDR-1190 A4.4 */
+#define SYS_MLOCK     130          /* DDR-1190 A5.3 */
+#define SYS_MUNLOCK   131
+#define SYS_MPROTECT   97
+#define H_N   16L                  /* A5.4: pages in L and in U */
+#define H_LIM 8L                   /* A5.4: the holder's soft limit, pages */
+#define E_NOMEM  (-12L)
+#define E_BUSY   (-16L)
+#define E_INVAL  (-22L)
 #define G_N   1024L                /* A4.5: pages per G child */
 #define G_L   128L                 /* A4.5: G1's soft limit, pages */
 #define G_X   256L                 /* A4.5: pressure past the low mark */
@@ -67,6 +75,7 @@
 
 #define PROT_READ   1
 #define PROT_WRITE  2
+#define MAP_SHARED  0x01
 #define MAP_PRIVATE 0x02
 #define MAP_ANON    0x20
 
@@ -390,6 +399,79 @@ static void arm_gp_child(long unused) {
     nsi(SYS_EXIT, pages == want ? 0 : 1, 0, 0);
 }
 
+/* DDR-1190 A5.4 arms H0, H, H1, H2, H5, H4, H3, in that order, in the holder.
+ * `arg` is MAIN's shm page: W[1] the holder is ready, W[0] the pressure is
+ * over. The holder must not fork before H3: a fork makes L and U COW. */
+static void arm_h_exit(long unused) { (void)unused; nsi(SYS_EXIT, 0, 0, 0); }
+static void arm_h_child(long arg) {
+    volatile long *W = (volatile long *)arg;
+    long lim = nsi(SYS_MEM_SOFTLIMIT, 0, H_LIM * PG, 0);
+    long L = map_anon(H_N), U = map_anon(H_N);
+    if ((L < 0 && L > -4096) || (U < 0 && U > -4096))
+        nsi(SYS_EXIT, 3, 0, 0);
+    for (long i = 0; i < H_N; i++) {
+        for (long j = 0; j < PG / 8; j++) ((volatile unsigned long *)(L + i * PG))[j] = word(i, j);
+        ((volatile unsigned long *)(U + i * PG))[3] = word(i, 3);
+    }
+    long lk = nsi(SYS_MLOCK, L, H_N * PG, 0);                 /* H0 */
+    long e0 = sp(SP_EVICT, L, 0);
+    W[1] = 1;
+    for (long i = 0; i < 6000 && !W[0]; i++) nap_ms(100);
+    long lout = 0, lbad = 0, uout = 0;                        /* H: U's states first */
+    for (long i = 0; i < H_N; i++) uout += sp(SP_STATE, U + i * PG, 0) == 1;
+    for (long i = 0; i < H_N; i++) {
+        lout += sp(SP_STATE, L + i * PG, 0) == 1;
+        for (long j = 0; j < PG / 8; j++)
+            if (((volatile unsigned long *)(L + i * PG))[j] != word(i, j)) { lbad++; break; }
+    }
+    long unlim = nsi(SYS_MEM_SOFTLIMIT, 0, 0, 0);             /* A5.4: before H1 */
+    long m17 = nsi(SYS_MLOCK, U, PG, 0);                      /* H1 */
+    long Lz = L + (H_N - 1) * PG;                             /* H2: the last page */
+    long ul = nsi(SYS_MUNLOCK, Lz, PG, 0);
+    long e2 = sp(SP_EVICT, Lz, 0);
+    long S = nsi6(SYS_MMAP, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    long m5 = (S < 0 && S > -4096) ? S : nsi(SYS_MLOCK, S, PG, 0);   /* H5, after H2 */
+    long pr = nsi(SYS_MPROTECT, L, PG, PROT_READ);            /* H4: the first page */
+    long pw = nsi(SYS_MPROTECT, L, PG, PROT_READ | PROT_WRITE);
+    ((volatile unsigned long *)L)[1] = word(0, 1);
+    long e4 = sp(SP_EVICT, L, 0);
+    long k = nsi(SYS_FORK, 0, 0, 0);                          /* H3, last */
+    if (k == 0) arm_h_exit(0);
+    long e3a = sp(SP_EVICT, L, 0);
+    ((volatile unsigned long *)L)[2] = word(0, 2);            /* the COW break */
+    int ks = -1;
+    long kr = nsi(SYS_WAIT4, k, (long)&ks, 0);
+    long e3b = sp(SP_EVICT, L, 0);
+    int h0 = lim == 0 && lk == 0 && e0 == E_BUSY;
+    int h  = W[0] && lout == 0 && lbad == 0 && uout >= 1;
+    int h1 = unlim == 0 && m17 == E_NOMEM;
+    int h2 = ul == 0 && e2 == 0;
+    int h5 = m5 == E_NOMEM && !(S < 0 && S > -4096);
+    int h4 = pr == 0 && pw == 0 && e4 == E_BUSY;
+    int h3 = k > 0 && kr == k && ks == 0 && e3a == E_INVAL && e3b == E_BUSY;
+    uline u; ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_H h0="); ul_d(&u, h0);
+    ul_s(&u, " h="); ul_d(&u, h);
+    ul_s(&u, " h1="); ul_d(&u, h1);
+    ul_s(&u, " h2="); ul_d(&u, h2);
+    ul_s(&u, " h5="); ul_d(&u, h5);
+    ul_s(&u, " h4="); ul_d(&u, h4);
+    ul_s(&u, " h3="); ul_d(&u, h3);
+    ul_s(&u, " | lk="); ul_d(&u, lk);
+    ul_s(&u, " e0="); ul_d(&u, e0);
+    ul_s(&u, " lout="); ul_d(&u, lout);
+    ul_s(&u, " lbad="); ul_d(&u, lbad);
+    ul_s(&u, " uout="); ul_d(&u, uout);
+    ul_s(&u, " m17="); ul_d(&u, m17);
+    ul_s(&u, " e2="); ul_d(&u, e2);
+    ul_s(&u, " m5="); ul_d(&u, m5);
+    ul_s(&u, " prot="); ul_d(&u, pr); ul_c(&u, '/'); ul_d(&u, pw);
+    ul_s(&u, " e4="); ul_d(&u, e4);
+    ul_s(&u, " e3="); ul_d(&u, e3a); ul_c(&u, '/'); ul_d(&u, e3b);
+    ul_c(&u, '\n'); emit(&u);
+    nsi(SYS_EXIT, (h0 && h && h1 && h2 && h5 && h4 && h3) ? 0 : 1, 0, 0);
+}
+
 static long spawn(void (*fn)(long), long arg) {
     long pid = nsi(SYS_FORK, 0, 0, 0);
     if (pid == 0) {
@@ -588,6 +670,28 @@ static void role_main(void) {
         uline e; ul_init(&e); ul_s(&e, "PRADYOS_MEM_G0 eperm="); ul_d(&e, gr && gs == 0); ul_c(&e, '\n'); emit(&e);
     }
     arm_fs();                                    /* DDR-1212 */
+    {   /* DDR-1190 A5.4: arms H0..H3; MAIN gives the pressure, not the holder */
+        long hid = nsi(SYS_SHMGET, IPC_PRIVATE, PG, 0);
+        long hw = nsi(SYS_SHMAT, hid, 0, 0);
+        uline e; ul_init(&e);
+        if (hw < 0 && hw > -4096) {
+            ul_s(&e, "PRADYOS_MEM_HM shm="); ul_d(&e, hw);
+        } else {
+            volatile long *W = (volatile long *)hw;
+            for (int i = 0; i < 8; i++) W[i] = 0;
+            long h = spawn(arm_h_child, hw);
+            for (long i = 0; i < 3000 && !W[1]; i++) nap_ms(100);
+            int ps = -1;
+            long pr = run_child(arm_gp_child, 0, &ps);
+            W[0] = 1;
+            int hs = -1;
+            long hr = nsi(SYS_WAIT4, h, (long)&hs, 0);
+            ul_s(&e, "PRADYOS_MEM_HM reaped="); ul_d(&e, hr == h);
+            ul_s(&e, " status="); ul_d(&e, hs);
+            ul_s(&e, " p="); ul_d(&e, pr && ps == 0);
+        }
+        ul_c(&e, '\n'); emit(&e);
+    }
     nsi(SYS_WRITE, 1, (long)"PRADYOS_MEM_MAIN_DONE\n", 22);
 }
 
