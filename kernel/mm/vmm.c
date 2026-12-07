@@ -331,7 +331,7 @@ static int map_core(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t f
 
     uint64_t nx = g_nx_ok ? (flags & VMM_NX) : 0;   /* drop NX if unsupported */
     table_at(pt)[idx(virt, 1)] =
-        (phys & PTE_ADDR) | (flags & (0xFFF | PTE_SW_SHMEM | PTE_SW_EVERW)) | nx | PTE_PRESENT;
+        (phys & PTE_ADDR) | (flags & (0xFFF | PTE_SW_SHMEM | PTE_SW_EVERW | PTE_SW_LOCKED)) | nx | PTE_PRESENT;
     invlpg(virt);
     return 0;
 }
@@ -443,6 +443,7 @@ int vmm_protect_range(uint64_t pml4_phys, uint64_t va, uint64_t len, uint64_t fl
         uint64_t live = (e & PTE_PRESENT) ? PTE_PRESENT : (e & PTE_SW_SWAP);
         *pte = (e & PTE_ADDR)
              | (e & (PTE_SW_COW | PTE_SW_SHARED | PTE_SW_SHMEM | PTE_SW_EVERW | VMM_PWT | VMM_PCD))
+             | (e & PTE_SW_LOCKED)            /* DDR-1190 A5.2 (M8e) */
              | everw
              | live | VMM_USER
              | (flags & VMM_RW)

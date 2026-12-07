@@ -208,6 +208,8 @@
 #define SYS_PCACHE_PROBE   128 /* DDR-1190 A3.7: (op, fd) -> count | 0 | -errno; sovereign */
 #define SYS_PSI            124 /* DDR-1188 A6 P3: (res 0 cpu | 1 io, cpu) -> 0..100 | -EINVAL */
 #define SYS_MEM_SOFTLIMIT  129 /* DDR-1190 A4.4: (pid=0, bytes) -> 0 | -EPERM|-EINVAL; 0 bytes removes */
+#define SYS_MLOCK          130 /* DDR-1190 A5.3: (addr, len) -> 0 | -EINVAL|-ENOMEM|-EPERM|-EIO */
+#define SYS_MUNLOCK        131 /* DDR-1190 A5.3: (addr, len) -> 0 | -EINVAL|-ENOMEM */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */
 #define SYS_RENAME         95  /* (oldpath, newpath) -> 0 | -ENOENT|-EPERM|-EIO */

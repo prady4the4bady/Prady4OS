@@ -36,6 +36,14 @@ struct mm;
 int  swap_prefault_locked(struct mm *mm, uint64_t va, uint64_t len, int writable);
 /* One page: 1 swapped in, 0 not a swap entry, -EIO (integrity), -ENOMEM. */
 int  swap_in_locked(struct mm *mm, uint64_t va);
+/* DDR-1190 A5.3 (mlock): swap in every entry of [lo, hi) clamped to the
+ * arena; 0 or the walk's error (-EIO, -ENOMEM), with no SIGKILL. */
+int  swap_fault_in_locked(struct mm *mm, uint64_t lo, uint64_t hi);
+/* A5.2: present user leaves of [lo, hi) carrying every bit of `bit`. */
+uint64_t swap_leaf_count_locked(struct mm *mm, uint64_t lo, uint64_t hi, uint64_t bit);
+/* A5.3: set (on=1) or clear `bit` on the leaves of [lo, hi); setting needs
+ * every leaf present (-ENOMEM, nothing changed, otherwise). */
+int  swap_leaf_mark_locked(struct mm *mm, uint64_t lo, uint64_t hi, uint64_t bit, int on);
 /* Fork's pre-pass (A1.6): every swap entry of the arena comes back in. */
 int  swap_in_all_locked(struct mm *mm);
 /* The single eviction of P1a's reclaim: 0, SWAP_SKIPPED_PINNED, or -errno. */

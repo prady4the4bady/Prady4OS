@@ -8335,3 +8335,28 @@ the 2026-11-22 entry are lifted.
   29465b94630e1335, on the P2 merge). `smoke-mempressure` and `smoke-shell`
   pass.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-07 — C2.1 P4a: mlock and munlock (DDR-1190 Amendment 5)
+
+- **What it adds.** `SYS_MLOCK` (NSI 130) and `SYS_MUNLOCK` (131). A lock is
+  `PTE_SW_LOCKED` (bit 55) on each leaf; `evict_one` refuses it with
+  `-EBUSY`, after the candidate rule and the reference-count check. `mlock`
+  takes a page-aligned range inside one private mmap area (`-EINVAL`,
+  `-ENOMEM` otherwise), refuses agents (`-EPERM`), and caps each process at
+  16 pages (64 KiB, `-ENOMEM`, no override: an override needs a capability
+  bit, which is the operator's). It swaps the range back in first
+  (`swap_fault_in_locked`, which returns the error instead of raising
+  `SIGKILL`) and sets the bit only if that succeeds, all under the mm lock.
+  The locked count is a walk (`leaf_count`, which `wset_resident` now uses
+  too), not a counter. The bit survives `mprotect` and a COW break; fork does
+  not copy it to the child. No `mlockall`, `MCL_FUTURE` or `mlock2`.
+- **Gate.** `smoke-mempressure` arms H0, H, H1, H2, H4, H3 (in that order,
+  A5.4), in a holder with an 8-page soft limit; MAIN supplies the pressure.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,847,768 B (sha256
+  a03007859d466efd), `LOCKDEP=1` 1,864,152 B (3,624 B under the gate),
+  `RCU_TORTURE=1` 1,860,056 B. `smoke-mempressure` passes: H
+  `h0=1 h=1 h1=1 h2=1 h4=1 h3=1`, `uout=16 lout=0`, `e3=-22/-16`; G
+  `over=901 under=256`, J `floor_ok=1 minfree=511`, FS `child ok=1`.
+  `smoke-shell` passes. Mutants M8, M8b–M8e run in CI.
+- **Not gated:** agents' `-EPERM`; the prefault's error path.
+- QEMU (TCG) only, not verified on real hardware.
