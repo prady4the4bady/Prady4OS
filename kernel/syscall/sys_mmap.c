@@ -856,8 +856,11 @@ static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, ui
     for (int i = 0; i < VM_AREA_MAX; i++) {
         struct vm_area *v = &t->mm->vma[i];
         if (v->npages && addr >= v->base && end <= v->base + v->npages * PAGE_SIZE) {
-            if (v->shm)
-                return -ENOMEM;                  /* shared: never evicted anyway (V2) */
+            /* A5.3 point 2: anonymous MAP_SHARED leaves shm at 0 and marks
+             * its leaves instead; shared pages are never swapped, so every
+             * one is a present leaf the walk counts. */
+            if (v->shm || swap_leaf_count_locked(t->mm, addr, end, PTE_SW_SHMEM))
+                return -ENOMEM;                  /* M8f; shared: never evicted (V2) */
             *lo = addr;
             *hi = end;
             return 0;

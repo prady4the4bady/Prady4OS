@@ -8342,7 +8342,8 @@ the 2026-11-22 entry are lifted.
   `PTE_SW_LOCKED` (bit 55) on each leaf; `evict_one` refuses it with
   `-EBUSY`, after the candidate rule and the reference-count check. `mlock`
   takes a page-aligned range inside one private mmap area (`-EINVAL`,
-  `-ENOMEM` otherwise), refuses agents (`-EPERM`), and caps each process at
+  `-ENOMEM` otherwise; private means `shm == 0` and no `PTE_SW_SHMEM` leaf,
+  because anonymous `MAP_SHARED` leaves `shm` at 0, CodeRabbit 4826552720), refuses agents (`-EPERM`), and caps each process at
   16 pages (64 KiB, `-ENOMEM`, no override: an override needs a capability
   bit, which is the operator's). It swaps the range back in first
   (`swap_fault_in_locked`, which returns the error instead of raising
@@ -8350,13 +8351,15 @@ the 2026-11-22 entry are lifted.
   The locked count is a walk (`leaf_count`, which `wset_resident` now uses
   too), not a counter. The bit survives `mprotect` and a COW break; fork does
   not copy it to the child. No `mlockall`, `MCL_FUTURE` or `mlock2`.
-- **Gate.** `smoke-mempressure` arms H0, H, H1, H2, H4, H3 (in that order,
-  A5.4), in a holder with an 8-page soft limit; MAIN supplies the pressure.
+- **Gate.** `smoke-mempressure` arms H0, H, H1, H2, H5, H4, H3 (in that
+  order, A5.4), in a holder with an 8-page soft limit; MAIN supplies the pressure.
 - **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,847,768 B (sha256
-  a03007859d466efd), `LOCKDEP=1` 1,864,152 B (3,624 B under the gate),
+  06572d67d99c073e, with the A5.3 shared-leaf check), `LOCKDEP=1` 1,864,152 B
+  (3,624 B under the gate; measured before that check, CI re-measures),
   `RCU_TORTURE=1` 1,860,056 B. `smoke-mempressure` passes: H
-  `h0=1 h=1 h1=1 h2=1 h4=1 h3=1`, `uout=16 lout=0`, `e3=-22/-16`; G
+  `h0=1 h=1 h1=1 h2=1 h5=1 h4=1 h3=1`, `uout=16 lout=0`, `m5=-12`,
+  `e3=-22/-16`; G
   `over=901 under=256`, J `floor_ok=1 minfree=511`, FS `child ok=1`.
-  `smoke-shell` passes. Mutants M8, M8b–M8e run in CI.
+  `smoke-shell` passes. Mutants M8, M8b–M8f run in CI.
 - **Not gated:** agents' `-EPERM`; the prefault's error path.
 - QEMU (TCG) only, not verified on real hardware.

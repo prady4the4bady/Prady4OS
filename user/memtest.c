@@ -75,6 +75,7 @@
 
 #define PROT_READ   1
 #define PROT_WRITE  2
+#define MAP_SHARED  0x01
 #define MAP_PRIVATE 0x02
 #define MAP_ANON    0x20
 
@@ -398,7 +399,7 @@ static void arm_gp_child(long unused) {
     nsi(SYS_EXIT, pages == want ? 0 : 1, 0, 0);
 }
 
-/* DDR-1190 A5.4 arms H0, H, H1, H2, H4, H3, in that order, in the holder.
+/* DDR-1190 A5.4 arms H0, H, H1, H2, H5, H4, H3, in that order, in the holder.
  * `arg` is MAIN's shm page: W[1] the holder is ready, W[0] the pressure is
  * over. The holder must not fork before H3: a fork makes L and U COW. */
 static void arm_h_exit(long unused) { (void)unused; nsi(SYS_EXIT, 0, 0, 0); }
@@ -428,6 +429,8 @@ static void arm_h_child(long arg) {
     long Lz = L + (H_N - 1) * PG;                             /* H2: the last page */
     long ul = nsi(SYS_MUNLOCK, Lz, PG, 0);
     long e2 = sp(SP_EVICT, Lz, 0);
+    long S = nsi6(SYS_MMAP, 0, PG, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    long m5 = (S < 0 && S > -4096) ? S : nsi(SYS_MLOCK, S, PG, 0);   /* H5, after H2 */
     long pr = nsi(SYS_MPROTECT, L, PG, PROT_READ);            /* H4: the first page */
     long pw = nsi(SYS_MPROTECT, L, PG, PROT_READ | PROT_WRITE);
     ((volatile unsigned long *)L)[1] = word(0, 1);
@@ -443,6 +446,7 @@ static void arm_h_child(long arg) {
     int h  = W[0] && lout == 0 && lbad == 0 && uout >= 1;
     int h1 = unlim == 0 && m17 == E_NOMEM;
     int h2 = ul == 0 && e2 == 0;
+    int h5 = m5 == E_NOMEM && !(S < 0 && S > -4096);
     int h4 = pr == 0 && pw == 0 && e4 == E_BUSY;
     int h3 = k > 0 && kr == k && ks == 0 && e3a == E_INVAL && e3b == E_BUSY;
     uline u; ul_init(&u);
@@ -450,6 +454,7 @@ static void arm_h_child(long arg) {
     ul_s(&u, " h="); ul_d(&u, h);
     ul_s(&u, " h1="); ul_d(&u, h1);
     ul_s(&u, " h2="); ul_d(&u, h2);
+    ul_s(&u, " h5="); ul_d(&u, h5);
     ul_s(&u, " h4="); ul_d(&u, h4);
     ul_s(&u, " h3="); ul_d(&u, h3);
     ul_s(&u, " | lk="); ul_d(&u, lk);
@@ -459,11 +464,12 @@ static void arm_h_child(long arg) {
     ul_s(&u, " uout="); ul_d(&u, uout);
     ul_s(&u, " m17="); ul_d(&u, m17);
     ul_s(&u, " e2="); ul_d(&u, e2);
+    ul_s(&u, " m5="); ul_d(&u, m5);
     ul_s(&u, " prot="); ul_d(&u, pr); ul_c(&u, '/'); ul_d(&u, pw);
     ul_s(&u, " e4="); ul_d(&u, e4);
     ul_s(&u, " e3="); ul_d(&u, e3a); ul_c(&u, '/'); ul_d(&u, e3b);
     ul_c(&u, '\n'); emit(&u);
-    nsi(SYS_EXIT, (h0 && h && h1 && h2 && h4 && h3) ? 0 : 1, 0, 0);
+    nsi(SYS_EXIT, (h0 && h && h1 && h2 && h5 && h4 && h3) ? 0 : 1, 0, 0);
 }
 
 static long spawn(void (*fn)(long), long arg) {
