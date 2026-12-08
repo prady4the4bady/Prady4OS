@@ -3104,10 +3104,26 @@ The arms run in this order: H0, H, H1, H2, H5, H4, H3.
 
 **Which arms each mutant reaches.** M8 removes the only source of `-EBUSY`, so
 it is red on H0, H, H4 and H3: each of those expects `-EBUSY` or a resident
-locked page. It leaves H1, H2 and H5 green. M8b, M8c, M8d, M8e and M8f each
-reach only their own arm: H1, H2, H3, H4 and H5. Every mutant's set of red arms differs from
-every other's, so each arm is shown to depend on its own code. (The first draft
-of this section, in `db5d3fe`, said M8 reached H0 and H only. That was wrong.)
+locked page. It leaves H1 and H2 green (H5 did not exist on its tree). M8b, M8c, M8d and M8f each
+reach only their own arm: H1, H2, H3 and H5. M8e reaches H4 and H3: both arms
+act on the first page of L, and once M8e drops that page's lock in H4 it stays
+unlocked, so H3's last eviction succeeds too. Every mutant's set of red arms
+differs from every other's, and H3 keeps a mutant of its own (M8d), so each arm
+is shown to depend on its own code. (The first draft of this section, in
+`db5d3fe`, said M8 reached H0 and H only. That was wrong. The merged text, in
+`72468c0`, said M8e reached H4 only; CI showed H4 and H3, below.)
+
+**Mutant evidence (CI, `smoke-mempressure`, shard 7; #183 comment 7494065665).**
+M8 [47836013376](https://github.com/prady4the4bady/Prady4OS/actions/runs/47836013376),
+M8b [47836017757](https://github.com/prady4the4bady/Prady4OS/actions/runs/47836017757) and
+M8c [47836726115](https://github.com/prady4the4bady/Prady4OS/actions/runs/47836726115) on `a02abc6`;
+M8d [47873745595](https://github.com/prady4the4bady/Prady4OS/actions/runs/47873745595),
+M8e [47897673537](https://github.com/prady4the4bady/Prady4OS/actions/runs/47897673537) and
+M8f [47845639742](https://github.com/prady4the4bady/Prady4OS/actions/runs/47845639742) on `6e1d3c2`.
+Each is red on the arms above. The three on `6e1d3c2` are green on the rest.
+The three on `a02abc6` are green on the rest of H0–H4, but that tree has no
+arm H5, so H5 is untested for M8, M8b and M8c (none of the three touches the
+privacy check H5 tests).
 
 **Not gated, recorded:**
 
