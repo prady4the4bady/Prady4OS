@@ -46,6 +46,7 @@
 #define SYS_SHMGET    112
 #define SYS_SHMAT     113
 #define SYS_NANOSLEEP 121
+#define SYS_PSI       124          /* DDR-1188 A8 M3: res 2 = memory */
 #define IPC_PRIVATE     0
 #define VDSO_USER_VA  0x00007FFFFFF00000L
 #define SHM_PAGES       4
@@ -269,6 +270,19 @@ static void arm_d_child(long sh) {
     for (long i = 0; i < SHM_PAGES; i++)
         S[i * (PG / 8) + 1] = dval(2, i);
     nsi(SYS_EXIT, ok ? 0 : 1, 0, 0);
+}
+
+/* DDR-1188 A8 arm Y, in the child: sample memory `some` every 10 ms during
+ * arm A's pressure; keep the largest value in shm word 3; stop on word 2. */
+static void arm_y_sampler(long sh) {
+    volatile long *S = (volatile long *)sh;
+    for (long i = 0; i < 30000 && !S[2]; i++) {
+        long v = nsi(SYS_PSI, 2, 0, 0);
+        if (v > S[3])
+            S[3] = v;
+        nap_ms(10);
+    }
+    nsi(SYS_EXIT, 0, 0, 0);
 }
 
 /* Arm K, in the child: after A, the vDSO clock still advances. Exit 0 / 1 (frozen) / 2 (timeout). */
@@ -559,12 +573,15 @@ static void role_main(void) {
     long sh = nsi(SYS_SHMAT, shmid, 0, 0);
     int shm_ok = !(sh < 0 && sh > -4096);
     volatile unsigned long *S = (volatile unsigned long *)sh;
-    long dpid = -1, kpid = -1;
+    long dpid = -1, kpid = -1, ypid = -1;
     if (shm_ok) {
         S[0] = 0;
         for (long i = 0; i < SHM_PAGES; i++) S[i * (PG / 8) + 1] = dval(1, i);
         dpid = spawn(arm_d_child, sh);
         kpid = spawn(arm_k_child, sh);
+        ((volatile long *)sh)[2] = 0;            /* DDR-1188 A8: the sampler */
+        ((volatile long *)sh)[3] = -99;
+        ypid = spawn(arm_y_sampler, sh);
     }
     long pid = nsi(SYS_FORK, 0, 0, 0);
     if (pid == 0) {
@@ -579,6 +596,24 @@ static void role_main(void) {
     ul_s(&u, " status="); ul_d(&u, status);
     ul_s(&u, " inuse_after="); ul_d(&u, after);
     ul_c(&u, '\n'); emit(&u);
+
+    if (shm_ok) {   /* DDR-1188 A8 arms Y and Y0 */
+        volatile long *Y = (volatile long *)sh;
+        Y[2] = 1;
+        int ys = -1;
+        long yw = nsi(SYS_WAIT4, ypid, (long)&ys, 0);
+        long peak = Y[3];
+        nap_ms(2000);
+        long y0 = nsi(SYS_PSI, 2, 0, 0);
+        uline y; ul_init(&y);
+        ul_s(&y, "PRADYOS_MEM_Y psi_ok="); ul_d(&y, peak > 0 && yw == ypid);
+        ul_s(&y, " peak="); ul_d(&y, peak);
+        ul_c(&y, '\n'); emit(&y);
+        uline z; ul_init(&z);
+        ul_s(&z, "PRADYOS_MEM_Y0 idle_ok="); ul_d(&z, y0 >= 0 && y0 <= 5);
+        ul_s(&z, " after="); ul_d(&z, y0);
+        ul_c(&z, '\n'); emit(&z);
+    }
 
     /* A2.17 arm C2: A's slots, read before J rewrites them. */
     char pm[16];

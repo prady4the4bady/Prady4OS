@@ -8363,3 +8363,25 @@ the 2026-11-22 entry are lifted.
   `smoke-shell` passes. Mutants M8, M8b–M8f run in CI.
 - **Not gated:** agents' `-EPERM`; the prefault's error path.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-08 — C1.5: memory pressure stall information (DDR-1188 Amendment 8)
+
+- **What it adds.** A system-wide memory window beside A6's I/O one,
+  sampled by CPU 0's tick. A tick is stalled while some thread is in
+  `swap_reclaim` or swapping its own page back in (`swap_in_locked` on a
+  real swap entry; a fault on a never-swapped page is not counted). The
+  counter `g_psi_mem_wait` is raised and lowered around both. `SYS_PSI`
+  (NSI 124) takes `res` 2 for memory; no new NSI.
+- **Gate.** `smoke-mempressure` arms Y (a sampler child reads memory
+  `some` every 10 ms during arm A's pressure; the peak is above 0) and Y0
+  (2 s after, the value is 0 to 5). Mutants C18 (never raised) and C18b
+  (`swap_reclaim` never lowers it) run in CI.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,847,768 B (sha256
+  651bfd22fb61bfc9, unchanged in size: +416 B of `.text` inside the last page),
+  `LOCKDEP=1` 1,864,152 B (`.text` has 665 B left before its next
+  page). `smoke-mempressure` passes: Y `peak=100`, Y0 `after=0`, every
+  earlier arm unchanged (G `over=901 under=256`, J `floor_ok=1 minfree=511`,
+  H all 1). `smoke-shell` passes.
+- **Not gated:** the swap-in half alone, the `mlock` fault-in, `res` 3's
+  `-EINVAL`.
+- QEMU (TCG) only, not verified on real hardware.

@@ -159,8 +159,10 @@ static uint64_t g_dl_bw[PERCPU_MAX];      /* A5 D4: admitted bandwidth, g_prio_l
 struct psi_win { uint64_t bits[2]; uint32_t count; };
 static struct psi_win g_psi_cpu[PERCPU_MAX];
 static struct psi_win g_psi_io;
+static struct psi_win g_psi_mem;          /* DDR-1188 A8 M2: CPU 0's tick only */
 static uint8_t g_psi_last[PERCPU_MAX];    /* P1: the last sample, for a busy queue lock */
 volatile uint32_t g_psi_io_wait;          /* P1: threads in a virtio-blk read wait */
+volatile uint32_t g_psi_mem_wait;         /* A8 M1: threads in reclaim or a swap-in */
 
 /* DDR-1188 Amendment 7 (C1.5 P6). g_nohz: APs may stop their tick when idle,
  * set after the boot self-checks (T2 a). g_iso: the probe-only isolate op
@@ -223,8 +225,10 @@ static void psi_tick(struct percpu *pc) {
         st = g_psi_last[cpu];
     }
     psi_record(&g_psi_cpu[cpu], t, st);
-    if (cpu == 0)
+    if (cpu == 0) {
         psi_record(&g_psi_io, t, __atomic_load_n(&g_psi_io_wait, __ATOMIC_RELAXED) != 0);
+        psi_record(&g_psi_mem, t, __atomic_load_n(&g_psi_mem_wait, __ATOMIC_RELAXED) != 0);
+    }
 }
 
 /* DDR-1188 A7 T4: an AP that slept with its tick stopped records the ticks
@@ -250,6 +254,8 @@ int psi_read(long res, long cpu) {
     }
     if (res == 1)
         return (int)__atomic_load_n(&g_psi_io.count, __ATOMIC_RELAXED);
+    if (res == 2)                          /* DDR-1188 A8 M3: memory */
+        return (int)__atomic_load_n(&g_psi_mem.count, __ATOMIC_RELAXED);
     return -EINVAL;
 }
 

@@ -361,6 +361,7 @@ extern volatile uint32_t g_rt_threads;
 /* DDR-1188 A6 (C1.5 P5): pressure stall information. Threads waiting for a
  * virtio-blk read; stalled ticks of the last 100 (res 0 CPU, 1 I/O). */
 extern volatile uint32_t g_psi_io_wait;
+extern volatile uint32_t g_psi_mem_wait;   /* DDR-1188 A8 M1 */
 int  psi_read(long res, long cpu);
 
 /* DDR-1188 Amendment 7 (C1.5 P6): tickless idle on the APs. g_nohz is set

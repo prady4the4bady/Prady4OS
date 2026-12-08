@@ -527,9 +527,20 @@ void swap_wset_repay(void) {
     kmutex_unlock(&mm->lock);
 }
 
+static unsigned swap_reclaim_pass(struct mm *own);
+
+/* DDR-1188 A8 M1: a thread in reclaim is stalled on memory. Every caller is
+ * the thread that needs the frame (no background reclaimer). */
 unsigned swap_reclaim(struct mm *own) {
     if (!on_disk() || store_full())
         return 0;                                /* RAM store, or A2.12: full */
+    __atomic_add_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
+    unsigned got = swap_reclaim_pass(own);
+    __atomic_sub_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);   /* C18b */
+    return got;
+}
+
+static unsigned swap_reclaim_pass(struct mm *own) {
     unsigned got = 0, n = mm_ring_count();
     int stop = 0;
     if (mm_wset_count())                         /* A4.2: no limits, no cost */
@@ -609,8 +620,24 @@ static void swap_fail_line(uint32_t slot) {
     kputs("\r\n");
 }
 
-/* 1 swapped in, 0 not a swap entry, -EIO tag/slot/read failure, -ENOMEM no frame. */
+static int swap_in_entry(struct mm *mm, uint64_t va);
+
+/* 1 swapped in, 0 not a swap entry, -EIO tag/slot/read failure, -ENOMEM no frame.
+ * DDR-1188 A8 M1: only a real swap entry counts as a memory stall; a fault on
+ * a page that was never swapped returns before the count is raised. */
 int swap_in_locked(struct mm *mm, uint64_t va) {
+    if (!mm)
+        return 0;
+    uint64_t *pte = sw_leaf(mm->cr3, va & ~0xFFFull);
+    if (!pte || (*pte & SW_PRESENT) || !(*pte & PTE_SW_SWAP))
+        return 0;
+    __atomic_add_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
+    int r = swap_in_entry(mm, va);
+    __atomic_sub_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
+    return r;
+}
+
+static int swap_in_entry(struct mm *mm, uint64_t va) {
     if (!mm)
         return 0;
     va &= ~0xFFFull;
