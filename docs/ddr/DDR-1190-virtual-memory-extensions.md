@@ -3104,7 +3104,7 @@ The arms run in this order: H0, H, H1, H2, H5, H4, H3.
 
 **Which arms each mutant reaches.** M8 removes the only source of `-EBUSY`, so
 it is red on H0, H, H4 and H3: each of those expects `-EBUSY` or a resident
-locked page. It leaves H1, H2 and H5 green. M8b, M8c, M8d and M8f each
+locked page. It leaves H1 and H2 green (H5 did not exist on its tree). M8b, M8c, M8d and M8f each
 reach only their own arm: H1, H2, H3 and H5. M8e reaches H4 and H3: both arms
 act on the first page of L, and once M8e drops that page's lock in H4 it stays
 unlocked, so H3's last eviction succeeds too. Every mutant's set of red arms
@@ -3120,7 +3120,10 @@ M8c [47836726115](https://github.com/prady4the4bady/Prady4OS/actions/runs/478367
 M8d [47873745595](https://github.com/prady4the4bady/Prady4OS/actions/runs/47873745595),
 M8e [47897673537](https://github.com/prady4the4bady/Prady4OS/actions/runs/47897673537) and
 M8f [47845639742](https://github.com/prady4the4bady/Prady4OS/actions/runs/47845639742) on `6e1d3c2`.
-Each is red on the arms above and green on the rest.
+Each is red on the arms above. The three on `6e1d3c2` are green on the rest.
+The three on `a02abc6` are green on the rest of H0–H4, but that tree has no
+arm H5, so H5 is untested for M8, M8b and M8c (none of the three touches the
+privacy check H5 tests).
 
 **Not gated, recorded:**
 
