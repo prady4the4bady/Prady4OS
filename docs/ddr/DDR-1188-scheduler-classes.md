@@ -709,3 +709,67 @@ Written as design before any P6 code, read from P5's head (`c15-p5` at `b8bead4`
 **Risk.** The AP idle path is where OPEN-2, OPEN-12/13 and the `[apfreeze]` signatures live. In ordinary gate runs no AP reaches `hlt` (the pollers), so the stop engages almost only on the isolated CPU of arms L–L2. That is both the safety margin and a coverage gap: a real idle system exercises T2–T5 far more than CI does. Every P6 PR runs the whole gate set. A new `[apfreeze]`, `[rcu] stall` or hang signature is a stop.
 
 QEMU (TCG, 4 vCPU) only. Not verified on real hardware. This record does not close OPEN-1/2/12/13 or U1-U3.
+
+## Amendment 8 (2026-12-08): memory pressure stall information, after C2.1
+
+Design only; no code for it exists when this is written. It is read from `dev/phase1` = `ebaa1b1` (#184). §2 and A6 P1 deferred memory pressure until C2.1 could stall a thread on reclaim. C2.1 P1b (#175) added that reclaim, P2 (#177) the page cache, P3 (#181) working sets, and P4a (#183) `mlock`. P4b (huge pages) is waiting on the operator (#45 7506022488) and does not change where a thread waits for memory.
+
+**What exists.**
+- `swap_reclaim(own)` (`swap.c`) is the only reclaim. Three paths call it, and each runs in the thread that needs the frame:
+  - `swap_wmark`, which reclaims below the low watermark before an allocation;
+  - `swap_frame_alloc`, for a user frame;
+  - `swap_in_locked`, for the frame a swapped-out page comes back into.
+  No kernel thread reclaims in the background, so every call is a thread waiting for memory.
+- `swap_in_locked` also waits for the page itself. On the disk store that is a read of the slot and an AEAD open.
+- A6 P2's windows and `psi_record`, sampled by `psi_tick`. CPU 0's tick already samples the I/O window, and A7 T1 keeps that CPU ticking.
+
+**M1. Definition.** As A6 P1: `some` is the number of ticks, out of the last 100 sampled, in which at least one thread was stalled.
+- **Memory, system-wide.** A tick is *stalled* when at least one thread is:
+  - inside `swap_reclaim`; or
+  - inside `swap_in_locked` for a PTE that is a swap entry.
+
+  A counter `g_psi_mem_wait` is raised when such a wait starts and lowered when it ends, on every return path. This is how A6 P1 counts I/O.
+- **Where the swap-in count is raised.** In a wrapper, after the cheap check that the PTE is a swap entry. `swap_in_locked` is called on every fault in the arena and by the `mlock` fault-in. A fault on a page that was never swapped is not a memory stall, so counting it would put noise in the window.
+- **Only CPU 0's tick samples it**, as the I/O window, so its time base is one CPU's ticks.
+- **Not counted:**
+  - `vfs_pcache_shrink`: dropping clean cache pages is bounded and never sleeps on a disk.
+  - A page-table or kernel-stack allocation that fails without reclaim, because it never waits.
+  - Linux's `full` (all non-idle threads stalled). This OS has `some` only, as A6.
+- **Deviation from Linux, stated.** Linux also counts thrashing on the page cache (a refault of a recently evicted file page). This OS's page cache evicts only clean pages, and a refault is an ordinary VFS read, counted as I/O when it reaches the disk. Memory `some` here means a thread waiting for reclaim or for its own page to come back from swap.
+
+**M2. The window.** A third A6 P2 window, `g_psi_mem`, written only by CPU 0's tick, next to the I/O sample.
+
+**M3. The interface.** `SYS_PSI` (NSI 124) takes `res` 2 for memory, with `cpu` ignored, as `res` 1. Nothing else changes: `res` 0 and 1 are as before, and any other `res` stays `-EINVAL`. No new NSI.
+
+**M4. Arms and mutants (gate `smoke-mempressure`, shard 7).** Arm A (DDR-1190 A2) already drives the reclaim. A child maps and touches more pages than are free, so its own allocations call `swap_reclaim` on the disk store for seconds.
+- **The sampler.** Before arm A's child, `role_main` spawns a child that reads `SYS_PSI(2, 0)` every 10 ms. It keeps the largest value in word 3 of the existing shm segment, stops when word 2 is set, and exits. Word 0 is D's and K's release flag, and each page's word 1 holds D's data, so words 2 and 3 are free.
+- **Arm Y.** After arm B's line, `role_main` sets word 2, reaps the sampler, and prints `PRADYOS_MEM_Y peak=<n>`. The sentinel `PRADYOS_MEM_Y psi_ok=1` requires `peak > 0`.
+- **Arm Y0.** After a 2 s nap, the read must be between 0 and 5 inclusive.
+  - 5 and not 0, as A6's K0: arm D's and K's idle children wake from `nanosleep` every 100 ms. A page of theirs that arm A evicted comes back by a swap-in, which is a real memory stall of a tick or two.
+  - The sentinel is `PRADYOS_MEM_Y0 idle_ok=1`.
+
+| Arm | Assertion | Mutant | What the mutant breaks |
+|---|---|---|---|
+| Y | during arm A's pressure, memory `some` read on any 10 ms sample is above 0 at least once | C18 | `g_psi_mem_wait` is never raised (always 0) |
+| Y0 | 2 s after arm A's child is reaped, memory `some` is between 0 and 5 | C18b | `swap_reclaim` never lowers the count, so the window fills and stays at 100 |
+
+- **Vacuity, read from the code before writing.** On `ebaa1b1`, `SYS_PSI(2, …)` is `-EINVAL`.
+  - Y fails because the peak stays at -22.
+  - Y0 fails because the read is negative and the arm requires `0 ≤ n ≤ 5`.
+- **Arms on different mutants.** C18 leaves Y0 green, because the window stays at 0. C18b leaves Y green, because the count is raised.
+- **Plan.** Each mutant is built and run locally to screen it, then in CI on the final head. A gate never seen red proves nothing.
+- **Arm I and later arms are untouched.** The sampler only reads, and it ends before arm C2's scan.
+
+**M5. Size.** The kernel change is a counter, two raise/lower pairs (one in `swap_reclaim`, one in the swap-in wrapper), one `psi_record` call and one branch in `psi_read`: expected well under 1 KB. The memtest additions go into `.rodata`, as the embedded user image.
+- In the binding `LOCKDEP=1` build, `.text` had about 1,081 B left before its next 4 KiB page, and `.rodata` 2,176 B (#45 7506022488). Both are measured on the code head before the PR opens.
+- A crossing of either boundary is a stop and a #45 question, not a workaround.
+
+**Not gated (stated):**
+- the swap-in half of the count on its own: arm A's child is reaped before Y0, and no arm swaps a page in while the sampler reads;
+- the `mlock` fault-in path;
+- CPU 0 as the sampling CPU;
+- `-EINVAL` for `res` 3.
+
+**Risk.** Two atomics on each reclaim pass and each swap-in, and one more window update on CPU 0's tick. The tick is on the scheduling path where OPEN-2 and OPEN-12/13 live. The PR runs the whole gate set, and a new `[apfreeze]` or hang signature is a stop.
+
+QEMU (TCG, 4 vCPU) only. Not verified on real hardware. This record does not close OPEN-1/2/12/13 or U1-U3.
