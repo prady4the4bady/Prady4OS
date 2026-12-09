@@ -8363,3 +8363,37 @@ the 2026-11-22 entry are lifted.
   `smoke-shell` passes. Mutants M8, M8b–M8f run in CI.
 - **Not gated:** agents' `-EPERM`; the prefault's error path.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-09 — DDR-1183 Amendment 6: stage-2 window 57 -> 58 chunks
+
+- **Authorised by** the operator, #45 7517538153 item 2, option (a).
+  `KRELOC_RESERVE` and KASLR are unchanged.
+- **Why.** C2.1 P4b (huge pages) is over the 1,867,776 B gate in its
+  `LOCKDEP=1` build: 1,868,248 B, 472 B over, measured locally on the P4b
+  prototype over `72468c0` (#45 7506022488).
+- **The change:**
+  - `mov cx, 58` and `KIMG_SIZE equ 58 * 0x8000`;
+  - the size gate `-le 1900544`, in `Makefile` and
+    `tools/ci/status_report.sh`;
+  - `KIMG_WINDOW` 0x1D0000.
+
+  The live size and headroom pairings in `CLAUDE.md`, `SESSION_HANDOFF.md`,
+  `docs/PRE_LAUNCH_CHECKLIST.md` and ADR-040's table are recomputed against
+  1,900,544 B. The kernel sizes are unchanged.
+- **The 4 MiB kernel-window check** (image plus BSS ≤ 0x800000) passes for
+  every build measured, on this tree and on the P4b prototype. The worst case
+  is a full 58-chunk window plus the largest BSS (335,272 B, `RCU_TORTURE=1`),
+  which is 1,958,488 B under (DDR-1183 A6 table).
+- **Locally:**
+  - zero warnings in the default, `LOCKDEP=1` and `RCU_TORTURE=1` builds;
+  - default `kernel.bin` 1,847,768 B (sha256 `32b2df2f0cf2bc65…`), passing the
+    coupling assertion; `LOCKDEP=1` 1,864,152 B; `RCU_TORTURE=1` 1,860,056 B;
+  - mutant S1''''' (`mov cx, 57`, with `KIMG_SIZE` and the gate at 58) fails
+    the build with the coupling message.
+- **Not exercised by this PR:** the window's new tail, 1,867,776 to
+  1,900,544 B. Its first evidence is P4b on this base.
+- **The pattern** (DDR-1183 A6.2): six raises since 2026-11-19; five chunks
+  remain before the 2 MiB disk image binds at 63. A6.3 proposes moving the
+  gate-only probe ELFs out of `kernel.bin`, for the operator to decide.
+
+QEMU (SeaBIOS and OVMF) only, not verified on real hardware.

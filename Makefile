@@ -963,7 +963,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(
 	@# instead of packaging the rejected binary (CodeRabbit on #169).
 	python3 tools/kreloc/kreloc.py --slide-check $(KERNEL_ELF) $(KERNEL_BIN) build/kernel-slid.bin 0x200000 \
 	    || { rm -f $(KERNEL_BIN); exit 1; }
-	@test "$$(wc -c < $(KERNEL_BIN))" -le 1867776 || { echo "kernel.bin exceeds 1,867,776 B — the stage-2 read window (57x64 sectors from LBA 17; DDR-733, raised by DDR-827, DDR-960, DDR-1183, its A1, A2, A3, A4 and A5). Raise the chunk count in boot/stage2/stage2.asm (with KIMG_SIZE and this gate: the assertion below checks they agree). The 2 MiB disk image does NOT need to grow until 63 chunks. The kernel window is 4 MiB since DDR-1183 A2 (PT_HI and PT_HI2, ceiling 0x800000, checked next)."; exit 1; }
+	@test "$$(wc -c < $(KERNEL_BIN))" -le 1900544 || { echo "kernel.bin exceeds 1,900,544 B — the stage-2 read window (58x64 sectors from LBA 17; DDR-733, raised by DDR-827, DDR-960, DDR-1183, its A1, A2, A3, A4, A5 and A6). Raise the chunk count in boot/stage2/stage2.asm (with KIMG_SIZE and this gate: the assertion below checks they agree). The 2 MiB disk image does NOT need to grow until 63 chunks. The kernel window is 4 MiB since DDR-1183 A2 (PT_HI and PT_HI2, ceiling 0x800000, checked next)."; exit 1; }
 	@c=$$(sed -n 's/^ *mov cx, \([0-9]*\) *; DDR-1183.*/\1/p' $(STAGE2_SRC)); \
 	 k=$$(sed -n 's/^KIMG_SIZE *equ \([0-9]*\) \* 0x8000.*/\1/p' $(STAGE2_SRC)); \
 	 g=$$(sed -n 's/.*wc -c < $$(KERNEL_BIN))" -le \([0-9]*\) .*/\1/p' Makefile); \
@@ -976,8 +976,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(
 
 # Lay the three artifacts onto a 1 MiB raw disk at fixed LBAs:
 #   LBA 0  stage1 (512 B MBR)   LBA 1  stage2 (<= 16 sectors)   LBA 17  kernel
-# Stage 1 loads 16 sectors of Stage 2; Stage 2 bounce-loads 57x64 sectors of the
-# kernel from LBA 17 to 4 MiB (DDR-733, window raised by DDR-960, DDR-1183 and its A1-A5) — LBAs
+# Stage 1 loads 16 sectors of Stage 2; Stage 2 bounce-loads 58x64 sectors of the
+# kernel from LBA 17 to 4 MiB (DDR-733, window raised by DDR-960, DDR-1183 and its A1-A6) — LBAs
 # hard-coded in the asm, match here.
 image: $(IMG)
 
