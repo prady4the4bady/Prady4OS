@@ -773,3 +773,21 @@ Design only; no code for it exists when this is written. It is read from `dev/ph
 **Risk.** Two atomics on each reclaim pass and each swap-in, and one more window update on CPU 0's tick. The tick is on the scheduling path where OPEN-2 and OPEN-12/13 live. The PR runs the whole gate set, and a new `[apfreeze]` or hang signature is a stop.
 
 QEMU (TCG, 4 vCPU) only. Not verified on real hardware. This record does not close OPEN-1/2/12/13 or U1-U3.
+
+**M6. Review fixes (2026-12-09), on #185's first head `cd3a624`.** Design only; the code follows in its own commit. Three findings, each checked against the source before being accepted.
+
+- **M6.1 The working-set repay path is reclaim too (Codex on #185, P2).** "What exists" above says `swap_reclaim` is the only reclaim. That is wrong. `swap_wset_repay` (DDR-1190 A4) runs before a syscall for a thread over its soft limit. It calls `reclaim_scan` directly, whose eviction writes to the disk store, without going through `swap_reclaim`. The thread waits for memory there too. **Fix:** `swap_wset_repay` raises the count around its `reclaim_scan` loop, after its early returns, so only a pass that can evict is counted.
+- **M6.2 A reclaimer can leave without lowering the count (CodeRabbit on #185).** In `swap_reclaim_pass`, `mm_put` can drop the last reference to an exiting process. That runs dirty-file write-back, which can `yield()` on a contended mount. Since DDR-1090, `yield()` honours a pending SIGKILL by calling `sched_exit`, which does not return. The lower in `swap_reclaim` is then skipped, and the window reads 100 until reboot. **Fix:**
+  - Each thread keeps its own depth, `psi_mem` in `struct tcb`. `kmalloc` does not zero, so `sched_create_state` sets it to 0.
+  - `psi_mem_enter()` and `psi_mem_leave()` in `sched.c` change the thread's depth and the global count together. All three sites in `swap.c` use them.
+  - `sched_exit_common` subtracts any depth the exiting thread still holds from the global count, once.
+  - A depth, not a flag, because the sites can nest: a swap-in can reclaim for its frame.
+- **M6.3 The sampling CPU must be one that never stops its tick (CodeRabbit on #185).** `psi_tick` samples the system-wide windows when `cpu_idx == 0`. `sched_nohz_enter` (A7) keeps the tick running on the BSP, chosen by `is_bsp`, not by index. `percpu_init_bsp` supports a BSP at a roster index other than 0, and then CPU 0 is an AP that can stop its tick. **Fix:** sample on `pc->is_bsp`. This applies to the I/O window (A6 P1) as well as memory: the defect is the same line. On QEMU the BSP is roster index 0, so the behaviour there is unchanged.
+
+**Gates and mutants after M6.** The arms do not change.
+- C18 now removes the enter and leave calls at all three sites; C18b removes the leave in `swap_reclaim`. Both are re-run in CI on the new head.
+- **Not gated (stated):**
+  - M6.1's repay path: no arm sets a soft limit while the sampler reads;
+  - M6.2's exit release: it needs SIGKILL delivered while a reclaimer yields inside write-back, which no arm can schedule;
+  - M6.3: no QEMU configuration here puts the BSP at another roster index.
+- **Size:** one 32-bit field per thread, two small functions and one branch in the exit path, measured on the code head.
