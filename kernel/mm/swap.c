@@ -534,9 +534,7 @@ static unsigned swap_reclaim_pass(struct mm *own);
 unsigned swap_reclaim(struct mm *own) {
     if (!on_disk() || store_full())
         return 0;                                /* RAM store, or A2.12: full */
-    __atomic_add_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
     unsigned got = swap_reclaim_pass(own);
-    __atomic_sub_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);   /* C18b */
     return got;
 }
 
@@ -631,9 +629,7 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
     uint64_t *pte = sw_leaf(mm->cr3, va & ~0xFFFull);
     if (!pte || (*pte & SW_PRESENT) || !(*pte & PTE_SW_SWAP))
         return 0;
-    __atomic_add_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
     int r = swap_in_entry(mm, va);
-    __atomic_sub_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
     return r;
 }
 
