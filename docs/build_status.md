@@ -8385,3 +8385,13 @@ the 2026-11-22 entry are lifted.
 - **Not gated:** the swap-in half alone, the `mlock` fault-in, `res` 3's
   `-EINVAL`.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-09 — C1.5 memory PSI: review fixes (DDR-1188 A8 M6)
+
+- **M6.1** (Codex on #185): `swap_wset_repay` counts its `reclaim_scan` loop as a memory wait.
+- **M6.2** (CodeRabbit on #185): each thread keeps its depth in `tcb.psi_mem` (set to 0 in `sched_create_state`); `psi_mem_enter`/`psi_mem_leave` change it with the global count, and `sched_exit_common` releases what a thread killed in `yield()` inside reclaim still holds.
+- **M6.3** (CodeRabbit on #185): the I/O and memory windows are sampled by the BSP's tick (`is_bsp`), not by roster index 0.
+- **Locally:** zero warnings; default `kernel.bin` 1,847,768 B (sha256 `d7ada9b7986e10da…`), `LOCKDEP=1` 1,864,152 B: no size change, the code fits the existing page slack. `smoke-mempressure` PASS (Y `psi_ok=1 peak=100`, Y0 `idle_ok=1 after=0`, all earlier arms unchanged); `smoke-shell` PASS (78 forbidden patterns clean).
+- **Not gated** (A8 M6, stated): the repay path, the exit release, a BSP at another roster index.
+
+QEMU (TCG) only, not verified on real hardware.

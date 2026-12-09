@@ -511,6 +511,7 @@ void swap_wset_repay(void) {
     uint64_t rss = hi ? wset_resident(mm) : 0;
     uint64_t left = rss > hi ? rss - hi : 0;
     int stop = 0;
+    psi_mem_enter();                             /* DDR-1188 A8 M6.1 */
     while (left) {
         unsigned b = left < SWAP_RECLAIM_BATCH ? (unsigned)left : SWAP_RECLAIM_BATCH;
         unsigned got = reclaim_scan(mm, b, &stop);   /* M23c */
@@ -518,6 +519,7 @@ void swap_wset_repay(void) {
         if (!got || stop)
             break;                               /* nothing taken, or an error */
     }
+    psi_mem_leave();
     /* A4.10: a walk that stopped on a full store keeps the debt (the entry
      * test's rule), decided by its own stop reason: another CPU may free a
      * slot before any re-check. A device error (A2.18) or nothing left to
@@ -534,9 +536,9 @@ static unsigned swap_reclaim_pass(struct mm *own);
 unsigned swap_reclaim(struct mm *own) {
     if (!on_disk() || store_full())
         return 0;                                /* RAM store, or A2.12: full */
-    __atomic_add_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
+    psi_mem_enter();
     unsigned got = swap_reclaim_pass(own);
-    __atomic_sub_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);   /* C18b */
+    psi_mem_leave();                             /* C18b */
     return got;
 }
 
@@ -631,9 +633,9 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
     uint64_t *pte = sw_leaf(mm->cr3, va & ~0xFFFull);
     if (!pte || (*pte & SW_PRESENT) || !(*pte & PTE_SW_SWAP))
         return 0;
-    __atomic_add_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
+    psi_mem_enter();
     int r = swap_in_entry(mm, va);
-    __atomic_sub_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
+    psi_mem_leave();
     return r;
 }
 
