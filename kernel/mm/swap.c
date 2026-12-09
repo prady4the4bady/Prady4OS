@@ -536,7 +536,6 @@ unsigned swap_reclaim(struct mm *own) {
         return 0;                                /* RAM store, or A2.12: full */
     __atomic_add_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
     unsigned got = swap_reclaim_pass(own);
-    __atomic_sub_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);   /* C18b */
     return got;
 }
 
