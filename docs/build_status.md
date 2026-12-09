@@ -8395,3 +8395,8 @@ the 2026-11-22 entry are lifted.
 - **Not gated** (A8 M6, stated): the repay path, the exit release, a BSP at another roster index.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-09 — C1.5 memory PSI: one BSP flag (DDR-1188 A8 M6.4)
+
+- `percpu_init_bsp` now clears slot 0's `is_bsp` when it migrates the early claim to the BSP's roster slot. Before, the AP that reused slot 0 kept the flag, so two CPUs passed every `is_bsp` test. That made M6.3's PSI writer two CPUs, and it already misled `sched_nohz_enter`, the SMP resched and lockdep scans and virtio-blk.
+- Not gated: on QEMU the BSP is roster index 0 and the migration branch does not run. QEMU (TCG) only, not verified on real hardware.
