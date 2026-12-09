@@ -538,7 +538,6 @@ unsigned swap_reclaim(struct mm *own) {
         return 0;                                /* RAM store, or A2.12: full */
     psi_mem_enter();
     unsigned got = swap_reclaim_pass(own);
-    psi_mem_leave();                             /* C18b */
     return got;
 }
 
