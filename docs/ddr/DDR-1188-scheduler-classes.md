@@ -783,11 +783,12 @@ QEMU (TCG, 4 vCPU) only. Not verified on real hardware. This record does not clo
   - `sched_exit_common` subtracts any depth the exiting thread still holds from the global count, once.
   - A depth, not a flag, because the sites can nest: a swap-in can reclaim for its frame.
 - **M6.3 The sampling CPU must be one that never stops its tick (CodeRabbit on #185).** `psi_tick` samples the system-wide windows when `cpu_idx == 0`. `sched_nohz_enter` (A7) keeps the tick running on the BSP, chosen by `is_bsp`, not by index. `percpu_init_bsp` supports a BSP at a roster index other than 0, and then CPU 0 is an AP that can stop its tick. **Fix:** sample on `pc->is_bsp`. This applies to the I/O window (A6 P1) as well as memory: the defect is the same line. On QEMU the BSP is roster index 0, so the behaviour there is unchanged.
+- **M6.4 `is_bsp` must be set on one CPU only (CodeRabbit on #185, against M6.3).** `percpu_init_early` sets `is_bsp` in slot 0. When the BSP's roster index is not 0, `percpu_init_bsp` copies slot 0 into the BSP's slot and clears slot 0's `present`, but not its `is_bsp`. `percpu_init_cpu` then reuses slot 0 for the AP at index 0 and does not clear it either. Two CPUs carry `is_bsp`. Under M6.3 both record the I/O and memory windows, and `psi_record`'s unlocked update can lose a count when they race. The same stale flag already misleads the other `is_bsp` users (`sched_nohz_enter`, the SMP resched and lockdep scans, virtio-blk), so the defect predates this amendment; M6.3 adds one more consumer. **Fix (root cause, at the copy):** `percpu_init_bsp` clears `g_percpu[0].is_bsp` when it migrates the claim. The BSP's slot keeps the flag it copied. On QEMU the BSP is roster index 0, the branch does not run, and nothing changes.
 
 **Gates and mutants after M6.** The arms do not change.
 - C18 now removes the enter and leave calls at all three sites; C18b removes the leave in `swap_reclaim`. Both are re-run in CI on the new head.
 - **Not gated (stated):**
   - M6.1's repay path: no arm sets a soft limit while the sampler reads;
   - M6.2's exit release: it needs SIGKILL delivered while a reclaimer yields inside write-back, which no arm can schedule;
-  - M6.3: no QEMU configuration here puts the BSP at another roster index.
+  - M6.3 and M6.4: no QEMU configuration here puts the BSP at another roster index, so the migration branch never runs under any gate.
 - **Size:** one 32-bit field per thread, two small functions and one branch in the exit path, measured on the code head.
