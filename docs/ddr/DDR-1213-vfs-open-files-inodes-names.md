@@ -88,7 +88,17 @@ run, so each is marked "from the code".
 - New `struct vfs_inode`, keyed by (mount, `fs->ident`), with a reference
   count held by each OFD and by the page cache's write-back handle.
 - `vfs_open` and `vfs_create` find or insert the inode; each OFD points to it.
-  The FAT32 `size` moves to the inode, so every description sees one size.
+  The driver's whole handle moves to the inode: the `struct vfs_file`
+  fields `size`, `cookie`, `dirent_clus` and `dirent_off` (`vfs.h:22-28`).
+  Every description of the file reads, writes and truncates through that
+  one copy, under the mount lock (CodeRabbit on #189, 4879305389).
+  This matters for FAT32's `cookie`, the first cluster. It is 0 for an
+  empty file, and `fat32_write` sets it on the handle it was given
+  (`fat32.c:619`). With a copy per description, two opens of one empty
+  file would each allocate a chain on their first write. The second
+  `dirent_update` would then orphan the first chain. With one copy, the
+  first write's cluster is the one every later read, write and
+  `fat32_truncate` uses.
 - `vfs_unlink` of a file whose inode has references removes the name only and
   marks the inode orphaned. The driver frees the storage when the last
   reference drops:
@@ -158,8 +168,8 @@ run, so each is marked "from the code".
     a no-op when a snapshot may hold the blocks. This fixes the same leak
     for `ftruncate`, which has had it since DDR-866.
     **Order (CodeRabbit on #189, 4873290581):** this reclaim lands only
-    with, or after, the copy-on-write free list below and its arms I9 and
-    I10. A new reclaim path must not feed blocks into a list that a crash
+    with, or after, the copy-on-write free list below and its arms I9,
+    I10 and I10b. A new reclaim path must not feed blocks into a list that a crash
     can pair with a root that still uses them. Until then, `sfs_truncate`
     keeps today's behaviour: it leaks what it drops and corrupts nothing.
     `O_TRUNC` on SFS therefore leaks one file's blocks per truncating open
@@ -189,7 +199,15 @@ run, so each is marked "from the code".
     without them. That is the plain
     `sfs_commit` and `sfs_txn_commit` alike. `sfs_txn_abort` clears the
     pending list. A full pending list leaks the run, the same bounded
-    policy `free_run` has today. This covers `sfs_unlink` as well as
+    policy `free_run` has today.
+    `sfs_unlink` queues its frees only after the tombstone `bt_insert`
+    succeeds (CodeRabbit on #189, 4879305396). It reads the inode's
+    extents first and frees after the insert. Today it frees first
+    (`sfs.c:1205-1229`), so a failed insert leaves the file named with its
+    blocks on the free list. That is an older defect, fixed by the same
+    reordering. Frees already pending from earlier operations are not
+    touched. This is not gated: `bt_insert` fails only on an allocation or
+    I/O error, and no harness injects one there. This covers `sfs_unlink` as well as
     `sfs_truncate`, so the crash window in `sfs_unlink` is closed by the
     same change. One known gap stays out of scope: runs an aborted
     transaction took from `free_runs` are not given back (a bounded leak,
@@ -221,9 +239,21 @@ run, so each is marked "from the code".
       the superblock write publishes them. A crash before that write
       leaves the old root with the old list, untouched.
     - The journal record gains `free_list_blk`, inside its CRC.
-      `sfs_txn_commit` saves the list first, then writes the journal, then
-      the superblock. Replay then installs the root and the list that go
-      with it.
+    - **The list is saved exactly once per commit** (CodeRabbit on #189,
+      4879305408). Today `sfs_write_super` calls `sfs_freelist_save`
+      itself (`sfs.c:243`). With two blocks, a second save in the same
+      commit would write the block the first save filled and swap the
+      names back. The superblock would then name the old list while the
+      journal names the new one. So `sfs_write_super` no longer saves the
+      list; it publishes the names it is given. Each path saves once, in
+      this order:
+      - plain commit (`sfs_commit`): save the list, then write the
+        superblock;
+      - transaction commit (`sfs_txn_commit`): save the list, write the
+        journal, then write the superblock;
+      - replay at mount: no save. Make `free_list_blk` from the journal
+        current and the other block the alternate, load the list from it,
+        then write the superblock.
     The new superblock field and the larger journal CRC are an on-disk
     change. They fall under §4 question 1.
   - ext4 refuses writes (and so `O_TRUNC`) as today.
@@ -279,6 +309,16 @@ run, so each is marked "from the code".
     B. Run the commit up to and including the journal write, but write no
     superblock, as in step (3). Remount, so replay runs. B must read back,
     and the loaded free list must hold none of B's blocks.
+  - **I10b** (SFS, the same self-test, bit 64): commit a transaction that
+    writes file B, with no crash, then remount. The loaded free list must
+    hold none of B's blocks, and the superblock and the journal must name
+    the same free-list block.
+  - **I11** (FAT32): create an empty file and open it twice, two separate
+    opens, so two descriptions. Write 4 KiB through the first, then 4 KiB
+    at offset 4096 through the second. Read 8 KiB back through either; it
+    must be both parts in order. The FAT's free-cluster count must have
+    fallen by exactly the clusters for 8 KiB, so no orphaned chain is
+    left.
     The crash between `bt_insert` and the superblock write, outside a
     transaction, is not gated: no harness crashes at that point. It is
     recorded as not gated.
@@ -303,6 +343,10 @@ run, so each is marked "from the code".
     superblock names. Target I9.
   - **V4i**: `sfs_txn_commit` writes the journal before it saves the list,
     and replay ignores `free_list_blk`. Target I10.
+  - **V4k**: `sfs_write_super` saves the list again, as today. Target
+    I10b: the superblock names the pre-transaction list.
+  - **V4j**: each description keeps its own copy of the handle, as today.
+    Target I11: the second write allocates a second chain.
 
 ### P3. The name cache (dentries)
 
@@ -315,6 +359,21 @@ run, so each is marked "from the code".
 - Needs a new driver op `fs->lookup(ctx, parent_ident, name, &ident)`; P3
   adds it for SFS and FAT32 first. A driver without it keeps whole-path
   `fs->open` and is not cached.
+- **A cache hit becomes a handle without a walk** (CodeRabbit on #189,
+  4879305416). If P2's inode table already holds the ident, the hit takes
+  the handle from that inode. Otherwise a new driver op,
+  `fs->open_ident(ctx, ident, &vfs_file)`, builds the handle from the ident
+  alone:
+  - FAT32: the ident is the directory entry's place (`fat32_ident`,
+    `fat32.c:800`). `open_ident` reads that one entry for the first cluster
+    and the size.
+  - SFS: the ident holds the inode number, and the inode block is found
+    through `inode_block_of`.
+  If the entry is gone, `open_ident` returns `-ENOENT` (on FAT32 the slot
+  reads free or deleted). The cache entry is then dropped and the open
+  falls back to a walk. That cannot happen while the cache drops entries on
+  every name change, but it costs nothing to check. D1 counts directory
+  walks, not `open_ident` calls, which are one entry read each.
 - Gate: the cache is a cost saving, so the gate checks both correctness and
   the count of driver lookups (static counts, not timings, per the
   performance-claims rule):
@@ -411,8 +470,8 @@ run, so each is marked "from the code".
      with it. The free list is still written in place. That crash hole is
      older than this record (DDR-889) and is recorded as an open defect.
    - `sfs_truncate` gains no reclaim. The copy-on-write free list, the
-     truncate reclaim and arms I6, I9 and I10 (mutants V4e, V4h and V4i)
-     land together, with the format change.
+     truncate reclaim and arms I6, I9, I10 and I10b (mutants V4e, V4h,
+     V4i and V4k) land together, with the format change.
 2. **Mount-point names (P4).** Proposed: `/fat`, `/sfs`, `/ext4`,
    `/persist`, with the root mount as `/`. This changes what user programs
    see, so it is V1 scope.
