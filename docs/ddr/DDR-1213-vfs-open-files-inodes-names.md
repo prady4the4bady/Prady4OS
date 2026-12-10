@@ -246,8 +246,11 @@ run, so each is marked "from the code".
       leaves the on-disk root naming an overwritten block.
     P2 gives `free_run` a pending list, `pending_runs`, the same size as
     `free_runs`. `free_run` appends there, never to `free_runs`.
-    `sfs_freelist_save` moves the pending runs into `free_runs`, and so
-    into the list it writes. It does this after its one-time
+    `sfs_freelist_save` writes `free_runs` plus the pending runs to the
+    list block, but leaves both in-memory lists as they are. Only after
+    the superblock write succeeds does the commit move the pending runs
+    into `free_runs` (CodeRabbit on #189, 4880789405), so a failed save
+    or a failed later write leaves them pending. The save does this after its one-time
     `alloc_block` for `free_list_blk` (`sfs.c:291`), so that allocation
     cannot take a pending block before the superblock is written. The runs
     become reusable in the same superblock write that publishes the root
@@ -329,8 +332,11 @@ run, so each is marked "from the code".
       run becomes reusable, and the on-disk root, list and superblock stay
       the last published set. Not gated: no harness injects an
       allocation or write failure at that point; recorded as not gated.
-    - **A failed journal or superblock write publishes nothing either**
-      (CodeRabbit on #189, 4880746059). Today `wr_block` and
+    - **A failed journal or superblock write leaves the mount's last
+      published state** (CodeRabbit on #189, 4880746059). No later write
+      on that mount builds on the failed commit; the next mount may still
+      find that commit complete on disk and replay it, as the cases below
+      say (CodeRabbit on #189, 4880789405). Today `wr_block` and
       `sfs_barrier` drop the device's result, though `bd->write` and
       `bd->flush` both return one (`blk.h`). P2 returns it through
       `wr_block` and `sfs_barrier`, and the publication path checks each
@@ -339,8 +345,9 @@ run, so each is marked "from the code".
       mount enters a failed state (`c->failed`, set once, cleared only
       by a new mount): every later write, create, unlink, rename,
       truncate and commit on that mount returns `-EIO`, and reads still
-      work. So the unpublished in-memory root is never published, and
-      the pending frees are never moved to the free list; they are
+      work. So this mount never publishes the failed commit's root again,
+      and its pending frees are never moved to the in-memory free list;
+      they are
       dropped at unmount, a leak and never a reuse. Recovery is the next
       mount, which reads what reached the disk:
       - a failed journal write: the superblock was not written, so the
