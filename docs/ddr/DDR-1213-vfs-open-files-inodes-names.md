@@ -157,6 +157,14 @@ run, so each is marked "from the code".
     extents and the old inode block with `free_run`. `free_run` is already
     a no-op when a snapshot may hold the blocks. This fixes the same leak
     for `ftruncate`, which has had it since DDR-866.
+    **Order (CodeRabbit on #189, 4873290581):** this reclaim lands only
+    with, or after, the copy-on-write free list below and its arms I9 and
+    I10. A new reclaim path must not feed blocks into a list that a crash
+    can pair with a root that still uses them. Until then, `sfs_truncate`
+    keeps today's behaviour: it leaks what it drops and corrupts nothing.
+    `O_TRUNC` on SFS therefore leaks one file's blocks per truncating open
+    until then; this is recorded as a limit. I6 and V4e land with the
+    reclaim.
   - **A freed block is reusable only once a root without it is published**
     (CodeRabbit on #189, 4873189209). An earlier draft said `sfs_unlink`
     frees after `sfs_commit`; it does not. It calls `free_run` and then
@@ -388,10 +396,13 @@ run, so each is marked "from the code".
    bump? Until this is answered, P2 ships without either piece:
    - orphans are freed at the next mount of the same boot only, recorded as
      a limit;
-   - the pending list ships (it needs no format change), but the free list
-     is still written in place. That crash hole is older than this record:
-     it has been there since DDR-889. It is recorded as an open defect, and
-     I9, I10, V4h and V4i land with the format change.
+   - the pending list ships, since it needs no format change. It closes
+     the abort case for the existing `sfs_unlink` reclaim; I8 and V4g land
+     with it. The free list is still written in place. That crash hole is
+     older than this record (DDR-889) and is recorded as an open defect.
+   - `sfs_truncate` gains no reclaim. The copy-on-write free list, the
+     truncate reclaim and arms I6, I9 and I10 (mutants V4e, V4h and V4i)
+     land together, with the format change.
 2. **Mount-point names (P4).** Proposed: `/fat`, `/sfs`, `/ext4`,
    `/persist`, with the root mount as `/`. This changes what user programs
    see, so it is V1 scope.
