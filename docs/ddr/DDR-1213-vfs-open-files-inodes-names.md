@@ -161,6 +161,27 @@ run, so each is marked "from the code".
   SFS and pdrive free their inode number or slot only at `release`, so their
   ident is not reused while an orphan lives; the rekey costs them nothing and
   is done the same way for every driver.
+- **Rename rekeys a FAT32 inode** (CodeRabbit on #189, 4880681972).
+  `fat32_rename` (`fat32.c:726`) moves the entry to a new slot, so the
+  file's ident changes and the old slot is free for the next create. If
+  the inode kept the old key, `open a; rename a b; create a` would find
+  the moved file's inode and show `b`'s bytes as the new `a`. So, under
+  the mount lock, after a successful rename the VFS looks the new name up
+  in the driver, moves a referenced inode and its page-cache entries to
+  the new (mount, ident), and sets its `dirent_clus` and `dirent_off` to
+  the new entry's place. A destination that the rename replaced is
+  orphaned exactly as by an unlink of its last name. On SFS and pdrive
+  the ident does not change on rename, so the rekey finds the same key and
+  does nothing.
+- **Every cache operation uses the inode's key** (CodeRabbit on #189,
+  4880681995). Today `vfs_read_dev` and `vfs_truncate` recompute the
+  page-cache key from `fs->ident` (`vfs.c:964`, `vfs.c:1077`), as do the
+  other cache paths. On FAT32 an orphan's recomputed ident differs from
+  its private key (its `dirent_clus` is 0), so a read would miss its dirty
+  pages and a truncate would miss their write-back. From P2 the inode
+  holds its current key, and every page-cache call (read, write, write-back,
+  truncate, drop) takes it from there; `fs->ident` is called only when
+  the inode is first looked up and when a rename rekeys it.
 - **An orphan never writes its old directory entry** (CodeRabbit on #189,
   4872298029). `fat32_write` ends with `dirent_update(f->dirent_clus,
   f->dirent_off, ...)` (`fat32.c:647`), unconditionally. After the slot is
@@ -168,7 +189,11 @@ run, so each is marked "from the code".
   into the new file's entry. At orphaning, the VFS sets the inode's
   `dirent_clus` to 0, which is never a valid FAT32 directory cluster
   (clusters start at 2), and `fat32_write` skips `dirent_update` when it is
-  0. The orphan's size then lives only in the inode, which is all it needs:
+  0. `fat32_truncate` (new in P2, below) has the same guard: an orphan's
+  `ftruncate(fd, 0)` frees its chain and sets its size to 0 in the inode,
+  and writes no directory entry (CodeRabbit on #189, 4880682008).
+  `dirent_update` with cluster 0 would compute a sector from cluster 0 and
+  write into filesystem metadata (`fat32.c:473-484`). The orphan's size then lives only in the inode, which is all it needs:
   nothing can open it again. SFS and pdrive keep no directory place in the
   handle, so nothing changes for them.
 - **`O_TRUNC` truncates the file, not the name** (CodeRabbit on #189,
@@ -230,8 +255,14 @@ run, so each is marked "from the code".
     `sfs_commit` and `sfs_txn_commit` alike. `sfs_txn_abort` clears the
     pending list. A full pending list leaks the run, the same bounded
     policy `free_run` has today.
-    `sfs_unlink` queues its frees only after the tombstone `bt_insert`
-    succeeds (CodeRabbit on #189, 4879305396). It reads the inode's
+    **An orphan's storage is queued at `release`, not at unlink**
+    (CodeRabbit on #189, 4880682020). When the inode has references, the
+    VFS calls the driver's unlink with a name-only flag: `sfs_unlink`
+    writes the tombstone and queues no frees, and `release` queues the
+    extents and the inode block at the last drop. Without the flag, a
+    commit after the unlink would make an open file's blocks reusable.
+    `sfs_unlink` without the flag queues its frees only after the
+    tombstone `bt_insert` succeeds (CodeRabbit on #189, 4879305396). It reads the inode's
     extents first and frees after the insert. Today it frees first
     (`sfs.c:1205-1229`), so a failed insert leaves the file named with its
     blocks on the free list. That is an older defect, fixed by the same
@@ -268,7 +299,11 @@ run, so each is marked "from the code".
       superblock does not name. It then swaps the two names in memory, and
       the superblock write publishes them. A crash before that write
       leaves the old root with the old list, untouched.
-    - The journal record gains `free_list_blk`, inside its CRC.
+    - The journal record gains `free_list_blk`. It goes in a second
+      area of the record with its own magic and CRC; the first CRC's
+      40-byte span is unchanged, so a record written before P2 still
+      validates and replays (P2 amendment A; CodeRabbit on #189,
+      4880682041).
     - **The list is saved exactly once per commit** (CodeRabbit on #189,
       4879305408). Today `sfs_write_super` calls `sfs_freelist_save`
       itself (`sfs.c:243`). With two blocks, a second save in the same
@@ -284,6 +319,16 @@ run, so each is marked "from the code".
       - replay at mount: no save. Make `free_list_blk` from the journal
         current and the other block the alternate, load the list from it,
         then write the superblock.
+    - **A failed save publishes nothing** (CodeRabbit on #189,
+      4880682028). Today `sfs_freelist_save` returns silently when
+      `alloc_block` or `pmm_alloc_page` fails (`sfs.c:291-297`), and the
+      superblock is written anyway. P2 makes it return an error, and both
+      commit paths stop on it: the plain commit writes no superblock and
+      returns `-EIO`; the transaction commit writes no journal and no
+      superblock and returns `-EIO`. The pending frees stay pending, so no
+      run becomes reusable, and the on-disk root, list and superblock stay
+      the last published set. Not gated: no harness injects an
+      allocation or write failure at that point; recorded as not gated.
     The new superblock field and the larger journal CRC are an on-disk
     change. They fall under §4 question 1.
   - ext4 refuses writes (and so `O_TRUNC`) as today.
@@ -352,6 +397,20 @@ run, so each is marked "from the code".
     The crash between `bt_insert` and the superblock write, outside a
     transaction, is not gated: no harness crashes at that point. It is
     recorded as not gated.
+  - **I1b** (SFS): open A (64 KiB, seeded) and unlink it; then create B
+    with 64 KiB from another seed and commit, so any run freed by the
+    unlink is reused; read A through its fd: CRC32 unchanged.
+  - **I4b** (FAT32): open A and write 8 bytes; unlink A; create B, which
+    takes A's slot; `ftruncate` A's fd to 0. B's directory entry (first
+    cluster and size) is unchanged, and B reads back.
+  - **I13** (FAT32): open A and write "old"; rename A to B; create A and
+    write "new". A's first fd reads "old", an open of B reads "old", an
+    open of A reads "new".
+  - **I14** (FAT32): open A, write 8 KiB (left dirty in the page cache,
+    no `fsync`), unlink A, read 8 KiB through the fd: the bytes written.
+    The step checks that the pages are still dirty before the read and
+    fails with its own reason if not, so the arm cannot pass on a
+    written-back file.
 - Mutants, each on its own arm (an arm may also go red under a mutant aimed
   elsewhere; what matters is that no two mutants have the same arm as their
   target, CodeRabbit on #189, 4872298060):
@@ -377,6 +436,14 @@ run, so each is marked "from the code".
     I10b: the superblock names the pre-transaction list.
   - **V4j**: each description keeps its own copy of the handle, as today.
     Target I11: the second write allocates a second chain.
+  - **V4n**: rename does not rekey the inode. Target I13 (the new A reads
+    "old").
+  - **V4o**: `vfs_read_dev` recomputes the key from `fs->ident`. Target
+    I14 (the read misses the dirty pages).
+  - **V4p**: `fat32_truncate` calls `dirent_update` for an orphan. Target
+    I4b (B's entry is overwritten).
+  - **V4q**: `sfs_unlink` ignores the name-only flag. Target I1b (B reuses
+    A's run).
 
 #### P2 amendment A (Dec 11): the SFS orphan list, in the superblock and in the journal
 
@@ -418,9 +485,11 @@ So:
   `ext_magic` (`"SJX1"`), `ext_crc32`, `free_list_blk`, `orphan_count`
   and `orphans[32]`. Replay uses the new fields only when `ext_magic` and
   `ext_crc32` are both valid; a record from before P2 has zeros there and
-  replays as today. (This replaces "inside its CRC" in the free-list text
-  above: widening the first CRC would make a pre-P2 kernel drop a P2
-  record, and a P2 kernel drop a pre-P2 one.)
+  replays as today, root and counters only: the crash case where the
+  journal write landed and the superblock write did not, under a pre-P2
+  kernel, replays exactly as it does today. Widening the first CRC
+  instead would make a pre-P2 kernel drop a P2 record, and a P2 kernel
+  drop a pre-P2 one (CodeRabbit on #189, 4880682041).
 - **Mount.** After any replay, the orphan pass walks the list. For each
   inode number it frees the extents and the inode block through
   `free_run`, then empties the list and commits once. The list is always
@@ -539,6 +608,15 @@ operator-answers note requires.
   - FAT32 and pdrive: `-EPERM`, as Linux does for filesystems without links.
   - ext4: `-EROFS` until C2.3's ext4 write.
 - `stat` reports `st_nlink` from the inode.
+- **Rename and links** (CodeRabbit on #189, 4880682054). Today
+  `sfs_rename` replaces the destination entry without touching the
+  inode it named (`sfs.c:1270-1298`), and it compares directory keys, not
+  inodes (`sfs.c:1263-1266`). From P5:
+  - a rename that replaces a destination lowers the replaced inode's link
+    count and applies the last-name rule: at 0 its storage is freed, or it
+    is orphaned if an OFD holds it;
+  - a rename whose source and destination resolve to the same inode does
+    nothing and returns 0, as POSIX requires; both names stay.
 - Gate arms:
   - **L1**: link; `stat` on either name gives `st_nlink` 2; write through
     one name and read it through the other.
@@ -554,6 +632,10 @@ operator-answers note requires.
   - **L7**: link a to b; open b (fd 1); unlink a; open b again (fd 2); a
     write through fd 2 is read back through fd 1 (one inode, not two;
     CodeRabbit on #189, 4872298046).
+  - **L8**: link b to c; rename a over b; `stat` c gives `st_nlink` 1;
+    unlink c, and the storage is freed, counted as in I3.
+  - **L9**: link a to b; rename a to b; both names open the same file and
+    `st_nlink` stays 2.
 - Mutants, each on a different arm:
   - **V11**: unlink frees regardless of the link count (L2 red).
   - **V12**: link does not raise the count (L1 red: `st_nlink` 1).
@@ -561,6 +643,10 @@ operator-answers note requires.
   - **V14**: link does not drop the negative entry (L5 red).
   - **V15**: the first unlink orphans and rekeys the inode even though a name
     remains (L7 red).
+  - **V16**: rename leaves the replaced inode's link count as it was (L8
+    red: `st_nlink` 2, and the last unlink frees nothing).
+  - **V17**: rename compares directory keys, not inodes, as today (L9
+    red: a is gone).
   - L6 has no mutant of its own: V4d (P2, target I5) also turns it red, and a
     second mutant of the same `O_TRUNC` line would be the same mutant.
 
@@ -586,7 +672,9 @@ operator-answers note requires.
      there, which is taken as 1.
    - The orphan list and `free_list_alt` would be new superblock fields,
      taken from `reserved`.
-   - The journal record would gain `free_list_blk`, inside its CRC.
+   - The journal record would gain `free_list_blk`, in a second
+     CRC-checked area that leaves the existing CRC span unchanged (P2
+     amendment A).
 
    Is a compatible format extension acceptable, or should SFS get a version
    bump? Until this is answered, P2 ships without either piece:
