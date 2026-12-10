@@ -199,7 +199,11 @@ static long sys_dup2(long a_old, long a_new, long a3, long a4, long a5, long a6)
     } else if (ne->kind == FD_SHM) {
         shm_hold(ne->mnt);                  /* DDR-1178 A3.2: one per entry */
     } else if (ne->kind == FD_VFS && ne->ofd) {
-        vfs_ofd_get(ne->ofd);              /* DDR-1213 P1: one description */
+        /* MUTANT V2 (DDR-1213 P1): dup2 copies the description again. */
+        struct vfs_ofd *n = vfs_ofd_new(&oe->ofd->file);
+        if (!n) { ne->kind = FD_NONE; ne->ofd = 0; return -ENOMEM; }
+        n->off = oe->ofd->off;
+        ne->ofd = n;
     }
     return newfd;
 }
