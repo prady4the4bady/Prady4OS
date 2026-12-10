@@ -3267,14 +3267,14 @@ whole.
 
 | Mutant | Change | Expected red |
 |---|---|---|
-| M24 | `MAP_HUGETLB` ignored: the flag is masked off, so the 4 KiB path maps it | I0, I5, I6 and I7 (the flag is the way into every huge path; I0 is the arm no other mutant turns red) |
+| M24 | `MAP_HUGETLB` ignored: the flag is masked off, so the 4 KiB path maps it | I0, I2, I4, I5, I6 and I7 (the flag is the way into every huge path; I0 is the arm no other mutant turns red. I2 and I4 added in A6.9: their children exit with the probe's verdict) |
 | M24b | `vmm_user_range_ok` refuses a PS leaf again | I1 only |
 | M24c | fork skips a PS leaf again (`continue`) | I2 only |
 | M24d | `munmap` uses `unmap_range` for a huge area | I3 only |
 | M24e | `free_subtree` skips a PS leaf again | I4 only |
 | M24f | the `mprotect` refusal is removed | I5 only (`vmm_protect_range` fails on the PS leaf, but with `-ENOMEM`, not `-EINVAL`) |
 | M24g | the `MAP_FIXED` refusal is removed | I5 only |
-| M24h | the reclaim walker's PD-level PS skip is removed | I6, or the kernel faults: either way the gate is red |
+| M24h | the reclaim walker's PD-level PS skip is removed | I6 (`bad` > 0: bit 5 cleared in page 0 of the block; A6.9) |
 | M24i | the `mlock` huge-area return is removed, so the count runs | I7 only (`mlock` returns `-ENOMEM`: 512 pages against 16) |
 | M24j | the arena check on `SWAP_PROBE_HUGE` is removed | I8 only (bad=514: each address reads 0 or 1) |
 | M24k | `vmm_resolve_leaf` stops at a PS entry and returns 0 | I9 only (both calls return `-EFAULT`) |
@@ -3431,3 +3431,47 @@ gives the sizes after the merge.
 
 **Size:** measured on the code commit and recorded in its `build_status`
 entry.
+
+### A6.9 M24h survived; I6 made able to see it (CI on the A6.8 mutants)
+
+**What happened.** The A6.8 mutants ran in CI on branches built from
+`9b40a01`. Ten went red on their own arms. **M24h went green**
+([run 48520199647](https://github.com/prady4the4bady/Prady4OS/actions/runs/48520199647),
+all jobs success): removing the PD-level `SW_PS` skip from `reclaim_scan` left
+I6 at `state=2 bad=0`.
+
+**Mechanism.** Without the skip, `reclaim_scan` takes the PS entry's address
+as a page table, so it reads page 0 of the 2 MiB block as 512 PTEs. For each
+"PTE" that has the present and user bits, it either clears the accessed bit
+(bit 5) in place, or calls `evict_one`, whose `sw_leaf` returns 0 on the PS
+entry, so that call fails with `-EINVAL` and changes nothing. The only damage
+it can do is therefore clearing bit 5 of data words in page 0 that look like a
+present, user, accessed PTE (bits 0, 2 and 5). I6 wrote only word 1 of each
+4 KiB page. Page 0's word 1 is `word(0, 77)`, which ends in `0x58`: bit 0 is
+clear, so the walker saw no present entry, changed nothing, and I6 could not
+tell. The A6.4 claim "I6, or the kernel faults" was not checked against the
+data I6 writes. (`vmm_map_huge_in` sets no PAT bit, so the walker's "page
+table" is exactly page 0 of the block.)
+
+**Fix (gate only, no kernel change).** I6 now fills all 512 words of page 0
+with `word(0, j) | 0x25` (bits 0, 2, 5 set) and checks them after the
+readback, as well as word 1 of pages 1 to 511. With the skip in place no
+walker reads the block, so the words are untouched. Without it,
+`reclaim_scan` clears bit 5 of each one it reaches, and I6 reports `bad` > 0.
+
+**Vacuity check.** On the fixed tree, the skip keeps every word intact, so I6
+passes there, as it must. With M24h applied, I6 is red only if reclaim reaches
+the huge area during arm A. That is checked locally before the push, and then
+in CI by re-running M24h on the new head.
+
+**Other mutants.** M24, M24b–M24g and M24i–M24k ran on `9b40a01`. This change
+touches only the data I6 writes and checks. None of those mutants was red on
+I6 alone: M24 was red on I0 among others, and the rest on their own arms. So
+their results stand. M24h is the one re-run.
+
+**Recorded from the same runs:**
+- M24 was red on I2 and I4 as well as on I0, I5, I6 and I7, because those
+  children exit with the probe's verdict. The A6.4 table now says so.
+- M24g's shard 3 failed in `apt_prepare` before any test ran: the runner's
+  Ubuntu source list was empty. That is runner infrastructure, not the
+  mutant. M24g is red on I5 in shard 7.
