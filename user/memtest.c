@@ -147,9 +147,15 @@ static void arm_a_child(volatile long *hold) {
     long hp = nsi6(SYS_MMAP, 0, HUGE, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANON | MAP_HUGETLB, -1, 0);
     int hok = !(hp < 0 && hp > -4096);
-    if (hok)
-        for (long o = 0; o < HUGE; o += PG)
+    if (hok) {
+        /* A6.9: page 0's words each look like a present, user, accessed PTE
+         * (bits 0, 2, 5). A walker that took the PS entry for a page-table
+         * pointer would read page 0 as PTEs and clear bit 5 (M24h). */
+        for (long j = 0; j < PG / 8; j++)
+            ((volatile unsigned long *)hp)[j] = word(0, j) | 0x25;
+        for (long o = PG; o < HUGE; o += PG)
             ((volatile unsigned long *)(hp + o))[1] = word(o / PG, 77);
+    }
     struct meminfo mi;
     mi.free_pages = 0;
     nsi(SYS_MEMINFO, (long)&mi, 0, 0);
@@ -193,7 +199,9 @@ static void arm_a_child(volatile long *hold) {
     ul_c(&u, '\n'); emit(&u);
     long hbad = 0, hs = -1;
     if (hok) {
-        for (long o = 0; o < HUGE; o += PG)
+        for (long j = 0; j < PG / 8; j++)
+            if (((volatile unsigned long *)hp)[j] != (word(0, j) | 0x25)) hbad++;
+        for (long o = PG; o < HUGE; o += PG)
             if (((volatile unsigned long *)(hp + o))[1] != word(o / PG, 77)) hbad++;
         hs = sp(SP_HUGE, hp, 0);
         nsi(SYS_MUNMAP, hp, HUGE, 0);    /* M24e is I4's alone: no leak here */

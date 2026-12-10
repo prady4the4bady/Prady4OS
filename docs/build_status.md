@@ -8475,3 +8475,12 @@ QEMU (TCG) only, not verified on real hardware.
 - Size (local, no warnings): default 1,860,056 B, `LOCKDEP=1` 1,876,440 B, `RCU_TORTURE=1` 1,876,440 B (+4,096 B), `ZANCHOR_TEST=1` 1,860,056 B, against the 1,900,544 B gate.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: arm I6 can now see M24h (DDR-1190 A6.9)
+
+- Mutant M24h (the reclaim walker's PD-level PS skip removed) went green in CI (run 48520199647). Mechanism: without the skip, `reclaim_scan` reads page 0 of the 2 MiB block as a page table and can only clear bit 5 of words that look like present, user, accessed PTEs. I6 wrote word 1 of each page only, and page 0's word has bit 0 clear, so nothing changed.
+- `user/memtest.c`: I6 fills page 0 of its huge page with `word(0, j) | 0x25` (bits 0, 2, 5) and checks all 512 words, plus word 1 of pages 1 to 511. No kernel change.
+- Local check (not CI evidence): smoke-mempressure passed on the fixed tree (`PRADYOS_MEM_I6 mapped=1 state=2 bad=0`); with M24h applied it failed on I6 only (`bad=512`), every other arm passing. The CI mutant run on the new head is the evidence.
+- Size: unchanged (default 1,860,056 B, no warnings).
+
+QEMU (TCG) only, not verified on real hardware.
