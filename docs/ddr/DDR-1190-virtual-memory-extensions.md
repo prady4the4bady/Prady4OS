@@ -3299,6 +3299,18 @@ evidence on the PR head.
 `LOCKDEP=1` is over the old 1,867,776 B gate, which is why P4b sits on
 DDR-1183 A6.
 
+**Remeasured after merging memory PSI (#185, through `dafcc32`), on `52b0244`.**
+The two features together cost 8 KiB more than either alone: each crosses a
+4 KiB section boundary that neither crosses by itself (#185 alone left every
+build unchanged). No warnings.
+
+| Build | `kernel.bin` on `52b0244` | Headroom to 1,900,544 B |
+|---|---|---|
+| default | 1,860,056 B | 40,488 B |
+| `LOCKDEP=1` | 1,876,440 B | 24,104 B |
+| `RCU_TORTURE=1` | 1,872,344 B | 28,200 B |
+| `ZANCHOR_TEST=1` | 1,860,056 B | 40,488 B |
+
 ### A6.6 Honesty labels
 
 QEMU (TCG) only, not verified on real hardware. Huge pages are anonymous,
