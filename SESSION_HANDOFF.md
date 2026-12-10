@@ -47,7 +47,7 @@ Older checkpoints are in `docs/archive/SESSION_HANDOFF-2026-10-17.md`.
 
 ## Next
 
-- **C2.1 P4b: huge pages** (DDR-1190 §2), the last open C2.1 line. Design first: check DDR-1190 against what P1–P4a built, then the amendment, then code. The `LOCKDEP=1` headroom is 3,624 B: measure the cost early, and if it cannot fit, say so on #45 (the chunk count is the operator's). C1.6 P4 (shared text) and C1.5's memory PSI follow C2.1.
+- **C2.1 P4b: huge pages** (DDR-1190 §2), the last open C2.1 line. Design first: check DDR-1190 against what P1–P4a built, then the amendment, then code. The `LOCKDEP=1` headroom is 36,392 B under the 1,900,544 B gate (DDR-1183 A6); the P4b prototype measured +4,096 B there. Measure the cost early, and if it cannot fit, say so on #45 (the chunk count is the operator's). C1.6 P4 (shared text) and C1.5's memory PSI follow C2.1.
 - **C2.1 gaps, recorded:** no mutant shows the at-rest scan (arm C), arm D or arm K red (P1b); a failing swap device is not gated (A2.18, and so A4.11); a floor regression under 16 frames is not gated (A2.20); repayment (A4.10, M23c) is timing-dependent and not gated; a thread that never makes a syscall is not made to repay.
 - **#72 (DDR-1182, fd access mode)** is merged (`a0f864b`). Its zero-length-write Minor (`write(ro_fd, p, 0)` returns `-EBADF`) is a recorded follow-up.
 - The operator closes the parked drafts (7111929379 item 5); #88 is one.

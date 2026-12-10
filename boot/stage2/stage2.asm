@@ -219,7 +219,7 @@ enable_a20:
 ; 3 disk 2 MiB unchanged (63 chunks); 4 the read ends at LBA 3729; 5 3729 <
 ; 4096 holds; 6 KIMG_WINDOW 0x1D0000, 8 MiB + 0x1D0000 = 0x9D0000, still
 ; inside its 2 MiB page [CHANGED]; 7 the 4 MiB kernel window (A2) is
-; unchanged; the Makefile enforces image + BSS <= 0x800000. Five chunks
+; unchanged; the Makefile enforces __bss_end <= 0x800000 (image + BSS <= 4 MiB). Five chunks
 ; remain before the disk image binds at 63 (DDR-1183 A6.2).
 ;
 ; DDR-1183 Amendment 5: 56 -> 57 chunks = 1,867,776 B. The binding

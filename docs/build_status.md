@@ -8380,7 +8380,7 @@ the 2026-11-22 entry are lifted.
   The live size and headroom pairings in `CLAUDE.md`, `SESSION_HANDOFF.md`,
   `docs/PRE_LAUNCH_CHECKLIST.md` and ADR-040's table are recomputed against
   1,900,544 B. The kernel sizes are unchanged.
-- **The 4 MiB kernel-window check** (image plus BSS ≤ 0x800000) passes for
+- **The 4 MiB kernel-window check** (`__bss_end` ≤ 0x800000, the window's end address: image plus BSS ≤ 0x400000 bytes) passes for
   every build measured, on this tree and on the P4b prototype. The worst case
   is a full 58-chunk window plus the largest BSS (335,272 B, `RCU_TORTURE=1`),
   which is 1,958,488 B under (DDR-1183 A6 table).
