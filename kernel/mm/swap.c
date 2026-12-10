@@ -368,7 +368,7 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want, int *stop) {
         uint64_t e3 = ((uint64_t *)(uintptr_t)(e4 & SW_ADDR))[(va >> 30) & 0x1FF];
         if (!(e3 & SW_PRESENT) || (e3 & SW_PS)) { va = (va | ((1ull << 30) - 1)) + 1; continue; }
         uint64_t e2 = ((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF];
-        if (!(e2 & SW_PRESENT) || (e2 & SW_PS)) { va = (va | ((1ull << 21) - 1)) + 1; continue; }
+        if (!(e2 & SW_PRESENT)) { va = (va | ((1ull << 21) - 1)) + 1; continue; }   /* MUTANT M24h */
         uint64_t *pte = &((uint64_t *)(uintptr_t)(e2 & SW_ADDR))[(va >> 12) & 0x1FF];
         uint64_t e = __atomic_load_n(pte, __ATOMIC_ACQUIRE);
         if ((e & SW_PRESENT) && (e & VMM_USER)) {
