@@ -401,3 +401,145 @@ at 63 chunks, and no page-table change is needed before then.
 
 QEMU (SeaBIOS and OVMF) only, not verified on real hardware. The operator
 merges this, because it is a boot-loader change (#45 7444821313).
+
+## Amendment 6 (2026-12-09): 57 -> 58 chunks, the pattern, and a structural fix (proposed)
+
+**Authorised by** the operator, #45 7517538153 item 2: option (a), 57 -> 58
+chunks, by the same procedure as A5. `KRELOC_RESERVE` and KASLR are not
+touched. This is a boot-loader change, so the operator merges it.
+
+### A6.1 Why, measured
+
+C2.1 P4b (huge pages, DDR-1190, its own PR on top of this one) does not fit
+the 57-chunk window in its `LOCKDEP=1` build. Measured locally on the P4b
+prototype (`72468c0` plus P4b), reported on #45 7506022488:
+
+| Build | Size | Against the 1,867,776 B gate |
+|---|---|---|
+| default | 1,847,768 B | 20,008 B under |
+| `LOCKDEP=1` (the binding build) | 1,868,248 B | **472 B over** |
+| `RCU_TORTURE=1` | 1,864,152 B | 3,624 B under |
+
+P4b adds 2,272 B of `.text`. In the `LOCKDEP=1` build that pushes `.text`
+1,191 B past its last 4 KiB page, and the sections behind it move by a page.
+The rule A1 and A3 to A5 followed applies again: raise the window, do not
+squeeze code.
+
+**Decision:**
+- `mov cx, 58` and `KIMG_SIZE equ 58 * 0x8000`;
+- the size gate `-le 1900544`, in `Makefile` and `tools/ci/status_report.sh`;
+- `KIMG_WINDOW` 0x1D0000;
+- the coupled docs: `CLAUDE.md`, `SESSION_HANDOFF.md`,
+  `docs/PRE_LAUNCH_CHECKLIST.md`, the table in ADR-040, and
+  `docs/build_status.md`.
+
+**The coupled numbers, re-checked** (the table in section 1):
+
+| # | Number | Before | After |
+|---|---|---|---|
+| 1 | chunk count and `KIMG_SIZE` (`stage2.asm`) | 57 | **58** |
+| 2 | size gate (`Makefile`, `status_report.sh`) | 1,867,776 B | **1,900,544 B** |
+| 3 | disk image | 2 MiB | unchanged; it holds 63 chunks from LBA 17 |
+| 4 | DDR-831 scratch sector 4095 | read ends at LBA 3665 | read ends at LBA 3729; still clear |
+| 5 | installer `17 + kernel sectors < 4096` | holds | holds (3729 < 4096) |
+| 6 | `KIMG_WINDOW` (`kernel/boot_info.h`) | 0x1C8000 | **0x1D0000**. 8 MiB + 0x1D0000 = 0x9D0000, still inside its 2 MiB page (which ends at 0xA00000) and below the 16 MiB PMM floor. |
+| 7 | kernel window, 0x400000..0x800000 (A2) | ceiling 0x800000 | unchanged; measured below |
+
+**The 4 MiB kernel window at 58 chunks (operator item 2, measured).** The
+Makefile fails any build whose `__bss_end` (image plus BSS, physical) passes
+0x800000. Each build below was measured locally with the 58-chunk code
+applied. Each was rebuilt after touching `kernel/main.c` and identified by
+its hash. All built with zero warnings.
+
+| Tree | Build | `kernel.bin` | `__bss_end` phys | Under 0x800000 |
+|---|---|---|---|---|
+| this PR (`ebaa1b1` + A6) | default | 1,847,768 B | 0x610f00 | 2,027,776 B |
+| this PR | `LOCKDEP=1` | 1,864,152 B | 0x618d00 | 1,995,520 B |
+| this PR | `RCU_TORTURE=1` | 1,860,056 B | 0x617f80 | 1,998,976 B |
+| P4b prototype (`72468c0` + P4b + A6) | default | 1,847,768 B | 0x610f00 | 2,027,776 B |
+| P4b prototype + A6 | `LOCKDEP=1` | 1,868,248 B | 0x619d00 | 1,991,424 B |
+| P4b prototype + A6 | `RCU_TORTURE=1` | 1,864,152 B | 0x618f80 | 1,994,880 B |
+
+The worst case is a full 58-chunk window (1,900,544 B) plus the largest BSS
+measured. That BSS is 335,272 B, from the `RCU_TORTURE=1` build. The total is
+2,235,816 B, which is **1,958,488 B under** the 4 MiB window. The check
+passes.
+
+**The UEFI path** loads the exact file size into A2's 4 MiB window. It is
+unaffected.
+
+**Gate and mutant.** As in A3 to A5, no new gate is needed.
+- The coupling assertion already fails a build whose three numbers disagree.
+- Mutant S1''''' (`mov cx, 57`, with `KIMG_SIZE` and the gate at 58) must fail
+  the build. It is checked locally before the code commit.
+- Every BIOS-path gate boots through the 58-chunk read, because stage 2 reads
+  all 58 chunks on every boot.
+- **What this PR does not exercise:** the new tail, 1,867,776 to 1,900,544 B.
+  This PR's largest build is 1,864,152 B and does not reach it. The first
+  evidence for the tail is P4b on this base, through `smoke-lockdep` booting
+  the 1,868,248 B `LOCKDEP=1` kernel. Its last 472 B lie in the 58th chunk.
+
+### A6.2 The pattern (operator item 3)
+
+This is the sixth raise of the window in three weeks, and the fourth in ten
+days:
+
+| Raise | Date | Chunks | What crossed |
+|---|---|---|---|
+| A1 | 2026-11-19 | 52 -> 53 | `RCU_TORTURE=1` with DDR-1208, 394 B over |
+| A2 | 2026-11-23 | 53 -> 54 | `LOCKDEP=1` and `RCU_TORTURE=1`, 3,694 B under, before C1.6 P3b and #72 |
+| A3 | 2026-11-29 | 54 -> 55 | C2.1 P1a, 408 B over |
+| A4 | 2026-11-30 | 55 -> 56 | C2.1 P1b `RCU_TORTURE=1`, 456 B over |
+| A5 | 2026-12-05 | 56 -> 57 | C2.1 P2 `LOCKDEP=1`, 12,760 B over |
+| A6 | 2026-12-09 | 57 -> 58 | C2.1 P4b `LOCKDEP=1`, 472 B over |
+
+A4, A5 and A6 are three in a row, each forced by one feature PR's flag
+build. Each costs a DDR amendment, a boot-loader PR that only the operator
+may merge, and a feature PR that waits on it.
+
+**Headroom left after A6:**
+
+| Limit | Binds at | Chunks left | Bytes left |
+|---|---|---|---|
+| The 2 MiB disk image, read from LBA 17 | **63 chunks.** The read ends at LBA 4049, clear of the DDR-831 scratch sector (4095) and the installer's ESP (4096). At 64 chunks the read would end at LBA 4113, past the image's last sector. | **5** | 163,840 B |
+| The pristine copy's 2 MiB page (0x800000..0xA00000, row 6) | 64 chunks, where 0x200000 fills the page exactly | 6 | 196,608 B |
+| The 4 MiB kernel window (row 7) | not before the disk. A full 63-chunk window plus a 335,272 B BSS ends 1,794,648 B under 0x800000. | — | — |
+
+So the disk image binds first, five chunks from here. **[Likely]** At the
+rate of the last ten days (four raises), five chunks last about two weeks of
+feature work. After 63, every option below is a larger change than a raise.
+
+### A6.3 A structural fix (proposed here; not started)
+
+**Where the bytes are (measured on `cd3a624`, C1.5 memory PSI, default
+build, 1,847,768 B).**
+- `arch/x86_64/user_image.asm` incbins **92 user ELFs, 1,204,344 B: 65% of
+  `kernel.bin`.**
+- By name, about **927,232 B** of those are gate-only probes: the `*test*`
+  ELFs plus `stackdemand`, `syscallfuzz` and `wxviol`. **[Likely]**: this
+  split was made by name, not by reading each binary.
+- About 277,112 B are product user space (`init`, `compositor`, `prism`,
+  `aether_daemon`, `agent_base`, `cmusl`, `hello`).
+- Everything else, the kernel itself and the 9,384 B install blobs, is
+  643,424 B.
+
+The window fills because every new gate adds a probe ELF to the kernel image,
+not because the kernel grows.
+
+**Options:**
+
+| Option | What it is | What it buys | What it costs |
+|---|---|---|---|
+| **S1, split the image** | Probe ELFs move out of `kernel.bin` into a separate probe image on a second drive that gate runs attach. The kernel loads a probe by name through the block layer when a gate starts it. | About 0.93 MB out of `kernel.bin`, to about 0.92 MB (about 29 chunks). The window stops binding for the foreseeable future, and the installed kernel stops carrying test code. | A probe loader on the path of every probe gate. Those gates then also depend on the block driver (they already boot with a disk). Touches `user_image.asm`, the Makefile probe rules, the probe-spawn path, and the QEMU runner (a second drive). **Not a boot-loader change; no change to the chunk count or KASLR.** |
+| S2, a size-driven read | Stage 2 reads the chunk count from a word the Makefile writes, not from a constant. | No more per-raise PRs, up to 63 chunks. | **No capacity:** the disk image still binds at 63. A boot-loader change. |
+| S3, a larger disk image | 4 MiB, moving the DDR-831 scratch sector and the installer's ESP LBA. | The disk limit moves to about 127 chunks. | The pristine copy's page then binds at 64, so `KIMG_PHYS` and the PMM floor move too. Many coupled numbers, and a boot-loader change. It postpones the limit; it does not remove it. |
+| S4, compression | A compressed `kernel.bin`, decompressed by stage 2. | Roughly 2x. | A decompressor in 16-bit real-mode code. The highest boot risk for the least clarity. Not recommended. |
+
+**Recommendation: S1.** It removes the cause, test code living inside the
+kernel image, instead of moving the limit. It is also the only option that is
+not a boot-loader change. S2 could be added later, independently.
+
+**This is the operator's decision, and it is made once.** Until it is made,
+the next feature whose flag build crosses 1,900,544 B needs an Amendment 7.
+
+QEMU (SeaBIOS and OVMF) only, not verified on real hardware.

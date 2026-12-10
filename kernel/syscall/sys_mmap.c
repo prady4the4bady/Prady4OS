@@ -62,6 +62,7 @@
 #include "shm.h"       /* DDR-1178 A2: SysV segment objects */
 #include "cap.h"
 #include "swap.h"     /* DDR-1190 A2.2: swap_frame_alloc */
+#include "string.h"   /* DDR-1190 A6.2: memset of a huge block */
 
 #define PROT_READ   0x1
 #define PROT_WRITE  0x2
@@ -71,6 +72,7 @@
 #define MAP_PRIVATE    0x02
 #define MAP_FIXED      0x10
 #define MAP_ANONYMOUS  0x20
+#define MAP_HUGETLB    0x40000                   /* DDR-1190 A6.2 (Linux value) */
 
 static struct vm_area *vma_find(struct tcb *t, uint64_t base) {
     for (int i = 0; i < VM_AREA_MAX; i++)
@@ -81,8 +83,20 @@ static struct vm_area *vma_find(struct tcb *t, uint64_t base) {
 
 static struct vm_area *vma_free_slot(struct tcb *t) {
     for (int i = 0; i < VM_AREA_MAX; i++)
-        if (t->mm->vma[i].npages == 0)
+        if (t->mm->vma[i].npages == 0) {
+            t->mm->vma[i].huge = 0;              /* DDR-1190 A6.2 point 7 */
             return &t->mm->vma[i];
+        }
+    return 0;
+}
+
+/* DDR-1190 A6.3: 1 when [addr, end) touches a MAP_HUGETLB area. */
+static int vma_huge_overlaps(struct tcb *t, uint64_t addr, uint64_t end) {
+    for (int i = 0; i < VM_AREA_MAX; i++) {
+        struct vm_area *v = &t->mm->vma[i];
+        if (v->npages && v->huge && addr < v->base + v->npages * PAGE_SIZE && v->base < end)
+            return 1;
+    }
     return 0;
 }
 
@@ -149,6 +163,8 @@ static int mmap_fixed_range(struct tcb *t, uint64_t addr, uint64_t npages) {
     if (!vma_overlaps(t, addr, npages))
         return 0;
     uint64_t end = addr + npages * PAGE_SIZE;
+    if (vma_huge_overlaps(t, addr, end))
+        return -EINVAL;                          /* DDR-1190 A6.3 (M24g) */
     uint64_t cur = addr;
     while (cur < end) {                          /* each step passes one area */
         struct vm_area *v = 0;
@@ -356,6 +372,48 @@ static long fixed_replace(struct tcb *t, struct fd_entry *fe, uint64_t addr,
     return (long)addr;
 }
 
+/* DDR-1190 A6.2: MAP_HUGETLB. Private anonymous only, never executable, no
+ * MAP_FIXED; a hint is ignored. Backed now by order-9 blocks, one PS leaf per
+ * 2 MiB; any failure unmaps what was mapped and is -ENOMEM (no 4 KiB fallback). */
+static long mmap_huge(struct tcb *t, uint64_t len, int prot, int flags, long a_fd, long a_off) {
+    if (!(flags & MAP_PRIVATE) || !(flags & MAP_ANONYMOUS) || (flags & MAP_FIXED) ||
+        a_fd != -1 || a_off != 0 || (prot & PROT_EXEC))
+        return -EINVAL;
+    uint64_t nh = (len + VMM_HUGE_MASK) / VMM_HUGE_SIZE;
+    uint64_t hint = (t->mm->mmap_next + VMM_HUGE_MASK) & ~VMM_HUGE_MASK;
+    uint64_t base;
+    if (mmap_pick_base(t, hint, nh * (VMM_HUGE_SIZE / PAGE_SIZE), &base) < 0)
+        return -ENOMEM;
+    struct vm_area *v = vma_free_slot(t);
+    if (!v)
+        return -ENOMEM;
+    if (aether_mem_charge(t, nh * VMM_HUGE_SIZE) < 0) {
+        mm_unlock(t);                            /* DDR-1181: never exit holding it */
+        sched_exit(137);                         /* AGENT_OOM_KILLED; never returns */
+    }
+    uint64_t hf = VMM_USER | VMM_NX | ((prot & PROT_WRITE) ? VMM_RW : 0);
+    for (uint64_t i = 0; i < nh; i++) {
+        uint64_t blk = pmm_alloc_pages(9);
+        if (blk && !(blk & VMM_HUGE_MASK))
+            memset((void *)(uintptr_t)blk, 0, (size_t)VMM_HUGE_SIZE);
+        if (!blk || (blk & VMM_HUGE_MASK) ||
+            vmm_map_huge_in(t->cr3, base + i * VMM_HUGE_SIZE, blk, hf) != 0) {
+            if (blk)
+                pmm_free_pages(blk, 9);
+            while (i--)
+                vmm_unmap_huge(t->cr3, base + i * VMM_HUGE_SIZE);
+            aether_mem_uncharge(t, nh * VMM_HUGE_SIZE);
+            return -ENOMEM;
+        }
+    }
+    v->base   = base;
+    v->npages = nh * (VMM_HUGE_SIZE / PAGE_SIZE);
+    v->x_ok   = 0;
+    v->huge   = 1;
+    t->mm->mmap_next = base + nh * VMM_HUGE_SIZE;
+    return (long)base;
+}
+
 static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
                      long a_fd, long a_off) {
     struct tcb *t = current_thread;
@@ -393,6 +451,8 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
         if (prot & PROT_WRITE)
             return -EACCES;                     /* W^X */
     }
+    if (flags & MAP_HUGETLB)                    /* DDR-1190 A6.2 (M24) */
+        return mmap_huge(t, len, prot, flags, a_fd, a_off);
     if (shared && a_fd != -1) {
         /* DDR-1178 A3: a shm_open object; A4: a file. */
         struct fd_entry *se = fd_get(t, (int)a_fd);
@@ -545,7 +605,13 @@ static long sys_munmap_locked(long a_addr, long a_len, long a3, long a4, long a5
     if (v->shm && v->wcap)
         shm_vma_writeback(t->cr3, v, v->base, v->base + v->npages * PAGE_SIZE,
                           SHM_WB_RELEASE);
-    unmap_range(t->cr3, v->base, v->npages);
+    if (v->huge) {                   /* DDR-1190 A6.3: unmap_range skips PS (M24d) */
+        for (uint64_t o = 0; o < v->npages * PAGE_SIZE; o += VMM_HUGE_SIZE)
+            vmm_unmap_huge(t->cr3, v->base + o);
+        v->huge = 0;
+    } else {
+        unmap_range(t->cr3, v->base, v->npages);
+    }
     if (v->shm) {
         shm_detach(v->shm - 1);      /* DDR-1178 A2.2: munmap is a detach */
         v->shm = 0;
@@ -623,6 +689,10 @@ static long sys_mprotect_locked(long a1, long a2, long a3, long a4, long a5, lon
     struct tcb *t = current_thread;
     if (!t)
         return -ESRCH;
+
+    /* DDR-1190 A6.3: vmm_protect_range walks 4 KiB leaves only (M24f). */
+    if (vma_huge_overlaps(t, addr, addr + ((len + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1))))
+        return -EINVAL;
 
     /* DDR-1178 A2.2: write cannot be added back to a SHM_RDONLY attachment. */
     if (prot & PROT_WRITE) {
@@ -845,8 +915,11 @@ static long sys_msync_locked(long a_addr, long a_len, long a_flags, long a4, lon
  * locked count is a walk, run here only. No mlockall, MCL_FUTURE or mlock2. */
 #define MLOCK_MAX_PAGES 16u                      /* 64 KiB, no override (A5.3 point 4) */
 
-/* A5.3 points 1-2: [addr, addr + len rounded up) inside one private area. */
-static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, uint64_t *hi) {
+/* A5.3 points 1-2: [addr, addr + len rounded up) inside one private area.
+ * DDR-1190 A6.7: *huge is set when that area is a MAP_HUGETLB one. */
+static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, uint64_t *hi,
+                        int *huge) {
+    *huge = 0;
     uint64_t addr = (uint64_t)a_addr, len = (uint64_t)a_len;
     if ((addr & 0xFFFull) || len == 0 || len > VMM_MMAP_TOP)
         return -EINVAL;
@@ -863,6 +936,7 @@ static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, ui
                 return -ENOMEM;                  /* M8f; shared: never evicted (V2) */
             *lo = addr;
             *hi = end;
+            *huge = v->huge != 0;
             return 0;
         }
     }
@@ -871,11 +945,14 @@ static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, ui
 
 static long sys_mlock_locked(struct tcb *t, long a_addr, long a_len) {
     uint64_t lo, hi;
-    long r = mlock_range(t, a_addr, a_len, &lo, &hi);
+    int huge;
+    long r = mlock_range(t, a_addr, a_len, &lo, &hi, &huge);
     if (r)
         return r;
     if (t->is_agent)
         return -EPERM;                           /* V5 */
+    if (huge)
+        return 0;                                /* A6.7: never reclaimed, not counted (M24i) */
     uint64_t pages = (hi - lo) / PAGE_SIZE;
     uint64_t have = swap_leaf_count_locked(t->mm, VMM_MMAP_BASE, VMM_MMAP_TOP, PTE_SW_LOCKED);
     uint64_t here = swap_leaf_count_locked(t->mm, lo, hi, PTE_SW_LOCKED);
@@ -889,9 +966,12 @@ static long sys_mlock_locked(struct tcb *t, long a_addr, long a_len) {
 
 static long sys_munlock_locked(struct tcb *t, long a_addr, long a_len) {
     uint64_t lo, hi;
-    long r = mlock_range(t, a_addr, a_len, &lo, &hi);
+    int huge;
+    long r = mlock_range(t, a_addr, a_len, &lo, &hi, &huge);
     if (r)
         return r;
+    if (huge)
+        return 0;                                /* A6.7: nothing was marked */
     return swap_leaf_mark_locked(t->mm, lo, hi, PTE_SW_LOCKED, 0);   /* M8c */
 }
 

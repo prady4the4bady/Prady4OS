@@ -68,14 +68,15 @@ static int fx_key(struct tcb *t, uint64_t uaddr, int priv,
     /* DDR-1190 A1.12 point 1: an eighth swap-in site. */
     if (swap_prefault_locked(t->mm, uaddr, 4, 0) < 0)
         return -EFAULT;
-    uint64_t pte = vmm_resolve_pte(t->cr3, uaddr);
+    uint64_t span;                     /* DDR-1190 A6.8: 4 KiB, or a 2 MiB PS leaf */
+    uint64_t pte = vmm_resolve_leaf(t->cr3, uaddr, &span);
     if (!(pte & VMM_PRESENT) || !(pte & VMM_USER) || (pte & PTE_SW_DYING))
         return -EFAULT;
-    uint64_t frame = pte & FX_ADDR;
-    *phys = frame + (uaddr & 0xFFF);
+    uint64_t frame = pte & FX_ADDR & ~(span - 1);   /* also drops a PS entry's PAT bit */
+    *phys = frame + (uaddr & (span - 1));
     if (!priv && (pte & PTE_SW_SHMEM)) {
         *k1 = frame | 1;               /* a frame is page-aligned: bit 0 is free */
-        *k2 = uaddr & 0xFFF;
+        *k2 = uaddr & (span - 1);
     } else {
         *k1 = (uint64_t)(uintptr_t)t->mm;
         *k2 = uaddr;

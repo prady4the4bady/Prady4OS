@@ -92,6 +92,12 @@ uint64_t vmm_new_address_space(void);
 
 /* Map a page into a SPECIFIC address space `pml4_phys` (need not be active). */
 int vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
+/* DDR-1190 A6 (P4b): 2 MiB user leaves for MAP_HUGETLB areas. */
+#define VMM_HUGE_SIZE 0x200000ull
+#define VMM_HUGE_MASK (VMM_HUGE_SIZE - 1)
+int  vmm_map_huge_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
+void vmm_unmap_huge(uint64_t pml4_phys, uint64_t virt);
+int  vmm_huge_state(uint64_t pml4_phys, uint64_t virt);
 /* DDR-1203 §4: the smoke-mapguard self-test (QEMU_PROBES=mapguard). */
 void vmm_mapguard_probe(void);
 
@@ -194,3 +200,5 @@ uint64_t vmm_resolve(uint64_t cr3, uint64_t virt);
 int vmm_dirty_op(uint64_t cr3, uint64_t virt, int op);
 /* DDR-1181 A1.2: the whole leaf PTE (flags included) for `virt`, or 0. */
 uint64_t vmm_resolve_pte(uint64_t cr3, uint64_t virt);
+/* DDR-1190 A6.8: as vmm_resolve_pte, but a 2 MiB PS leaf too; *span = its size. */
+uint64_t vmm_resolve_leaf(uint64_t cr3, uint64_t virt, uint64_t *span);
