@@ -100,29 +100,53 @@ run, so each is marked "from the code".
     workspace slot) is freed at the last drop. A crash leaks the chain until
     an `fsck`; that limit is recorded, not hidden.
   - ext4: `-EROFS` (no unlink today).
-- New driver ops: `release(ctx, ident)` frees an orphan's storage; NULL means
-  the driver frees at unlink, as today, and the VFS keeps no orphan.
+- **An orphan leaves the (mount, ident) key at unlink** (Codex on #189,
+  4872190613). `fs->ident` is not a lasting name on every driver: FAT32's is
+  the directory entry's place (`fat32_ident`, `fat32.c:800`), and
+  `dir_alloc_slot` hands a freed slot to the next create. If the orphan kept
+  its key, a file created in that slot before the last close would find the
+  orphan's inode and read the old bytes. So, under the mount lock, unlink of
+  a referenced inode:
+  - removes the inode from the (mount, ident) hash; only its OFDs still
+    reach it;
+  - gives it a private key (a per-mount counter with the top bit set, which
+    no driver's ident uses), and moves the file's page-cache entries and
+    write-back handle to that key, because the page cache is keyed by
+    (mount, ident) too (DDR-1190 A3);
+  - keeps the driver's own storage handle (FAT32's first cluster in
+    `cookie`, SFS's inode number, pdrive's slot) in the inode, for `release`.
+  SFS and pdrive free their inode number or slot only at `release`, so their
+  ident is not reused while an orphan lives; the rekey costs them nothing and
+  is done the same way for every driver.
+- New driver op `release(ctx, f)` frees an orphan's storage from the handle
+  kept in the inode; NULL means the driver frees at unlink, as today, and the
+  VFS keeps no orphan.
 - Gate arms:
   - **I1**: open, unlink, read the whole file through the open fd; bytes
     intact.
   - **I2**: open, unlink, create a file of the same name, write it; the old
-    fd still reads the old bytes (the A3.16 case).
+    fd still reads the old bytes and the new file reads the new ones (the
+    A3.16 case). Run on FAT32, where the create reuses the unlinked entry's
+    slot and so the same ident, and on SFS.
   - **I3**: the last close frees the storage: the free count before the
     create equals the count after the last close (the same way arm I3 of
     `smoke-mempressure` counts frames).
 - Mutants: **V4** unlink frees at once again (I1 and I2 red); **V5** the
-  last drop does not call `release` (I3 red).
+  last drop does not call `release` (I3 red); **V4b** unlink leaves the
+  orphan under its (mount, ident) key (I2 red on FAT32 only: the new file
+  reads the orphan's bytes).
 
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
   negative entries for names that do not exist.
-- Filled on lookup; an entry is dropped under the mount lock on create,
-  unlink, rename and truncate-to-replace, so the cache never answers for a
-  name that changed. Drivers are not changed.
-- Needs `fs->lookup(ctx, parent_ident, name, &ident)`; P3 adds it for SFS and
-  FAT32 first. A driver without it keeps whole-path `fs->open` and is not
-  cached.
+- Filled on lookup; an entry is dropped under the mount lock on every
+  operation that adds, removes or replaces a name: create, unlink, rename,
+  truncate-to-replace, and (from P5) link (Codex on #189, 4872190626). So the
+  cache never answers for a name that changed.
+- Needs a new driver op `fs->lookup(ctx, parent_ident, name, &ident)`; P3
+  adds it for SFS and FAT32 first. A driver without it keeps whole-path
+  `fs->open` and is not cached.
 - Gate: the cache is a cost saving, so the gate checks both correctness and
   the count of driver lookups (static counts, not timings, per the
   performance-claims rule):
@@ -130,7 +154,10 @@ run, so each is marked "from the code".
     component, not 100.
   - **D2**: a negative lookup, then a create of that name, then an open
     succeeds (a stale negative entry would fail it).
-  - **D3**: rename a over b, then open b; it is a's bytes.
+  - **D3**: open b first, so the cache holds b's positive entry; rename a
+    over b; open b; it is a's bytes. (Without the first open there is no
+    entry for a broken rename to leave stale, and V7 could pass; Codex on
+    #189, 4872190632.)
 - Mutants: **V6** create does not drop the negative entry (D2 red); **V7**
   rename does not drop the target's entry (D3 red); **V8** the cache never
   fills (D1 red).
@@ -158,14 +185,20 @@ run, so each is marked "from the code".
   - FAT32 and pdrive: `-EPERM`, as Linux does for filesystems without links.
   - ext4: `-EROFS` until C2.3's ext4 write.
 - `stat` reports `st_nlink` from the inode.
-- Gate arms **L1** (link, write through one name, read through the other),
-  **L2** (unlink one name; the other still reads; `st_nlink` 1), **L3**
-  (unlink both; the storage is freed, counted as in I3), **L4** (`link` on
-  FAT32 is `-EPERM`). Mutants: **V11** unlink frees regardless of the link
-  count (L2 red); **V12** link does not raise the count (L2 red by a
-  different path: the first unlink frees); **V13** FAT32's link returns 0
-  (L4 red). V11 and V12 land on the same arm by design; V12 is kept because
-  it is a different mechanism and would be missed if L2 were ever weakened.
+- Gate arms:
+  - **L1**: link; `stat` on either name gives `st_nlink` 2; write through
+    one name and read it through the other.
+  - **L2**: unlink one name; the other still reads, `st_nlink` 1.
+  - **L3**: unlink both; the storage is freed, counted as in I3.
+  - **L4**: `link` on FAT32 is `-EPERM`.
+  - **L5**: open the new name first (`-ENOENT`, which caches a negative
+    entry), then link to it, then open it; the open succeeds (Codex on #189,
+    4872190626).
+- Mutants, each on a different arm:
+  - **V11**: unlink frees regardless of the link count (L2 red).
+  - **V12**: link does not raise the count (L1 red: `st_nlink` 1).
+  - **V13**: FAT32's link returns 0 (L4 red).
+  - **V14**: link does not drop the negative entry (L5 red).
 
 ## 3. Costs and limits
 
