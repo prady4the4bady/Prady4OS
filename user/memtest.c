@@ -46,6 +46,7 @@
 #define SYS_SHMGET    112
 #define SYS_SHMAT     113
 #define SYS_NANOSLEEP 121
+#define SYS_PSI       124          /* DDR-1188 A8 M3: res 2 = memory */
 #define IPC_PRIVATE     0
 #define VDSO_USER_VA  0x00007FFFFFF00000L
 #define SHM_PAGES       4
@@ -68,6 +69,7 @@
 #define E_NOMEM  (-12L)
 #define E_BUSY   (-16L)
 #define E_INVAL  (-22L)
+#define E_AGAIN  (-11L)
 #define G_N   1024L                /* A4.5: pages per G child */
 #define G_L   128L                 /* A4.5: G1's soft limit, pages */
 #define G_X   256L                 /* A4.5: pressure past the low mark */
@@ -129,8 +131,16 @@ static unsigned long word(long page, long j) {
     return 0x9E3779B97F4A7C15ul ^ ((unsigned long)page << 20) ^ (unsigned long)j;
 }
 
-/* Arm A, in the child. Exit status 0 only when every page reads back. */
-static void arm_a_child(void) {
+struct ts { long sec, nsec; };
+static void nap_ms(long ms) {
+    struct ts t = { ms / 1000, (ms % 1000) * 1000000L };
+    nsi(SYS_NANOSLEEP, (long)&t, 0, 0);
+}
+
+/* Arm A, in the child. Exit status 0 only when every page reads back.
+ * DDR-1188 A8 M6.5: with shm (`hold`), the child stays alive after its report
+ * until MAIN has read Y and Y0: word 4 = 1 says done, word 5 releases it. */
+static void arm_a_child(volatile long *hold) {
     /* DDR-1190 A6.4 I6: one 2 MiB huge page, written before the fill and
      * checked after the readback, so reclaim ran over a PS leaf. */
     long hp = nsi6(SYS_MMAP, 0, HUGE, PROT_READ | PROT_WRITE,
@@ -192,6 +202,13 @@ static void arm_a_child(void) {
     ul_s(&u, " state="); ul_d(&u, hs);
     ul_s(&u, " bad="); ul_d(&u, hbad);
     ul_c(&u, '\n'); emit(&u);
+    if (hold) {
+        hold[4] = 1;
+        for (long i = 0; i < 3000 && !hold[5]; i++)   /* at most 30 s */
+            nap_ms(10);
+        if (!hold[5])
+            hold[6] = 1;        /* M6.6: timed out; written before the exit's release */
+    }
     nsi(SYS_EXIT, (bad == 0 && mapfail == 0 && pages == want && inuse > 0) ? 0 : 1, 0, 0);
 }
 
@@ -267,11 +284,6 @@ static long run_child(void (*fn)(long), long arg, int *status) {
     return w == pid;
 }
 
-struct ts { long sec, nsec; };
-static void nap_ms(long ms) {
-    struct ts t = { ms / 1000, (ms % 1000) * 1000000L };
-    nsi(SYS_NANOSLEEP, (long)&t, 0, 0);
-}
 
 /* DDR-1190 A6.4 arm I: MAP_HUGETLB, I0 to I5 and I7, in one child before arm A. */
 static long free_frames(void) {
@@ -434,6 +446,19 @@ static void arm_d_child(long sh) {
     for (long i = 0; i < SHM_PAGES; i++)
         S[i * (PG / 8) + 1] = dval(2, i);
     nsi(SYS_EXIT, ok ? 0 : 1, 0, 0);
+}
+
+/* DDR-1188 A8 arm Y, in the child: sample memory `some` every 10 ms during
+ * arm A's pressure; keep the largest value in shm word 3; stop on word 2. */
+static void arm_y_sampler(long sh) {
+    volatile long *S = (volatile long *)sh;
+    for (long i = 0; i < 30000 && !S[2]; i++) {
+        long v = nsi(SYS_PSI, 2, 0, 0);
+        if (v > S[3])
+            S[3] = v;
+        nap_ms(10);
+    }
+    nsi(SYS_EXIT, 0, 0, 0);
 }
 
 /* Arm K, in the child: after A, the vDSO clock still advances. Exit 0 / 1 (frozen) / 2 (timeout). */
@@ -732,20 +757,56 @@ static void role_main(void) {
     long sh = nsi(SYS_SHMAT, shmid, 0, 0);
     int shm_ok = !(sh < 0 && sh > -4096);
     volatile unsigned long *S = (volatile unsigned long *)sh;
-    long dpid = -1, kpid = -1;
+    long dpid = -1, kpid = -1, ypid = -1;
     if (shm_ok) {
         S[0] = 0;
         for (long i = 0; i < SHM_PAGES; i++) S[i * (PG / 8) + 1] = dval(1, i);
         dpid = spawn(arm_d_child, sh);
         kpid = spawn(arm_k_child, sh);
+        ((volatile long *)sh)[2] = 0;            /* DDR-1188 A8: the sampler */
+        ((volatile long *)sh)[3] = -99;
+        ((volatile long *)sh)[4] = 0;            /* A8 M6.5: A's child done */
+        ((volatile long *)sh)[5] = 0;            /* A8 M6.5: release A's child */
+        ((volatile long *)sh)[6] = 0;            /* A8 M6.6: A's child timed out */
+        ypid = spawn(arm_y_sampler, sh);
     }
     long pid = nsi(SYS_FORK, 0, 0, 0);
     if (pid == 0) {
-        arm_a_child();
+        arm_a_child(shm_ok ? (volatile long *)sh : 0);
         for (;;) { }
     }
     int status = -1;
-    long w = nsi(SYS_WAIT4, pid, (long)&status, 0);
+    long w = 0;
+    if (shm_ok && pid > 0)  /* A8 M6.5/M6.6: wait for A's report; an exit or an error ends it */
+        while (!((volatile long *)sh)[4]) {
+            w = nsi(SYS_WAIT4, pid, (long)&status, 1 /* WNOHANG */);
+            if (w == pid || (w < 0 && w != E_AGAIN))   /* -EAGAIN: still running */
+                break;
+            nap_ms(10);
+        }
+
+    if (shm_ok) {   /* DDR-1188 A8 arms Y and Y0, A's child still alive (M6.5) */
+        volatile long *Y = (volatile long *)sh;
+        Y[2] = 1;
+        int ys = -1;
+        long yw = nsi(SYS_WAIT4, ypid, (long)&ys, 0);
+        long peak = Y[3];
+        nap_ms(2000);
+        long y0 = nsi(SYS_PSI, 2, 0, 0);
+        long held = Y[6] == 0 && Y[4] == 1;      /* M6.6: A's child alive at the sample */
+        uline y; ul_init(&y);
+        ul_s(&y, "PRADYOS_MEM_Y psi_ok="); ul_d(&y, peak > 0 && yw == ypid);
+        ul_s(&y, " peak="); ul_d(&y, peak);
+        ul_c(&y, '\n'); emit(&y);
+        uline z; ul_init(&z);
+        ul_s(&z, "PRADYOS_MEM_Y0 idle_ok="); ul_d(&z, y0 >= 0 && y0 <= 5 && held);
+        ul_s(&z, " after="); ul_d(&z, y0);
+        ul_s(&z, " held="); ul_d(&z, held);
+        ul_c(&z, '\n'); emit(&z);
+        Y[5] = 1;
+    }
+    if (w != pid)
+        w = nsi(SYS_WAIT4, pid, (long)&status, 0);
     long after = sp(SP_INUSE, 0, 0);
     uline u; ul_init(&u);
     ul_s(&u, "PRADYOS_MEM_B reaped="); ul_d(&u, w == pid);

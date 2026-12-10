@@ -323,6 +323,10 @@ struct tcb {
     /* DDR-1188 A6 P1: set while this thread is queued by its own yield();
      * psi_tick does not count it as stalled. Initialised in sched_create_state. */
     uint32_t   psi_yld;
+    /* DDR-1188 A8 M6.2: this thread's share of g_psi_mem_wait (a depth: the
+     * sites nest). Released by sched_exit_common if it never left. Initialised
+     * in sched_create_state. */
+    uint32_t   psi_mem;
     /* DDR-1212: fork's copy of this thread's syscall-entry registers, taken
      * by syscall_dispatch before anything can wait. The per-CPU slots it is
      * copied from belong to whichever thread entered a syscall on that CPU
@@ -363,6 +367,9 @@ extern volatile uint32_t g_rt_threads;
 /* DDR-1188 A6 (C1.5 P5): pressure stall information. Threads waiting for a
  * virtio-blk read; stalled ticks of the last 100 (res 0 CPU, 1 I/O). */
 extern volatile uint32_t g_psi_io_wait;
+extern volatile uint32_t g_psi_mem_wait;   /* DDR-1188 A8 M1 */
+void psi_mem_enter(void);                  /* DDR-1188 A8 M6.2 */
+void psi_mem_leave(void);
 int  psi_read(long res, long cpu);
 
 /* DDR-1188 Amendment 7 (C1.5 P6): tickless idle on the APs. g_nohz is set

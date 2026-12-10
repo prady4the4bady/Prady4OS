@@ -154,13 +154,15 @@ static uint64_t g_dl_bw[PERCPU_MAX];      /* A5 D4: admitted bandwidth, g_prio_l
 
 /* ---- DDR-1188 Amendment 6 (C1.5 P5): pressure stall information ----------
  * P2: a 100-tick sliding window per CPU (written only by that CPU's tick) and
- * one for I/O (written only by CPU 0's tick). count = set bits = stalled ticks
+ * one for I/O (written only by the BSP's tick, A8 M6.3). count = set bits = stalled ticks
  * in the last 100; a reader takes it with one relaxed load. */
 struct psi_win { uint64_t bits[2]; uint32_t count; };
 static struct psi_win g_psi_cpu[PERCPU_MAX];
 static struct psi_win g_psi_io;
+static struct psi_win g_psi_mem;          /* DDR-1188 A8 M2: the BSP's tick only (M6.3) */
 static uint8_t g_psi_last[PERCPU_MAX];    /* P1: the last sample, for a busy queue lock */
 volatile uint32_t g_psi_io_wait;          /* P1: threads in a virtio-blk read wait */
+volatile uint32_t g_psi_mem_wait;         /* A8 M1: threads in reclaim or a swap-in */
 
 /* DDR-1188 Amendment 7 (C1.5 P6). g_nohz: APs may stop their tick when idle,
  * set after the boot self-checks (T2 a). g_iso: the probe-only isolate op
@@ -223,8 +225,10 @@ static void psi_tick(struct percpu *pc) {
         st = g_psi_last[cpu];
     }
     psi_record(&g_psi_cpu[cpu], t, st);
-    if (cpu == 0)
+    if (pc->is_bsp) {                  /* A8 M6.3: the BSP never stops its tick */
         psi_record(&g_psi_io, t, __atomic_load_n(&g_psi_io_wait, __ATOMIC_RELAXED) != 0);
+        psi_record(&g_psi_mem, t, __atomic_load_n(&g_psi_mem_wait, __ATOMIC_RELAXED) != 0);
+    }
 }
 
 /* DDR-1188 A7 T4: an AP that slept with its tick stopped records the ticks
@@ -239,6 +243,24 @@ static void psi_idle_catchup(struct percpu *pc, uint64_t from, uint64_t n) {
     g_psi_last[cpu] = 0;
 }
 
+/* DDR-1188 A8 M6.2: a thread starts or ends a wait for memory. The thread's
+ * own depth lets sched_exit_common release a wait it never ended (a SIGKILL
+ * honoured in yield() inside reclaim, DDR-1090). Only the thread itself
+ * writes its depth. */
+void psi_mem_enter(void) {
+    struct tcb *t = current_thread;
+    if (t)
+        t->psi_mem++;
+    __atomic_add_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
+}
+
+void psi_mem_leave(void) {
+    struct tcb *t = current_thread;
+    if (t && t->psi_mem)
+        t->psi_mem--;
+    __atomic_sub_fetch(&g_psi_mem_wait, 1, __ATOMIC_RELAXED);
+}
+
 int psi_read(long res, long cpu) {
     if (res == 0) {
         if (cpu < 0 || cpu >= PERCPU_MAX)
@@ -250,6 +272,8 @@ int psi_read(long res, long cpu) {
     }
     if (res == 1)
         return (int)__atomic_load_n(&g_psi_io.count, __ATOMIC_RELAXED);
+    if (res == 2)                          /* DDR-1188 A8 M3: memory */
+        return (int)__atomic_load_n(&g_psi_mem.count, __ATOMIC_RELAXED);
     return -EINVAL;
 }
 
@@ -1700,6 +1724,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->dl_bw           = 0;
     t->dl_cpu          = -1;           /* DDR-1188 A5: no deadline yet */
     t->psi_yld         = 0;            /* DDR-1188 A6: not queued by a yield */
+    t->psi_mem         = 0;            /* DDR-1188 A8 M6.2: not waiting for memory */
     memset(&t->fork_snap, 0, sizeof t->fork_snap);   /* DDR-1212 */
 #if LOCKDEP
     t->ld.depth        = 0;            /* DDR-1209 D3: holds nothing yet */
@@ -3729,6 +3754,13 @@ static void sched_exit_common(int status, int group) {
     void agent_metrics_reap(uint32_t pid, uint64_t run_ticks, uint64_t dispatches);
     struct tcb *self = current_thread;
     struct mm *mm = self->mm;
+
+    /* DDR-1188 A8 M6.2: a memory wait this thread never ended (killed in
+     * yield() inside reclaim) is released here, once. */
+    if (self->psi_mem) {
+        __atomic_sub_fetch(&g_psi_mem_wait, self->psi_mem, __ATOMIC_RELAXED);
+        self->psi_mem = 0;
+    }
 
     /* DDR-1181 §4.4 R2: a SIGKILL honoured in yield() (DDR-1090) can end this
      * thread inside an mm-locked section (sys_mmap_locked -> vfs_read ->
