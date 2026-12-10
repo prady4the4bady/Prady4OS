@@ -3148,3 +3148,146 @@ P4a adds two syscalls, a walk and three mask changes. The estimate is under
 QEMU (TCG) only, not verified on real hardware. The 64 KiB limit has no
 override in P4a. No open defect (OPEN-1, OPEN-2, OPEN-12, OPEN-13, U1–U3) is
 affected or closed.
+
+## Amendment 6: P4b (2 MiB huge pages) rechecked against `b27518a`, before it is built
+
+Written before the code. This amendment is based on `ddr1183-a6` = `b27518a`
+(#186, DDR-1183 A6, 58 stage-2 chunks). That PR is the operator's to merge
+(#45 7517538153), and P4b is stacked on it as its own PR. A prototype of the
+walker changes, never committed, measured the `LOCKDEP=1` kernel at
+1,868,248 B. That is 472 B over the old 1,867,776 B gate and 32,296 B under
+A6's 1,900,544 B gate.
+
+### A6.1 What section 2 said, and what changes
+
+Section 2's P4 row says `MAP_HUGETLB` "falls back to 4 KiB pages ... until all
+of [the walkers] handle a PS entry". **That fallback is withdrawn.** A
+`MAP_HUGETLB` request either gets 2 MiB leaves or fails with `-ENOMEM`. A silent
+fallback would let a mutant that ignores the flag pass, and arm I0 tests
+exactly that. Section 2's mutant names M9 and M9b were reused by Amendment 3
+(the FAT32 buffer). P4b's mutants are therefore M24 to M24h.
+
+### A6.2 The interface
+
+`mmap(addr, len, prot, flags, -1, 0)` with `MAP_HUGETLB` (0x40000, the Linux
+value):
+
+1. **Private anonymous only.** `MAP_SHARED`, a file descriptor, or `MAP_FIXED`
+   returns `-EINVAL`. A non-fixed hint is ignored, as POSIX allows.
+2. **Never executable.** `PROT_EXEC` returns `-EINVAL`. The leaves carry NX
+   when the CPU has it.
+3. **Length.** `len` is rounded up to a multiple of 2 MiB.
+4. **Placement.** The base is `mmap_next` rounded up to 2 MiB, placed through
+   `mmap_pick_base` like a hint, so it cannot overlap an area. A
+   collision returns `-ENOMEM`. `mmap_next` moves past the end.
+5. **Backing.** The mapping is backed eagerly: one order-9 block per 2 MiB,
+   zeroed, mapped as one PS leaf at the PD level. A block whose physical
+   address is not 2 MiB aligned is freed, and the call returns `-ENOMEM`. This
+   check fails closed: buddy blocks are naturally aligned (the free path pairs
+   `addr ^ size`), so it should never fire. If any block is missing, the leaves
+   already mapped are unmapped, and the call returns `-ENOMEM`. Nothing falls
+   back to 4 KiB.
+6. **Charge.** The area is charged through `aether_mem_charge`, like any
+   anonymous mapping (an over-cap agent is killed, as today).
+7. **The area** records `huge = 1` in a new `struct vm_area` field.
+   `vma_free_slot` clears `huge` on every slot it hands out. That is the one
+   place a slot is reused, so a stale flag from an `exec` or `munmap` cannot
+   survive. `mm_create` zeroes the whole `mm`, and fork copies the array
+   whole.
+8. **An empty page table in the PD slot.** A slot can still hold a page table
+   from an earlier 4 KiB area that was unmapped there. The table must be empty
+   (no present leaf and no swap entry). It is freed, and the range is shot
+   down before the PS leaf is written, because the paging-structure caches
+   may still hold the old PDE. If the table is not empty, the call returns
+   `-ENOMEM`.
+
+### A6.3 Every user page-table walker
+
+| Walker | P4b behaviour | Gate |
+|---|---|---|
+| `vmm_user_range_ok` | Accepts a present user PS leaf at the PD level and checks RW on it. | I1 (M24b) |
+| `vmm_resolve` | Returns block + offset for a PS leaf. Used by `io_uring` and the ELF loader. | not gated |
+| fork (`vmm_fork_address_space_cow`) | Copies a PS leaf **eagerly**: a new order-9 block and a 2 MiB `memcpy`. The block is never shared and never COW. | I2 (M24c) |
+| `munmap` | A huge area is unmapped by `vmm_unmap_huge`, one PS leaf at a time: clear, shoot down, then free the block (frames are freed after the ack, as DDR-1177 requires). `unmap_range` would skip PS leaves and leak them. | I3 (M24d) |
+| exit and exec teardown (`free_subtree`) | Frees a PS leaf at level 2 as an order-9 block. | I4 (M24e) |
+| `mprotect` | **Refused with `-EINVAL`** when the range overlaps a huge area. `vmm_protect_range` walks 4 KiB leaves only. | I5 (M24f) |
+| `MAP_FIXED` replacement (`mmap_fixed_range`) | **Refused with `-EINVAL`** when the range overlaps a huge area. | I5 (M24g) |
+| reclaim (`swap.c` walkers) | Unchanged: they already skip PS at every level, so a huge page is never evicted. | I6 (M24h) |
+| `vmm_cow` fault lookup | Unchanged: a PS leaf is a real fault, so a write to a read-only huge mapping is `SIGSEGV`. | not gated |
+| `mlock`, `munlock` | Unchanged: their walks skip PS, so on a huge area they return 0 and mark nothing. A huge page is never reclaimed, so "locked in memory" already holds. It is not counted against the 64 KiB limit. | not gated |
+| `msync` | Unchanged: an anonymous area has nothing to write back. | not gated |
+
+`SWAP_PROBE_HUGE` (13) is new. Under the mm lock it reads the PD entry for `va`
+and returns:
+- 2 for a present PS leaf with a 2 MiB-aligned block;
+- 3 for a misaligned one (it should never occur);
+- 1 for a page-table pointer;
+- 0 for an absent entry.
+
+It answers questions about the caller's own address space only, needs no
+privilege, and changes nothing.
+
+### A6.4 Gate: arm I in `smoke-mempressure`
+
+Arms I0 to I5 run in one forked child before arm A, while memory is not yet
+fragmented. Each prints a value line:
+
+- **I0:** `mmap(4 MiB, RW, PRIVATE|ANON|HUGETLB)` returns a 2 MiB-aligned
+  address, and `SWAP_PROBE_HUGE` reads 2 at both 2 MiB halves.
+- **I1:** 4096 bytes written into a pipe are `read()` into the mapping at
+  offset 2 MiB − 2048, across both leaves, and come back intact.
+- **I2:** a forked child reads the parent's pattern at both halves and writes
+  its own. The parent still sees its own value, and the child exits 0.
+- **I3:** after `munmap`, the free-frame count (`SYS_MEMINFO`) has risen by at
+  least 768 of the 1,024 frames.
+- **I4:** a grandchild maps 2 MiB huge, touches it and exits. After the reap,
+  the free-frame count is within 256 frames of its value before the fork.
+- **I5:** these return `-EINVAL`: `MAP_SHARED|MAP_HUGETLB`,
+  `PROT_EXEC|...|MAP_HUGETLB`, `mprotect` of the huge area, and `MAP_FIXED`
+  4 KiB over it.
+
+**I6** runs in arm A's child. Before computing its fill it maps 2 MiB huge
+and writes a pattern. After its readback it checks the pattern and that the
+probe still reads 2, so reclaim under A's pressure left the page resident and
+whole.
+
+| Mutant | Change | Expected red |
+|---|---|---|
+| M24 | `MAP_HUGETLB` ignored: the flag is masked off, so the 4 KiB path maps it | I0, I5 and I6 (the flag is the way into every huge path; I0 is the arm no other mutant turns red) |
+| M24b | `vmm_user_range_ok` refuses a PS leaf again | I1 only |
+| M24c | fork skips a PS leaf again (`continue`) | I2 only |
+| M24d | `munmap` uses `unmap_range` for a huge area | I3 only |
+| M24e | `free_subtree` skips a PS leaf again | I4 only |
+| M24f | the `mprotect` refusal is removed | I5 only (`vmm_protect_range` fails on the PS leaf, but with `-ENOMEM`, not `-EINVAL`) |
+| M24g | the `MAP_FIXED` refusal is removed | I5 only |
+| M24h | the reclaim walker's PD-level PS skip is removed | I6, or the kernel faults: either way the gate is red |
+
+**Vacuity check, done before writing the code.** On `b27518a`, `MAP_HUGETLB`
+is an unknown flag bit, and the plain path maps 4 KiB pages. I0 reads 1 there,
+not 2, so I0 is red on the unfixed tree. I5 and I6 are red there too:
+`MAP_SHARED|MAP_HUGETLB` maps a shared area, `mprotect` and `MAP_FIXED` over a
+4 KiB area succeed, and I6's probe reads 1. I1 to I4 exercise only the 4 KiB
+path there and can pass on it, which is why each has its own mutant on the
+fixed tree. I6's reclaim check would pass on the unfixed tree, given a PS leaf
+to check: the reclaim skip predates P4b, and I6 guards it against regression.
+M24h is its mutant. (Corrected before the code commit: the first draft of this
+paragraph said I5 could pass on the 4 KiB path, and listed M24 as red on I0
+only.)
+
+**Not gated, recorded:** `vmm_resolve` (io_uring fixed buffers in a huge
+area), a write to a read-only huge mapping (`SIGSEGV`), `mlock` and `msync` on
+a huge area, the empty-page-table case of A6.2 point 8, and the misaligned
+block check of point 5 (the buddy never returns one).
+
+### A6.5 Size
+
+To be measured on the code head in all four builds and recorded here before
+the PR is marked ready. The prototype's `LOCKDEP=1` kernel was 1,868,248 B.
+`memtest` is embedded in `kernel.bin`, so arm I's code counts too.
+
+### A6.6 Honesty labels
+
+QEMU (TCG) only, not verified on real hardware. Huge pages are anonymous,
+private and eagerly backed. There are no transparent huge pages, no hugetlbfs,
+no reservation pool and no 1 GiB pages. No open defect (OPEN-1, OPEN-2,
+OPEN-12, OPEN-13, U1–U3) is affected or closed.
