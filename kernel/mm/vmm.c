@@ -708,7 +708,7 @@ int vmm_user_range_ok(uint64_t cr3, uint64_t vaddr, uint64_t len, int writable) 
         if (!(e & PTE_PRESENT) || (e & PTE_PS) || !(e & VMM_USER)) return 0;
         e = table_at(e & PTE_ADDR)[idx(va, 2)];
         if (!(e & PTE_PRESENT) || !(e & VMM_USER)) return 0;
-        if (!(e & PTE_PS))                            /* DDR-1190 A6.3: else a 2 MiB leaf (M24b) */
+        if (e & PTE_PS) return 0;                     /* MUTANT M24b */
             e = table_at(e & PTE_ADDR)[idx(va, 1)];   /* leaf PTE (4 KiB) */
         if (!(e & PTE_PRESENT) || !(e & VMM_USER)) {
             if (!(e & PTE_PRESENT))
