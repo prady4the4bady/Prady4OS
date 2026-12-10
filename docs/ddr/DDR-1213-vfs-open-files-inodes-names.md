@@ -135,13 +135,31 @@ run, so each is marked "from the code".
   4872298019). Today `sys_open` does unlink plus create
   (`sys_file.c:111`); the comment above it (DDR-782) says no driver can
   shorten a file, which is out of date: SFS and pdrive have `truncate`
-  (DDR-866, `sfs.c:1742`, `pdrive.c:296`). From P2, an `O_TRUNC` open on a
-  mount whose driver has `truncate` calls `vfs_truncate(f, 0)`, so every
-  open description and (from P5) every name of the file sees it empty, as
-  POSIX says. FAT32 and ext4 have no `truncate`: FAT32 keeps unlink plus
-  create, which is correct there because a FAT32 file has exactly one name
-  and P2 keeps the old OFDs on the orphan; ext4 refuses writes anyway. The
-  stale DDR-782 comment is corrected in the same PR.
+  (DDR-866, `sfs.c:1742`, `pdrive.c:296`). From P2, an `O_TRUNC` open
+  calls `vfs_truncate(f, 0)` on the file it opened, so every open
+  description and (from P5) every name of the file sees it empty, as POSIX
+  says. The unlink-plus-create path is removed; the stale DDR-782 comment
+  goes with it. Two driver changes make that hold on every writable driver:
+  - **FAT32 gains `truncate`, length 0 only** (CodeRabbit on #189,
+    4873104953). Without it, a descriptor opened before the `O_TRUNC` would
+    stay on the old, orphaned file and keep reading the old bytes, which is
+    not what POSIX says and is not acceptable. `fat32_truncate(f, 0)` frees
+    the chain from `cookie` with the existing `free_chain` (`fat32.c:452`),
+    sets `cookie` and `size` to 0 and writes the directory entry. Any other
+    length returns `-ENOSYS`, as `vfs_truncate` does today for a NULL op;
+    `ftruncate` to a non-zero length on FAT32 stays unsupported, recorded.
+  - **`sfs_truncate` reclaims what it drops** (CodeRabbit on #189,
+    4873104943). Today it sets `extent_count` to 0 and copy-on-writes the
+    inode without freeing the old extents or the old inode block
+    (`sfs.c:1152-1182`), while `sfs_unlink` frees both with `free_run`
+    (`sfs.c:1205`). Routing `O_TRUNC` through it would leak those blocks on
+    every write-and-truncate cycle. P2 makes `sfs_truncate` free the old
+    extents and the old inode block with `free_run` after `sfs_commit`, the
+    order `sfs_unlink` uses, so a crash before the commit leaks rather than
+    corrupts. `free_run` is already a no-op when a snapshot may hold the
+    blocks. This fixes the same leak for `ftruncate`, which has had it since
+    DDR-866.
+  - ext4 refuses writes (and so `O_TRUNC`) as today.
 - New driver op `release(ctx, f)` frees an orphan's storage from the handle
   kept in the inode; NULL means the driver frees at unlink, as today, and the
   VFS keeps no orphan.
@@ -160,6 +178,14 @@ run, so each is marked "from the code".
     bytes are unchanged.
   - **I5** (SFS): open a file twice, write 8 bytes, then `open` it again
     with `O_TRUNC`; both earlier fds see size 0.
+  - **I6** (SFS): note the free block count (from the probe I3 reads); 20
+    times, write 64 KiB of incompressible data (so LZ4 cannot shrink it) and
+    reopen the file with `O_TRUNC`. Without the reclaim the count falls by
+    at least 20 x 16 = 320 blocks. The arm's bound is the drift measured on
+    the fixed tree plus a margin, both written into P2's DDR amendment; it
+    is not guessed here.
+  - **I7** (FAT32): open a file, write 8 bytes, open it again with
+    `O_TRUNC`; the first fd sees size 0 and its read returns 0 bytes.
 - Mutants, each on its own arm (an arm may also go red under a mutant aimed
   elsewhere; what matters is that no two mutants have the same arm as their
   target, CodeRabbit on #189, 4872298060):
@@ -172,6 +198,8 @@ run, so each is marked "from the code".
   - **V4c**: orphaning leaves `dirent_clus` as it was, so `fat32_write`
     still updates the old (now reused) entry. Target I4.
   - **V4d**: `O_TRUNC` goes back to unlink plus create on SFS. Target I5.
+  - **V4e**: `sfs_truncate` skips the new `free_run` calls. Target I6.
+  - **V4f**: `O_TRUNC` goes back to unlink plus create on FAT32. Target I7.
 
 ### P3. The name cache (dentries)
 
