@@ -82,6 +82,36 @@ run, so each is marked "from the code".
 - Mutants: **V1** `fd_clone` copies again (O2 red); **V2** `sys_dup2` copies
   again (O1 red); **V3** the last-drop check off by one, so the first close
   frees the description (O4 red). Each must leave the others' arms green.
+- **P1.1, as built (recorded before the code commit).**
+  - The access mode and the capability stay in each fd entry instead of
+    moving into the description. Both are set once by `sys_open` and copied
+    unchanged by `fd_clone` and `sys_dup2`; nothing writes them later (there
+    is no `F_SETFL`). So every sharer holds the same values, and
+    `fd_can_read`/`fd_can_write` keep their one form. Only the offset and the
+    `struct vfs_file` move into `struct vfs_ofd`.
+  - The lock is a `kmutex` (it sleeps), because the holder does block I/O
+    and copies to and from user memory. read, write, the io_uring read and
+    write, lseek, ftruncate and fsync take it. The mmap fill, the
+    `MAP_SHARED` attach and fstat do not: they read at an explicit offset or
+    read one field, and the mmap paths hold the mm lock, so taking the
+    description's lock there would order mm before it while read's
+    `copyout` orders it before mm.
+  - `fd_clone` now allocates nothing for an FD_VFS entry, so its `-ENOMEM`
+    rollback (which undid only the VFS copies) is gone; dup2 likewise.
+  - O4 builds its pair by fork, so V2 (dup2) cannot reach it. V2 also turns
+    O3 red, since O3 builds its pair by dup2; V2's own arm is O1.
+  - O2 keeps the child alive until both writes are done: the parent waits
+    (at most 3 s) for the shared offset to read 1 before it writes, and the
+    child waits for 2 before it exits. So no description is dropped before
+    O2 measures, and V3 (the first drop frees) lands on O4 alone. Under V1
+    each wait times out and the file holds "p".
+  - V3 is written as `== 1` in place of `== 0`: the first drop of a shared
+    description frees it, and a later drop finds poisoned memory, not 1, so
+    it neither frees twice nor panics before O4 reads.
+  - On the tree before P1, O1, O2 and O3 fail and O4 passes (measured
+    locally on `f349505` plus the gate: `off1=1 off2=1`, `b`; `p`;
+    `got=0`). O4 guards the reference count P1 adds; V3 is what shows it is
+    not vacuous.
 
 ### P2. The inode table and deferred deletion (removes the A3.16 limit)
 
@@ -479,6 +509,25 @@ run, so each is marked "from the code".
 
 P1 does not wait on these answers; it changes no on-disk format and no user
 path.
+
+**Operator answers (#45 comment 7600369636, Dec 11): yes to all three.**
+
+- **Q1:** SFS gets the compatible on-disk extension, with no version bump.
+  The operator's words: link count in `reserved0`, plus the orphan list in
+  the journal. Fix the `sfs_truncate` block leak as part of it. The
+  crash-unsafe in-place free-list write stays recorded as an open defect
+  (DDR-889) until the code that closes it merges. So P2 now lands the
+  copy-on-write free list, the truncate reclaim and arms I6, I9, I10 and
+  I10b with mutants V4e, V4h, V4i and V4k, instead of deferring them.
+  This record places the orphan list in superblock fields taken from
+  `reserved`, and adds only `free_list_blk` to the journal record. The
+  operator's wording names the journal for the orphan list. P2's design
+  amendment states which layout it builds and reports it on #45 before the
+  P2 code commit.
+- **Q2:** the mount-point names proposed in P4 (`/fat`, `/sfs`, `/ext4`,
+  `/persist`, root `/`).
+- **Q3:** hard links on FAT32 and pdrive return `-EPERM` in V1; ext4 stays
+  `-EROFS` until C2.3.
 
 ## 5. Order
 
