@@ -185,10 +185,11 @@ static int wr_block(struct sfs_ctx *c, uint64_t blk, const void *buf) {
 static void free_run(struct sfs_ctx *c, uint64_t start, uint32_t count) {
     if (count == 0 || start == 0 || c->snapshot_count != 0)
         return;
-    if (c->pending_run_count < (uint32_t)(sizeof c->pending_runs / sizeof c->pending_runs[0])) {
-        c->pending_runs[c->pending_run_count].start = start;
-        c->pending_runs[c->pending_run_count].count = count;
-        c->pending_run_count++;
+    /* MUTANT V4g: straight to free_runs, skipping the pending list */
+    if (c->free_run_count < (uint32_t)(sizeof c->free_runs / sizeof c->free_runs[0])) {
+        c->free_runs[c->free_run_count].start = start;
+        c->free_runs[c->free_run_count].count = count;
+        c->free_run_count++;
     }
 }
 
