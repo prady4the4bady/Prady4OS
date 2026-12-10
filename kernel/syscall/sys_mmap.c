@@ -951,8 +951,8 @@ static long sys_mlock_locked(struct tcb *t, long a_addr, long a_len) {
         return r;
     if (t->is_agent)
         return -EPERM;                           /* V5 */
-    if (huge)
-        return 0;                                /* A6.7: never reclaimed, not counted (M24i) */
+    if (0 && huge)
+        return 0;                                /* MUTANT M24i */
     uint64_t pages = (hi - lo) / PAGE_SIZE;
     uint64_t have = swap_leaf_count_locked(t->mm, VMM_MMAP_BASE, VMM_MMAP_TOP, PTE_SW_LOCKED);
     uint64_t here = swap_leaf_count_locked(t->mm, lo, hi, PTE_SW_LOCKED);
