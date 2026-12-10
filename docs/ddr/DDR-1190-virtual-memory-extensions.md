@@ -3365,7 +3365,7 @@ process over its soft limit only because of huge pages would have its 4 KiB
 pages evicted to pay for memory reclaim cannot free; that turns a victim
 preference into a penalty on the wrong pages. The soft limit (A4) is a
 reclaim preference, not a cap; the cap is `aether_mem_charge`, which charges
-the full 2 MiB at map time. So the soft limit governs evictable memory only.
+the full 2 MiB at map time. So the soft limit counts present 4 KiB pages, locked ones included, and never a huge page.
 Not gated: no arm sets a soft limit on a process with a huge area.
 
 ### A6.8 Corrections after the second review (CodeRabbit on `d966cb0`)
@@ -3423,7 +3423,8 @@ pages and I9 passes, but I0 is red there.)
 **3. Wording.** The A6.7 claim that `wset_resident` counts "exactly the set
 `reclaim_scan` can evict" was wrong: locked 4 KiB pages are counted and
 cannot be evicted. The text in A6.3 and A6.7 now says present 4 KiB leaves,
-locked ones included. The decision itself is unchanged: huge pages are not
+locked ones included, including the last sentence of A6.7's soft-limit
+paragraph, which had said the soft limit governs evictable memory only. The decision itself is unchanged: huge pages are not
 counted. The A6.7 entry in `docs/build_status.md` gives sizes measured on
 `4b219be`, before memory PSI was merged; that entry now says so, and A6.5
 gives the sizes after the merge.
