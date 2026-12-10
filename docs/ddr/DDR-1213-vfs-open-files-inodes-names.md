@@ -253,13 +253,23 @@ run, so each is marked "from the code".
     is not guessed here.
   - **I7** (FAT32): open a file, write 8 bytes, open it again with
     `O_TRUNC`; the first fd sees size 0 and its read returns 0 bytes.
-  - **I8** (SFS, kernel self-test at boot): on a scratch SFS, write file A,
-    64 KiB, pattern `a`, and commit. Begin a transaction, truncate A to 0,
-    then write file B, 64 KiB, pattern `b`. B needs a run of the same size,
-    so without the pending list it reuses A's freed run. Abort, then read A
-    in full. It must read 64 KiB of `a`. Without the fix it reads `b`.
-    The arm prints one line, `[sfs] txnfree a_ok=1`. It is a new step,
-    with result bit 8, in `sfs_selftest_journal` (`sfs.c:1670`).
+  - **I8** (SFS, kernel self-test at boot): it uses the reclaim path that
+    exists before P2's truncate reclaim, `sfs_unlink` (`sfs.c:1205`)
+    (CodeRabbit on #189, 4873339257). On a scratch SFS with no snapshots
+    (so `free_run` does not skip), write file A and commit. A holds 64 KiB
+    of pseudo-random bytes from seed 1, so LZ4 cannot shrink it and its
+    extent is one run of 16 blocks. Record A's CRC32. Begin a transaction
+    and unlink A, which frees A's 16-block run and its inode block. Then
+    create file B with 64 KiB of pseudo-random bytes from seed 2. B asks
+    `alloc_run` for 16 blocks, and the allocator is exact-fit
+    (`sfs.c:165`). So without the pending list, B's write overwrites A's
+    run. Abort, then open A and read it in full; its CRC32 must equal the
+    recorded one. The step first checks that A's extent really is 16
+    blocks and that `snapshot_count` is 0, and fails with its own reason
+    if not, so the arm cannot pass vacuously. The arm prints one line,
+    `[sfs] txnfree a_ok=1`. It is a new step, with result bit 8, in
+    `sfs_selftest_journal` (`sfs.c:1670`). It lands with the pending list
+    and is shown red under V4g before that merge.
   - **I9** (SFS, the same self-test, bit 16): write file A and commit, then
     unlink A. Simulate the crash the way step (3) there does
     (`sfs.c:1703`): save the free list, write no superblock, and unmount.
@@ -287,8 +297,8 @@ run, so each is marked "from the code".
   - **V4e**: `sfs_truncate` skips the new `free_run` calls. Target I6.
   - **V4f**: `O_TRUNC` goes back to unlink plus create on FAT32. Target I7.
   - **V4g**: `free_run` appends to `free_runs` directly, skipping the
-    pending list. Target I8 (A reads `b`). I6 stays green, since reclaim
-    still happens.
+    pending list. Target I8 (A's CRC32 changes, since B overwrote its
+    run). I6, once it lands, stays green, since reclaim still happens.
   - **V4h**: `sfs_freelist_save` writes in place, to the block the on-disk
     superblock names. Target I9.
   - **V4i**: `sfs_txn_commit` writes the journal before it saves the list,
