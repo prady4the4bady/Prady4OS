@@ -8363,3 +8363,52 @@ the 2026-11-22 entry are lifted.
   `smoke-shell` passes. Mutants M8, M8b–M8f run in CI.
 - **Not gated:** agents' `-EPERM`; the prefault's error path.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-08 — C1.5: memory pressure stall information (DDR-1188 Amendment 8)
+
+- **What it adds.** A system-wide memory window beside A6's I/O one,
+  sampled by CPU 0's tick. A tick is stalled while some thread is in
+  `swap_reclaim` or swapping its own page back in (`swap_in_locked` on a
+  real swap entry; a fault on a never-swapped page is not counted). The
+  counter `g_psi_mem_wait` is raised and lowered around both. `SYS_PSI`
+  (NSI 124) takes `res` 2 for memory; no new NSI.
+- **Gate.** `smoke-mempressure` arms Y (a sampler child reads memory
+  `some` every 10 ms during arm A's pressure; the peak is above 0) and Y0
+  (2 s after, the value is 0 to 5). Mutants C18 (never raised) and C18b
+  (`swap_reclaim` never lowers it) run in CI.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,847,768 B (sha256
+  651bfd22fb61bfc9, unchanged in size: +416 B of `.text` inside the last page),
+  `LOCKDEP=1` 1,864,152 B (`.text` has 665 B left before its next
+  page). `smoke-mempressure` passes: Y `peak=100`, Y0 `after=0`, every
+  earlier arm unchanged (G `over=901 under=256`, J `floor_ok=1 minfree=511`,
+  H all 1). `smoke-shell` passes.
+- **Not gated:** the swap-in half alone, the `mlock` fault-in, `res` 3's
+  `-EINVAL`.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-09 — C1.5 memory PSI: review fixes (DDR-1188 A8 M6)
+
+- **M6.1** (Codex on #185): `swap_wset_repay` counts its `reclaim_scan` loop as a memory wait.
+- **M6.2** (CodeRabbit on #185): each thread keeps its depth in `tcb.psi_mem` (set to 0 in `sched_create_state`); `psi_mem_enter`/`psi_mem_leave` change it with the global count, and `sched_exit_common` releases what a thread killed in `yield()` inside reclaim still holds.
+- **M6.3** (CodeRabbit on #185): the I/O and memory windows are sampled by the BSP's tick (`is_bsp`), not by roster index 0.
+- **Locally:** zero warnings; default `kernel.bin` 1,847,768 B (sha256 `d7ada9b7986e10da…`), `LOCKDEP=1` 1,864,152 B: no size change, the code fits the existing page slack. `smoke-mempressure` PASS (Y `psi_ok=1 peak=100`, Y0 `idle_ok=1 after=0`, all earlier arms unchanged); `smoke-shell` PASS (78 forbidden patterns clean).
+- **Not gated** (A8 M6, stated): the repay path, the exit release, a BSP at another roster index.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-09 — C1.5 memory PSI: one BSP flag (DDR-1188 A8 M6.4)
+
+- `percpu_init_bsp` now clears slot 0's `is_bsp` when it migrates the early claim to the BSP's roster slot. Before, the AP that reused slot 0 kept the flag, so two CPUs passed every `is_bsp` test. That made M6.3's PSI writer two CPUs, and it already misled `sched_nohz_enter`, the SMP resched and lockdep scans and virtio-blk.
+- Not gated: on QEMU the BSP is roster index 0 and the migration branch does not run. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C1.5 memory PSI: Y0 reads while arm A's reclaimer is alive (DDR-1188 A8 M6.5)
+
+- C18b survived on `6105ce2` (run 48415561582). Arm A's child, the thread that reclaims, was reaped before Y0 read, and M6.2's exit release repaid the depth the mutant leaked.
+- `user/memtest.c`: arm A's child now writes shm word 4 after its report and waits for word 5 (at most 30 s). MAIN reads Y and Y0 while the child is alive, then releases and reaps it. B's line prints after the reap, as before. The kernel is unchanged; `kernel.bin` changes only through the embedded `memtest` image.
+- Gate: smoke-mempressure arms Y and Y0, unchanged assertions. Mutants C18 and C18b are re-run in CI on this head. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C1.5 memory PSI: Y0 requires the held child; a failed fork ends the poll (DDR-1188 A8 M6.6)
+
+- CodeRabbit on #185 (4866630043, 4866630058), both on `5977dca`.
+- `user/memtest.c`: arm A's child writes shm word 6 when its 30 s hold times out, before it exits. Y0's `idle_ok` now also needs word 6 = 0 and word 4 = 1 after the sample, and the line prints `held=`. MAIN polls word 4 only for a positive pid, and leaves the poll on the pid or on a `SYS_WAIT4` error other than `-EAGAIN` (still running), so a failed fork is red on B instead of a 720 s timeout.
+- Kernel unchanged. Gate: smoke-mempressure Y0. Mutants C18 and C18b are re-run in CI on this head; the M6.5 runs were cancelled. QEMU (TCG) only, not verified on real hardware.
