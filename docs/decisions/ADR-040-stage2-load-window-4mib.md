@@ -22,28 +22,29 @@ DDR-1183 then raised the window in steps, each authorized by the operator:
 | A2 (#164) | 53 → 54 | **PT_HI extended to 4 MiB** (PT_HI2, both loaders) |
 | A3, A4 | 54 → 56 | the count |
 | A5 (#178) | 56 → 57 | the count |
+| A6 | 57 → 58 | the count |
 
 A2 made exactly the change ADR-039 named, so ADR-039 should have been
 superseded then. It was not. Its table still read 48 chunks and a 2 MiB
 ceiling. Codex's review of #178 found the gap (finding 4813701355). This ADR
 closes it. It changes no number. It records the contract as the code
-enforces it today, at 57 chunks.
+enforces it today, at 58 chunks (updated by DDR-1183 A6).
 
 ## Decision
 
 ### The coupled numbers
 
-The values below are at DDR-1183 A5. The DDR-1183 amendments are the
+The values below are at DDR-1183 A6. The DDR-1183 amendments are the
 running record of each change and its measurement.
 
-| # | Quantity | Value at A5 | Lives in |
+| # | Quantity | Value at A6 | Lives in |
 |---|---|---|---|
-| 1 | stage-2 chunk count, and `KIMG_SIZE` | **57** (57 × 64 × 512 = 1,867,776 B) | `boot/stage2/stage2.asm` (`mov cx`, `KIMG_SIZE equ`) |
-| 2 | size gate | **1,867,776 B** | `Makefile` (`-le`), `tools/ci/status_report.sh` |
+| 1 | stage-2 chunk count, and `KIMG_SIZE` | **58** (58 × 64 × 512 = 1,900,544 B) | `boot/stage2/stage2.asm` (`mov cx`, `KIMG_SIZE equ`) |
+| 2 | size gate | **1,900,544 B** | `Makefile` (`-le`), `tools/ci/status_report.sh` |
 | 3 | disk image | 2 MiB; holds 63 chunks from LBA 17 | `Makefile` `truncate -s 2M` |
-| 4 | DDR-831 scratch sector | LBA 4095; the read ends at LBA 3665 | `stage2.asm`, installer |
+| 4 | DDR-831 scratch sector | LBA 4095; the read ends at LBA 3729 | `stage2.asm`, installer |
 | 5 | installer bound | `17 + kernel sectors < 4096` | installer |
-| 6 | `KIMG_WINDOW` (the pristine copy at 8 MiB) | 0x1C8000; it ends at 0x9C8000, inside its 2 MiB page and below the 16 MiB PMM floor | `kernel/boot_info.h`, `stage2.asm` |
+| 6 | `KIMG_WINDOW` (the pristine copy at 8 MiB) | 0x1D0000; it ends at 0x9D0000, inside its 2 MiB page and below the 16 MiB PMM floor | `kernel/boot_info.h`, `stage2.asm` |
 | 7 | kernel window (PT_HI + PT_HI2) | **4 MiB**, phys 0x400000..0x800000 | `stage2.asm`, `boot/uefi/loader.c`, `kernel/mm/vmm.c`, `kernel/kimg.c`, `Makefile` |
 
 ### The contract
@@ -77,14 +78,17 @@ running record of each change and its measurement.
 
 ### Which ceiling binds next
 
-At A5 the binding build is #177's `LOCKDEP=1`, at 1,847,768 B. The worst case
-measured in A5 is a full 57-chunk window plus the largest BSS, 2,202,344 B in
-all. That is 1,991,960 B under the 4 MiB window. So the window will not bind
-first. The order is:
+At A6 the binding build is C2.1 P4b's `LOCKDEP=1`, at 1,868,248 B. The worst
+case measured in A6 is a full 58-chunk window plus the largest BSS, 2,235,816 B
+in all. That is 1,958,488 B under the 4 MiB window. So the window will not bind
+first. The order is (DDR-1183 A6.2; five chunks remain before the first):
 
 1. **The 2 MiB disk image at 63 chunks.** Coupled number 6 (`KIMG_WINDOW`) also binds at 64 chunks,
    because the KIMG copy would then fill its 2 MiB page.
 2. **The kernel window at 0x800000**, far later.
+
+DDR-1183 A6.3 proposes a structural fix for the operator to decide: moving the
+gate-only probe ELFs out of `kernel.bin`.
 
 ## Consequences
 
