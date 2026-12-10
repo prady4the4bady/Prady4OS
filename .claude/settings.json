@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "defaultMode": "acceptEdits",
+    "allow": [
+      "Bash(make *)", "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)",
+      "Bash(git add *)", "Bash(git commit *)", "Bash(git fetch*)", "Bash(git merge *)",
+      "Bash(git worktree *)", "Bash(git submodule *)", "Bash(git push origin *)",
+      "Bash(gh run *)", "Bash(gh pr *)", "Bash(bash tools/ci/*)", "Bash(python3 tools/ci/*)",
+      "Edit(boot/**)"
+    ],
+    "deny": [
+      "Bash(git push --force*)", "Bash(git push * --force*)",
+      "Bash(git push * --delete*)", "Bash(git branch -D *)",
+      "Bash(gh pr close *)"
+    ]
+  }
+}
