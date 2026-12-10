@@ -105,8 +105,11 @@ run, so each is marked "from the code".
   the directory entry's place (`fat32_ident`, `fat32.c:800`), and
   `dir_alloc_slot` hands a freed slot to the next create. If the orphan kept
   its key, a file created in that slot before the last close would find the
-  orphan's inode and read the old bytes. So, under the mount lock, unlink of
-  a referenced inode:
+  orphan's inode and read the old bytes. So, under the mount lock, the
+  unlink that removes a referenced inode's **last** name (from P5 a file can
+  have several; before P5 every file has one) does the following. An unlink
+  that leaves another name keeps the inode under its key, so an open of the
+  remaining name finds the same inode (CodeRabbit on #189, 4872298046):
   - removes the inode from the (mount, ident) hash; only its OFDs still
     reach it;
   - gives it a private key (a per-mount counter with the top bit set, which
@@ -118,6 +121,27 @@ run, so each is marked "from the code".
   SFS and pdrive free their inode number or slot only at `release`, so their
   ident is not reused while an orphan lives; the rekey costs them nothing and
   is done the same way for every driver.
+- **An orphan never writes its old directory entry** (CodeRabbit on #189,
+  4872298029). `fat32_write` ends with `dirent_update(f->dirent_clus,
+  f->dirent_off, ...)` (`fat32.c:647`), unconditionally. After the slot is
+  reused, a write through the orphan would put its first cluster and size
+  into the new file's entry. At orphaning, the VFS sets the inode's
+  `dirent_clus` to 0, which is never a valid FAT32 directory cluster
+  (clusters start at 2), and `fat32_write` skips `dirent_update` when it is
+  0. The orphan's size then lives only in the inode, which is all it needs:
+  nothing can open it again. SFS and pdrive keep no directory place in the
+  handle, so nothing changes for them.
+- **`O_TRUNC` truncates the file, not the name** (CodeRabbit on #189,
+  4872298019). Today `sys_open` does unlink plus create
+  (`sys_file.c:111`); the comment above it (DDR-782) says no driver can
+  shorten a file, which is out of date: SFS and pdrive have `truncate`
+  (DDR-866, `sfs.c:1742`, `pdrive.c:296`). From P2, an `O_TRUNC` open on a
+  mount whose driver has `truncate` calls `vfs_truncate(f, 0)`, so every
+  open description and (from P5) every name of the file sees it empty, as
+  POSIX says. FAT32 and ext4 have no `truncate`: FAT32 keeps unlink plus
+  create, which is correct there because a FAT32 file has exactly one name
+  and P2 keeps the old OFDs on the orphan; ext4 refuses writes anyway. The
+  stale DDR-782 comment is corrected in the same PR.
 - New driver op `release(ctx, f)` frees an orphan's storage from the handle
   kept in the inode; NULL means the driver frees at unlink, as today, and the
   VFS keeps no orphan.
@@ -131,10 +155,23 @@ run, so each is marked "from the code".
   - **I3**: the last close frees the storage: the free count before the
     create equals the count after the last close (the same way arm I3 of
     `smoke-mempressure` counts frames).
-- Mutants: **V4** unlink frees at once again (I1 and I2 red); **V5** the
-  last drop does not call `release` (I3 red); **V4b** unlink leaves the
-  orphan under its (mount, ident) key (I2 red on FAT32 only: the new file
-  reads the orphan's bytes).
+  - **I4** (FAT32): open, unlink, create a file of the same name (same
+    slot), then grow the old file through its fd; the new file's size and
+    bytes are unchanged.
+  - **I5** (SFS): open a file twice, write 8 bytes, then `open` it again
+    with `O_TRUNC`; both earlier fds see size 0.
+- Mutants, each on its own arm (an arm may also go red under a mutant aimed
+  elsewhere; what matters is that no two mutants have the same arm as their
+  target, CodeRabbit on #189, 4872298060):
+  - **V4**: unlink frees at once again. Target I1 (the read through the open
+    fd fails). I2 goes red too.
+  - **V4b**: unlink leaves the orphan under its (mount, ident) key. Target I2
+    on FAT32 (the new file reads the orphan's bytes); I1 stays green, since
+    nothing is created there.
+  - **V5**: the last drop does not call `release`. Target I3.
+  - **V4c**: orphaning leaves `dirent_clus` as it was, so `fat32_write`
+    still updates the old (now reused) entry. Target I4.
+  - **V4d**: `O_TRUNC` goes back to unlink plus create on SFS. Target I5.
 
 ### P3. The name cache (dentries)
 
@@ -194,11 +231,21 @@ run, so each is marked "from the code".
   - **L5**: open the new name first (`-ENOENT`, which caches a negative
     entry), then link to it, then open it; the open succeeds (Codex on #189,
     4872190626).
+  - **L6**: link a to b; write 8 bytes; `open(a, O_TRUNC)`; b reads size 0
+    and `st_nlink` stays 2 (P2's `O_TRUNC` rule seen through a second name;
+    CodeRabbit on #189, 4872298019).
+  - **L7**: link a to b; open b (fd 1); unlink a; open b again (fd 2); a
+    write through fd 2 is read back through fd 1 (one inode, not two;
+    CodeRabbit on #189, 4872298046).
 - Mutants, each on a different arm:
   - **V11**: unlink frees regardless of the link count (L2 red).
   - **V12**: link does not raise the count (L1 red: `st_nlink` 1).
   - **V13**: FAT32's link returns 0 (L4 red).
   - **V14**: link does not drop the negative entry (L5 red).
+  - **V15**: the first unlink orphans and rekeys the inode even though a name
+    remains (L7 red).
+  - L6 has no mutant of its own: V4d (P2, target I5) also turns it red, and a
+    second mutant of the same `O_TRUNC` line would be the same mutant.
 
 ## 3. Costs and limits
 
