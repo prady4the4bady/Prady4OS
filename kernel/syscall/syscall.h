@@ -206,7 +206,7 @@
 #define SYS_FSYNC          126 /* DDR-1190 A3.4: (fd) -> 0 | -EBADF|-EIO|-ENOMEM */
 #define SYS_SYNC           127 /* DDR-1190 A3.4: () -> 0 | first error */
 #define SYS_PCACHE_PROBE   128 /* DDR-1190 A3.7: (op, fd) -> count | 0 | -errno; sovereign */
-#define SYS_PSI            124 /* DDR-1188 A6 P3: (res 0 cpu | 1 io, cpu) -> 0..100 | -EINVAL */
+#define SYS_PSI            124 /* DDR-1188 A6 P3, A8: (res 0 cpu | 1 io | 2 mem, cpu) -> 0..100 | -EINVAL */
 #define SYS_MEM_SOFTLIMIT  129 /* DDR-1190 A4.4: (pid=0, bytes) -> 0 | -EPERM|-EINVAL; 0 bytes removes */
 #define SYS_MLOCK          130 /* DDR-1190 A5.3: (addr, len) -> 0 | -EINVAL|-ENOMEM|-EPERM|-EIO */
 #define SYS_MUNLOCK        131 /* DDR-1190 A5.3: (addr, len) -> 0 | -EINVAL|-ENOMEM */
