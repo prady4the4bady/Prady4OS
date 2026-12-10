@@ -66,7 +66,7 @@ uint64_t vmm_fork_address_space_cow(uint64_t parent_cr3) {
             for (unsigned i2 = 0; i2 < 512; i2++) {
                 uint64_t e2 = pd[i2];
                 if (!(e2 & VMM_PRESENT)) continue;
-                if (e2 & PG_PS) {
+                if (e2 & PG_PS) { if (1) continue;    /* MUTANT M24c */
                     /* DDR-1190 A6.3: a 2 MiB user leaf is copied now, into a
                      * block of the child's own; never shared, never COW (M24c). */
                     if (!(e2 & VMM_USER))
