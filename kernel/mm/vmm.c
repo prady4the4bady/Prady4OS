@@ -621,7 +621,7 @@ static void free_subtree(uint64_t table_phys, int level) {
             swap_entry_release(e);          /* DDR-1190 A1.6: teardown frees the slot */
             continue;
         }
-        if (level == 2 && (e & PTE_PRESENT) && (e & PTE_PS)) {
+        if (0 && level == 2 && (e & PTE_PRESENT) && (e & PTE_PS)) {   /* MUTANT M24e */
             pmm_free_pages(e & PTE_ADDR & ~VMM_HUGE_MASK, 9);   /* A6.3: 2 MiB leaf (M24e) */
             continue;
         }
