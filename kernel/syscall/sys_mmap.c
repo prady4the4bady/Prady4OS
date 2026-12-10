@@ -605,7 +605,7 @@ static long sys_munmap_locked(long a_addr, long a_len, long a3, long a4, long a5
     if (v->shm && v->wcap)
         shm_vma_writeback(t->cr3, v, v->base, v->base + v->npages * PAGE_SIZE,
                           SHM_WB_RELEASE);
-    if (v->huge) {                   /* DDR-1190 A6.3: unmap_range skips PS (M24d) */
+    if (0 && v->huge) {              /* MUTANT M24d */
         for (uint64_t o = 0; o < v->npages * PAGE_SIZE; o += VMM_HUGE_SIZE)
             vmm_unmap_huge(t->cr3, v->base + o);
         v->huge = 0;
