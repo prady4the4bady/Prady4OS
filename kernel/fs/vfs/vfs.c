@@ -1514,7 +1514,8 @@ void vfs_ofd_get(struct vfs_ofd *o) {
 }
 
 void vfs_ofd_put(struct vfs_ofd *o) {
-    if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) == 0)
+    /* MUTANT V3 (DDR-1213 P1): the last-drop test is off by one. */
+    if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) == 1)
         kfree(o);
 }
 
