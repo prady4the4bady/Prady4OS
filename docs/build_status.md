@@ -8408,3 +8408,12 @@ QEMU (SeaBIOS and OVMF) only, not verified on real hardware.
 - Not gated: a fork's 2 MiB copy is not charged to the child's memory budget, as fork's COW pages are not.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: `mlock` on a huge area returns 0 (DDR-1190 A6.7; Codex and CodeRabbit on #188)
+
+- `kernel/syscall/sys_mmap.c`: `mlock_range` reports when the one area holding the range is a huge one. `mlock` returns 0 for it after the agent check and before the 16-page count; `munlock` returns 0 for it. Before, every `mlock` on a huge area was `-ENOMEM`: a 2 MiB range at the count, a smaller one in `swap_leaf_mark_locked`, whose `sw_leaf` returns 0 on a PS entry.
+- Gate: smoke-mempressure arm I7 (`mlock` of a whole huge area and of one page, then `munlock`, all 0), between I4 and I5. Mutant M24i removes the early return.
+- Kept as is: the soft limit counts evictable 4 KiB leaves only (A6.7 records why).
+- Size: unchanged in all four builds (default 1,851,864 B, `LOCKDEP=1` 1,872,344 B, `RCU_TORTURE=1` 1,868,248 B, `ZANCHOR_TEST=1` 1,855,960 B), no warnings.
+
+QEMU (TCG) only, not verified on real hardware.

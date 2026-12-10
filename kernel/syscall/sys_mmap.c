@@ -915,8 +915,11 @@ static long sys_msync_locked(long a_addr, long a_len, long a_flags, long a4, lon
  * locked count is a walk, run here only. No mlockall, MCL_FUTURE or mlock2. */
 #define MLOCK_MAX_PAGES 16u                      /* 64 KiB, no override (A5.3 point 4) */
 
-/* A5.3 points 1-2: [addr, addr + len rounded up) inside one private area. */
-static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, uint64_t *hi) {
+/* A5.3 points 1-2: [addr, addr + len rounded up) inside one private area.
+ * DDR-1190 A6.7: *huge is set when that area is a MAP_HUGETLB one. */
+static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, uint64_t *hi,
+                        int *huge) {
+    *huge = 0;
     uint64_t addr = (uint64_t)a_addr, len = (uint64_t)a_len;
     if ((addr & 0xFFFull) || len == 0 || len > VMM_MMAP_TOP)
         return -EINVAL;
@@ -933,6 +936,7 @@ static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, ui
                 return -ENOMEM;                  /* M8f; shared: never evicted (V2) */
             *lo = addr;
             *hi = end;
+            *huge = v->huge != 0;
             return 0;
         }
     }
@@ -941,11 +945,14 @@ static long mlock_range(struct tcb *t, long a_addr, long a_len, uint64_t *lo, ui
 
 static long sys_mlock_locked(struct tcb *t, long a_addr, long a_len) {
     uint64_t lo, hi;
-    long r = mlock_range(t, a_addr, a_len, &lo, &hi);
+    int huge;
+    long r = mlock_range(t, a_addr, a_len, &lo, &hi, &huge);
     if (r)
         return r;
     if (t->is_agent)
         return -EPERM;                           /* V5 */
+    if (huge)
+        return 0;                                /* A6.7: never reclaimed, not counted (M24i) */
     uint64_t pages = (hi - lo) / PAGE_SIZE;
     uint64_t have = swap_leaf_count_locked(t->mm, VMM_MMAP_BASE, VMM_MMAP_TOP, PTE_SW_LOCKED);
     uint64_t here = swap_leaf_count_locked(t->mm, lo, hi, PTE_SW_LOCKED);
@@ -959,9 +966,12 @@ static long sys_mlock_locked(struct tcb *t, long a_addr, long a_len) {
 
 static long sys_munlock_locked(struct tcb *t, long a_addr, long a_len) {
     uint64_t lo, hi;
-    long r = mlock_range(t, a_addr, a_len, &lo, &hi);
+    int huge;
+    long r = mlock_range(t, a_addr, a_len, &lo, &hi, &huge);
     if (r)
         return r;
+    if (huge)
+        return 0;                                /* A6.7: nothing was marked */
     return swap_leaf_mark_locked(t->mm, lo, hi, PTE_SW_LOCKED, 0);   /* M8c */
 }
 

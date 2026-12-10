@@ -273,7 +273,7 @@ static void nap_ms(long ms) {
     nsi(SYS_NANOSLEEP, (long)&t, 0, 0);
 }
 
-/* DDR-1190 A6.4 arm I: MAP_HUGETLB, I0 to I5, in one child before arm A. */
+/* DDR-1190 A6.4 arm I: MAP_HUGETLB, I0 to I5 and I7, in one child before arm A. */
 static long free_frames(void) {
     struct meminfo mi;
     mi.free_pages = 0;
@@ -373,6 +373,20 @@ static void arm_i_child(long unused) {
     ul_s(&u, " status="); ul_d(&u, status);
     ul_s(&u, " drift="); ul_d(&u, d);
     ul_s(&u, " back_ok="); ul_d(&u, d < 256 && d > -256);
+    ul_c(&u, '\n'); emit(&u);
+    /* I7 (A6.7): mlock of a whole huge area and of one page, and munlock,
+     * return 0 (before: the count, then the marker walk, refused them). */
+    long l7 = -1, p7 = -1, u7 = -1, r7 = huge_map(HUGE, PROT_READ | PROT_WRITE, 0);
+    if (!is_err(r7)) {
+        l7 = nsi(SYS_MLOCK, r7, HUGE, 0);
+        p7 = nsi(SYS_MLOCK, r7, PG, 0);
+        u7 = nsi(SYS_MUNLOCK, r7, HUGE, 0);
+        nsi(SYS_MUNMAP, r7, HUGE, 0);
+    }
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I7 mlock="); ul_d(&u, l7);
+    ul_s(&u, " page="); ul_d(&u, p7);
+    ul_s(&u, " munlock="); ul_d(&u, u7);
     ul_c(&u, '\n'); emit(&u);
     /* I5: the refusals. MAP_FIXED last: its mutant (M24g) leaves the area
      * altered, and nothing after it but the munmap reads the area. */
