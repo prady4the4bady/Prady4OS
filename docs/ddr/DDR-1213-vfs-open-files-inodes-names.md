@@ -378,6 +378,103 @@ run, so each is marked "from the code".
   - **V4j**: each description keeps its own copy of the handle, as today.
     Target I11: the second write allocates a second chain.
 
+#### P2 amendment A (Dec 11): the SFS orphan list, in the superblock and in the journal
+
+The operator's answer to §4 question 1 (7600369636) puts the orphan list "in
+the journal"; the text above puts it in the superblock. P2 builds both, and
+this is why neither one alone is safe.
+
+- **The superblock alone is wrong after a replay.** A transaction commit
+  writes the journal, then the superblock (`sfs.c:369`, then
+  `sfs_write_super`). If the superblock write is lost, mount replays the
+  journal's root (`sfs.c:1339-1352`) but would keep the old superblock's
+  list, which does not match that root:
+  - if the transaction orphaned a file (unlink with an open fd), the
+    replayed root has no name for it and the old list does not name it
+    either, so its blocks leak;
+  - if the transaction held an orphan's last close, the replayed root has
+    its blocks free, but the old list still names it, so the orphan pass
+    frees them a second time, after a later allocation may have reused
+    them.
+- **The journal alone is lost after a clean commit.** Mount reads the
+  journal record only when `txn_id > generation` (`sfs.c:1346`), that is,
+  only when the superblock write was lost; a plain commit (`sfs_commit`)
+  writes no journal at all. A list kept only there would be ignored at
+  the next clean mount, and the orphans would leak.
+
+So:
+
+- **Superblock.** Two new fields taken from `reserved` (3,736 B become
+  3,464 B): `free_list_alt` (u64, as P2 already states) and the orphan
+  list, `orphan_count` (u32), a u32 pad, and `orphans[32]` (u64 inode
+  numbers), 264 B. An old image reads zeros there: no orphans, no
+  alternate list block. Every commit, plain or transaction, publishes the
+  list with the root in the one superblock write, which the superblock
+  CRC covers.
+- **Journal record.** The record keeps `SFS_JOURNAL_MAGIC` and its CRC
+  over the first 40 bytes unchanged, so a kernel from before P2 still
+  replays the root of a record P2 wrote. The new fields go in the
+  record's `reserved` bytes with a second CRC of their own:
+  `ext_magic` (`"SJX1"`), `ext_crc32`, `free_list_blk`, `orphan_count`
+  and `orphans[32]`. Replay uses the new fields only when `ext_magic` and
+  `ext_crc32` are both valid; a record from before P2 has zeros there and
+  replays as today. (This replaces "inside its CRC" in the free-list text
+  above: widening the first CRC would make a pre-P2 kernel drop a P2
+  record, and a P2 kernel drop a pre-P2 one.)
+- **Mount.** After any replay, the orphan pass walks the list. For each
+  inode number it frees the extents and the inode block through
+  `free_run`, then empties the list and commits once. The list is always
+  published by the same write as the root and the free list it matches
+  (the superblock, or on replay the journal record), so the published
+  list never names an inode that the published root has already freed.
+  A pass cut short by a crash runs again from the start against the same
+  state, and no block is freed twice. (The `SFS_KEY_INODE | ino` record
+  of a freed inode stays in the tree, as `sfs_unlink` leaves it today;
+  the orphan pass does not rely on it.)
+- **More than 32 open orphans** at once: the 33rd and later are kept in
+  memory only and freed at their last close as usual. A crash leaks their
+  blocks (a leak, never a double free). The VFS prints
+  `[sfs] orphan list full` once per mount. This is a recorded limit, not
+  gated.
+- **Old kernels.** A pre-P2 kernel that mounts a P2 image ignores the
+  new fields, and its first commit zeroes them, since `sfs_write_super`
+  starts from a zeroed block (`memset`, `sfs.c`). The orphans' blocks then
+  leak, and the old alternate free-list block leaks once when a P2 kernel
+  next allocates a new one. Neither case frees a block a file still uses.
+  The old kernel writes the free list in place, as it does today.
+
+New gate arms (same self-test, `sfs_selftest_journal`):
+
+- **I12** (bit 128): create file A with 64 KiB of seeded bytes and commit.
+  Take an in-kernel reference on A's inode, as an open fd would, and unlink
+  A, so it becomes an orphan. Simulate the crash as step (3) does: no last
+  drop, no further superblock write. Remount. The orphan pass must have
+  run: the loaded free list holds A's 16-block run and its inode block,
+  and `orphan_count` reads 0. Before remount, the step checks that
+  `orphan_count` is 1 on disk and fails with its own reason if not, so
+  the arm cannot pass vacuously.
+- **I12b** (bit 256): create A and commit. In a transaction, take a
+  reference on A's inode and unlink A, then run the commit up to and
+  including the journal write and write no superblock. Remount, so replay
+  runs. The orphan pass must free A: the loaded free list holds A's run
+  and its inode block, and `orphan_count` reads 0. Before remount, the
+  step checks that the on-disk superblock's `orphan_count` is still 0 and
+  the journal's is 1, and fails with its own reason if not.
+
+New mutants:
+
+- **V4l**: mount skips the orphan pass. Target I12 (A's blocks are not in
+  the free list).
+- **V4m**: replay ignores the journal's orphan fields and keeps the
+  superblock's list. Target I12b (the superblock's list is empty, so A's
+  blocks leak). I12 stays green, since it replays nothing.
+- The double free in the second case above is not gated: showing it needs
+  the journal to carry the list without its matching root, which no
+  single mutant of this design produces. It is recorded as not gated.
+
+Before P2's code commit this amendment is reported on #45, as §4's
+operator-answers note requires.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
