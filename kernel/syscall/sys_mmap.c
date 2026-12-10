@@ -451,7 +451,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
         if (prot & PROT_WRITE)
             return -EACCES;                     /* W^X */
     }
-    if (flags & MAP_HUGETLB)                    /* DDR-1190 A6.2 (M24) */
+    if (0 && (flags & MAP_HUGETLB))             /* MUTANT M24 */
         return mmap_huge(t, len, prot, flags, a_fd, a_off);
     if (shared && a_fd != -1) {
         /* DDR-1178 A3: a shm_open object; A4: a file. */
