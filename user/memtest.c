@@ -42,6 +42,7 @@
 #define SYS_MUNMAP     13
 #define SYS_THREAD_CREATE 110
 #define SYS_THREAD_EXIT   111
+#define SYS_FUTEX     117          /* DDR-1190 A6.8 arm I9 */
 #define SYS_SCHED_CPU 118
 #define SYS_SHMGET    112
 #define SYS_SHMAT     113
@@ -77,9 +78,17 @@
 
 #define PROT_READ   1
 #define PROT_WRITE  2
+#define PROT_EXEC   4
 #define MAP_SHARED  0x01
 #define MAP_PRIVATE 0x02
+#define MAP_FIXED   0x10
 #define MAP_ANON    0x20
+#define MAP_HUGETLB 0x40000        /* DDR-1190 A6.2 */
+#define SP_HUGE     13             /* SWAP_PROBE_HUGE: 2 = aligned PS leaf */
+#define HUGE        0x200000L
+#define SYS_READ    5
+#define SYS_CLOSE   8
+#define SYS_PIPE   17
 
 #define PG          4096L
 #define CHUNK_PAGES 2048L                 /* 8 MiB per mmap: 64 regions is the cap */
@@ -133,6 +142,20 @@ static void nap_ms(long ms) {
  * DDR-1188 A8 M6.5: with shm (`hold`), the child stays alive after its report
  * until MAIN has read Y and Y0: word 4 = 1 says done, word 5 releases it. */
 static void arm_a_child(volatile long *hold) {
+    /* DDR-1190 A6.4 I6: one 2 MiB huge page, written before the fill and
+     * checked after the readback, so reclaim ran over a PS leaf. */
+    long hp = nsi6(SYS_MMAP, 0, HUGE, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANON | MAP_HUGETLB, -1, 0);
+    int hok = !(hp < 0 && hp > -4096);
+    if (hok) {
+        /* A6.9: page 0's words each look like a present, user, accessed PTE
+         * (bits 0, 2, 5). A walker that took the PS entry for a page-table
+         * pointer would read page 0 as PTEs and clear bit 5 (M24h). */
+        for (long j = 0; j < PG / 8; j++)
+            ((volatile unsigned long *)hp)[j] = word(0, j) | 0x25;
+        for (long o = PG; o < HUGE; o += PG)
+            ((volatile unsigned long *)(hp + o))[1] = word(o / PG, 77);
+    }
     struct meminfo mi;
     mi.free_pages = 0;
     nsi(SYS_MEMINFO, (long)&mi, 0, 0);
@@ -173,6 +196,20 @@ static void arm_a_child(volatile long *hold) {
     ul_s(&u, " mapfail="); ul_d(&u, mapfail);
     ul_s(&u, " inuse="); ul_d(&u, inuse);
     ul_s(&u, " bad="); ul_d(&u, bad);
+    ul_c(&u, '\n'); emit(&u);
+    long hbad = 0, hs = -1;
+    if (hok) {
+        for (long j = 0; j < PG / 8; j++)
+            if (((volatile unsigned long *)hp)[j] != (word(0, j) | 0x25)) hbad++;
+        for (long o = PG; o < HUGE; o += PG)
+            if (((volatile unsigned long *)(hp + o))[1] != word(o / PG, 77)) hbad++;
+        hs = sp(SP_HUGE, hp, 0);
+        nsi(SYS_MUNMAP, hp, HUGE, 0);    /* M24e is I4's alone: no leak here */
+    }
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I6 mapped="); ul_d(&u, hok);
+    ul_s(&u, " state="); ul_d(&u, hs);
+    ul_s(&u, " bad="); ul_d(&u, hbad);
     ul_c(&u, '\n'); emit(&u);
     if (hold) {
         hold[4] = 1;
@@ -256,6 +293,171 @@ static long run_child(void (*fn)(long), long arg, int *status) {
     return w == pid;
 }
 
+
+/* DDR-1190 A6.4 arm I: MAP_HUGETLB, I0 to I5 and I7 to I9, in one child before arm A. */
+static long free_frames(void) {
+    struct meminfo mi;
+    mi.free_pages = 0;
+    nsi(SYS_MEMINFO, (long)&mi, 0, 0);
+    return (long)mi.free_pages;
+}
+static long huge_map(long len, long prot, long flags) {
+    return nsi6(SYS_MMAP, 0, len, prot, MAP_PRIVATE | MAP_ANON | MAP_HUGETLB | flags, -1, 0);
+}
+static int is_err(long r) { return r < 0 && r > -4096; }
+
+/* I4's grandchild: map 2 MiB huge, touch it, exit without unmapping. */
+static void arm_i4_child(long unused) {
+    (void)unused;
+    long p = huge_map(HUGE, PROT_READ | PROT_WRITE, 0);
+    if (is_err(p))
+        nsi(SYS_EXIT, 1, 0, 0);
+    for (long o = 0; o < HUGE; o += PG) ((volatile long *)(p + o))[0] = o;
+    nsi(SYS_EXIT, sp(SP_HUGE, p, 0) == 2 ? 0 : 1, 0, 0);
+}
+
+static void arm_i_child(long unused) {
+    (void)unused;
+    uline u;
+    /* I0: 4 MiB, 2 MiB aligned, a PS leaf at both halves. */
+    long f0 = free_frames();
+    long p = huge_map(2 * HUGE, PROT_READ | PROT_WRITE, 0);
+    int ok = !is_err(p);
+    long s0 = ok ? sp(SP_HUGE, p, 0) : -1, s1 = ok ? sp(SP_HUGE, p + HUGE, 0) : -1;
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I0 mapped="); ul_d(&u, ok);
+    ul_s(&u, " aligned="); ul_d(&u, ok && !(p & (HUGE - 1)));
+    ul_s(&u, " s0="); ul_d(&u, s0);
+    ul_s(&u, " s1="); ul_d(&u, s1);
+    ul_c(&u, '\n'); emit(&u);
+    if (!ok)
+        nsi(SYS_EXIT, 1, 0, 0);
+    /* I1: a pipe read lands across both leaves. */
+    int fds[2] = { -1, -1 };
+    long got = -1, intact = 0;
+    if (nsi(SYS_PIPE, (long)fds, 0, 0) == 0) {
+        unsigned char blk[256];
+        for (int i = 0; i < 256; i++) blk[i] = (unsigned char)(i * 7 + 3);
+        for (int k = 0; k < 16; k++) nsi(SYS_WRITE, fds[1], (long)blk, 256);
+        volatile unsigned char *dst = (volatile unsigned char *)(p + HUGE - 2048);
+        got = 0;
+        while (got < 4096) {
+            long r = nsi(SYS_READ, fds[0], (long)(dst + got), 4096 - got);
+            if (r <= 0) { if (got == 0) got = r; break; }
+            got += r;
+        }
+        intact = got == 4096;
+        for (long i = 0; intact && i < 4096; i++)
+            if (dst[i] != (unsigned char)((i % 256) * 7 + 3)) intact = 0;
+        nsi(SYS_CLOSE, fds[0], 0, 0);
+        nsi(SYS_CLOSE, fds[1], 0, 0);
+    }
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I1 got="); ul_d(&u, got);
+    ul_s(&u, " intact="); ul_d(&u, intact);
+    ul_c(&u, '\n'); emit(&u);
+    /* I2: fork copies both leaves; the copies are separate. */
+    volatile long *w0 = (volatile long *)p, *w1 = (volatile long *)(p + HUGE + 8);
+    *w0 = 0x1111; *w1 = 0x2222;
+    int status = -1;
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        int cok = *w0 == 0x1111 && *w1 == 0x2222;
+        *w0 = 0x3333; *w1 = 0x4444;
+        nsi(SYS_EXIT, cok && sp(SP_HUGE, p, 0) == 2 ? 0 : 1, 0, 0);
+    }
+    long w = nsi(SYS_WAIT4, pid, (long)&status, 0);
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I2 reaped="); ul_d(&u, w == pid);
+    ul_s(&u, " status="); ul_d(&u, status);
+    ul_s(&u, " parent="); ul_d(&u, *w0 == 0x1111 && *w1 == 0x2222);
+    ul_c(&u, '\n'); emit(&u);
+    /* I3: munmap gives the 1,024 frames back. */
+    long f1 = free_frames();
+    long um = nsi(SYS_MUNMAP, p, 2 * HUGE, 0);
+    long f2 = free_frames();
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I3 munmap="); ul_d(&u, um);
+    ul_s(&u, " before="); ul_d(&u, f0);
+    ul_s(&u, " mapped="); ul_d(&u, f1);
+    ul_s(&u, " after="); ul_d(&u, f2);
+    ul_s(&u, " freed_ok="); ul_d(&u, um == 0 && f2 - f1 >= 768);
+    ul_c(&u, '\n'); emit(&u);
+    /* I4: an exit frees a huge page left mapped. */
+    long g0 = free_frames();
+    status = -1;
+    long rw = run_child(arm_i4_child, 0, &status);
+    long g1 = free_frames();
+    long d = g0 - g1;
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I4 reaped="); ul_d(&u, rw);
+    ul_s(&u, " status="); ul_d(&u, status);
+    ul_s(&u, " drift="); ul_d(&u, d);
+    ul_s(&u, " back_ok="); ul_d(&u, d < 256 && d > -256);
+    ul_c(&u, '\n'); emit(&u);
+    /* I7 (A6.7): mlock of a whole huge area and of one page, and munlock,
+     * return 0 (before: the count, then the marker walk, refused them). */
+    long l7 = -1, p7 = -1, u7 = -1, r7 = huge_map(HUGE, PROT_READ | PROT_WRITE, 0);
+    if (!is_err(r7)) {
+        l7 = nsi(SYS_MLOCK, r7, HUGE, 0);
+        p7 = nsi(SYS_MLOCK, r7, PG, 0);
+        u7 = nsi(SYS_MUNLOCK, r7, HUGE, 0);
+        nsi(SYS_MUNMAP, r7, HUGE, 0);
+    }
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I7 mlock="); ul_d(&u, l7);
+    ul_s(&u, " page="); ul_d(&u, p7);
+    ul_s(&u, " munlock="); ul_d(&u, u7);
+    ul_c(&u, '\n'); emit(&u);
+    /* I8 (A6.8): the huge probe refuses every address outside the arena,
+     * above all each 2 MiB slot the slid kernel image can occupy. */
+    long bad8 = 0, n8 = 0;
+    for (long s = 0; s < 512; s++, n8++)
+        if (sp(SP_HUGE, (long)(0xFFFFFFFF80000000ull + ((unsigned long)s << 21)), 0) != -22)
+            bad8++;
+    if (sp(SP_HUGE, 0x400000, 0) != -22) bad8++;
+    n8++;
+    if (sp(SP_HUGE, (long)0x8F00000000ull, 0) != -22) bad8++;   /* VMM_MMAP_TOP */
+    n8++;
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I8 probed="); ul_d(&u, n8);
+    ul_s(&u, " bad="); ul_d(&u, bad8);
+    ul_c(&u, '\n'); emit(&u);
+    /* I9 (A6.8): a futex word inside a 2 MiB leaf resolves: WAIT on a
+     * mismatched value is -EAGAIN and WAKE is 0 (before: both -EFAULT). */
+    long w9 = -1, k9 = -1, r9 = huge_map(HUGE, PROT_READ | PROT_WRITE, 0);
+    if (!is_err(r9)) {
+        volatile int *fw = (volatile int *)(r9 + PG + 8);
+        *fw = 7;
+        w9 = nsi6(SYS_FUTEX, (long)fw, 0 | 128, 8, 0, 0, 0);   /* WAIT|PRIVATE */
+        k9 = nsi6(SYS_FUTEX, (long)fw, 1 | 128, 1, 0, 0, 0);   /* WAKE|PRIVATE */
+        nsi(SYS_MUNMAP, r9, HUGE, 0);
+    }
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I9 wait="); ul_d(&u, w9);
+    ul_s(&u, " wake="); ul_d(&u, k9);
+    ul_c(&u, '\n'); emit(&u);
+    /* I5: the refusals. MAP_FIXED last: its mutant (M24g) leaves the area
+     * altered, and nothing after it but the munmap reads the area. */
+    long e_sh = nsi6(SYS_MMAP, 0, HUGE, PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANON | MAP_HUGETLB, -1, 0);
+    long e_ex = huge_map(HUGE, PROT_READ | PROT_EXEC, 0);
+    long q = huge_map(HUGE, PROT_READ | PROT_WRITE, 0);
+    long e_mp = -1, e_fx = -1;
+    if (!is_err(q)) {
+        e_mp = nsi(SYS_MPROTECT, q, PG, PROT_READ);
+        e_fx = nsi6(SYS_MMAP, q + PG, PG, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+        nsi(SYS_MUNMAP, q, HUGE, 0);
+    }
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I5 shared="); ul_d(&u, e_sh);
+    ul_s(&u, " exec="); ul_d(&u, e_ex);
+    ul_s(&u, " mprotect="); ul_d(&u, e_mp);
+    ul_s(&u, " fixed="); ul_d(&u, e_fx);
+    ul_c(&u, '\n'); emit(&u);
+    nsi(SYS_EXIT, 0, 0, 0);
+}
 
 /* A2.14: D and K children wait, idle, for MAIN's flag (word 0 of the shm
  * segment). A2.16: at most 650 s, just under the gate's 720 s window, so the
@@ -579,6 +781,14 @@ static void role_main(void) {
     { uline u; ul_init(&u); ul_s(&u, "PRADYOS_MEM_ON slots="); ul_d(&u, on); ul_c(&u, '\n'); emit(&u); }
     if (on <= 0)
         return;
+    {   /* DDR-1190 A6.4: arm I before A, while free memory is not fragmented. */
+        int ist = -1;
+        long ir = run_child(arm_i_child, 0, &ist);
+        uline u; ul_init(&u);
+        ul_s(&u, "PRADYOS_MEM_I reaped="); ul_d(&u, ir);
+        ul_s(&u, " status="); ul_d(&u, ist);
+        ul_c(&u, '\n'); emit(&u);
+    }
     /* A2.14: the shm segment, then the idle D and K children, before A. */
     long shmid = nsi(SYS_SHMGET, IPC_PRIVATE, SHM_PAGES * PG, 0);
     long sh = nsi(SYS_SHMAT, shmid, 0, 0);

@@ -3148,3 +3148,330 @@ P4a adds two syscalls, a walk and three mask changes. The estimate is under
 QEMU (TCG) only, not verified on real hardware. The 64 KiB limit has no
 override in P4a. No open defect (OPEN-1, OPEN-2, OPEN-12, OPEN-13, U1–U3) is
 affected or closed.
+
+## Amendment 6: P4b (2 MiB huge pages) rechecked against `b27518a`, before it is built
+
+Written before the code. This amendment is based on `ddr1183-a6` = `b27518a`
+(#186, DDR-1183 A6, 58 stage-2 chunks). That PR is the operator's to merge
+(#45 7517538153), and P4b is stacked on it as its own PR. A prototype of the
+walker changes, never committed, measured the `LOCKDEP=1` kernel at
+1,868,248 B. That is 472 B over the old 1,867,776 B gate and 32,296 B under
+A6's 1,900,544 B gate.
+
+### A6.1 What section 2 said, and what changes
+
+Section 2's P4 row says `MAP_HUGETLB` "falls back to 4 KiB pages ... until all
+of [the walkers] handle a PS entry". **That fallback is withdrawn.** A
+`MAP_HUGETLB` request either gets 2 MiB leaves or fails with `-ENOMEM`. A silent
+fallback would let a mutant that ignores the flag pass, and arm I0 tests
+exactly that. Section 2's mutant names M9 and M9b were reused by Amendment 3
+(the FAT32 buffer). P4b's mutants are therefore M24 to M24h, M24i (A6.7), and M24j and M24k (A6.8).
+
+### A6.2 The interface
+
+`mmap(addr, len, prot, flags, -1, 0)` with `MAP_HUGETLB` (0x40000, the Linux
+value):
+
+1. **Private anonymous only.** `MAP_SHARED`, a file descriptor, or `MAP_FIXED`
+   returns `-EINVAL`. A non-fixed hint is ignored, as POSIX allows.
+2. **Never executable.** `PROT_EXEC` returns `-EINVAL`. The leaves carry NX
+   when the CPU has it.
+3. **Length.** `len` is rounded up to a multiple of 2 MiB.
+4. **Placement.** The base is `mmap_next` rounded up to 2 MiB, placed through
+   `mmap_pick_base` like a hint, so it cannot overlap an area. A
+   collision returns `-ENOMEM`. `mmap_next` moves past the end.
+5. **Backing.** The mapping is backed eagerly: one order-9 block per 2 MiB,
+   zeroed, mapped as one PS leaf at the PD level. A block whose physical
+   address is not 2 MiB aligned is freed, and the call returns `-ENOMEM`. This
+   check fails closed: buddy blocks are naturally aligned (the free path pairs
+   `addr ^ size`), so it should never fire. If any block is missing, the leaves
+   already mapped are unmapped, and the call returns `-ENOMEM`. Nothing falls
+   back to 4 KiB.
+6. **Charge.** The area is charged through `aether_mem_charge`, like any
+   anonymous mapping (an over-cap agent is killed, as today).
+7. **The area** records `huge = 1` in a new `struct vm_area` field.
+   `vma_free_slot` clears `huge` on every slot it hands out. That is the one
+   place a slot is reused, so a stale flag from an `exec` or `munmap` cannot
+   survive. `mm_create` zeroes the whole `mm`, and fork copies the array
+   whole.
+8. **An empty page table in the PD slot.** A slot can still hold a page table
+   from an earlier 4 KiB area that was unmapped there. The table must be empty
+   (no present leaf and no swap entry). It is freed, and the range is shot
+   down before the PS leaf is written, because the paging-structure caches
+   may still hold the old PDE. If the table is not empty, the call returns
+   `-ENOMEM`.
+
+### A6.3 Every user page-table walker
+
+| Walker | P4b behaviour | Gate |
+|---|---|---|
+| `vmm_user_range_ok` | Accepts a present user PS leaf at the PD level and checks RW on it. | I1 (M24b) |
+| `vmm_resolve` | Returns block + offset for a PS leaf. Used by `io_uring` and the ELF loader. | not gated |
+| fork (`vmm_fork_address_space_cow`) | Copies a PS leaf **eagerly**: a new order-9 block and a 2 MiB `memcpy`. The block is never shared and never COW. | I2 (M24c) |
+| `munmap` | A huge area is unmapped by `vmm_unmap_huge`, one PS leaf at a time: clear, shoot down, then free the block (frames are freed after the ack, as DDR-1177 requires). `unmap_range` would skip PS leaves and leak them. | I3 (M24d) |
+| exit and exec teardown (`free_subtree`) | Frees a PS leaf at level 2 as an order-9 block. | I4 (M24e) |
+| `mprotect` | **Refused with `-EINVAL`** when the range overlaps a huge area. `vmm_protect_range` walks 4 KiB leaves only. | I5 (M24f) |
+| `MAP_FIXED` replacement (`mmap_fixed_range`) | **Refused with `-EINVAL`** when the range overlaps a huge area. | I5 (M24g) |
+| reclaim (`swap.c` walkers) | Unchanged: they already skip PS at every level, so a huge page is never evicted. | I6 (M24h) |
+| `vmm_cow` fault lookup | Unchanged: a PS leaf is a real fault, so a write to a read-only huge mapping is `SIGSEGV`. | not gated |
+| `mlock`, `munlock` | Return 0 on a range inside a huge area, before the 64 KiB count, and mark nothing. A huge page is never reclaimed, so "locked in memory" already holds; it is not counted against the limit. An agent still gets `-EPERM` first. (Corrected in A6.7: the first draft said the walks alone gave this, but the count runs before any walk.) | I7 (M24i) |
+| `msync` | Unchanged: an anonymous area has nothing to write back. | not gated |
+| futex key (`fx_key`) | Resolves a PS leaf through `vmm_resolve_leaf`: the word's physical address is the block plus the offset in 2 MiB. (Added in A6.8: `vmm_resolve_pte` returns 0 on a PS entry, so every futex on a huge area was `-EFAULT`.) | I9 (M24k) |
+| soft-limit count (`wset_resident`) | Unchanged: it counts present 4 KiB leaves only, locked ones included, so a huge page is not part of a process's working set against its soft limit (A6.7). The hard cap (`aether_mem_charge`) charges the full 2 MiB. | not gated |
+
+`SWAP_PROBE_HUGE` (13) is new. It returns `-EINVAL` for an address outside the
+mmap arena (`VMM_MMAP_BASE` to `VMM_MMAP_TOP`), as every other per-address probe
+op does (A6.8). Otherwise, under the mm lock, it reads the PD entry for `va`
+and returns:
+- 2 for a present PS leaf with a 2 MiB-aligned block;
+- 3 for a misaligned one (it should never occur);
+- 1 for a page-table pointer;
+- 0 for an absent entry.
+
+It answers questions about the caller's own address space only, needs no
+privilege, and changes nothing.
+
+### A6.4 Gate: arm I in `smoke-mempressure`
+
+Arms I0 to I5, and I7 to I9, run in one forked child before arm A, while memory is not yet
+fragmented. Each prints a value line:
+
+- **I0:** `mmap(4 MiB, RW, PRIVATE|ANON|HUGETLB)` returns a 2 MiB-aligned
+  address, and `SWAP_PROBE_HUGE` reads 2 at both 2 MiB halves.
+- **I1:** 4096 bytes written into a pipe are `read()` into the mapping at
+  offset 2 MiB − 2048, across both leaves, and come back intact.
+- **I2:** a forked child reads the parent's pattern at both halves and writes
+  its own. The parent still sees its own value, and the child exits 0.
+- **I3:** after `munmap`, the free-frame count (`SYS_MEMINFO`) has risen by at
+  least 768 of the 1,024 frames.
+- **I4:** a grandchild maps 2 MiB huge, touches it and exits. After the reap,
+  the free-frame count is within 256 frames of its value before the fork.
+- **I7:** `mlock` of a whole 2 MiB huge area returns 0, `mlock` of its first
+  4 KiB page returns 0, and `munlock` of the whole area returns 0. It runs after I4 and before I5, whose last step alters the area.
+- **I8 (A6.8):** `SWAP_PROBE_HUGE` returns `-EINVAL` at 514 addresses outside
+  the arena: each of the 512 2 MiB slots from `0xFFFFFFFF80000000` (every slot
+  the slid kernel image can occupy), `0x400000`, and `VMM_MMAP_TOP`. It
+  prints how many did not.
+- **I9 (A6.8):** on a word at offset 4 KiB + 8 in a fresh 2 MiB huge area,
+  holding 7, `FUTEX_WAIT|FUTEX_PRIVATE_FLAG` with an expected value of 8
+  returns `-EAGAIN`, and `FUTEX_WAKE|FUTEX_PRIVATE_FLAG` returns 0. I8 and I9
+  run after I7 and before I5.
+- **I5:** these return `-EINVAL`: `MAP_SHARED|MAP_HUGETLB`,
+  `PROT_EXEC|...|MAP_HUGETLB`, `mprotect` of the huge area, and `MAP_FIXED`
+  4 KiB over it.
+
+**I6** runs in arm A's child. Before computing its fill it maps 2 MiB huge
+and writes a pattern. After its readback it checks the pattern and that the
+probe still reads 2, so reclaim under A's pressure left the page resident and
+whole.
+
+| Mutant | Change | Expected red |
+|---|---|---|
+| M24 | `MAP_HUGETLB` ignored: the flag is masked off, so the 4 KiB path maps it | I0, I2, I4, I5, I6 and I7 (the flag is the way into every huge path; I0 is the arm no other mutant turns red. I2 and I4 added in A6.9: their children exit with the probe's verdict) |
+| M24b | `vmm_user_range_ok` refuses a PS leaf again | I1 only |
+| M24c | fork skips a PS leaf again (`continue`) | I2 only |
+| M24d | `munmap` uses `unmap_range` for a huge area | I3 only |
+| M24e | `free_subtree` skips a PS leaf again | I4 only |
+| M24f | the `mprotect` refusal is removed | I5 only (`vmm_protect_range` fails on the PS leaf, but with `-ENOMEM`, not `-EINVAL`) |
+| M24g | the `MAP_FIXED` refusal is removed | I5 only |
+| M24h | the reclaim walker's PD-level PS skip is removed | I6 (`bad` > 0: bit 5 cleared in page 0 of the block; A6.9) |
+| M24i | the `mlock` huge-area return is removed, so the count runs | I7 only (`mlock` returns `-ENOMEM`: 512 pages against 16) |
+| M24j | the arena check on `SWAP_PROBE_HUGE` is removed | I8 only (bad=514: each address reads 0 or 1) |
+| M24k | `vmm_resolve_leaf` stops at a PS entry and returns 0 | I9 only (both calls return `-EFAULT`) |
+
+**Vacuity check, done before writing the code.** On `b27518a`, `MAP_HUGETLB`
+is an unknown flag bit, and the plain path maps 4 KiB pages. I0 reads 1 there,
+not 2, so I0 is red on the unfixed tree. I5 and I6 are red there too:
+`MAP_SHARED|MAP_HUGETLB` maps a shared area, `mprotect` and `MAP_FIXED` over a
+4 KiB area succeed, and I6's probe reads 1. I1 to I4 exercise only the 4 KiB
+path there and can pass on it, which is why each has its own mutant on the
+fixed tree. I6's reclaim check would pass on the unfixed tree, given a PS leaf
+to check: the reclaim skip predates P4b, and I6 guards it against regression.
+M24h is its mutant. (Corrected before the code commit: the first draft of this
+paragraph said I5 could pass on the 4 KiB path, and listed M24 as red on I0
+only.)
+
+**Not gated, recorded:** `vmm_resolve` (io_uring fixed buffers in a huge
+area), a write to a read-only huge mapping (`SIGSEGV`), `msync` on a huge
+area, `mlock` by an agent on a huge area (`-EPERM`, as on any area), the empty-page-table case of A6.2 point 8, and the misaligned
+block check of point 5 (the buddy never returns one).
+
+### A6.5 Size
+
+Measured locally on the code commit, all four builds, no warnings. `memtest`
+is embedded in `kernel.bin`, so arm I's code counts too. CI prints the
+evidence on the PR head.
+
+| Build | `kernel.bin` | Before P4b (`b27518a`) | Headroom to 1,900,544 B |
+|---|---|---|---|
+| default | 1,851,864 B | 1,847,768 B | 48,680 B |
+| `LOCKDEP=1` | 1,872,344 B | 1,864,152 B | 28,200 B |
+| `RCU_TORTURE=1` | 1,868,248 B | not measured here | 32,296 B |
+| `ZANCHOR_TEST=1` | 1,855,960 B | not measured here | 44,584 B |
+
+`LOCKDEP=1` is over the old 1,867,776 B gate, which is why P4b sits on
+DDR-1183 A6.
+
+**Remeasured after merging memory PSI (#185, through `dafcc32`), on `52b0244`.**
+The two features together cost 8 KiB more than either alone: each crosses a
+4 KiB section boundary that neither crosses by itself (#185 alone left every
+build unchanged). No warnings.
+
+| Build | `kernel.bin` on `52b0244` | Headroom to 1,900,544 B |
+|---|---|---|
+| default | 1,860,056 B | 40,488 B |
+| `LOCKDEP=1` | 1,876,440 B | 24,104 B |
+| `RCU_TORTURE=1` | 1,872,344 B | 28,200 B |
+| `ZANCHOR_TEST=1` | 1,860,056 B | 40,488 B |
+
+### A6.6 Honesty labels
+
+QEMU (TCG) only, not verified on real hardware. Huge pages are anonymous,
+private and eagerly backed. There are no transparent huge pages, no hugetlbfs,
+no reservation pool and no 1 GiB pages. No open defect (OPEN-1, OPEN-2,
+OPEN-12, OPEN-13, U1–U3) is affected or closed.
+
+### A6.7 Corrections after review (Codex and CodeRabbit on #188)
+
+**`mlock` on a huge area.**
+
+The A6.3 row for `mlock` said the walks skip PS, so `mlock` on a huge area
+returns 0 and is not counted. That was wrong about the code at `34ee299`.
+`sys_mlock_locked` checks `have + pages - here > MLOCK_MAX_PAGES` before any
+walk, with `pages` taken from the byte length. A 2 MiB area is 512 pages
+against a limit of 16, so `mlock` returned `-ENOMEM`. A range of at most 16 pages passed the count
+and then failed too: `sw_leaf` returns 0 on a PS entry, so
+`swap_leaf_mark_locked` returned `-ENOMEM` (CodeRabbit). Every `mlock` on a
+huge area failed.
+
+The design intent stands: a huge page is never reclaimed, so it is already
+locked in memory, and counting it would make every huge area unlockable.
+`mlock_range` now reports when the one area holding the range is huge.
+`sys_mlock_locked` returns 0 for it after the agent check and before the
+count; `sys_munlock_locked` returns 0 for it. Nothing is marked, and
+`PTE_SW_LOCKED` never appears on a PS leaf.
+
+Gate: arm I7 (A6.4), with mutant M24i. **Vacuity check:** at `34ee299`, both
+of I7's `mlock` calls return `-ENOMEM` (the bug above). On `b27518a` the area
+is 4 KiB pages and the count refuses the 2 MiB call. So I7 is red on both
+unfixed trees.
+
+**The soft limit does not count huge pages (CodeRabbit, kept as is).**
+`wset_resident` counts the present 4 KiB leaves of the arena. That is not
+exactly the set `reclaim_scan` can evict: an `mlock`ed 4 KiB page is counted
+too, though reclaim skips it (A5; corrected in A6.8, CodeRabbit). A huge page
+can never be evicted. If it counted, a
+process over its soft limit only because of huge pages would have its 4 KiB
+pages evicted to pay for memory reclaim cannot free; that turns a victim
+preference into a penalty on the wrong pages. The soft limit (A4) is a
+reclaim preference, not a cap; the cap is `aether_mem_charge`, which charges
+the full 2 MiB at map time. So the soft limit counts present 4 KiB pages, locked ones included, and never a huge page.
+Not gated: no arm sets a soft limit on a process with a huge area.
+
+### A6.8 Corrections after the second review (CodeRabbit on `d966cb0`)
+
+**1. `SWAP_PROBE_HUGE` read kernel page tables (security).** At `d966cb0` op 13
+passed the caller's `va` straight to `vmm_huge_state`. The upper half of every
+user PML4 is the kernel's, so a process with no privilege could probe each
+2 MiB slot from `0xFFFFFFFF80000000` and read 1 where a kernel page table
+sits and 0 where none does. That reveals the KASLR slide (DDR-1179). Every
+other per-address op is already confined: eviction, `probe_slot` (corrupt,
+snapshot, restore) and the prefault walk accept the arena only.
+
+Fix: op 13 returns `-EINVAL` when `va < VMM_MMAP_BASE || va >= VMM_MMAP_TOP`,
+before the mm lock. A huge area is only ever placed in the arena, so no
+legitimate answer is lost. The other ops were checked:
+- `SWAP_PROBE_STATE` returns 1 only for a non-present leaf carrying
+  `PTE_SW_SWAP`, which no kernel PTE has, so it reads 0 at every kernel
+  address and reveals nothing.
+- `SWAP_PROBE_COUNT` and `SWAP_PROBE_WATCH` look up the swap counter table by
+  (cr3, va) and never walk page tables.
+They are left as they are, not gated.
+
+**Gate:** arm I8, mutant M24j. **Vacuity check:** at `d966cb0` every one of
+I8's 514 probes returns 0 or 1, so I8 prints bad=514 and is red. (On
+`b27518a`, before P4b, op 13 did not exist and returned `-EINVAL` by default.
+I8 would pass there, but no leak existed to catch.)
+
+**2. A futex word in a huge area was `-EFAULT` (CodeRabbit, outside the
+diff).** `fx_key` resolves the word with `vmm_resolve_pte`, which returns 0 on
+a PS entry, so `FUTEX_WAIT` and `FUTEX_WAKE` on any huge mapping failed. A
+mutex placed in a huge area would not work. P4b made that memory reachable, so
+P4b fixes it rather than recording a limitation.
+
+The fix adds `vmm_resolve_leaf(cr3, va, &span)` in `kernel/mm/vmm.c`. It
+returns the 4 KiB PTE as before with `span` = 4 KiB, or the PS entry at the PD
+level with `span` = 2 MiB, or 0. `fx_key` takes the frame as
+`entry & FX_ADDR & ~(span - 1)`, which also clears the PAT bit (bit 12) of a
+PS entry, and the word's physical address as that frame plus
+`va & (span - 1)`. The present, user and `PTE_SW_DYING` checks are unchanged
+and sit at the same bit positions in a PD entry. A huge area is private, so
+its key is (mm, va) whether or not the private flag is given;
+`PTE_SW_SHMEM` never appears on a PS entry.
+
+The other `vmm_resolve_pte` callers were checked and need nothing:
+- `mprot_exec_ok` runs only after `mprotect` has refused a huge area (I5).
+- The page-fault "resolved by another thread" check follows a swap-in, which a
+  huge page never needs.
+- The `PTE_SW_SHMEM` test in `sys_mmap.c` concerns shared areas, which are
+  never huge.
+
+**Gate:** arm I9, mutant M24k. **Vacuity check:** at `d966cb0` both of I9's
+calls return `-EFAULT` (-14), so I9 is red. (On `b27518a` the area is 4 KiB
+pages and I9 passes, but I0 is red there.)
+
+**3. Wording.** The A6.7 claim that `wset_resident` counts "exactly the set
+`reclaim_scan` can evict" was wrong: locked 4 KiB pages are counted and
+cannot be evicted. The text in A6.3 and A6.7 now says present 4 KiB leaves,
+locked ones included, including the last sentence of A6.7's soft-limit
+paragraph, which had said the soft limit governs evictable memory only. The decision itself is unchanged: huge pages are not
+counted. The A6.7 entry in `docs/build_status.md` gives sizes measured on
+`4b219be`, before memory PSI was merged; that entry now says so, and A6.5
+gives the sizes after the merge.
+
+**Size:** measured on the code commit and recorded in its `build_status`
+entry.
+
+### A6.9 M24h survived; I6 made able to see it (CI on the A6.8 mutants)
+
+**What happened.** The A6.8 mutants ran in CI on branches built from
+`9b40a01`. Ten went red on their own arms. **M24h went green**
+([run 48520199647](https://github.com/prady4the4bady/Prady4OS/actions/runs/48520199647),
+all jobs success): removing the PD-level `SW_PS` skip from `reclaim_scan` left
+I6 at `state=2 bad=0`.
+
+**Mechanism.** Without the skip, `reclaim_scan` takes the PS entry's address
+as a page table, so it reads page 0 of the 2 MiB block as 512 PTEs. For each
+"PTE" that has the present and user bits, it either clears the accessed bit
+(bit 5) in place, or calls `evict_one`, whose `sw_leaf` returns 0 on the PS
+entry, so that call fails with `-EINVAL` and changes nothing. The only damage
+it can do is therefore clearing bit 5 of data words in page 0 that look like a
+present, user, accessed PTE (bits 0, 2 and 5). I6 wrote only word 1 of each
+4 KiB page. Page 0's word 1 is `word(0, 77)`, which ends in `0x58`: bit 0 is
+clear, so the walker saw no present entry, changed nothing, and I6 could not
+tell. The A6.4 claim "I6, or the kernel faults" was not checked against the
+data I6 writes. (`vmm_map_huge_in` sets no PAT bit, so the walker's "page
+table" is exactly page 0 of the block.)
+
+**Fix (gate only, no kernel change).** I6 now fills all 512 words of page 0
+with `word(0, j) | 0x25` (bits 0, 2, 5 set) and checks them after the
+readback, as well as word 1 of pages 1 to 511. With the skip in place no
+walker reads the block, so the words are untouched. Without it,
+`reclaim_scan` clears bit 5 of each one it reaches, and I6 reports `bad` > 0.
+
+**Vacuity check.** On the fixed tree, the skip keeps every word intact, so I6
+passes there, as it must. With M24h applied, I6 is red only if reclaim reaches
+the huge area during arm A. That is checked locally before the push, and then
+in CI by re-running M24h on the new head.
+
+**Other mutants.** M24, M24b–M24g and M24i–M24k ran on `9b40a01`. This change
+touches only the data I6 writes and checks. None of those mutants was red on
+I6 alone: M24 was red on I0 among others, and the rest on their own arms. So
+their results stand. M24h is the one re-run.
+
+**Recorded from the same runs:**
+- M24 was red on I2 and I4 as well as on I0, I5, I6 and I7, because those
+  children exit with the probe's verdict. The A6.4 table now says so.
+- M24g's shard 3 failed in `apt_prepare` before any test ran: the runner's
+  Ubuntu source list was empty. That is runner infrastructure, not the
+  mutant. M24g is red on I5 in shard 7.

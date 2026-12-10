@@ -77,7 +77,7 @@ BOOT_MAGIC  equ 0x59445250     ; 'PRDY'
 KIMG_PHYS   equ 0x00800000     ; 8 MiB, below the 16 MiB PMM floor
 KIMG_MAGIC  equ 0x474D494B     ; 'KIMG'
 KIMG_SRC    equ 1              ; KIMG_SRC_BIOS
-KIMG_SIZE   equ 57 * 0x8000    ; the read window; stage2 never learns the file size (DDR-1183)
+KIMG_SIZE   equ 58 * 0x8000    ; the read window; stage2 never learns the file size (DDR-1183)
 KIMG_CHECK  equ KIMG_MAGIC ^ KIMG_SRC ^ KIMG_PHYS ^ KIMG_SIZE   ; hi words and reserved are 0
 
 stage2_start:
@@ -212,6 +212,16 @@ enable_a20:
 ; The Makefile enforces that ceiling on every build; growing past it needs
 ; PT_HI extended in stage2.asm AND loader.c.
 ;
+; DDR-1183 Amendment 6: 57 -> 58 chunks = 1,900,544 B. The binding
+; LOCKDEP=1 build of C2.1 P4b (huge pages) is 1,868,248 B, 472 B over
+; 1,867,776 B (measured on the P4b prototype over 72468c0).
+; Re-checked: 1 count and KIMG_SIZE 58 [CHANGED]; 2 gate 1,900,544 [CHANGED];
+; 3 disk 2 MiB unchanged (63 chunks); 4 the read ends at LBA 3729; 5 3729 <
+; 4096 holds; 6 KIMG_WINDOW 0x1D0000, 8 MiB + 0x1D0000 = 0x9D0000, still
+; inside its 2 MiB page [CHANGED]; 7 the 4 MiB kernel window (A2) is
+; unchanged; the Makefile enforces __bss_end <= 0x800000 (image + BSS <= 4 MiB). Five chunks
+; remain before the disk image binds at 63 (DDR-1183 A6.2).
+;
 ; DDR-1183 Amendment 5: 56 -> 57 chunks = 1,867,776 B. The binding
 ; LOCKDEP=1 and RCU_TORTURE=1 builds of C2.1 P2 (#177) exceed 1,835,008 B
 ; by 12,760 B and 8,664 B (measured on a27a46c).
@@ -264,7 +274,7 @@ load_kernel:
     call puts16
     mov dword [kdst], KERNEL_PHYS
     mov dword [kpdst], KIMG_PHYS
-    mov cx, 57                      ; DDR-1183: 56->57 chunks = 1,867,776 B read window (A5)
+    mov cx, 58                      ; DDR-1183: 57->58 chunks = 1,900,544 B read window (A6)
 .chunk:
     push cx
     mov si, kernel_dap              ; read 64 sectors -> bounce @0x10000

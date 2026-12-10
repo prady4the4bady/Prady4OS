@@ -8413,13 +8413,83 @@ QEMU (TCG) only, not verified on real hardware.
 - `user/memtest.c`: arm A's child writes shm word 6 when its 30 s hold times out, before it exits. Y0's `idle_ok` now also needs word 6 = 0 and word 4 = 1 after the sample, and the line prints `held=`. MAIN polls word 4 only for a positive pid, and leaves the poll on the pid or on a `SYS_WAIT4` error other than `-EAGAIN` (still running), so a failed fork is red on B instead of a 720 s timeout.
 - Kernel unchanged. Gate: smoke-mempressure Y0. Mutants C18 and C18b are re-run in CI on this head; the M6.5 runs were cancelled. QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-09 — DDR-1183 Amendment 6: stage-2 window 57 -> 58 chunks
+
+- **Authorised by** the operator, #45 7517538153 item 2, option (a).
+  `KRELOC_RESERVE` and KASLR are unchanged.
+- **Why.** C2.1 P4b (huge pages) is over the 1,867,776 B gate in its
+  `LOCKDEP=1` build: 1,868,248 B, 472 B over, measured locally on the P4b
+  prototype over `72468c0` (#45 7506022488).
+- **The change:**
+  - `mov cx, 58` and `KIMG_SIZE equ 58 * 0x8000`;
+  - the size gate `-le 1900544`, in `Makefile` and
+    `tools/ci/status_report.sh`;
+  - `KIMG_WINDOW` 0x1D0000.
+
+  The live size and headroom pairings in `CLAUDE.md`, `SESSION_HANDOFF.md`,
+  `docs/PRE_LAUNCH_CHECKLIST.md` and ADR-040's table are recomputed against
+  1,900,544 B. The kernel sizes are unchanged.
+- **The 4 MiB kernel-window check** (`__bss_end` ≤ 0x800000, the window's end address: image plus BSS ≤ 0x400000 bytes) passes for
+  every build measured, on this tree and on the P4b prototype. The worst case
+  is a full 58-chunk window plus the largest BSS (335,272 B, `RCU_TORTURE=1`),
+  which is 1,958,488 B under (DDR-1183 A6 table).
+- **Locally:**
+  - zero warnings in the default, `LOCKDEP=1` and `RCU_TORTURE=1` builds;
+  - default `kernel.bin` 1,847,768 B (sha256 `32b2df2f0cf2bc65…`), passing the
+    coupling assertion; `LOCKDEP=1` 1,864,152 B; `RCU_TORTURE=1` 1,860,056 B;
+  - mutant S1''''' (`mov cx, 57`, with `KIMG_SIZE` and the gate at 58) fails
+    the build with the coupling message.
+- **Not exercised by this PR:** the window's new tail, 1,867,776 to
+  1,900,544 B. Its first evidence is P4b on this base.
+- **The pattern** (DDR-1183 A6.2): six raises since 2026-11-19; five chunks
+  remain before the 2 MiB disk image binds at 63. A6.3 proposes moving the
+  gate-only probe ELFs out of `kernel.bin`, for the operator to decide.
+
+QEMU (SeaBIOS and OVMF) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: 2 MiB huge pages, `MAP_HUGETLB` (DDR-1190 Amendment 6)
+
+- `kernel/syscall/sys_mmap.c`: `MAP_HUGETLB` (0x40000) maps private anonymous memory now, one order-9 block per 2 MiB, as PS leaves at the PD level. `MAP_SHARED`, an fd, an offset, `MAP_FIXED` and `PROT_EXEC` are refused with `-EINVAL`; a failed block is `-ENOMEM`, with no 4 KiB fallback. `mprotect` and `MAP_FIXED` over a huge area are refused with `-EINVAL`; `munmap` drops whole leaves. `vm_area.huge` is cleared on every slot reuse.
+- `kernel/mm/vmm.c`: `vmm_map_huge_in`, `vmm_unmap_huge`, `vmm_huge_state`. `free_subtree` frees a PS leaf as one order-9 block; `vmm_user_range_ok` and `vmm_resolve` accept a PS leaf. `kernel/mm/vmm_cow.c`: fork copies a 2 MiB leaf into a block of the child's own (never COW). Reclaim and swap-in walkers already skip PS leaves.
+- `SWAP_PROBE_HUGE` (13): 2 for an aligned PS leaf at the address.
+- Gate: smoke-mempressure arm I (I0 to I5 in a child before arm A; I6 in arm A's child). Mutants M24 to M24h (DDR-1190 A6.4).
+- Size (local, all four builds, no warnings; CI prints the evidence): default 1,851,864 B, `LOCKDEP=1` 1,872,344 B, `RCU_TORTURE=1` 1,868,248 B, `ZANCHOR_TEST=1` 1,855,960 B, against the 1,900,544 B gate of DDR-1183 A6.
+- Not gated: a fork's 2 MiB copy is not charged to the child's memory budget, as fork's COW pages are not.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: `mlock` on a huge area returns 0 (DDR-1190 A6.7; Codex and CodeRabbit on #188)
+
+- `kernel/syscall/sys_mmap.c`: `mlock_range` reports when the one area holding the range is a huge one. `mlock` returns 0 for it after the agent check and before the 16-page count; `munlock` returns 0 for it. Before, every `mlock` on a huge area was `-ENOMEM`: a 2 MiB range at the count, a smaller one in `swap_leaf_mark_locked`, whose `sw_leaf` returns 0 on a PS entry.
+- Gate: smoke-mempressure arm I7 (`mlock` of a whole huge area and of one page, then `munlock`, all 0), between I4 and I5. Mutant M24i removes the early return.
+- Kept as is: the soft limit counts present 4 KiB leaves only, locked ones included, and never a huge page (A6.7 records why; wording corrected in A6.8).
+- Size, measured on `4b219be`, before memory PSI (#185) was merged into this branch: unchanged in all four builds (default 1,851,864 B, `LOCKDEP=1` 1,872,344 B, `RCU_TORTURE=1` 1,868,248 B, `ZANCHOR_TEST=1` 1,855,960 B), no warnings. After the merge, see DDR-1190 A6.5 and the A6.8 entry below.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: huge probe confined to the arena; futex on a huge page (DDR-1190 A6.8; CodeRabbit on #188)
+
+- `kernel/mm/swap.c`: `SWAP_PROBE_HUGE` (13) returns `-EINVAL` outside `VMM_MMAP_BASE`..`VMM_MMAP_TOP`. Before, it walked the caller's PML4 for any address, and the upper half is the kernel's, so an unprivileged process could find the KASLR slide 2 MiB slot by slot.
+- `kernel/mm/vmm.c`: `vmm_resolve_leaf` returns a 4 KiB PTE or a 2 MiB PS entry, with its span. `kernel/proc/futex.c`: `fx_key` uses it, so a futex word in a huge area resolves; before, every futex there was `-EFAULT`.
+- Gate: smoke-mempressure arms I8 (514 addresses outside the arena, all `-EINVAL`) and I9 (`FUTEX_WAIT` on a mismatched value is `-EAGAIN`, `FUTEX_WAKE` is 0, on a word in a 2 MiB leaf), between I7 and I5. Mutants M24j and M24k.
+- Size (local, no warnings): default 1,860,056 B, `LOCKDEP=1` 1,876,440 B, `RCU_TORTURE=1` 1,876,440 B (+4,096 B), `ZANCHOR_TEST=1` 1,860,056 B, against the 1,900,544 B gate.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: arm I6 can now see M24h (DDR-1190 A6.9)
+
+- Mutant M24h (the reclaim walker's PD-level PS skip removed) went green in CI (run 48520199647). Mechanism: without the skip, `reclaim_scan` reads page 0 of the 2 MiB block as a page table and can only clear bit 5 of words that look like present, user, accessed PTEs. I6 wrote word 1 of each page only, and page 0's word has bit 0 clear, so nothing changed.
+- `user/memtest.c`: I6 fills page 0 of its huge page with `word(0, j) | 0x25` (bits 0, 2, 5) and checks all 512 words, plus word 1 of pages 1 to 511. No kernel change.
+- Local check (not CI evidence): smoke-mempressure passed on the fixed tree (`PRADYOS_MEM_I6 mapped=1 state=2 bad=0`); with M24h applied it failed on I6 only (`bad=512`), every other arm passing. The CI mutant run on the new head is the evidence.
+- Size: unchanged (default 1,860,056 B, no warnings).
+
 ## 2026-12-10 — C2.2 P1: open file descriptions (DDR-1213 P1, P1.1)
 
 - New `struct vfs_ofd` (`kernel/fs/vfs/vfs.h`): the shared `struct vfs_file`, the offset, a reference count and a sleeping lock. `sys_open` makes one; `fd_clone` (fork, thread create) and `sys_dup2` take a reference instead of copying; `fd_free` drops one and the last drop frees it.
 - FD_VFS entries hold `ofd` in place of `file`. The offset lives in the description; read, write, the io_uring read and write, lseek, ftruncate and fsync hold its lock. The access mode and capability stay in each entry (fixed at open).
 - Fixes DDR-1213 §1.1: after `fork` or `dup2`, both fds now share one offset (POSIX), and a FAT32 file grown through one fd reads in full through its dup.
 - Gate: new `smoke-vfs` (shard 4, 180 s, strict; `user/vfstest.c`), arms O1 (dup2), O2 (fork), O3 (FAT32 size), O4 (close keeps the other's description). Mutants V1, V2, V3 run in CI before merge.
-- **Locally:** zero warnings; default `kernel.bin` 1,855,960 B (sha256 `308de29904b959eb…`, +8,192 B for the embedded probe). `smoke-vfs` PASS; on the tree before P1, O1, O2 and O3 fail and O4 passes. `smoke-shell` PASS.
+- **Locally:** zero warnings; after merging `5caa9e2` (#189), default `kernel.bin` 1,868,248 B (sha256 `0bed7d7a383c49c2…`, +8,192 B for the embedded probe), `LOCKDEP=1` 1,884,632 B and `RCU_TORTURE=1` 1,884,632 B (15,912 B under the 1,900,544 B gate), `ZANCHOR_TEST=1` 1,868,248 B. `smoke-vfs` PASS; on the tree before P1, O1, O2 and O3 fail and O4 passes. `smoke-shell` PASS.
 - **Not gated:** two threads reading one description at once (disjoint ranges under the lock); the io_uring, lseek-race and ftruncate paths under sharing.
 
 QEMU (TCG) only, not verified on real hardware.

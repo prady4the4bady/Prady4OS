@@ -967,7 +967,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(
 	@# instead of packaging the rejected binary (CodeRabbit on #169).
 	python3 tools/kreloc/kreloc.py --slide-check $(KERNEL_ELF) $(KERNEL_BIN) build/kernel-slid.bin 0x200000 \
 	    || { rm -f $(KERNEL_BIN); exit 1; }
-	@test "$$(wc -c < $(KERNEL_BIN))" -le 1867776 || { echo "kernel.bin exceeds 1,867,776 B — the stage-2 read window (57x64 sectors from LBA 17; DDR-733, raised by DDR-827, DDR-960, DDR-1183, its A1, A2, A3, A4 and A5). Raise the chunk count in boot/stage2/stage2.asm (with KIMG_SIZE and this gate: the assertion below checks they agree). The 2 MiB disk image does NOT need to grow until 63 chunks. The kernel window is 4 MiB since DDR-1183 A2 (PT_HI and PT_HI2, ceiling 0x800000, checked next)."; exit 1; }
+	@test "$$(wc -c < $(KERNEL_BIN))" -le 1900544 || { echo "kernel.bin exceeds 1,900,544 B — the stage-2 read window (58x64 sectors from LBA 17; DDR-733, raised by DDR-827, DDR-960, DDR-1183, its A1, A2, A3, A4, A5 and A6). Raise the chunk count in boot/stage2/stage2.asm (with KIMG_SIZE and this gate: the assertion below checks they agree). The 2 MiB disk image does NOT need to grow until 63 chunks. The kernel window is 4 MiB since DDR-1183 A2 (PT_HI and PT_HI2, ceiling 0x800000, checked next)."; exit 1; }
 	@c=$$(sed -n 's/^ *mov cx, \([0-9]*\) *; DDR-1183.*/\1/p' $(STAGE2_SRC)); \
 	 k=$$(sed -n 's/^KIMG_SIZE *equ \([0-9]*\) \* 0x8000.*/\1/p' $(STAGE2_SRC)); \
 	 g=$$(sed -n 's/.*wc -c < $$(KERNEL_BIN))" -le \([0-9]*\) .*/\1/p' Makefile); \
@@ -980,8 +980,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(
 
 # Lay the three artifacts onto a 1 MiB raw disk at fixed LBAs:
 #   LBA 0  stage1 (512 B MBR)   LBA 1  stage2 (<= 16 sectors)   LBA 17  kernel
-# Stage 1 loads 16 sectors of Stage 2; Stage 2 bounce-loads 57x64 sectors of the
-# kernel from LBA 17 to 4 MiB (DDR-733, window raised by DDR-960, DDR-1183 and its A1-A5) — LBAs
+# Stage 1 loads 16 sectors of Stage 2; Stage 2 bounce-loads 58x64 sectors of the
+# kernel from LBA 17 to 4 MiB (DDR-733, window raised by DDR-960, DDR-1183 and its A1-A6) — LBAs
 # hard-coded in the asm, match here.
 image: $(IMG)
 
@@ -4719,7 +4719,7 @@ smoke-swapent: $(IMG) fat-image sfs-image
 # DDR-1190 A2.7: C2.1 P1b, reclaim under memory pressure onto a type-0x82
 # partition (QEMU_SWAPDISK, tools/ci/mkswapimg.py). MAIN (sovereign) switches
 # swap on, then runs arm A in a child and arm B after reaping it.
-MEM_SENT := PRADYOS_MEM_ON slots=\nPRADYOS_MEM_B reaped=1 status=0 inuse_after=0\nPRADYOS_MEM_Y psi_ok=1\nPRADYOS_MEM_Y0 idle_ok=1\nPRADYOS_MEM_C hits=0 written_ok=1\nlast=-12 full=1 memref=1\nPRADYOS_MEM_J reaped=1 killed=1 inuse_after=0 second=1\nPRADYOS_MEM_J floor_ok=1\nPRADYOS_MEM_D reaped=1 status=0 seen=1\nPRADYOS_MEM_K reaped=1 status=0\nPRADYOS_MEM_M stale=0 counted=1 tid=1 active=1\nok=1 lim=0 p=1 st=0/0\nPRADYOS_MEM_G0 eperm=1\nPRADYOS_MEM_FS child ok=1\nPRADYOS_MEM_FS evict=0 reaped=1 status=0 spin=1 parent=1\nPRADYOS_MEM_H h0=1 h=1 h1=1 h2=1 h5=1 h4=1 h3=1 |\nPRADYOS_MEM_HM reaped=1 status=0 p=1\nPRADYOS_MEM_MAIN_DONE
+MEM_SENT := PRADYOS_MEM_ON slots=\nPRADYOS_MEM_I0 mapped=1 aligned=1 s0=2 s1=2\nPRADYOS_MEM_I1 got=4096 intact=1\nPRADYOS_MEM_I2 reaped=1 status=0 parent=1\nPRADYOS_MEM_I3 munmap=0 before=\nfreed_ok=1\nPRADYOS_MEM_I4 reaped=1 status=0 drift=\nback_ok=1\nPRADYOS_MEM_I7 mlock=0 page=0 munlock=0\nPRADYOS_MEM_I8 probed=514 bad=0\nPRADYOS_MEM_I9 wait=-11 wake=0\nPRADYOS_MEM_I5 shared=-22 exec=-22 mprotect=-22 fixed=-22\nPRADYOS_MEM_I reaped=1 status=0\nPRADYOS_MEM_I6 mapped=1 state=2 bad=0\nPRADYOS_MEM_B reaped=1 status=0 inuse_after=0\nPRADYOS_MEM_Y psi_ok=1\nPRADYOS_MEM_Y0 idle_ok=1\nPRADYOS_MEM_C hits=0 written_ok=1\nlast=-12 full=1 memref=1\nPRADYOS_MEM_J reaped=1 killed=1 inuse_after=0 second=1\nPRADYOS_MEM_J floor_ok=1\nPRADYOS_MEM_D reaped=1 status=0 seen=1\nPRADYOS_MEM_K reaped=1 status=0\nPRADYOS_MEM_M stale=0 counted=1 tid=1 active=1\nok=1 lim=0 p=1 st=0/0\nPRADYOS_MEM_G0 eperm=1\nPRADYOS_MEM_FS child ok=1\nPRADYOS_MEM_FS evict=0 reaped=1 status=0 spin=1 parent=1\nPRADYOS_MEM_H h0=1 h=1 h1=1 h2=1 h5=1 h4=1 h3=1 |\nPRADYOS_MEM_HM reaped=1 status=0 p=1\nPRADYOS_MEM_MAIN_DONE
 MEM_FORB := [swap] integrity FAIL\nPRADYOS_MEM_J SURVIVED
 smoke-mempressure: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
