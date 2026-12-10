@@ -39,8 +39,22 @@ struct sfs_journal_rec {
     uint64_t next_free;
     uint64_t next_inode;
     uint64_t free_block_count;
-    uint8_t  reserved[SFS_BLOCK_SIZE - 48];
+    /* DDR-1213 P2 amendments A and B: a second area with its own magic and
+     * CRC. The first CRC's 40-byte span is unchanged, so a kernel from before
+     * P2 still replays this record's root, and this kernel replays a record
+     * from before P2 (zeros here: no second area) as before. */
+    uint32_t ext_magic;
+    uint32_t ext_crc32;                 /* CRC32 over the SFS_JOURNAL_EXT_LEN bytes that follow */
+    uint64_t free_list_blk;             /* the free-list block this commit publishes */
+    uint32_t orphan_count;              /* P2c fills it; P2a always writes 0     */
+    uint32_t ext_pad;
+    uint64_t orphans[SFS_MAX_ORPHANS];
+    uint8_t  reserved[SFS_BLOCK_SIZE - 48 - 8 - 272];
 };
+#define SFS_JOURNAL_EXT_MAGIC 0x31584a53u   /* "SJX1" */
+#define SFS_JOURNAL_EXT_LEN   272u
+_Static_assert(__builtin_offsetof(struct sfs_journal_rec, reserved) ==
+               48 + 8 + SFS_JOURNAL_EXT_LEN, "sfs journal second area");
 _Static_assert(sizeof(struct sfs_journal_rec) == SFS_BLOCK_SIZE, "sfs journal != 4096");
 
 static uint32_t sfs_crc32(const void *data, uint32_t len) {
@@ -77,6 +91,17 @@ struct sfs_ctx {
     struct { uint64_t start; uint32_t count; } free_runs[256];
     uint32_t free_run_count;
     uint64_t free_list_blk;            /* DDR-889: on-disk free list block */
+    /* DDR-1213 P2a: the other free-list block. The next save writes it, so
+     * the block the published superblock names is never overwritten. */
+    uint64_t free_list_alt;
+    /* DDR-1213 P2a: runs freed since the last published commit. They join
+     * free_runs only once a superblock naming a root without them is on
+     * disk; until then the published root may still use them. */
+    struct { uint64_t start; uint32_t count; } pending_runs[256];
+    uint32_t pending_run_count;
+    /* DDR-1213 P2a: a publication step failed. Set once, cleared only by a
+     * new mount: every later change on this mount returns -EIO. */
+    int      failed;
 };
 
 /* ---- block I/O (one 4 KiB block = 8 sectors; buffers are PMM pages) ------- */
@@ -133,31 +158,51 @@ static void rd_block_bd(struct blk_device *bd, uint64_t blk, void *buf) {
     sfs_bd_guard(bd, blk, "read", __builtin_return_address(0));
     bd->read(bd, blk * SFS_SECTORS_PER_BLOCK, buf, SFS_SECTORS_PER_BLOCK);
 }
-static void wr_block_bd(struct blk_device *bd, uint64_t blk, const void *buf) {
+static int wr_block_bd(struct blk_device *bd, uint64_t blk, const void *buf) {
     sfs_bd_guard(bd, blk, "write", __builtin_return_address(0));
-    bd->write(bd, blk * SFS_SECTORS_PER_BLOCK, buf, SFS_SECTORS_PER_BLOCK);
+    return bd->write(bd, blk * SFS_SECTORS_PER_BLOCK, buf, SFS_SECTORS_PER_BLOCK);
 }
 static void rd_block(struct sfs_ctx *c, uint64_t blk, void *buf) {
     sfs_bd_guard(c->bd, blk, "read-ctx", __builtin_return_address(0));
     rd_block_bd(c->bd, blk, buf);
 }
-static void wr_block(struct sfs_ctx *c, uint64_t blk, const void *buf) {
+/* DDR-1213 P2a: returns the device's result (0 on success). The publication
+ * path (free list, journal, superblock) acts on it; data and B+tree writes
+ * still do not, as before. */
+static int wr_block(struct sfs_ctx *c, uint64_t blk, const void *buf) {
     sfs_bd_guard(c->bd, blk, "write-ctx", __builtin_return_address(0));
-    wr_block_bd(c->bd, blk, buf);
+    return wr_block_bd(c->bd, blk, buf);
 }
 
 /* DDR-762-v2: reclaim a CONTIGUOUS run [start,count) for reuse — ONLY when no
  * snapshot exists (a snapshot could reference it) and the list has room; else it
  * leaks (bounded) rather than risk a snapshot referencing reused blocks. No
  * coalescing (correctness doesn't need it; exact-size reuse is fragmentation-free). */
+/* DDR-1213 P2a: the run goes to pending_runs, never straight to free_runs.
+ * Until a superblock naming a root without it is on disk, the published root
+ * (or, in a transaction, the root an abort restores) may still use it, so
+ * handing it to alloc_run now would let a later write overwrite live data. */
 static void free_run(struct sfs_ctx *c, uint64_t start, uint32_t count) {
     if (count == 0 || start == 0 || c->snapshot_count != 0)
         return;
-    if (c->free_run_count < (uint32_t)(sizeof c->free_runs / sizeof c->free_runs[0])) {
-        c->free_runs[c->free_run_count].start = start;
-        c->free_runs[c->free_run_count].count = count;
+    if (c->pending_run_count < (uint32_t)(sizeof c->pending_runs / sizeof c->pending_runs[0])) {
+        c->pending_runs[c->pending_run_count].start = start;
+        c->pending_runs[c->pending_run_count].count = count;
+        c->pending_run_count++;
+    }
+}
+
+/* DDR-1213 P2a: called only after the superblock write succeeded. A full
+ * free_runs leaks the rest (bounded), the policy free_run always had. */
+static void sfs_pending_publish(struct sfs_ctx *c) {
+    for (uint32_t i = 0; i < c->pending_run_count; i++) {
+        if (c->free_run_count >= (uint32_t)(sizeof c->free_runs / sizeof c->free_runs[0]))
+            break;
+        c->free_runs[c->free_run_count].start = c->pending_runs[i].start;
+        c->free_runs[c->free_run_count].count = c->pending_runs[i].count;
         c->free_run_count++;
     }
+    c->pending_run_count = 0;
 }
 
 /* Allocate `n` CONTIGUOUS blocks: first-fit a reclaimed run (splitting it), else
@@ -194,34 +239,36 @@ static unsigned order_for(uint32_t bytes) {
     return order;
 }
 
-/* Write the superblock from the current in-memory state (the commit point),
- * bumping the generation. */
-/* DDR-889: defined below, used by the superblock write above it. */
-static void sfs_freelist_save(struct sfs_ctx *c);
-
 /* DDR-1143 §10.2: a write barrier. Everything acknowledged before it is durable
- * before anything issued after it. The device's result is deliberately not
- * acted on here, for the same reason wr_block() ignores its write result: SFS
- * has no error path at this layer to report it through, and the ordering is
- * what this commit adds. Counted so a gate and the cost measurement have a
- * denominator (NON-NEGOTIABLE 17). */
+ * before anything issued after it. DDR-1213 P2a: it returns the device's
+ * result, and the publication path stops on a failure. Counted so a gate and
+ * the cost measurement have a denominator (NON-NEGOTIABLE 17). */
 static volatile uint64_t g_sfs_barriers;
 uint64_t sfs_barrier_count(void) {
     return __atomic_load_n(&g_sfs_barriers, __ATOMIC_RELAXED);
 }
-static void sfs_barrier_bd(struct blk_device *bd) {
+static int sfs_barrier_bd(struct blk_device *bd) {
     __atomic_add_fetch(&g_sfs_barriers, 1, __ATOMIC_RELAXED);
     if (bd->flush)
-        bd->flush(bd);
+        return bd->flush(bd);
+    return 0;
 }
-static void sfs_barrier(struct sfs_ctx *c) {
-    sfs_barrier_bd(c->bd);
+static int sfs_barrier(struct sfs_ctx *c) {
+    return sfs_barrier_bd(c->bd);
 }
 
-static void sfs_write_super(struct sfs_ctx *c) {
+/* Write the superblock from the current in-memory state (the commit point),
+ * bumping the generation. DDR-1213 P2a: it no longer saves the free list. It
+ * publishes the names the one save of this commit left in c->free_list_blk
+ * and c->free_list_alt; a second save here would write the other block and
+ * swap the names back, so the superblock would name the old list while the
+ * journal names the new one. Returns 0, or -EIO with c->failed set. */
+static int sfs_write_super(struct sfs_ctx *c) {
     uint64_t page = pmm_alloc_page();
-    if (!page)
-        return;
+    if (!page) {
+        c->failed = 1;
+        return -EIO;
+    }
     struct sfs_superblock *sb = (struct sfs_superblock *)(uintptr_t)page;
     memset(sb, 0, SFS_BLOCK_SIZE);
     sb->magic            = SFS_MAGIC;
@@ -236,23 +283,29 @@ static void sfs_write_super(struct sfs_ctx *c) {
     sb->txn_log_blocks   = 1;
     sb->free_block_count = (c->total_blocks > c->next_free)
                          ? (c->total_blocks - c->next_free) : 0;
-    /* DDR-889: persist the free list, then record where it went. Saving BEFORE
-     * writing the superblock matters — the superblock is the commit point, so a
-     * root recorded for a block not yet written would survive a crash pointing
-     * at stale bytes. */
-    sfs_freelist_save(c);
+    /* DDR-889: the list was saved BEFORE this write (sfs_publish); the
+     * superblock is the commit point, so it records where the list went. */
     sb->free_extent_tree = c->free_list_blk;
+    sb->free_list_alt    = c->free_list_alt;     /* DDR-1213 P2a */
+    sb->orphan_count     = 0;                    /* P2c fills the orphan list */
     sb->snapshot_count   = c->snapshot_count;
     for (uint32_t i = 0; i < SFS_MAX_SNAPSHOTS; i++)
         sb->snapshots[i] = c->snapshots[i];
     /* DDR-1143 §10.2: every block the superblock is about to name -- data,
      * B+tree, the free list -- must be durable BEFORE the commit point, or a
      * power cut can leave a superblock pointing at blocks the disk never got. */
-    sfs_barrier(c);
-    wr_block(c, 0, sb);
+    int rc = sfs_barrier(c);
+    if (rc == 0)
+        rc = wr_block(c, 0, sb);
     /* ...and the commit point itself durable before the caller proceeds. */
-    sfs_barrier(c);
+    if (rc == 0)
+        rc = sfs_barrier(c);
     pmm_free_page(page);
+    if (rc != 0) {
+        c->failed = 1;
+        return -EIO;
+    }
+    return 0;
 }
 
 /* ---- DDR-889 (item 31): the free list ON DISK -----------------------------
@@ -271,6 +324,15 @@ static void sfs_write_super(struct sfs_ctx *c) {
  * The block is allocated ONCE and reused in place. Allocating a fresh one each
  * sync would consume a block per commit, which is a leak dressed up as an
  * allocation.
+ *
+ * DDR-1213 P2a: TWO blocks, used in turn, like the root. Writing the one block
+ * in place paired a crash between the list write and the superblock write
+ * with the wrong list: the old root with the new list (which holds runs the
+ * old root still uses), or a replayed root with the old list (which holds runs
+ * the transaction allocated). Now the save writes the block the published
+ * superblock does NOT name, and the superblock (or the journal record) that
+ * names it is written after. Both blocks are allocated once, so a save still
+ * consumes no block.
  */
 #define SFS_FREELIST_MAGIC 0x4C465346u          /* 'SFFL' */
 
@@ -283,30 +345,56 @@ struct sfs_freelist_disk {
 _Static_assert(sizeof(struct sfs_freelist_disk) <= SFS_BLOCK_SIZE,
                "the free list must fit one block");
 
-static void sfs_freelist_save(struct sfs_ctx *c) {
+/* Returns 0, or -EIO with c->failed set; on failure nothing is renamed, so
+ * the in-memory names still match the published superblock. */
+static int sfs_freelist_save(struct sfs_ctx *c) {
     /* A snapshot may reference any block, so free_run() already refuses to
      * reclaim while one exists. Persisting an empty list in that state is
-     * correct and keeps the on-disk root valid. */
-    if (!c->free_list_blk) {
-        c->free_list_blk = alloc_block(c);      /* once; reused in place after */
-        if (!c->free_list_blk)
-            return;
+     * correct and keeps the on-disk root valid.
+     *
+     * Both blocks are allocated here, once, and BEFORE the list is built:
+     * alloc_block takes only from free_runs, never from pending_runs, so it
+     * cannot take a block the published root still uses. */
+    if (!c->free_list_blk)
+        c->free_list_blk = alloc_block(c);
+    if (!c->free_list_alt)
+        c->free_list_alt = alloc_block(c);
+    if (!c->free_list_blk || !c->free_list_alt) {
+        c->failed = 1;
+        return -EIO;
     }
     uint64_t page = pmm_alloc_page();
-    if (!page)
-        return;
+    if (!page) {
+        c->failed = 1;
+        return -EIO;
+    }
     struct sfs_freelist_disk *fl = (struct sfs_freelist_disk *)(uintptr_t)page;
     memset(fl, 0, SFS_BLOCK_SIZE);
     fl->magic = SFS_FREELIST_MAGIC;
-    uint32_t n = c->free_run_count;
-    if (n > 254) n = 254;                       /* the block's own bound */
-    fl->count = n;
-    for (uint32_t i = 0; i < n; i++) {
-        fl->runs[i].start = c->free_runs[i].start;
-        fl->runs[i].count = c->free_runs[i].count;
+    /* The list this commit publishes: what is free now, plus the runs freed
+     * since the last commit (the new root no longer uses them). The in-memory
+     * lists are left as they are; the pending runs join free_runs only after
+     * the superblock write succeeds (sfs_pending_publish). */
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < c->free_run_count && n < 254; i++, n++) {
+        fl->runs[n].start = c->free_runs[i].start;
+        fl->runs[n].count = c->free_runs[i].count;
     }
-    wr_block(c, c->free_list_blk, fl);
+    for (uint32_t i = 0; i < c->pending_run_count && n < 254; i++, n++) {
+        fl->runs[n].start = c->pending_runs[i].start;
+        fl->runs[n].count = c->pending_runs[i].count;
+    }
+    fl->count = n;                              /* the block's own bound: 254 */
+    int rc = wr_block(c, c->free_list_alt, fl); /* never the published block */
     pmm_free_page(page);
+    if (rc != 0) {
+        c->failed = 1;
+        return -EIO;
+    }
+    uint64_t t = c->free_list_blk;              /* publish-to-be: swap names */
+    c->free_list_blk = c->free_list_alt;
+    c->free_list_alt = t;
+    return 0;
 }
 
 static void sfs_freelist_load(struct sfs_ctx *c, uint64_t blk) {
@@ -339,20 +427,55 @@ static void sfs_freelist_load(struct sfs_ctx *c, uint64_t blk) {
     pmm_free_page(page);
 }
 
+static int sfs_journal_write(struct sfs_ctx *c);
+
+/* DDR-1213 P2a: crash points for the self-test only (sfs_selftest_journal).
+ * Every real caller passes SFS_CRASH_NONE. */
+#define SFS_CRASH_NONE          0
+#define SFS_CRASH_AFTER_SAVE    1   /* the list saved, no superblock */
+#define SFS_CRASH_AFTER_JOURNAL 2   /* the list and journal written, no superblock */
+
+/* DDR-1213 P2a: the one publication path. The list is saved exactly once per
+ * commit; the journal (a transaction commit) follows it; the superblock comes
+ * last. Any failed step returns -EIO with c->failed set, and nothing after it
+ * runs. The pending runs become reusable only after the superblock write. */
+static int sfs_publish(struct sfs_ctx *c, int journal, int crash) {
+    if (c->failed)
+        return -EIO;
+    if (sfs_freelist_save(c) != 0)
+        return -EIO;
+    if (crash == SFS_CRASH_AFTER_SAVE)
+        return 0;
+    if (journal) {
+        if (sfs_journal_write(c) != 0)
+            return -EIO;
+        if (crash == SFS_CRASH_AFTER_JOURNAL)
+            return 0;
+    }
+    if (sfs_write_super(c) != 0)
+        return -EIO;
+    sfs_pending_publish(c);
+    return 0;
+}
+
 /* Per-operation commit. Inside a transaction the superblock write is deferred to
  * txn_commit, so a sequence of operations publishes atomically. */
-static void sfs_commit(struct sfs_ctx *c) {
+static int sfs_commit(struct sfs_ctx *c) {
+    if (c->failed)
+        return -EIO;
     if (c->in_txn)
-        return;
-    sfs_write_super(c);
+        return 0;
+    return sfs_publish(c, 0, SFS_CRASH_NONE);
 }
 
 /* Write the journal commit record (the intended new root + counters) ahead of
- * the superblock. */
-static void sfs_journal_write(struct sfs_ctx *c) {
+ * the superblock. Returns 0, or -EIO with c->failed set. */
+static int sfs_journal_write(struct sfs_ctx *c) {
     uint64_t page = pmm_alloc_page();
-    if (!page)
-        return;
+    if (!page) {
+        c->failed = 1;
+        return -EIO;
+    }
     struct sfs_journal_rec *j = (struct sfs_journal_rec *)(uintptr_t)page;
     memset(j, 0, SFS_BLOCK_SIZE);
     j->magic            = SFS_JOURNAL_MAGIC;
@@ -363,15 +486,29 @@ static void sfs_journal_write(struct sfs_ctx *c) {
     j->free_block_count = (c->total_blocks > c->next_free)
                         ? (c->total_blocks - c->next_free) : 0;
     j->crc32            = sfs_crc32((const uint8_t *)j + 8, 40);
+    /* DDR-1213 P2a: the second area names the list this commit saved. */
+    j->ext_magic        = SFS_JOURNAL_EXT_MAGIC;
+    j->free_list_blk    = c->free_list_blk;
+    j->orphan_count     = 0;                     /* P2c fills the orphan list */
+    j->ext_crc32        = sfs_crc32((const uint8_t *)j + 56, SFS_JOURNAL_EXT_LEN);
     /* DDR-1143 §10.2: the transaction's CoW blocks must be durable before the
-     * record that names them, or replay can install a root over missing blocks. */
-    sfs_barrier(c);
-    wr_block(c, c->txn_log_start, j);
+     * record that names them, or replay can install a root over missing blocks.
+     * The barrier also makes the list block durable before the record names it. */
+    int rc = sfs_barrier(c);
+    if (rc == 0)
+        rc = wr_block(c, c->txn_log_start, j);
     pmm_free_page(page);
+    if (rc != 0) {
+        c->failed = 1;
+        return -EIO;
+    }
+    return 0;
 }
 
 static int sfs_txn_begin(void *ctx) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
     if (c->in_txn)
         return -1;
     c->saved_root       = c->root_btree;
@@ -386,9 +523,8 @@ static int sfs_txn_commit(void *ctx) {
     if (!c->in_txn)
         return -1;
     c->in_txn = 0;
-    sfs_journal_write(c);          /* write-ahead: record the root swap first   */
-    sfs_write_super(c);            /* then publish (the checkpoint)             */
-    return 0;
+    /* save the list, write-ahead the journal, then publish (the checkpoint) */
+    return sfs_publish(c, 1, SFS_CRASH_NONE);
 }
 
 static int sfs_txn_abort(void *ctx) {
@@ -398,6 +534,7 @@ static int sfs_txn_abort(void *ctx) {
     c->root_btree = c->saved_root; /* discard uncommitted CoW blocks (forgotten) */
     c->next_free  = c->saved_next_free;
     c->next_inode = c->saved_next_inode;
+    c->pending_run_count = 0;       /* DDR-1213 P2a: the restored root uses them */
     c->in_txn = 0;
     return 0;                       /* superblock untouched: nothing persisted   */
 }
@@ -653,6 +790,8 @@ static int sfs_do_lookup(struct sfs_ctx *c, uint64_t parent,
 
 static int sfs_do_create(struct sfs_ctx *c, uint64_t parent,
                          const char *name, int len, int is_dir, uint64_t *out_inode) {
+    if (c->failed)
+        return -EIO;                            /* DDR-1213 P2a */
     if (len <= 0 || len > 255)
         return -1;
     uint64_t dir_key = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
@@ -685,7 +824,8 @@ static int sfs_do_create(struct sfs_ctx *c, uint64_t parent,
     for (int i = 0; i < len; i++) s.v.dir.name[i] = name[i];
     if (bt_insert(c, &s)) return -1;
 
-    sfs_commit(c);
+    if (sfs_commit(c) != 0)                     /* DDR-1213 P2a */
+        return -EIO;
     if (out_inode) *out_inode = ino;
     return 0;
 }
@@ -1006,6 +1146,8 @@ static int write_extent(struct sfs_ctx *c, const uint8_t *data, uint32_t len,
  * (mid-file overwrite is a later slice). Up to 4 inline extents. */
 static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *buf, uint32_t len) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;                            /* DDR-1213 P2a */
     if (len == 0)
         return 0;
     /* DDR-1089: SEVEN unrelated conditions used to collapse into one bare `-1`,
@@ -1058,7 +1200,8 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
     s.v.ino.inode_block = niblk;
     if (bt_insert(c, &s))                         /* replaces the INODE entry */
         return -EIO;                              /* DDR-1089 */
-    sfs_commit(c);
+    if (sfs_commit(c) != 0)                       /* DDR-1213 P2a */
+        return -EIO;
     f->size = off + len;
     return (int)len;
 }
@@ -1109,6 +1252,8 @@ static long sfs_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base
 
 static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;                            /* DDR-1213 P2a */
     if (f->dirent_clus != 0)
         return -1;                            /* versioned handle is read-only */
     if (len > SFS_TRUNC_MAX)
@@ -1177,7 +1322,8 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
     s.v.ino.inode_block = niblk;
     if (bt_insert(c, &s))
         return -1;
-    sfs_commit(c);
+    if (sfs_commit(c) != 0)                       /* DDR-1213 P2a */
+        return -EIO;
     f->size = len;
     return 0;
 }
@@ -1187,6 +1333,8 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
  * reformat). Handles both files and dirs through the single vfs_unlink op. */
 static int sfs_unlink(void *ctx, const char *path) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;                            /* DDR-1213 P2a */
     uint64_t parent; const char *name; int len;
     if (sfs_walk(c, path, 0, &parent, &name, &len) != 0)
         return -1;
@@ -1204,7 +1352,12 @@ static int sfs_unlink(void *ctx, const char *path) {
     /* DDR-762-v2: reclaim the removed inode's blocks (data extents + inode block)
      * as CONTIGUOUS runs. free_run is snapshot-guarded (no-op when a snapshot may
      * reference them). Read the inode before tombstoning; a read failure just
-     * skips reclaim (leak, not corruption). */
+     * skips reclaim (leak, not corruption).
+     *
+     * DDR-1213 P2a: the runs are READ here but queued only after the tombstone
+     * insert below succeeds. Queuing first left a failed insert with the file
+     * still named and its blocks on the free list. */
+    uint64_t rs[5]; uint32_t rc_[5]; unsigned nr = 0;
     {
         uint64_t ip = pmm_alloc_page();
         if (ip) {
@@ -1213,10 +1366,12 @@ static int sfs_unlink(void *ctx, const char *path) {
             if (iblk) {
                 unsigned ne = in->extent_count;
                 if (ne > 4) ne = 4;             /* only 4 inline extents exist */
-                for (unsigned e = 0; e < ne; e++)
-                    free_run(c, in->inline_extents[e].block_start,
-                             in->inline_extents[e].block_count);   /* the whole run */
-                free_run(c, iblk, 1);           /* the inode block */
+                for (unsigned e = 0; e < ne; e++) {
+                    rs[nr]  = in->inline_extents[e].block_start;   /* the whole run */
+                    rc_[nr] = in->inline_extents[e].block_count;
+                    nr++;
+                }
+                rs[nr] = iblk; rc_[nr] = 1; nr++;  /* the inode block */
             }
             pmm_free_page(ip);
         }
@@ -1231,7 +1386,10 @@ static int sfs_unlink(void *ctx, const char *path) {
     s.v.dir.name_len = 0;
     if (bt_insert(c, &s))
         return -1;
-    sfs_commit(c);
+    for (unsigned i = 0; i < nr; i++)            /* DDR-1213 P2a: pending until */
+        free_run(c, rs[i], rc_[i]);              /* the commit publishes        */
+    if (sfs_commit(c) != 0)
+        return -EIO;
     return 0;
 }
 
@@ -1247,6 +1405,8 @@ static int sfs_unlink(void *ctx, const char *path) {
  * leaves stale data behind. */
 static int sfs_rename(void *ctx, const char *old_path, const char *new_path) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;                            /* DDR-1213 P2a */
     uint64_t oparent, nparent;
     const char *oname, *nname;
     int olen, nlen;
@@ -1295,7 +1455,8 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path) {
     if (bt_insert(c, &s))
         return -1;
 
-    sfs_commit(c);                       /* ONE commit covers both changes */
+    if (sfs_commit(c) != 0)              /* ONE commit covers both changes */
+        return -EIO;                     /* DDR-1213 P2a */
     return 0;
 }
 
@@ -1326,6 +1487,14 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
     c->saved_root = c->saved_next_free = c->saved_next_inode = 0;
     c->free_run_count = 0;              /* DDR-762-v2: kmalloc doesn't zero */
     c->free_list_blk  = 0;
+    c->pending_run_count = 0;           /* DDR-1213 P2a */
+    c->failed = 0;
+    /* An image from before P2 reads 0 here; the first save allocates it. A
+     * value outside the allocated range is not a block this filesystem gave
+     * out, so it is dropped (the next save allocates a fresh one). */
+    c->free_list_alt = sb->free_list_alt;
+    if (c->free_list_alt >= c->next_free || c->free_list_alt == sb->free_extent_tree)
+        c->free_list_alt = 0;
     sfs_freelist_load(c, sb->free_extent_tree);   /* DDR-889 (item 31) */
     c->snapshot_count = sb->snapshot_count;
     if (c->snapshot_count > SFS_MAX_SNAPSHOTS)
@@ -1348,7 +1517,20 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
                 c->next_free  = j->next_free;
                 c->next_inode = j->next_inode;
                 c->generation = j->txn_id - 1;
-                sfs_write_super(c);            /* checkpoint the recovered state */
+                /* DDR-1213 P2a: the list that matches the replayed root is the
+                 * one the record names. The superblock's own list was saved
+                 * for the old root and can hold runs the transaction
+                 * allocated. A record without a valid second area (written
+                 * before P2) replays root and counters only, as before. */
+                if (j->ext_magic == SFS_JOURNAL_EXT_MAGIC &&
+                    j->ext_crc32 == sfs_crc32((const uint8_t *)j + 56, SFS_JOURNAL_EXT_LEN) &&
+                    j->free_list_blk != 0 && j->free_list_blk < c->next_free) {
+                    uint64_t old_cur = c->free_list_blk, old_alt = c->free_list_alt;
+                    sfs_freelist_load(c, j->free_list_blk);
+                    c->free_list_alt = (j->free_list_blk == old_cur) ? old_alt : old_cur;
+                }
+                (void)sfs_write_super(c);      /* checkpoint the recovered state;
+                                                * a failure sets c->failed */
             }
             pmm_free_page(jp);
         }
@@ -1485,7 +1667,8 @@ static uint64_t sfs_snapshot(struct sfs_ctx *c) {
     c->snapshots[c->snapshot_count].id   = id;
     c->snapshots[c->snapshot_count].root = c->root_btree;
     c->snapshot_count++;
-    sfs_write_super(c);
+    if (sfs_publish(c, 0, SFS_CRASH_NONE) != 0)     /* DDR-1213 P2a */
+        return 0;
     return id;
 }
 
@@ -1578,6 +1761,8 @@ int sfs_selftest_snapshot(struct blk_device *bd) {
 /* Each inode carries a ~4 KiB tag region (agent provenance, confidence, version
  * vectors — populated by Layer 6). Conceptually CAP_FS_SFS_ADMIN for writes. */
 static int sfs_set_tag(struct sfs_ctx *c, uint64_t ino, const void *data, uint32_t len) {
+    if (c->failed)
+        return -EIO;                            /* DDR-1213 P2a */
     struct sfs_inode probe;
     if (len > sizeof probe.tag)
         return -1;
@@ -1595,7 +1780,8 @@ static int sfs_set_tag(struct sfs_ctx *c, uint64_t ino, const void *data, uint32
     s.key = SFS_KEY_INODE | ino;
     s.v.ino.inode_block = niblk;
     if (bt_insert(c, &s)) return -1;
-    sfs_commit(c);
+    if (sfs_commit(c) != 0)                       /* DDR-1213 P2a */
+        return -EIO;
     return 0;
 }
 static int sfs_get_tag(struct sfs_ctx *c, uint64_t ino, void *out, uint32_t len) {
@@ -1667,6 +1853,83 @@ int sfs_selftest_lz4(struct blk_device *bd) {
 
 /* End-to-end journal verification with real mount/unmount cycles (slice 4g).
  * Destructive: reformats the device. Returns a 3-bit result (7 == all passed). */
+/* ---- DDR-1213 P2a: self-test helpers for sfs_selftest_journal ------------ */
+
+/* 64 KiB of xorshift bytes from `seed`: LZ4 cannot shrink them, so the file
+ * is one extent of exactly 16 blocks. */
+static void st_fill(uint8_t *w, uint32_t seed) {
+    uint32_t x = seed * 2654435761u + 1u;
+    for (uint32_t i = 0; i < 65536; i++) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        w[i] = (uint8_t)(x >> 8);
+    }
+}
+
+/* Create `name`, write 64 KiB from `seed`; report its run and inode block. */
+static int st_put(struct sfs_ctx *c, const char *name, uint32_t seed, uint8_t *w,
+                  uint64_t *run, uint32_t *nblk, uint64_t *iblk) {
+    struct vfs_file f;
+    st_fill(w, seed);
+    if (sfs_create(c, name, &f) != 0 || sfs_write(c, &f, 0, w, 65536) != 65536)
+        return -1;
+    uint64_t ip = pmm_alloc_page();
+    if (!ip) return -1;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    int rc = -1;
+    uint64_t b = inode_block_of(c, f.cookie, in);
+    if (b && in->extent_count == 1) {
+        *run  = in->inline_extents[0].block_start;
+        *nblk = in->inline_extents[0].block_count;
+        *iblk = b;
+        rc = 0;
+    }
+    pmm_free_page(ip);
+    return rc;
+}
+
+/* CRC32 of the whole of `name`, read through a fresh open. */
+static int st_crc(struct sfs_ctx *c, const char *name, uint8_t *r, uint32_t *crc) {
+    struct vfs_file f;
+    if (sfs_open(c, name, &f) != 0 || f.size != 65536 ||
+        sfs_read(c, &f, 0, r, 65536) != 65536)
+        return -1;
+    *crc = sfs_crc32(r, 65536);
+    return 0;
+}
+
+/* Does the in-memory free list (as loaded at mount) hold any of [s, s+n)? */
+static int st_listed(struct sfs_ctx *c, uint64_t s0, uint32_t n) {
+    for (uint32_t i = 0; i < c->free_run_count; i++) {
+        uint64_t a = c->free_runs[i].start, e = a + c->free_runs[i].count;
+        if (s0 < e && a < s0 + n)
+            return 1;
+    }
+    return 0;
+}
+
+/* The free-list block the ON-DISK superblock names. */
+static uint64_t st_sb_list(struct sfs_ctx *c) {
+    uint64_t page = pmm_alloc_page(), v = 0;
+    if (!page) return 0;
+    rd_block(c, 0, (void *)(uintptr_t)page);
+    v = ((struct sfs_superblock *)(uintptr_t)page)->free_extent_tree;
+    pmm_free_page(page);
+    return v;
+}
+
+/* The free-list block the ON-DISK journal record names (0: no valid area). */
+static uint64_t st_journal_list(struct sfs_ctx *c) {
+    uint64_t page = pmm_alloc_page(), v = 0;
+    if (!page) return 0;
+    struct sfs_journal_rec *j = (struct sfs_journal_rec *)(uintptr_t)page;
+    rd_block(c, c->txn_log_start, j);
+    if (j->ext_magic == SFS_JOURNAL_EXT_MAGIC &&
+        j->ext_crc32 == sfs_crc32((const uint8_t *)j + 56, SFS_JOURNAL_EXT_LEN))
+        v = j->free_list_blk;
+    pmm_free_page(page);
+    return v;
+}
+
 int sfs_selftest_journal(struct blk_device *bd) {
     void *ctx;
     struct sfs_ctx *c;
@@ -1715,6 +1978,130 @@ int sfs_selftest_journal(struct blk_device *bd) {
         result |= 4;                                  /* present via replay */
     sfs_umount(c);
 
+    /* DDR-1213 P2a: steps (4) to (7), arms I8, I9, I10, I10b. Each prints its
+     * own line, so a mutant's red shows on its own arm. Each step formats the
+     * device first, so it depends on no earlier step. */
+    uint64_t wp = pmm_alloc_pages(4), rp = pmm_alloc_pages(4);   /* 64 KiB each */
+    if (!wp || !rp) {
+        if (wp) pmm_free_pages(wp, 4);
+        if (rp) pmm_free_pages(rp, 4);
+        return result;
+    }
+    uint8_t *w = (uint8_t *)(uintptr_t)wp, *r = (uint8_t *)(uintptr_t)rp;
+    int ok;
+
+    /* (4) I8, bit 8: a run freed inside a transaction is not reused before the
+     *     commit. A (64 KiB, one 16-block run) is unlinked in a transaction and
+     *     B, also 16 blocks, is written; the allocator is exact-fit, so without
+     *     the pending list B takes A's run. Abort; A must read back intact. */
+    ok = 0;
+    if (sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+        c = (struct sfs_ctx *)ctx;
+        uint64_t a0 = 0, ai = 0; uint32_t an = 0;
+        uint32_t crc_a = 0;
+        int set = st_put(c, "A8", 1, w, &a0, &an, &ai) == 0 &&
+                  an == 16 && c->snapshot_count == 0 &&
+                  st_crc(c, "A8", r, &crc_a) == 0;
+        if (!set) {
+            kputs("[sfs] txnfree FAIL reason=setup\r\n");
+        } else {
+            uint64_t b0 = 0, bi = 0; uint32_t bn = 0, crc2 = 0;
+            sfs_txn_begin(c);
+            sfs_unlink(c, "A8");
+            (void)st_put(c, "B8", 2, w, &b0, &bn, &bi);
+            sfs_txn_abort(c);
+            ok = st_crc(c, "A8", r, &crc2) == 0 && crc2 == crc_a;
+            kputs("[sfs] txnfree a_ok="); kputdec((uint64_t)ok); kputs("\r\n");
+        }
+        sfs_umount(c);
+    }
+    if (ok) result |= 8;
+
+    /* (5) I9, bit 16: a plain commit that crashes between the list save and
+     *     the superblock write. The unlinked file's runs are in the saved list;
+     *     the published superblock must still name a list without them. */
+    ok = 0;
+    if (sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+        c = (struct sfs_ctx *)ctx;
+        uint64_t a0 = 0, ai = 0; uint32_t an = 0, crc_a = 0, crc2 = 0;
+        int set = st_put(c, "A9", 3, w, &a0, &an, &ai) == 0 && an == 16 &&
+                  st_crc(c, "A9", r, &crc_a) == 0 && st_sb_list(c) != 0;
+        if (!set) {
+            kputs("[sfs] cowlist crash FAIL reason=setup\r\n");
+            sfs_umount(c);
+        } else {
+            c->in_txn = 1;                     /* unlink without its commit ... */
+            sfs_unlink(c, "A9");
+            c->in_txn = 0;
+            (void)sfs_publish(c, 0, SFS_CRASH_AFTER_SAVE);   /* ... list saved, crash */
+            sfs_umount(c);
+            if (sfs_mount(bd, &ctx) == 0) {
+                c = (struct sfs_ctx *)ctx;
+                ok = st_crc(c, "A9", r, &crc2) == 0 && crc2 == crc_a &&
+                     !st_listed(c, a0, an) && !st_listed(c, ai, 1);
+                sfs_umount(c);
+            }
+            kputs("[sfs] cowlist crash ok="); kputdec((uint64_t)ok); kputs("\r\n");
+        }
+    }
+    if (ok) result |= 16;
+
+    /* (6) I10, bit 32: a transaction commit that crashes after the journal
+     *     write. B reuses C's freed run; the replayed root uses it, so the list
+     *     loaded with that root must not hold it. */
+    ok = 0;
+    if (sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+        c = (struct sfs_ctx *)ctx;
+        uint64_t c0 = 0, ci = 0, b0 = 0, bi = 0; uint32_t cn = 0, bn = 0, crc_b = 0, crc2 = 0;
+        int set = st_put(c, "C10", 4, w, &c0, &cn, &ci) == 0 && cn == 16 &&
+                  sfs_unlink(c, "C10") == 0 && sfs_txn_begin(c) == 0 &&
+                  st_put(c, "B10", 5, w, &b0, &bn, &bi) == 0 && b0 == c0 &&
+                  st_crc(c, "B10", r, &crc_b) == 0;
+        if (!set) {
+            kputs("[sfs] cowlist replay FAIL reason=setup\r\n");
+            sfs_umount(c);
+        } else {
+            c->in_txn = 0;
+            (void)sfs_publish(c, 1, SFS_CRASH_AFTER_JOURNAL);
+            sfs_umount(c);
+            if (sfs_mount(bd, &ctx) == 0) {
+                c = (struct sfs_ctx *)ctx;
+                ok = st_crc(c, "B10", r, &crc2) == 0 && crc2 == crc_b &&
+                     !st_listed(c, b0, bn) && !st_listed(c, bi, 1);
+                sfs_umount(c);
+            }
+            kputs("[sfs] cowlist replay ok="); kputdec((uint64_t)ok); kputs("\r\n");
+        }
+    }
+    if (ok) result |= 32;
+
+    /* (7) I10b, bit 64: a transaction commit with no crash. The superblock and
+     *     the journal must name the same list block, and that list must not
+     *     hold B's blocks. */
+    ok = 0;
+    if (sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+        c = (struct sfs_ctx *)ctx;
+        uint64_t c0 = 0, ci = 0, b0 = 0, bi = 0; uint32_t cn = 0, bn = 0;
+        int set = st_put(c, "C11", 6, w, &c0, &cn, &ci) == 0 && cn == 16 &&
+                  sfs_unlink(c, "C11") == 0 && sfs_txn_begin(c) == 0 &&
+                  st_put(c, "B11", 7, w, &b0, &bn, &bi) == 0 && b0 == c0 &&
+                  sfs_txn_commit(c) == 0;
+        sfs_umount(c);
+        if (!set) {
+            kputs("[sfs] cowlist commit FAIL reason=setup\r\n");
+        } else if (sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            uint64_t jl = st_journal_list(c), sl = st_sb_list(c);
+            ok = jl != 0 && jl == sl && !st_listed(c, b0, bn) && !st_listed(c, bi, 1);
+            sfs_umount(c);
+            kputs("[sfs] cowlist commit ok="); kputdec((uint64_t)ok);
+            kputs(" sb="); kputdec(sl); kputs(" jr="); kputdec(jl); kputs("\r\n");
+        }
+    }
+    if (ok) result |= 64;
+
+    pmm_free_pages(wp, 4);
+    pmm_free_pages(rp, 4);
     return result;
 }
 

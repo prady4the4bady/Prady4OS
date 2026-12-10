@@ -8493,3 +8493,17 @@ QEMU (TCG) only, not verified on real hardware.
 - **Not gated:** two threads reading one description at once (disjoint ranges under the lock); the io_uring, lseek-race and ftruncate paths under sharing.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a: SFS free-list safety (DDR-1213 P2, amendments A and B)
+
+- `kernel/fs/sfs/sfs.c`: `free_run` queues to a new `pending_runs` list; the runs join `free_runs` only after the superblock write succeeds, and `sfs_txn_abort` drops them. Before, a run freed in a transaction could be reused in it and then named again by the root the abort restored, and a run freed outside one could be reused before the superblock was written.
+- The free list is copy-on-write: two blocks, `free_extent_tree` and the new `free_list_alt`. The one save per commit writes the block the published superblock does not name, then swaps the names; `sfs_write_super` no longer saves the list. Before, the one block was rewritten in place, so a crash between the list and superblock writes paired a root with the wrong list (DDR-889's in-place write, closed here).
+- The journal record gains a second area (`"SJX1"`, its own CRC over 272 bytes) naming the list block; replay loads that list with the replayed root. The first CRC's 40-byte span is unchanged, so records from before P2 replay as before.
+- `wr_block` and `sfs_barrier` return the device result. One publication path (`sfs_publish`) checks the list write, the barrier, the journal write and the superblock write; a failure returns `-EIO` and sets `c->failed`, after which every change on that mount returns `-EIO`.
+- `sfs_unlink` queues its frees only after the tombstone insert succeeds.
+- `kernel/fs/sfs/sfs.h`: the superblock takes `free_list_alt`, `orphan_count`, a pad and `orphans[32]` from `reserved` (3,736 B to 3,464 B). P2a always writes `orphan_count` 0; P2c fills it.
+- Gate: `sfs_selftest_journal` steps (4) to (7), arms I8 (`[sfs] txnfree a_ok=1`), I9 (`[sfs] cowlist crash ok=1`), I10 (`[sfs] cowlist replay ok=1`), I10b (`[sfs] cowlist commit ok=1`), sentinels in `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-rw`. Mutants V4g, V4h, V4i, V4k run in CI before merge.
+- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,872,344 B (sha256 `f4cfcc539d0408a9…`), `LOCKDEP=1` 1,896,920 B (3,624 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,888,728 B, `ZANCHOR_TEST=1` 1,876,440 B. `smoke-fs-sfs-rw` PASS with the four new lines; `smoke-shell` PASS.
+- **Not gated:** a failed allocation, device write or flush on the publication path (no harness injects one); a failed tombstone insert in `sfs_unlink`. A torn superblock is still not detected (`checksum` is never set or checked): an open defect, older than P2.
+
+QEMU (TCG) only, not verified on real hardware.
