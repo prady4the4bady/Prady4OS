@@ -709,3 +709,103 @@ Written as design before any P6 code, read from P5's head (`c15-p5` at `b8bead4`
 **Risk.** The AP idle path is where OPEN-2, OPEN-12/13 and the `[apfreeze]` signatures live. In ordinary gate runs no AP reaches `hlt` (the pollers), so the stop engages almost only on the isolated CPU of arms L–L2. That is both the safety margin and a coverage gap: a real idle system exercises T2–T5 far more than CI does. Every P6 PR runs the whole gate set. A new `[apfreeze]`, `[rcu] stall` or hang signature is a stop.
 
 QEMU (TCG, 4 vCPU) only. Not verified on real hardware. This record does not close OPEN-1/2/12/13 or U1-U3.
+
+## Amendment 8 (2026-12-08): memory pressure stall information, after C2.1
+
+Design only; no code for it exists when this is written. It is read from `dev/phase1` = `ebaa1b1` (#184). §2 and A6 P1 deferred memory pressure until C2.1 could stall a thread on reclaim. C2.1 P1b (#175) added that reclaim, P2 (#177) the page cache, P3 (#181) working sets, and P4a (#183) `mlock`. P4b (huge pages) is waiting on the operator (#45 7506022488) and does not change where a thread waits for memory.
+
+**What exists.**
+- `swap_reclaim(own)` (`swap.c`) is the only reclaim. Three paths call it, and each runs in the thread that needs the frame:
+  - `swap_wmark`, which reclaims below the low watermark before an allocation;
+  - `swap_frame_alloc`, for a user frame;
+  - `swap_in_locked`, for the frame a swapped-out page comes back into.
+  No kernel thread reclaims in the background, so every call is a thread waiting for memory.
+- `swap_in_locked` also waits for the page itself. On the disk store that is a read of the slot and an AEAD open.
+- A6 P2's windows and `psi_record`, sampled by `psi_tick`. CPU 0's tick already samples the I/O window, and A7 T1 keeps that CPU ticking.
+
+**M1. Definition.** As A6 P1: `some` is the number of ticks, out of the last 100 sampled, in which at least one thread was stalled.
+- **Memory, system-wide.** A tick is *stalled* when at least one thread is:
+  - inside `swap_reclaim`; or
+  - inside `swap_in_locked` for a PTE that is a swap entry.
+
+  A counter `g_psi_mem_wait` is raised when such a wait starts and lowered when it ends, on every return path. This is how A6 P1 counts I/O.
+- **Where the swap-in count is raised.** In a wrapper, after the cheap check that the PTE is a swap entry. `swap_in_locked` is called on every fault in the arena and by the `mlock` fault-in. A fault on a page that was never swapped is not a memory stall, so counting it would put noise in the window.
+- **Only CPU 0's tick samples it**, as the I/O window, so its time base is one CPU's ticks.
+- **Not counted:**
+  - `vfs_pcache_shrink`: dropping clean cache pages is bounded and never sleeps on a disk.
+  - A page-table or kernel-stack allocation that fails without reclaim, because it never waits.
+  - Linux's `full` (all non-idle threads stalled). This OS has `some` only, as A6.
+- **Deviation from Linux, stated.** Linux also counts thrashing on the page cache (a refault of a recently evicted file page). This OS's page cache evicts only clean pages, and a refault is an ordinary VFS read, counted as I/O when it reaches the disk. Memory `some` here means a thread waiting for reclaim or for its own page to come back from swap.
+
+**M2. The window.** A third A6 P2 window, `g_psi_mem`, written only by CPU 0's tick, next to the I/O sample.
+
+**M3. The interface.** `SYS_PSI` (NSI 124) takes `res` 2 for memory, with `cpu` ignored, as `res` 1. Nothing else changes: `res` 0 and 1 are as before, and any other `res` stays `-EINVAL`. No new NSI.
+
+**M4. Arms and mutants (gate `smoke-mempressure`, shard 7).** Arm A (DDR-1190 A2) already drives the reclaim. A child maps and touches more pages than are free, so its own allocations call `swap_reclaim` on the disk store for seconds.
+- **The sampler.** Before arm A's child, `role_main` spawns a child that reads `SYS_PSI(2, 0)` every 10 ms. It keeps the largest value in word 3 of the existing shm segment, stops when word 2 is set, and exits. Word 0 is D's and K's release flag, and each page's word 1 holds D's data, so words 2 and 3 are free.
+- **Arm Y.** After arm B's line, `role_main` sets word 2, reaps the sampler, and prints `PRADYOS_MEM_Y peak=<n>`. The sentinel `PRADYOS_MEM_Y psi_ok=1` requires `peak > 0`.
+- **Arm Y0.** After a 2 s nap, the read must be between 0 and 5 inclusive.
+  - 5 and not 0, as A6's K0: arm D's and K's idle children wake from `nanosleep` every 100 ms. A page of theirs that arm A evicted comes back by a swap-in, which is a real memory stall of a tick or two.
+  - The sentinel is `PRADYOS_MEM_Y0 idle_ok=1`.
+
+| Arm | Assertion | Mutant | What the mutant breaks |
+|---|---|---|---|
+| Y | during arm A's pressure, memory `some` read on any 10 ms sample is above 0 at least once | C18 | `g_psi_mem_wait` is never raised (always 0) |
+| Y0 | 2 s after arm A's child is reaped, memory `some` is between 0 and 5 | C18b | `swap_reclaim` never lowers the count, so the window fills and stays at 100 |
+
+- **Vacuity, read from the code before writing.** On `ebaa1b1`, `SYS_PSI(2, …)` is `-EINVAL`.
+  - Y fails because the peak stays at -22.
+  - Y0 fails because the read is negative and the arm requires `0 ≤ n ≤ 5`.
+- **Arms on different mutants.** C18 leaves Y0 green, because the window stays at 0. C18b leaves Y green, because the count is raised.
+- **Plan.** Each mutant is built and run locally to screen it, then in CI on the final head. A gate never seen red proves nothing.
+- **Arm I and later arms are untouched.** The sampler only reads, and it ends before arm C2's scan.
+
+**M5. Size.** The kernel change is a counter, two raise/lower pairs (one in `swap_reclaim`, one in the swap-in wrapper), one `psi_record` call and one branch in `psi_read`: expected well under 1 KB. The memtest additions go into `.rodata`, as the embedded user image.
+- In the binding `LOCKDEP=1` build, `.text` had about 1,081 B left before its next 4 KiB page, and `.rodata` 2,176 B (#45 7506022488). Both are measured on the code head before the PR opens.
+- A crossing of either boundary is a stop and a #45 question, not a workaround.
+
+**Not gated (stated):**
+- the swap-in half of the count on its own: arm A's child is reaped before Y0, and no arm swaps a page in while the sampler reads;
+- the `mlock` fault-in path;
+- CPU 0 as the sampling CPU;
+- `-EINVAL` for `res` 3.
+
+**Risk.** Two atomics on each reclaim pass and each swap-in, and one more window update on CPU 0's tick. The tick is on the scheduling path where OPEN-2 and OPEN-12/13 live. The PR runs the whole gate set, and a new `[apfreeze]` or hang signature is a stop.
+
+QEMU (TCG, 4 vCPU) only. Not verified on real hardware. This record does not close OPEN-1/2/12/13 or U1-U3.
+
+**M6. Review fixes (2026-12-09), on #185's first head `cd3a624`.** Design only; the code follows in its own commit. Three findings, each checked against the source before being accepted.
+
+- **M6.1 The working-set repay path is reclaim too (Codex on #185, P2).** "What exists" above says `swap_reclaim` is the only reclaim. That is wrong. `swap_wset_repay` (DDR-1190 A4) runs before a syscall for a thread over its soft limit. It calls `reclaim_scan` directly, whose eviction writes to the disk store, without going through `swap_reclaim`. The thread waits for memory there too. **Fix:** `swap_wset_repay` raises the count around its `reclaim_scan` loop, after its early returns, so only a pass that can evict is counted.
+- **M6.2 A reclaimer can leave without lowering the count (CodeRabbit on #185).** In `swap_reclaim_pass`, `mm_put` can drop the last reference to an exiting process. That runs dirty-file write-back, which can `yield()` on a contended mount. Since DDR-1090, `yield()` honours a pending SIGKILL by calling `sched_exit`, which does not return. The lower in `swap_reclaim` is then skipped, and the window reads 100 until reboot. **Fix:**
+  - Each thread keeps its own depth, `psi_mem` in `struct tcb`. `kmalloc` does not zero, so `sched_create_state` sets it to 0.
+  - `psi_mem_enter()` and `psi_mem_leave()` in `sched.c` change the thread's depth and the global count together. All three sites in `swap.c` use them.
+  - `sched_exit_common` subtracts any depth the exiting thread still holds from the global count, once.
+  - A depth, not a flag, because the sites can nest: a swap-in can reclaim for its frame.
+- **M6.3 The sampling CPU must be one that never stops its tick (CodeRabbit on #185).** `psi_tick` samples the system-wide windows when `cpu_idx == 0`. `sched_nohz_enter` (A7) keeps the tick running on the BSP, chosen by `is_bsp`, not by index. `percpu_init_bsp` supports a BSP at a roster index other than 0, and then CPU 0 is an AP that can stop its tick. **Fix:** sample on `pc->is_bsp`. This applies to the I/O window (A6 P1) as well as memory: the defect is the same line. On QEMU the BSP is roster index 0, so the behaviour there is unchanged.
+- **M6.4 `is_bsp` must be set on one CPU only (CodeRabbit on #185, against M6.3).** `percpu_init_early` sets `is_bsp` in slot 0. When the BSP's roster index is not 0, `percpu_init_bsp` copies slot 0 into the BSP's slot and clears slot 0's `present`, but not its `is_bsp`. `percpu_init_cpu` then reuses slot 0 for the AP at index 0 and does not clear it either. Two CPUs carry `is_bsp`. Under M6.3 both record the I/O and memory windows, and `psi_record`'s unlocked update can lose a count when they race. The same stale flag already misleads the other `is_bsp` users (`sched_nohz_enter`, the SMP resched and lockdep scans, virtio-blk), so the defect predates this amendment; M6.3 adds one more consumer. **Fix (root cause, at the copy):** `percpu_init_bsp` clears `g_percpu[0].is_bsp` when it migrates the claim. The BSP's slot keeps the flag it copied. On QEMU the BSP is roster index 0, the branch does not run, and nothing changes.
+
+**Gates and mutants after M6.** The arms do not change.
+- C18 now removes the enter and leave calls at all three sites; C18b removes the leave in `swap_reclaim`. Both are re-run in CI on the new head.
+- **Not gated (stated):**
+  - M6.1's repay path: no arm sets a soft limit while the sampler reads;
+  - M6.2's exit release: it needs SIGKILL delivered while a reclaimer yields inside write-back, which no arm can schedule;
+  - M6.3 and M6.4: no QEMU configuration here puts the BSP at another roster index, so the migration branch never runs under any gate.
+- **Size:** one 32-bit field per thread, two small functions and one branch in the exit path, measured on the code head.
+
+- **M6.5 Y0 must read while the reclaiming thread is alive (C18b survived on the M6 head).**
+  - **Evidence.** C18b (the leave in `swap_reclaim` removed) came back green on `6105ce2`, run 48415561582: the shard-7 log prints `PRADYOS_MEM_Y0 idle_ok=1 after=0`. Before M6, C18b was red on Y0 (on `cd3a624`, run 48220373310).
+  - **Mechanism.** Arm A's pressure runs in a forked child, and that child is the thread that calls `swap_reclaim` from its faults. MAIN reaps the child (`SYS_WAIT4`) before Y0 reads, 2 s later. Under C18b the child's `psi_mem` depth stays at 1, but M6.2's release in `sched_exit_common` lowers `g_psi_mem_wait` by that depth when the child exits. The count is 0 again before Y0 reads, so Y0 cannot see a leave missing in a thread that has already exited. M6.2 did not make the leak harmless. A reclaimer that leaks and keeps running still holds the window at 100 for as long as it lives, and that is the case Y0 must catch.
+  - **Correction to the not-gated list above.** M6.2's exit release does run under smoke-mempressure, but only on a mutant: it is what repaid C18b's leak. On correct code there is no depth left at exit, so the release lowers nothing, and that case stays ungated.
+  - **Fix (gate only; no kernel change).** Arm A's child no longer exits right after its report.
+    - It writes shm word 4 = 1 and then waits for word 5. It polls every 10 ms, for at most 30 s, and exits with its arm A status either way.
+    - MAIN polls word 4 every 10 ms, using `SYS_WAIT4` with `WNOHANG` so an early exit still ends the wait. Then, with the child still alive and idle, MAIN stops the sampler and reads Y and Y0 exactly as before.
+    - Only then does MAIN write word 5 and reap the child. B's line still prints after the reap.
+    - Y0's assertion is unchanged (0..5). What it now covers: 2 s after the last reclaim, with the reclaiming thread alive and asleep, the memory window has drained.
+  - **Mutants.** C18 stays red on Y only: there is no count to raise. C18b now leaves the live child at depth 1, so the window reads 100 when Y0 samples, and C18b is red on Y0 only: Y's peak was already above 0. Both mutants are re-run in CI on the M6.5 code head under new branch names.
+  - **Vacuity check, done before writing the code.** On the M6 head, C18b passes Y0 (the run above), so the arm as it stands is vacuous for C18b. With the child held alive, the only way the count drops to 0 under C18b is an exit, and the child cannot exit before word 5 or its 30 s bound. The bound is longer than the 2 s Y0 wait plus the sampler's 10 ms stop.
+  - **Risk on correct code.** Memory stays nearly full while Y0 waits, because the child still holds arm A's pages. A thread that faults in that interval (D and K wake every 100 ms) can reclaim or swap in, and that is a real stall that Y0 would count. Those threads touch only pages they touched throughout arm A. Y0 reads a 100-tick window that starts 1 s after MAIN's wait ends. The local smoke-mempressure run on the code head is the check, and CI is the evidence.
+- **M6.6 The hold's timeout and a failed fork (CodeRabbit on #185, 4866630043 and 4866630058).**
+  - **Timeout.** M6.5's vacuity argument rested on the 30 s bound being longer than MAIN's path from word 4 to the Y0 sample, but nothing enforces that: a slow TCG run could let arm A's child time out, exit, and repay C18b's leaked depth before Y0 samples, so Y0 would read idle under the mutant. Fix: before it exits on the timeout, the child writes shm word 6 = 1 (MAIN sets it to 0 before the fork). MAIN reads word 6 after the Y0 sample, and Y0's `idle_ok` is 1 only when the reading is 0..5 **and** word 6 is still 0. The child writes word 6 before its exit, and the exit's release comes after that, so a sample taken after the release always sees word 6 = 1. Y0 prints `held=` as a value.
+  - **Failed fork.** If `SYS_FORK` fails, no child writes word 4 and `SYS_WAIT4` on the negative pid returns `-ECHILD`, so M6.5's poll never ends and the gate runs to its 720 s timeout instead of failing on B. Fix: MAIN polls only when the pid is above 0, and leaves the poll when `SYS_WAIT4` returns the pid or an error other than `-EAGAIN`, which is what `WNOHANG` returns while the child still runs (`kernel/syscall/sys_wait.c:50`). B then reports `reaped=0` and the gate is red on B.
+  - **Mutants.** Unchanged: C18 red on Y only, C18b red on Y0 only (with the child held, word 6 stays 0, and the reading is 100). Both are re-run in CI on the M6.6 code head; the M6.5 runs (48455311605, 48455467578, 48455470375) were cancelled before they finished.

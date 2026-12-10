@@ -511,6 +511,7 @@ void swap_wset_repay(void) {
     uint64_t rss = hi ? wset_resident(mm) : 0;
     uint64_t left = rss > hi ? rss - hi : 0;
     int stop = 0;
+    psi_mem_enter();                             /* DDR-1188 A8 M6.1 */
     while (left) {
         unsigned b = left < SWAP_RECLAIM_BATCH ? (unsigned)left : SWAP_RECLAIM_BATCH;
         unsigned got = reclaim_scan(mm, b, &stop);   /* M23c */
@@ -518,6 +519,7 @@ void swap_wset_repay(void) {
         if (!got || stop)
             break;                               /* nothing taken, or an error */
     }
+    psi_mem_leave();
     /* A4.10: a walk that stopped on a full store keeps the debt (the entry
      * test's rule), decided by its own stop reason: another CPU may free a
      * slot before any re-check. A device error (A2.18) or nothing left to
@@ -527,9 +529,20 @@ void swap_wset_repay(void) {
     kmutex_unlock(&mm->lock);
 }
 
+static unsigned swap_reclaim_pass(struct mm *own);
+
+/* DDR-1188 A8 M1: a thread in reclaim is stalled on memory. Every caller is
+ * the thread that needs the frame (no background reclaimer). */
 unsigned swap_reclaim(struct mm *own) {
     if (!on_disk() || store_full())
         return 0;                                /* RAM store, or A2.12: full */
+    psi_mem_enter();
+    unsigned got = swap_reclaim_pass(own);
+    psi_mem_leave();                             /* C18b */
+    return got;
+}
+
+static unsigned swap_reclaim_pass(struct mm *own) {
     unsigned got = 0, n = mm_ring_count();
     int stop = 0;
     if (mm_wset_count())                         /* A4.2: no limits, no cost */
@@ -609,8 +622,24 @@ static void swap_fail_line(uint32_t slot) {
     kputs("\r\n");
 }
 
-/* 1 swapped in, 0 not a swap entry, -EIO tag/slot/read failure, -ENOMEM no frame. */
+static int swap_in_entry(struct mm *mm, uint64_t va);
+
+/* 1 swapped in, 0 not a swap entry, -EIO tag/slot/read failure, -ENOMEM no frame.
+ * DDR-1188 A8 M1: only a real swap entry counts as a memory stall; a fault on
+ * a page that was never swapped returns before the count is raised. */
 int swap_in_locked(struct mm *mm, uint64_t va) {
+    if (!mm)
+        return 0;
+    uint64_t *pte = sw_leaf(mm->cr3, va & ~0xFFFull);
+    if (!pte || (*pte & SW_PRESENT) || !(*pte & PTE_SW_SWAP))
+        return 0;
+    psi_mem_enter();
+    int r = swap_in_entry(mm, va);
+    psi_mem_leave();
+    return r;
+}
+
+static int swap_in_entry(struct mm *mm, uint64_t va) {
     if (!mm)
         return 0;
     va &= ~0xFFFull;
