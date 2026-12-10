@@ -1021,8 +1021,8 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
             return -EPERM;
         return (long)__atomic_exchange_n(&g_minfree, ~0ull, __ATOMIC_RELAXED);
     case SWAP_PROBE_HUGE:                        /* DDR-1190 A6.3: own mm, read-only */
-        if (va < VMM_MMAP_BASE || va >= VMM_MMAP_TOP)
-            return -EINVAL;                      /* A6.8: never the kernel's tables (M24j) */
+        if (0 && (va < VMM_MMAP_BASE || va >= VMM_MMAP_TOP))
+            return -EINVAL;                      /* MUTANT M24j */
         mm_lock(t);
         r = vmm_huge_state(t->mm->cr3, va);
         mm_unlock(t);
