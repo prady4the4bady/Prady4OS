@@ -329,6 +329,36 @@ run, so each is marked "from the code".
       run becomes reusable, and the on-disk root, list and superblock stay
       the last published set. Not gated: no harness injects an
       allocation or write failure at that point; recorded as not gated.
+    - **A failed journal or superblock write publishes nothing either**
+      (CodeRabbit on #189, 4880746059). Today `wr_block` and
+      `sfs_barrier` drop the device's result, though `bd->write` and
+      `bd->flush` both return one (`blk.h`). P2 returns it through
+      `wr_block` and `sfs_barrier`, and the publication path checks each
+      step: the free-list write, the barrier, the journal write, the
+      superblock write. On any failure the commit returns `-EIO` and the
+      mount enters a failed state (`c->failed`, set once, cleared only
+      by a new mount): every later write, create, unlink, rename,
+      truncate and commit on that mount returns `-EIO`, and reads still
+      work. So the unpublished in-memory root is never published, and
+      the pending frees are never moved to the free list; they are
+      dropped at unmount, a leak and never a reuse. Recovery is the next
+      mount, which reads what reached the disk:
+      - a failed journal write: the superblock was not written, so the
+        last published state stands. The journal block holds the old
+        record (its `txn_id` is not newer, so it is ignored), a torn new
+        one (its CRC fails, so it is ignored) or a complete new one whose
+        write was reported as failed; that one replays, and it is safe,
+        because the barrier before it made every block it names durable;
+      - a failed superblock write: the old superblock (the last published
+        state, plus a journal replay if the record is newer) or the new
+        one (published in full, since the list and journal were written
+        before it) is safe. A torn superblock is not detected:
+        `sfs_superblock.checksum` is never set or checked today, and
+        there is a single copy. That is an older defect than this record,
+        not made worse by P2, and it is recorded as an open defect beside
+        DDR-889's in-place free-list write, which P2 closes.
+      Not gated: no harness injects a device write or flush error;
+      recorded as not gated.
     The new superblock field and the larger journal CRC are an on-disk
     change. They fall under §4 question 1.
   - ext4 refuses writes (and so `O_TRUNC`) as today.
@@ -476,8 +506,9 @@ So:
   list, `orphan_count` (u32), a u32 pad, and `orphans[32]` (u64 inode
   numbers), 264 B. An old image reads zeros there: no orphans, no
   alternate list block. Every commit, plain or transaction, publishes the
-  list with the root in the one superblock write, which the superblock
-  CRC covers.
+  list with the root in the one superblock write. (The superblock has a
+  `checksum` field, but SFS never sets or checks it; see the
+  publication-failure paragraph above.)
 - **Journal record.** The record keeps `SFS_JOURNAL_MAGIC` and its CRC
   over the first 40 bytes unchanged, so a kernel from before P2 still
   replays the root of a record P2 wrote. The new fields go in the
