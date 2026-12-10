@@ -8406,3 +8406,9 @@ QEMU (TCG) only, not verified on real hardware.
 - C18b survived on `6105ce2` (run 48415561582). Arm A's child, the thread that reclaims, was reaped before Y0 read, and M6.2's exit release repaid the depth the mutant leaked.
 - `user/memtest.c`: arm A's child now writes shm word 4 after its report and waits for word 5 (at most 30 s). MAIN reads Y and Y0 while the child is alive, then releases and reaps it. B's line prints after the reap, as before. The kernel is unchanged; `kernel.bin` changes only through the embedded `memtest` image.
 - Gate: smoke-mempressure arms Y and Y0, unchanged assertions. Mutants C18 and C18b are re-run in CI on this head. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C1.5 memory PSI: Y0 requires the held child; a failed fork ends the poll (DDR-1188 A8 M6.6)
+
+- CodeRabbit on #185 (4866630043, 4866630058), both on `5977dca`.
+- `user/memtest.c`: arm A's child writes shm word 6 when its 30 s hold times out, before it exits. Y0's `idle_ok` now also needs word 6 = 0 and word 4 = 1 after the sample, and the line prints `held=`. MAIN polls word 4 only for a positive pid, and leaves the poll on the pid or on a `SYS_WAIT4` error other than `-EAGAIN` (still running), so a failed fork is red on B instead of a 720 s timeout.
+- Kernel unchanged. Gate: smoke-mempressure Y0. Mutants C18 and C18b are re-run in CI on this head; the M6.5 runs were cancelled. QEMU (TCG) only, not verified on real hardware.

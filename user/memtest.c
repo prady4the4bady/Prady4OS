@@ -69,6 +69,7 @@
 #define E_NOMEM  (-12L)
 #define E_BUSY   (-16L)
 #define E_INVAL  (-22L)
+#define E_AGAIN  (-11L)
 #define G_N   1024L                /* A4.5: pages per G child */
 #define G_L   128L                 /* A4.5: G1's soft limit, pages */
 #define G_X   256L                 /* A4.5: pressure past the low mark */
@@ -177,6 +178,8 @@ static void arm_a_child(volatile long *hold) {
         hold[4] = 1;
         for (long i = 0; i < 3000 && !hold[5]; i++)   /* at most 30 s */
             nap_ms(10);
+        if (!hold[5])
+            hold[6] = 1;        /* M6.6: timed out; written before the exit's release */
     }
     nsi(SYS_EXIT, (bad == 0 && mapfail == 0 && pages == want && inuse > 0) ? 0 : 1, 0, 0);
 }
@@ -591,6 +594,7 @@ static void role_main(void) {
         ((volatile long *)sh)[3] = -99;
         ((volatile long *)sh)[4] = 0;            /* A8 M6.5: A's child done */
         ((volatile long *)sh)[5] = 0;            /* A8 M6.5: release A's child */
+        ((volatile long *)sh)[6] = 0;            /* A8 M6.6: A's child timed out */
         ypid = spawn(arm_y_sampler, sh);
     }
     long pid = nsi(SYS_FORK, 0, 0, 0);
@@ -600,10 +604,10 @@ static void role_main(void) {
     }
     int status = -1;
     long w = 0;
-    if (shm_ok)     /* A8 M6.5: wait for A's report; an early exit ends the wait */
+    if (shm_ok && pid > 0)  /* A8 M6.5/M6.6: wait for A's report; an exit or an error ends it */
         while (!((volatile long *)sh)[4]) {
             w = nsi(SYS_WAIT4, pid, (long)&status, 1 /* WNOHANG */);
-            if (w == pid)
+            if (w == pid || (w < 0 && w != E_AGAIN))   /* -EAGAIN: still running */
                 break;
             nap_ms(10);
         }
@@ -616,13 +620,15 @@ static void role_main(void) {
         long peak = Y[3];
         nap_ms(2000);
         long y0 = nsi(SYS_PSI, 2, 0, 0);
+        long held = Y[6] == 0 && Y[4] == 1;      /* M6.6: A's child alive at the sample */
         uline y; ul_init(&y);
         ul_s(&y, "PRADYOS_MEM_Y psi_ok="); ul_d(&y, peak > 0 && yw == ypid);
         ul_s(&y, " peak="); ul_d(&y, peak);
         ul_c(&y, '\n'); emit(&y);
         uline z; ul_init(&z);
-        ul_s(&z, "PRADYOS_MEM_Y0 idle_ok="); ul_d(&z, y0 >= 0 && y0 <= 5);
+        ul_s(&z, "PRADYOS_MEM_Y0 idle_ok="); ul_d(&z, y0 >= 0 && y0 <= 5 && held);
         ul_s(&z, " after="); ul_d(&z, y0);
+        ul_s(&z, " held="); ul_d(&z, held);
         ul_c(&z, '\n'); emit(&z);
         Y[5] = 1;
     }
