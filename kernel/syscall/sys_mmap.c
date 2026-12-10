@@ -163,8 +163,8 @@ static int mmap_fixed_range(struct tcb *t, uint64_t addr, uint64_t npages) {
     if (!vma_overlaps(t, addr, npages))
         return 0;
     uint64_t end = addr + npages * PAGE_SIZE;
-    if (vma_huge_overlaps(t, addr, end))
-        return -EINVAL;                          /* DDR-1190 A6.3 (M24g) */
+    if (0 && vma_huge_overlaps(t, addr, end))
+        return -EINVAL;                          /* MUTANT M24g */
     uint64_t cur = addr;
     while (cur < end) {                          /* each step passes one area */
         struct vm_area *v = 0;
