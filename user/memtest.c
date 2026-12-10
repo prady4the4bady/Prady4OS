@@ -122,8 +122,16 @@ static unsigned long word(long page, long j) {
     return 0x9E3779B97F4A7C15ul ^ ((unsigned long)page << 20) ^ (unsigned long)j;
 }
 
-/* Arm A, in the child. Exit status 0 only when every page reads back. */
-static void arm_a_child(void) {
+struct ts { long sec, nsec; };
+static void nap_ms(long ms) {
+    struct ts t = { ms / 1000, (ms % 1000) * 1000000L };
+    nsi(SYS_NANOSLEEP, (long)&t, 0, 0);
+}
+
+/* Arm A, in the child. Exit status 0 only when every page reads back.
+ * DDR-1188 A8 M6.5: with shm (`hold`), the child stays alive after its report
+ * until MAIN has read Y and Y0: word 4 = 1 says done, word 5 releases it. */
+static void arm_a_child(volatile long *hold) {
     struct meminfo mi;
     mi.free_pages = 0;
     nsi(SYS_MEMINFO, (long)&mi, 0, 0);
@@ -165,6 +173,11 @@ static void arm_a_child(void) {
     ul_s(&u, " inuse="); ul_d(&u, inuse);
     ul_s(&u, " bad="); ul_d(&u, bad);
     ul_c(&u, '\n'); emit(&u);
+    if (hold) {
+        hold[4] = 1;
+        for (long i = 0; i < 3000 && !hold[5]; i++)   /* at most 30 s */
+            nap_ms(10);
+    }
     nsi(SYS_EXIT, (bad == 0 && mapfail == 0 && pages == want && inuse > 0) ? 0 : 1, 0, 0);
 }
 
@@ -240,11 +253,6 @@ static long run_child(void (*fn)(long), long arg, int *status) {
     return w == pid;
 }
 
-struct ts { long sec, nsec; };
-static void nap_ms(long ms) {
-    struct ts t = { ms / 1000, (ms % 1000) * 1000000L };
-    nsi(SYS_NANOSLEEP, (long)&t, 0, 0);
-}
 
 /* A2.14: D and K children wait, idle, for MAIN's flag (word 0 of the shm
  * segment). A2.16: at most 650 s, just under the gate's 720 s window, so the
@@ -581,23 +589,26 @@ static void role_main(void) {
         kpid = spawn(arm_k_child, sh);
         ((volatile long *)sh)[2] = 0;            /* DDR-1188 A8: the sampler */
         ((volatile long *)sh)[3] = -99;
+        ((volatile long *)sh)[4] = 0;            /* A8 M6.5: A's child done */
+        ((volatile long *)sh)[5] = 0;            /* A8 M6.5: release A's child */
         ypid = spawn(arm_y_sampler, sh);
     }
     long pid = nsi(SYS_FORK, 0, 0, 0);
     if (pid == 0) {
-        arm_a_child();
+        arm_a_child(shm_ok ? (volatile long *)sh : 0);
         for (;;) { }
     }
     int status = -1;
-    long w = nsi(SYS_WAIT4, pid, (long)&status, 0);
-    long after = sp(SP_INUSE, 0, 0);
-    uline u; ul_init(&u);
-    ul_s(&u, "PRADYOS_MEM_B reaped="); ul_d(&u, w == pid);
-    ul_s(&u, " status="); ul_d(&u, status);
-    ul_s(&u, " inuse_after="); ul_d(&u, after);
-    ul_c(&u, '\n'); emit(&u);
+    long w = 0;
+    if (shm_ok)     /* A8 M6.5: wait for A's report; an early exit ends the wait */
+        while (!((volatile long *)sh)[4]) {
+            w = nsi(SYS_WAIT4, pid, (long)&status, 1 /* WNOHANG */);
+            if (w == pid)
+                break;
+            nap_ms(10);
+        }
 
-    if (shm_ok) {   /* DDR-1188 A8 arms Y and Y0 */
+    if (shm_ok) {   /* DDR-1188 A8 arms Y and Y0, A's child still alive (M6.5) */
         volatile long *Y = (volatile long *)sh;
         Y[2] = 1;
         int ys = -1;
@@ -613,7 +624,16 @@ static void role_main(void) {
         ul_s(&z, "PRADYOS_MEM_Y0 idle_ok="); ul_d(&z, y0 >= 0 && y0 <= 5);
         ul_s(&z, " after="); ul_d(&z, y0);
         ul_c(&z, '\n'); emit(&z);
+        Y[5] = 1;
     }
+    if (w != pid)
+        w = nsi(SYS_WAIT4, pid, (long)&status, 0);
+    long after = sp(SP_INUSE, 0, 0);
+    uline u; ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_B reaped="); ul_d(&u, w == pid);
+    ul_s(&u, " status="); ul_d(&u, status);
+    ul_s(&u, " inuse_after="); ul_d(&u, after);
+    ul_c(&u, '\n'); emit(&u);
 
     /* A2.17 arm C2: A's slots, read before J rewrites them. */
     char pm[16];

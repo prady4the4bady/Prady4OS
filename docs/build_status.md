@@ -8400,3 +8400,9 @@ QEMU (TCG) only, not verified on real hardware.
 
 - `percpu_init_bsp` now clears slot 0's `is_bsp` when it migrates the early claim to the BSP's roster slot. Before, the AP that reused slot 0 kept the flag, so two CPUs passed every `is_bsp` test. That made M6.3's PSI writer two CPUs, and it already misled `sched_nohz_enter`, the SMP resched and lockdep scans and virtio-blk.
 - Not gated: on QEMU the BSP is roster index 0 and the migration branch does not run. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C1.5 memory PSI: Y0 reads while arm A's reclaimer is alive (DDR-1188 A8 M6.5)
+
+- C18b survived on `6105ce2` (run 48415561582). Arm A's child, the thread that reclaims, was reaped before Y0 read, and M6.2's exit release repaid the depth the mutant leaked.
+- `user/memtest.c`: arm A's child now writes shm word 4 after its report and waits for word 5 (at most 30 s). MAIN reads Y and Y0 while the child is alive, then releases and reaps it. B's line prints after the reap, as before. The kernel is unchanged; `kernel.bin` changes only through the embedded `memtest` image.
+- Gate: smoke-mempressure arms Y and Y0, unchanged assertions. Mutants C18 and C18b are re-run in CI on this head. QEMU (TCG) only, not verified on real hardware.
