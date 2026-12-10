@@ -582,6 +582,50 @@ New mutants:
 Before P2's code commit this amendment is reported on #45, as §4's
 operator-answers note requires.
 
+#### P2 amendment B (Dec 11): P2 lands as three PRs, P2a, P2b and P2c
+
+P2 as written has seventeen gate arms and seventeen mutants. One PR that
+large cannot be reviewed or bisected well, so P2 lands in three PRs, in the
+order its own text already requires (the reclaim lands only with or after
+the copy-on-write free list). Nothing in P2's design changes; the split
+only decides which PR carries which part. This was decided under the
+"take the safest option" rule of 7600369636 and is reported on #45.
+
+- **P2a, SFS free-list safety** (kernel only; no VFS change):
+  - the pending list (`pending_runs`), moved into `free_runs` only after the
+    superblock write succeeds; `sfs_txn_abort` clears it;
+  - the copy-on-write free list (`free_list_alt`), saved exactly once per
+    commit, and `sfs_write_super` no longer saves it;
+  - the journal record's second area (`"SJX1"`, its own CRC) carrying
+    `free_list_blk`; replay installs it;
+  - `wr_block` and `sfs_barrier` return the device result; a failed
+    save, journal write or superblock write returns `-EIO` and sets
+    `c->failed`;
+  - `sfs_unlink` queues its frees only after the tombstone `bt_insert`
+    succeeds.
+  - The superblock fields and the journal's second area are laid out in
+    full in P2a, as amendment A gives them: `free_list_alt`,
+    `orphan_count`, the pad and `orphans[32]`. P2a always writes
+    `orphan_count` 0. So P2c changes no on-disk layout.
+  - Arms I8, I9, I10, I10b (bits 8, 16, 32, 64 of `sfs_selftest_journal`);
+    mutants V4g, V4h, V4i, V4k. Each new step prints its own line, so
+    each mutant's red is visible on its own arm, not only as the journal
+    line's `FAIL`.
+- **P2b, the inode table and orphans:** `struct vfs_inode`; one handle per
+  file; the unlink rekey; the rename rekey; the inode's key used by every
+  cache operation; the `dirent_clus` guard; `O_TRUNC` through
+  `vfs_truncate`; `fat32_truncate` to 0; the `release` op and the
+  name-only unlink flag. Arms I1, I1b, I2, I3, I4, I4b, I5, I7, I11, I13,
+  I14; mutants V4, V4b, V5, V4c, V4d, V4f, V4j, V4n, V4o, V4p, V4q.
+  Until P2c, a crash with an SFS orphan open leaks its blocks, the same
+  recorded limit FAT32 has; it never frees a block a file still uses.
+- **P2c, reclaim and the orphan list:** `sfs_truncate` frees what it drops
+  (I6, V4e); the orphan list is filled, published and walked at mount
+  (amendment A: I12, I12b, V4l, V4m).
+
+Each of the three is its own PR off `dev/phase1`, with its arms and mutants
+shown red in CI before merge.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
