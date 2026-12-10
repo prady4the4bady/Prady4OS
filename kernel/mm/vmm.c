@@ -749,6 +749,22 @@ uint64_t vmm_resolve_pte(uint64_t cr3, uint64_t virt) {
     return pte ? *pte : 0;
 }
 
+/* DDR-1190 A6.8: the leaf entry for `virt` and the span it maps: a 4 KiB PTE,
+ * or a PS entry at the PD level (2 MiB). 0 if neither is there. */
+uint64_t vmm_resolve_leaf(uint64_t cr3, uint64_t virt, uint64_t *span) {
+    *span = PAGE_SIZE;
+    uint64_t *pte = leaf_pte(cr3 & PTE_ADDR, virt);
+    if (pte)
+        return *pte;
+    uint64_t pdpt = descend(table_at(cr3 & PTE_ADDR), idx(virt, 4), 0, 0);
+    uint64_t pd = pdpt ? descend(table_at(pdpt), idx(virt, 3), 0, 0) : 0;
+    uint64_t e = pd ? table_at(pd)[idx(virt, 2)] : 0;
+    if (!(e & PTE_PRESENT) || !(e & PTE_PS))
+        return 0;                                /* M24k: return 0 here always */
+    *span = 1ull << 21;
+    return e;
+}
+
 uint64_t vmm_resolve(uint64_t cr3, uint64_t virt) {
     uint64_t *pml4 = table_at(cr3 & PTE_ADDR);
     uint64_t e = pml4[idx(virt, 4)];

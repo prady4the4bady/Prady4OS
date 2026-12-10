@@ -200,3 +200,5 @@ uint64_t vmm_resolve(uint64_t cr3, uint64_t virt);
 int vmm_dirty_op(uint64_t cr3, uint64_t virt, int op);
 /* DDR-1181 A1.2: the whole leaf PTE (flags included) for `virt`, or 0. */
 uint64_t vmm_resolve_pte(uint64_t cr3, uint64_t virt);
+/* DDR-1190 A6.8: as vmm_resolve_pte, but a 2 MiB PS leaf too; *span = its size. */
+uint64_t vmm_resolve_leaf(uint64_t cr3, uint64_t virt, uint64_t *span);

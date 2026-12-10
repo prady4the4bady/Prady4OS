@@ -42,6 +42,7 @@
 #define SYS_MUNMAP     13
 #define SYS_THREAD_CREATE 110
 #define SYS_THREAD_EXIT   111
+#define SYS_FUTEX     117          /* DDR-1190 A6.8 arm I9 */
 #define SYS_SCHED_CPU 118
 #define SYS_SHMGET    112
 #define SYS_SHMAT     113
@@ -285,7 +286,7 @@ static long run_child(void (*fn)(long), long arg, int *status) {
 }
 
 
-/* DDR-1190 A6.4 arm I: MAP_HUGETLB, I0 to I5 and I7, in one child before arm A. */
+/* DDR-1190 A6.4 arm I: MAP_HUGETLB, I0 to I5 and I7 to I9, in one child before arm A. */
 static long free_frames(void) {
     struct meminfo mi;
     mi.free_pages = 0;
@@ -399,6 +400,34 @@ static void arm_i_child(long unused) {
     ul_s(&u, "PRADYOS_MEM_I7 mlock="); ul_d(&u, l7);
     ul_s(&u, " page="); ul_d(&u, p7);
     ul_s(&u, " munlock="); ul_d(&u, u7);
+    ul_c(&u, '\n'); emit(&u);
+    /* I8 (A6.8): the huge probe refuses every address outside the arena,
+     * above all each 2 MiB slot the slid kernel image can occupy. */
+    long bad8 = 0, n8 = 0;
+    for (long s = 0; s < 512; s++, n8++)
+        if (sp(SP_HUGE, (long)(0xFFFFFFFF80000000ull + ((unsigned long)s << 21)), 0) != -22)
+            bad8++;
+    if (sp(SP_HUGE, 0x400000, 0) != -22) bad8++;
+    n8++;
+    if (sp(SP_HUGE, (long)0x8F00000000ull, 0) != -22) bad8++;   /* VMM_MMAP_TOP */
+    n8++;
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I8 probed="); ul_d(&u, n8);
+    ul_s(&u, " bad="); ul_d(&u, bad8);
+    ul_c(&u, '\n'); emit(&u);
+    /* I9 (A6.8): a futex word inside a 2 MiB leaf resolves: WAIT on a
+     * mismatched value is -EAGAIN and WAKE is 0 (before: both -EFAULT). */
+    long w9 = -1, k9 = -1, r9 = huge_map(HUGE, PROT_READ | PROT_WRITE, 0);
+    if (!is_err(r9)) {
+        volatile int *fw = (volatile int *)(r9 + PG + 8);
+        *fw = 7;
+        w9 = nsi6(SYS_FUTEX, (long)fw, 0 | 128, 8, 0, 0, 0);   /* WAIT|PRIVATE */
+        k9 = nsi6(SYS_FUTEX, (long)fw, 1 | 128, 1, 0, 0, 0);   /* WAKE|PRIVATE */
+        nsi(SYS_MUNMAP, r9, HUGE, 0);
+    }
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_MEM_I9 wait="); ul_d(&u, w9);
+    ul_s(&u, " wake="); ul_d(&u, k9);
     ul_c(&u, '\n'); emit(&u);
     /* I5: the refusals. MAP_FIXED last: its mutant (M24g) leaves the area
      * altered, and nothing after it but the munmap reads the area. */

@@ -8462,7 +8462,16 @@ QEMU (TCG) only, not verified on real hardware.
 
 - `kernel/syscall/sys_mmap.c`: `mlock_range` reports when the one area holding the range is a huge one. `mlock` returns 0 for it after the agent check and before the 16-page count; `munlock` returns 0 for it. Before, every `mlock` on a huge area was `-ENOMEM`: a 2 MiB range at the count, a smaller one in `swap_leaf_mark_locked`, whose `sw_leaf` returns 0 on a PS entry.
 - Gate: smoke-mempressure arm I7 (`mlock` of a whole huge area and of one page, then `munlock`, all 0), between I4 and I5. Mutant M24i removes the early return.
-- Kept as is: the soft limit counts evictable 4 KiB leaves only (A6.7 records why).
-- Size: unchanged in all four builds (default 1,851,864 B, `LOCKDEP=1` 1,872,344 B, `RCU_TORTURE=1` 1,868,248 B, `ZANCHOR_TEST=1` 1,855,960 B), no warnings.
+- Kept as is: the soft limit counts present 4 KiB leaves only, locked ones included, and never a huge page (A6.7 records why; wording corrected in A6.8).
+- Size, measured on `4b219be`, before memory PSI (#185) was merged into this branch: unchanged in all four builds (default 1,851,864 B, `LOCKDEP=1` 1,872,344 B, `RCU_TORTURE=1` 1,868,248 B, `ZANCHOR_TEST=1` 1,855,960 B), no warnings. After the merge, see DDR-1190 A6.5 and the A6.8 entry below.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: huge probe confined to the arena; futex on a huge page (DDR-1190 A6.8; CodeRabbit on #188)
+
+- `kernel/mm/swap.c`: `SWAP_PROBE_HUGE` (13) returns `-EINVAL` outside `VMM_MMAP_BASE`..`VMM_MMAP_TOP`. Before, it walked the caller's PML4 for any address, and the upper half is the kernel's, so an unprivileged process could find the KASLR slide 2 MiB slot by slot.
+- `kernel/mm/vmm.c`: `vmm_resolve_leaf` returns a 4 KiB PTE or a 2 MiB PS entry, with its span. `kernel/proc/futex.c`: `fx_key` uses it, so a futex word in a huge area resolves; before, every futex there was `-EFAULT`.
+- Gate: smoke-mempressure arms I8 (514 addresses outside the arena, all `-EINVAL`) and I9 (`FUTEX_WAIT` on a mismatched value is `-EAGAIN`, `FUTEX_WAKE` is 0, on a word in a 2 MiB leaf), between I7 and I5. Mutants M24j and M24k.
+- Size (local, no warnings): default 1,860,056 B, `LOCKDEP=1` 1,876,440 B, `RCU_TORTURE=1` 1,876,440 B (+4,096 B), `ZANCHOR_TEST=1` 1,860,056 B, against the 1,900,544 B gate.
 
 QEMU (TCG) only, not verified on real hardware.
