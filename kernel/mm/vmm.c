@@ -759,8 +759,8 @@ uint64_t vmm_resolve_leaf(uint64_t cr3, uint64_t virt, uint64_t *span) {
     uint64_t pdpt = descend(table_at(cr3 & PTE_ADDR), idx(virt, 4), 0, 0);
     uint64_t pd = pdpt ? descend(table_at(pdpt), idx(virt, 3), 0, 0) : 0;
     uint64_t e = pd ? table_at(pd)[idx(virt, 2)] : 0;
-    if (!(e & PTE_PRESENT) || !(e & PTE_PS))
-        return 0;                                /* M24k: return 0 here always */
+    if (1 || !(e & PTE_PRESENT) || !(e & PTE_PS))
+        return 0;                                /* MUTANT M24k */
     *span = 1ull << 21;
     return e;
 }
