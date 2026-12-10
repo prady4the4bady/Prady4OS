@@ -8397,3 +8397,14 @@ the 2026-11-22 entry are lifted.
   gate-only probe ELFs out of `kernel.bin`, for the operator to decide.
 
 QEMU (SeaBIOS and OVMF) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: 2 MiB huge pages, `MAP_HUGETLB` (DDR-1190 Amendment 6)
+
+- `kernel/syscall/sys_mmap.c`: `MAP_HUGETLB` (0x40000) maps private anonymous memory now, one order-9 block per 2 MiB, as PS leaves at the PD level. `MAP_SHARED`, an fd, an offset, `MAP_FIXED` and `PROT_EXEC` are refused with `-EINVAL`; a failed block is `-ENOMEM`, with no 4 KiB fallback. `mprotect` and `MAP_FIXED` over a huge area are refused with `-EINVAL`; `munmap` drops whole leaves. `vm_area.huge` is cleared on every slot reuse.
+- `kernel/mm/vmm.c`: `vmm_map_huge_in`, `vmm_unmap_huge`, `vmm_huge_state`. `free_subtree` frees a PS leaf as one order-9 block; `vmm_user_range_ok` and `vmm_resolve` accept a PS leaf. `kernel/mm/vmm_cow.c`: fork copies a 2 MiB leaf into a block of the child's own (never COW). Reclaim and swap-in walkers already skip PS leaves.
+- `SWAP_PROBE_HUGE` (13): 2 for an aligned PS leaf at the address.
+- Gate: smoke-mempressure arm I (I0 to I5 in a child before arm A; I6 in arm A's child). Mutants M24 to M24h (DDR-1190 A6.4).
+- Size (local, all four builds, no warnings; CI prints the evidence): default 1,851,864 B, `LOCKDEP=1` 1,872,344 B, `RCU_TORTURE=1` 1,868,248 B, `ZANCHOR_TEST=1` 1,855,960 B, against the 1,900,544 B gate of DDR-1183 A6.
+- Not gated: a fork's 2 MiB copy is not charged to the child's memory budget, as fork's COW pages are not.
+
+QEMU (TCG) only, not verified on real hardware.

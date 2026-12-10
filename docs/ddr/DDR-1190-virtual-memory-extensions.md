@@ -3281,9 +3281,19 @@ block check of point 5 (the buddy never returns one).
 
 ### A6.5 Size
 
-To be measured on the code head in all four builds and recorded here before
-the PR is marked ready. The prototype's `LOCKDEP=1` kernel was 1,868,248 B.
-`memtest` is embedded in `kernel.bin`, so arm I's code counts too.
+Measured locally on the code commit, all four builds, no warnings. `memtest`
+is embedded in `kernel.bin`, so arm I's code counts too. CI prints the
+evidence on the PR head.
+
+| Build | `kernel.bin` | Before P4b (`b27518a`) | Headroom to 1,900,544 B |
+|---|---|---|---|
+| default | 1,851,864 B | 1,847,768 B | 48,680 B |
+| `LOCKDEP=1` | 1,872,344 B | 1,864,152 B | 28,200 B |
+| `RCU_TORTURE=1` | 1,868,248 B | not measured here | 32,296 B |
+| `ZANCHOR_TEST=1` | 1,855,960 B | not measured here | 44,584 B |
+
+`LOCKDEP=1` is over the old 1,867,776 B gate, which is why P4b sits on
+DDR-1183 A6.
 
 ### A6.6 Honesty labels
 

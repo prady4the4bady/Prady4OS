@@ -65,7 +65,27 @@ uint64_t vmm_fork_address_space_cow(uint64_t parent_cr3) {
             uint64_t *pd = table_at(e3);
             for (unsigned i2 = 0; i2 < 512; i2++) {
                 uint64_t e2 = pd[i2];
-                if (!(e2 & VMM_PRESENT) || (e2 & PG_PS)) continue;
+                if (!(e2 & VMM_PRESENT)) continue;
+                if (e2 & PG_PS) {
+                    /* DDR-1190 A6.3: a 2 MiB user leaf is copied now, into a
+                     * block of the child's own; never shared, never COW (M24c). */
+                    if (!(e2 & VMM_USER))
+                        continue;
+                    uint64_t hva = ((uint64_t)i4 << 39) | ((uint64_t)i3 << 30) |
+                                   ((uint64_t)i2 << 21);
+                    uint64_t nb = pmm_alloc_pages(9);
+                    if (!nb || vmm_map_huge_in(child, hva, nb,
+                                               (e2 & 0xFFFull) | (e2 & VMM_NX)) != 0) {
+                        if (nb)
+                            pmm_free_pages(nb, 9);
+                        vmm_destroy_address_space(child);
+                        return 0;
+                    }
+                    memcpy((void *)(uintptr_t)nb,
+                           (const void *)(uintptr_t)(e2 & PG_ADDR & ~VMM_HUGE_MASK),
+                           (size_t)VMM_HUGE_SIZE);
+                    continue;
+                }
                 uint64_t *pt = table_at(e2);
                 for (unsigned i1 = 0; i1 < 512; i1++) {
                     uint64_t e1 = pt[i1];

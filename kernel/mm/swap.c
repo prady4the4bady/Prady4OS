@@ -991,6 +991,11 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
         if (!t->is_sovereign)
             return -EPERM;
         return (long)__atomic_exchange_n(&g_minfree, ~0ull, __ATOMIC_RELAXED);
+    case SWAP_PROBE_HUGE:                        /* DDR-1190 A6.3: own mm, read-only */
+        mm_lock(t);
+        r = vmm_huge_state(t->mm->cr3, va);
+        mm_unlock(t);
+        return r;
     default:
         return -EINVAL;
     }
