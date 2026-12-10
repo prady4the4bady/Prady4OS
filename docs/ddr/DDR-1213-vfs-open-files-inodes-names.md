@@ -189,6 +189,35 @@ run, so each is marked "from the code".
     No user path opens an SFS transaction today: `vfs_txn_begin`'s only
     caller is the boot self-test in `kernel/main.c`. The gate is therefore a
     kernel self-test.
+  - **The free list is copy-on-write, like the root** (CodeRabbit on #189,
+    4873226990). `sfs_freelist_save` rewrites the one free-list block in
+    place (`sfs.c:286-308`), and the superblock is written only after it
+    (`sfs.c:243-252`). Today that already breaks on a crash in two ways:
+    - **Plain commit:** a crash between the two writes pairs the old root
+      with the new list. The new list holds the runs just freed, which the
+      old root still uses, so a later allocation overwrites live blocks.
+      With the pending list this is still true, since the pending runs
+      enter the list in that same write.
+    - **Transaction commit:** `sfs_txn_commit` writes the journal before
+      `sfs_write_super`, and so before the list. A crash after the journal
+      replays the new root (`sfs.c:1339-1352`) with the old list. That
+      list can still hold runs the transaction allocated, so live blocks
+      are free again.
+    P2 keeps two free-list blocks:
+    - The superblock names the current one in `free_extent_tree` and the
+      other in a new field, `free_list_alt`, taken from the superblock's
+      `reserved` bytes. An old image reads 0 there, and the first save
+      allocates the alternate block once.
+    - `sfs_freelist_save` writes the list to the block the on-disk
+      superblock does not name. It then swaps the two names in memory, and
+      the superblock write publishes them. A crash before that write
+      leaves the old root with the old list, untouched.
+    - The journal record gains `free_list_blk`, inside its CRC.
+      `sfs_txn_commit` saves the list first, then writes the journal, then
+      the superblock. Replay then installs the root and the list that go
+      with it.
+    The new superblock field and the larger journal CRC are an on-disk
+    change. They fall under §4 question 1.
   - ext4 refuses writes (and so `O_TRUNC`) as today.
 - New driver op `release(ctx, f)` frees an orphan's storage from the handle
   kept in the inode; NULL means the driver frees at unlink, as today, and the
@@ -221,10 +250,20 @@ run, so each is marked "from the code".
     then write file B, 64 KiB, pattern `b`. B needs a run of the same size,
     so without the pending list it reuses A's freed run. Abort, then read A
     in full. It must read 64 KiB of `a`. Without the fix it reads `b`.
-    The arm prints one line, `[sfs] txnfree a_ok=1`.
-    The crash window outside a transaction is not gated. No harness
-    crashes between `bt_insert` and the superblock write; this is recorded
-    as not gated.
+    The arm prints one line, `[sfs] txnfree a_ok=1`. It is a new step,
+    with result bit 8, in `sfs_selftest_journal` (`sfs.c:1670`).
+  - **I9** (SFS, the same self-test, bit 16): write file A and commit, then
+    unlink A. Simulate the crash the way step (3) there does
+    (`sfs.c:1703`): save the free list, write no superblock, and unmount.
+    Remount; A must still read back intact, and the loaded free list must
+    hold none of A's blocks.
+  - **I10** (SFS, the same self-test, bit 32): in a transaction, write file
+    B. Run the commit up to and including the journal write, but write no
+    superblock, as in step (3). Remount, so replay runs. B must read back,
+    and the loaded free list must hold none of B's blocks.
+    The crash between `bt_insert` and the superblock write, outside a
+    transaction, is not gated: no harness crashes at that point. It is
+    recorded as not gated.
 - Mutants, each on its own arm (an arm may also go red under a mutant aimed
   elsewhere; what matters is that no two mutants have the same arm as their
   target, CodeRabbit on #189, 4872298060):
@@ -242,6 +281,10 @@ run, so each is marked "from the code".
   - **V4g**: `free_run` appends to `free_runs` directly, skipping the
     pending list. Target I8 (A reads `b`). I6 stays green, since reclaim
     still happens.
+  - **V4h**: `sfs_freelist_save` writes in place, to the block the on-disk
+    superblock names. Target I9.
+  - **V4i**: `sfs_txn_commit` writes the journal before it saves the list,
+    and replay ignores `free_list_blk`. Target I10.
 
 ### P3. The name cache (dentries)
 
@@ -333,12 +376,22 @@ run, so each is marked "from the code".
 
 ## 4. Questions for the operator (V1 scope and on-disk format)
 
-1. **SFS on-disk change (P2 orphan list, P5 link count).** The link count
-   would use `sfs_inode.reserved0` (an old image reads 0, taken as 1), and
-   the orphan list a new superblock field. Is a compatible format extension
-   acceptable, or should SFS get a version bump? Until answered, P2 can
-   ship with orphans freed at the next mount of the same boot only, recorded
-   as a limit.
+1. **SFS on-disk change (P2 orphan list and second free-list block, P5
+   link count).**
+   - The link count would use `sfs_inode.reserved0`. An old image reads 0
+     there, which is taken as 1.
+   - The orphan list and `free_list_alt` would be new superblock fields,
+     taken from `reserved`.
+   - The journal record would gain `free_list_blk`, inside its CRC.
+
+   Is a compatible format extension acceptable, or should SFS get a version
+   bump? Until this is answered, P2 ships without either piece:
+   - orphans are freed at the next mount of the same boot only, recorded as
+     a limit;
+   - the pending list ships (it needs no format change), but the free list
+     is still written in place. That crash hole is older than this record:
+     it has been there since DDR-889. It is recorded as an open defect, and
+     I9, I10, V4h and V4i land with the format change.
 2. **Mount-point names (P4).** Proposed: `/fat`, `/sfs`, `/ext4`,
    `/persist`, with the root mount as `/`. This changes what user programs
    see, so it is V1 scope.
