@@ -30,6 +30,7 @@ struct mm;
                                  * over every disk slot (arm C2) */
 #define SWAP_PROBE_MINFREE  12  /* A2.19: sovereign; the lowest free-frame
                                  * count a user allocation left, then reset */
+#define SWAP_PROBE_HUGE     13  /* A6.3: 2 PS leaf, 3 misaligned, 1 table, 0 absent */
 
 /* Swap in every swapped-out page of [va, va+len). 0, or a negative errno; on
  * a failure the calling thread has been sent SIGKILL (A1.10 point 4). */

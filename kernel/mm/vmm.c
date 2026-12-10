@@ -344,6 +344,74 @@ int vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags)
     return map_core(pml4_phys & PTE_ADDR, virt, phys, flags);
 }
 
+/* DDR-1190 A6.2: one 2 MiB user leaf (PS) at the PD level. `virt` and `phys`
+ * are 2 MiB aligned. An empty page table left in the slot is freed after a
+ * shootdown (point 8); a non-empty one, or a present leaf, refuses. */
+int vmm_map_huge_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags) {
+    pml4_phys &= PTE_ADDR;
+    if (((virt | phys) & VMM_HUGE_MASK) || user_guard_refuses(pml4_phys, virt))
+        return -1;
+    uint64_t pdpt = descend(table_at(pml4_phys), idx(virt, 4), 1, 1);
+    if (!pdpt) return -1;
+    uint64_t pd = descend(table_at(pdpt), idx(virt, 3), 1, 1);
+    if (!pd) return -1;
+    uint64_t *e = &table_at(pd)[idx(virt, 2)];
+    if (*e & PTE_PRESENT) {
+        if ((*e & PTE_PS) || !table_empty(table_at(*e & PTE_ADDR)))
+            return -1;
+        uint64_t pt = *e & PTE_ADDR;
+        *e = 0;
+        tlb_shoot(pml4_phys, virt, VMM_HUGE_SIZE >> 12);
+        ptnode_free((void *)(uintptr_t)pt);
+    } else if (*e) {
+        return -1;                                   /* a non-present entry in use */
+    }
+    uint64_t nx = g_nx_ok ? (flags & VMM_NX) : 0;
+    *e = phys | (flags & 0xFFFull & ~PTE_PS) | nx | PTE_PS | PTE_PRESENT;
+    return 0;
+}
+
+/* DDR-1190 A6.3: drop the 2 MiB leaf at `virt`, shoot down, then free the
+ * order-9 block (after the ack, DDR-1177) and any table that empties. */
+void vmm_unmap_huge(uint64_t pml4_phys, uint64_t virt) {
+    pml4_phys &= PTE_ADDR;
+    uint64_t *pml4 = table_at(pml4_phys);
+    uint64_t pdpt_p = descend(pml4, idx(virt, 4), 0, 0);
+    if (!pdpt_p) return;
+    uint64_t *pdpt = table_at(pdpt_p);
+    uint64_t pd_p = descend(pdpt, idx(virt, 3), 0, 0);
+    if (!pd_p) return;
+    uint64_t *pd = table_at(pd_p);
+    uint64_t e = pd[idx(virt, 2)];
+    if (!(e & PTE_PRESENT) || !(e & PTE_PS)) return;
+    pd[idx(virt, 2)] = 0;
+    invlpg(virt);
+    tlb_shoot(pml4_phys, virt, VMM_HUGE_SIZE >> 12);
+    pmm_free_pages(e & PTE_ADDR & ~VMM_HUGE_MASK, 9);
+    if (table_empty(pd)) {
+        ptnode_free(pd);
+        pdpt[idx(virt, 3)] = 0;
+        if (table_empty(pdpt)) {
+            ptnode_free(pdpt);
+            pml4[idx(virt, 4)] = 0;
+        }
+    }
+}
+
+/* DDR-1190 A6.3 (SWAP_PROBE_HUGE): 2 a PS leaf on an aligned block, 3 a
+ * misaligned one, 1 a page-table pointer, 0 absent. Caller holds the mm lock. */
+int vmm_huge_state(uint64_t pml4_phys, uint64_t virt) {
+    uint64_t *pml4 = table_at(pml4_phys & PTE_ADDR);
+    uint64_t pdpt = descend(pml4, idx(virt, 4), 0, 0);
+    if (!pdpt) return 0;
+    uint64_t pd = descend(table_at(pdpt), idx(virt, 3), 0, 0);
+    if (!pd) return 0;
+    uint64_t e = table_at(pd)[idx(virt, 2)];
+    if (!(e & PTE_PRESENT)) return 0;
+    if (!(e & PTE_PS)) return 1;
+    return (e & PTE_ADDR & VMM_HUGE_MASK) ? 3 : 2;
+}
+
 /* DDR-1031: locate the leaf PTE for `virt` without creating anything. Returns a
  * pointer into the page table, or 0 if any level is absent or is a large page. */
 static uint64_t *leaf_pte(uint64_t pml4_phys, uint64_t virt) {
@@ -553,6 +621,10 @@ static void free_subtree(uint64_t table_phys, int level) {
             swap_entry_release(e);          /* DDR-1190 A1.6: teardown frees the slot */
             continue;
         }
+        if (level == 2 && (e & PTE_PRESENT) && (e & PTE_PS)) {
+            pmm_free_pages(e & PTE_ADDR & ~VMM_HUGE_MASK, 9);   /* A6.3: 2 MiB leaf (M24e) */
+            continue;
+        }
         if (!(e & PTE_PRESENT) || (e & PTE_PS))
             continue;
         if (level > 1)
@@ -635,8 +707,9 @@ int vmm_user_range_ok(uint64_t cr3, uint64_t vaddr, uint64_t len, int writable) 
         e = table_at(e & PTE_ADDR)[idx(va, 3)];
         if (!(e & PTE_PRESENT) || (e & PTE_PS) || !(e & VMM_USER)) return 0;
         e = table_at(e & PTE_ADDR)[idx(va, 2)];
-        if (!(e & PTE_PRESENT) || (e & PTE_PS) || !(e & VMM_USER)) return 0;
-        e = table_at(e & PTE_ADDR)[idx(va, 1)];       /* leaf PTE (4 KiB) */
+        if (!(e & PTE_PRESENT) || !(e & VMM_USER)) return 0;
+        if (!(e & PTE_PS))                            /* DDR-1190 A6.3: else a 2 MiB leaf (M24b) */
+            e = table_at(e & PTE_ADDR)[idx(va, 1)];   /* leaf PTE (4 KiB) */
         if (!(e & PTE_PRESENT) || !(e & VMM_USER)) {
             if (!(e & PTE_PRESENT))
                 stk_note_not_present(va);             /* ADR-038 Step 1-A */
@@ -676,6 +749,22 @@ uint64_t vmm_resolve_pte(uint64_t cr3, uint64_t virt) {
     return pte ? *pte : 0;
 }
 
+/* DDR-1190 A6.8: the leaf entry for `virt` and the span it maps: a 4 KiB PTE,
+ * or a PS entry at the PD level (2 MiB). 0 if neither is there. */
+uint64_t vmm_resolve_leaf(uint64_t cr3, uint64_t virt, uint64_t *span) {
+    *span = PAGE_SIZE;
+    uint64_t *pte = leaf_pte(cr3 & PTE_ADDR, virt);
+    if (pte)
+        return *pte;
+    uint64_t pdpt = descend(table_at(cr3 & PTE_ADDR), idx(virt, 4), 0, 0);
+    uint64_t pd = pdpt ? descend(table_at(pdpt), idx(virt, 3), 0, 0) : 0;
+    uint64_t e = pd ? table_at(pd)[idx(virt, 2)] : 0;
+    if (!(e & PTE_PRESENT) || !(e & PTE_PS))
+        return 0;                                /* M24k: return 0 here always */
+    *span = 1ull << 21;
+    return e;
+}
+
 uint64_t vmm_resolve(uint64_t cr3, uint64_t virt) {
     uint64_t *pml4 = table_at(cr3 & PTE_ADDR);
     uint64_t e = pml4[idx(virt, 4)];
@@ -683,7 +772,9 @@ uint64_t vmm_resolve(uint64_t cr3, uint64_t virt) {
     e = table_at(e & PTE_ADDR)[idx(virt, 3)];
     if (!(e & PTE_PRESENT) || (e & PTE_PS)) return 0;
     e = table_at(e & PTE_ADDR)[idx(virt, 2)];
-    if (!(e & PTE_PRESENT) || (e & PTE_PS)) return 0;
+    if (!(e & PTE_PRESENT)) return 0;
+    if (e & PTE_PS)                                   /* DDR-1190 A6.3: 2 MiB leaf */
+        return (e & PTE_ADDR & ~VMM_HUGE_MASK) + (virt & VMM_HUGE_MASK & ~0xFFFull);
     e = table_at(e & PTE_ADDR)[idx(virt, 1)];
     if (!(e & PTE_PRESENT)) return 0;
     return e & PTE_ADDR;

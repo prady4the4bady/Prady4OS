@@ -47,7 +47,9 @@ struct vm_area {
     uint16_t x_ok;     /* DDR-1189 A3 P3a-1 (L1): mapped from a read-only fd,
                         * MAP_PRIVATE, so it may be executable. The write
                         * history is per page, PTE_SW_EVERW (A4).            */
-    uint64_t wcap;     /* DDR-1178 A4.3 (D4): the fd's cap_t, captured at mmap,
+    uint16_t huge;     /* DDR-1190 A6.2: MAP_HUGETLB, 2 MiB PS leaves; cleared by
+                        * vma_free_slot on every reuse                       */
+    uint64_t wcap;    /* DDR-1178 A4.3 (D4): the fd's cap_t, captured at mmap,
                         * for write-back of a FILE object; 0 = read-only area */
 };
 
