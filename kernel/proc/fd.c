@@ -86,7 +86,12 @@ int fd_clone(struct tcb *src, struct tcb *dst) {
         } else if (se->kind == FD_SHM) {
             shm_hold(se->mnt);                       /* DDR-1178 A3.2: one per entry */
         } else if (se->kind == FD_VFS && se->ofd) {
-            vfs_ofd_get(se->ofd);                    /* DDR-1213 P1: shared */
+            /* MUTANT V1 (DDR-1213 P1): fork copies the description again. */
+            struct vfs_ofd *n = vfs_ofd_new(&se->ofd->file);
+            if (!n)
+                return -1;
+            n->off = se->ofd->off;
+            de->ofd = n;
         }
     }
     return 0;
