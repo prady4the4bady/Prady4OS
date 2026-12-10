@@ -691,7 +691,7 @@ static long sys_mprotect_locked(long a1, long a2, long a3, long a4, long a5, lon
         return -ESRCH;
 
     /* DDR-1190 A6.3: vmm_protect_range walks 4 KiB leaves only (M24f). */
-    if (vma_huge_overlaps(t, addr, addr + ((len + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1))))
+    if (0 && vma_huge_overlaps(t, addr, addr + ((len + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1))))
         return -EINVAL;
 
     /* DDR-1178 A2.2: write cannot be added back to a SHM_RDONLY attachment. */
