@@ -21,6 +21,63 @@
 #include "aether.h"              /* DDR-1170: per-task byte budget */
 #include "shm.h"                 /* DDR-1178 A4.8: no growth of a mapped file */
 
+/* DDR-1213 P1: the FD_VFS write, with the description's offset lock held
+ * (the caller takes it), so sharers' writes do not interleave or overlap. */
+static long vfs_fd_write_locked(struct fd_entry *e, uint64_t uptr, long count) {
+    struct vfs_ofd *o = e->ofd;
+    if (e->flags & FD_RB_RO)
+        return -EPERM;           /* DDR-1171: rollback task, existing file */
+    /* DDR-782: O_APPEND. Re-position at end-of-file once per write() call,
+     * before the chunk loop — that is the POSIX atomicity property (the whole
+     * call lands at the end as one act), and it is what an lseek-at-open
+     * append cannot give when writers share a file. */
+    if (e->flags & O_APPEND)
+        o->off = o->file.size;
+    /* DDR-1178 A4.8: a mapped file may not grow; write-back would cut it
+     * back to the size it had when mapped. In-place writes stay allowed. */
+    if (shm_vfs_grow_refused(&o->file, o->off, (uint64_t)count))
+        return -EBUSY;
+    uint64_t kp = pmm_alloc_page();
+    if (!kp)
+        return -ENOMEM;
+    char *kbuf = (char *)(uintptr_t)kp;
+    const uint32_t CHUNK = 4096;
+    long total = 0, remaining = count;
+    while (remaining > 0) {
+        uint32_t chunk = (remaining > (long)CHUNK) ? CHUNK : (uint32_t)remaining;
+        if (copyin(kbuf, (const void __user *)(uintptr_t)uptr, chunk) < 0) {
+            pmm_free_page(kp);
+            return total > 0 ? total : -EFAULT;
+        }
+        int w = vfs_write(e->cap, &o->file, o->off, kbuf, chunk);
+        if (w < 0) {
+            pmm_free_page(kp);
+            /* DDR-1089: PROPAGATE, do not flatten. This used to return -EIO
+             * for every negative, which ERASED the distinction one layer
+             * below -- so DDR-1089's split of sfs_write's seven conditions
+             * would have been invisible to every ring-3 caller, and a gate
+             * arm written against it would have been vacuous. Worse, -EIO
+             * actively misleads: "mid-file overwrite is not implemented"
+             * reported as an I/O error sends a reader to the block layer.
+             *
+             * The PARTIAL path is deliberately unchanged -- a write that
+             * made progress still returns its short count, which is the
+             * POSIX contract and what every existing caller reads. */
+            return total > 0 ? total : w;
+        }
+        if (w == 0)
+            break;                                  /* budget/space exhausted */
+        o->off    += (uint64_t)w;
+        total     += w;
+        uptr      += (uint64_t)w;
+        remaining -= w;
+        if (w < (int)chunk)
+            break;                                  /* short write */
+    }
+    pmm_free_page(kp);
+    return total;
+}
+
 /* Write `count` (> 0) bytes from the user buffer at `uptr` to fd `e`, via the
  * validated copyin path (never a raw user dereference). Returns bytes written
  * (possibly short for a full pipe), or a negative errno when nothing was written.
@@ -28,7 +85,7 @@
 static long fd_write_user(struct fd_entry *e, uint64_t uptr, long count) {
     /* DDR-1182: an O_RDONLY file is refused before the DDR-1170 charge below,
      * so a refused write costs no budget and cannot end a budgeted task. */
-    if (e->kind == FD_VFS && e->file && !fd_can_write(e))
+    if (e->kind == FD_VFS && e->ofd && !fd_can_write(e))
         return -EBADF;
     /* DDR-1170: charged BEFORE any byte moves, on every fd kind, so a budgeted
      * task cannot emit past its limit by choosing a different descriptor. */
@@ -117,58 +174,11 @@ static long fd_write_user(struct fd_entry *e, uint64_t uptr, long count) {
      * is one 4 KiB block (from a PMM page, not the 16 KiB kernel stack) — 16x
      * fewer vfs_write iterations, and each SFS extent now holds a full block so a
      * ring-3 SFS file reaches 4 extents * 4 KiB = 16 KiB instead of ~1 KiB. */
-    if (e->kind == FD_VFS && e->file) {
-        if (e->flags & FD_RB_RO)
-            return -EPERM;           /* DDR-1171: rollback task, existing file */
-        /* DDR-782: O_APPEND. Re-position at end-of-file once per write() call,
-         * before the chunk loop — that is the POSIX atomicity property (the whole
-         * call lands at the end as one act), and it is what an lseek-at-open
-         * append cannot give when writers share a file. */
-        if (e->flags & O_APPEND)
-            e->off = e->file->size;
-        /* DDR-1178 A4.8: a mapped file may not grow; write-back would cut it
-         * back to the size it had when mapped. In-place writes stay allowed. */
-        if (shm_vfs_grow_refused(e->file, e->off, (uint64_t)count))
-            return -EBUSY;
-        uint64_t kp = pmm_alloc_page();
-        if (!kp)
-            return -ENOMEM;
-        char *kbuf = (char *)(uintptr_t)kp;
-        const uint32_t CHUNK = 4096;
-        long total = 0, remaining = count;
-        while (remaining > 0) {
-            uint32_t chunk = (remaining > (long)CHUNK) ? CHUNK : (uint32_t)remaining;
-            if (copyin(kbuf, (const void __user *)(uintptr_t)uptr, chunk) < 0) {
-                pmm_free_page(kp);
-                return total > 0 ? total : -EFAULT;
-            }
-            int w = vfs_write(e->cap, e->file, e->off, kbuf, chunk);
-            if (w < 0) {
-                pmm_free_page(kp);
-                /* DDR-1089: PROPAGATE, do not flatten. This used to return -EIO
-                 * for every negative, which ERASED the distinction one layer
-                 * below -- so DDR-1089's split of sfs_write's seven conditions
-                 * would have been invisible to every ring-3 caller, and a gate
-                 * arm written against it would have been vacuous. Worse, -EIO
-                 * actively misleads: "mid-file overwrite is not implemented"
-                 * reported as an I/O error sends a reader to the block layer.
-                 *
-                 * The PARTIAL path is deliberately unchanged -- a write that
-                 * made progress still returns its short count, which is the
-                 * POSIX contract and what every existing caller reads. */
-                return total > 0 ? total : w;
-            }
-            if (w == 0)
-                break;                                  /* budget/space exhausted */
-            e->off    += (uint64_t)w;
-            total     += w;
-            uptr      += (uint64_t)w;
-            remaining -= w;
-            if (w < (int)chunk)
-                break;                                  /* short write */
-        }
-        pmm_free_page(kp);
-        return total;
+    if (e->kind == FD_VFS && e->ofd) {
+        kmutex_lock(&e->ofd->lock);
+        long r = vfs_fd_write_locked(e, uptr, count);
+        kmutex_unlock(&e->ofd->lock);
+        return r;
     }
 
     return -EBADF;
@@ -331,6 +341,37 @@ static long sys_writev(long fd, long uiov, long iovcnt, long a4, long a5, long a
     return total;
 }
 
+/* DDR-1213 P1: the FD_VFS read, with the description's offset lock held, so
+ * two sharers reading at once get disjoint ranges. */
+static long vfs_fd_read_locked(struct fd_entry *e, uint64_t ubuf, long count) {
+    struct vfs_ofd *o = e->ofd;
+    if (!fd_can_read(e))
+        return -EBADF;                              /* DDR-1182: O_WRONLY */
+    if (count == 0)
+        return 0;
+    char kbuf[256];
+    long total = 0, remaining = count;
+    uint64_t uptr = (uint64_t)ubuf;
+    while (remaining > 0) {
+        uint32_t chunk = (remaining > (long)sizeof kbuf) ? (uint32_t)sizeof kbuf
+                                                         : (uint32_t)remaining;
+        int n = vfs_read(e->cap, &o->file, o->off, kbuf, chunk);
+        if (n < 0)
+            return total > 0 ? total : -EIO;
+        if (n == 0)
+            break;                                  /* EOF */
+        if (copyout((void __user *)(uintptr_t)uptr, kbuf, (size_t)n) < 0)
+            return total > 0 ? total : -EFAULT;
+        o->off    += (uint64_t)n;
+        total     += n;
+        uptr      += (uint64_t)n;
+        remaining -= n;
+        if (n < (int)chunk)
+            break;                                  /* short read = EOF */
+    }
+    return total;
+}
+
 static long sys_read(long fd, long ubuf, long count, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a4;
@@ -340,32 +381,11 @@ static long sys_read(long fd, long ubuf, long count, long a4, long a5, long a6) 
     if (!e)
         return -EBADF;
 
-    if (e->kind == FD_VFS && e->file) {
-        if (!fd_can_read(e))
-            return -EBADF;                              /* DDR-1182: O_WRONLY */
-        if (count == 0)
-            return 0;
-        char kbuf[256];
-        long total = 0, remaining = count;
-        uint64_t uptr = (uint64_t)ubuf;
-        while (remaining > 0) {
-            uint32_t chunk = (remaining > (long)sizeof kbuf) ? (uint32_t)sizeof kbuf
-                                                             : (uint32_t)remaining;
-            int n = vfs_read(e->cap, e->file, e->off, kbuf, chunk);
-            if (n < 0)
-                return total > 0 ? total : -EIO;
-            if (n == 0)
-                break;                                  /* EOF */
-            if (copyout((void __user *)(uintptr_t)uptr, kbuf, (size_t)n) < 0)
-                return total > 0 ? total : -EFAULT;
-            e->off    += (uint64_t)n;
-            total     += n;
-            uptr      += (uint64_t)n;
-            remaining -= n;
-            if (n < (int)chunk)
-                break;                                  /* short read = EOF */
-        }
-        return total;
+    if (e->kind == FD_VFS && e->ofd) {
+        kmutex_lock(&e->ofd->lock);
+        long r = vfs_fd_read_locked(e, (uint64_t)ubuf, count);
+        kmutex_unlock(&e->ofd->lock);
+        return r;
     }
 
     if (e->kind == FD_PIPE) {
@@ -464,9 +484,13 @@ static long sys_dmesg(long ubuf, long max, long a3, long a4, long a5, long a6) {
 static long sys_fsync(long a_fd, long a2, long a3, long a4, long a5, long a6) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     struct fd_entry *e = fd_get(current_thread, (int)a_fd);
-    if (!e || e->kind != FD_VFS || !e->file)
+    if (!e || e->kind != FD_VFS || !e->ofd)
         return -EBADF;
-    return vfs_fsync(e->file);
+    struct vfs_ofd *o = e->ofd;   /* DDR-1213 P1: a sharer's write is not torn */
+    kmutex_lock(&o->lock);
+    int r = vfs_fsync(&o->file);
+    kmutex_unlock(&o->lock);
+    return r;
 }
 
 static long sys_sync(long a1, long a2, long a3, long a4, long a5, long a6) {
@@ -481,9 +505,9 @@ static long sys_pcache_probe(long a_op, long a_fd, long a3, long a4, long a5, lo
     if (!t || !t->is_sovereign)
         return -EPERM;
     struct fd_entry *e = fd_get(t, (int)a_fd);
-    if (!e || e->kind != FD_VFS || !e->file)
+    if (!e || e->kind != FD_VFS || !e->ofd)
         return -EBADF;
-    return vfs_pcache_probe((int)a_op, e->file);
+    return vfs_pcache_probe((int)a_op, &e->ofd->file);
 }
 
 void sys_io_register(void) {

@@ -483,6 +483,7 @@ extern const unsigned char domcaptest_elf[], domcaptest_elf_end[]; /* DDR-1149 *
 extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 */
 extern const unsigned char swaptest_elf[], swaptest_elf_end[];     /* DDR-1190 A1.11 */
 extern const unsigned char memtest_elf[], memtest_elf_end[];       /* DDR-1190 A2 */
+extern const unsigned char vfstest_elf[], vfstest_elf_end[];       /* DDR-1213 P1 */
 extern const unsigned char pcachetest_elf[], pcachetest_elf_end[]; /* DDR-1190 A3 */
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void scene_grant(struct tcb *t);
@@ -3659,6 +3660,20 @@ static void fs_test_thread(void *arg) {
                         kputs("[user] mem probe spawned (MAIN)\r\n");
                     } else {
                         kputs("[user] MEM probe FAILED to load\r\n");
+                    }
+                }
+                /* DDR-1213 P1: C2.2, gate smoke-vfs (open file descriptions).
+                 * Unprivileged: it only opens, writes and forks. */
+                if (probe_enabled("vfs")) {
+                    uint64_t vlen = (uint64_t)((uintptr_t)vfstest_elf_end -
+                                               (uintptr_t)vfstest_elf);
+                    struct tcb *vt = 0;
+                    if (elf_load((void *)(uintptr_t)vfstest_elf, vlen,
+                                 "VFSTEST", &vt) == ELF_OK && vt) {
+                        sched_unblock(vt);
+                        kputs("[user] vfs probe spawned\r\n");
+                    } else {
+                        kputs("[user] vfs probe FAILED to load\r\n");
                     }
                 }
                 /* DDR-1190 A3.7: C2.1 P2, gate smoke-pagecache. Sovereign:

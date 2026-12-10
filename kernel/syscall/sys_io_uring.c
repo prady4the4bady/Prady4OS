@@ -87,7 +87,7 @@ static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
     char kbuf[256];
 
     if (s->opcode == IORING_OP_WRITE) {
-        if (e->kind == FD_VFS && e->file && !fd_can_write(e))
+        if (e->kind == FD_VFS && e->ofd && !fd_can_write(e))
             return -EBADF;           /* DDR-1182: O_RDONLY; refused before the
                                       * budget charge, so it costs nothing */
         /* DDR-1170: an SQE write emits without fd_write_user, so it charges the
@@ -98,13 +98,18 @@ static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
             return -EFAULT;
         if (e->kind == FD_PIPE)
             return (e->flags == PIPE_WRITE_END) ? (int)pipe_write(e->pipe, kbuf, len) : -EBADF;
-        if (e->kind == FD_VFS && e->file) {
+        if (e->kind == FD_VFS && e->ofd) {
             if (e->flags & FD_RB_RO)
                 return -EPERM;       /* DDR-1171: rollback task, existing file */
-            if (shm_vfs_grow_refused(e->file, e->off, len))
-                return -EBUSY;       /* DDR-1178 A4.8: a mapped file may not grow */
-            int n = vfs_write(e->cap, e->file, e->off, kbuf, len);
-            if (n > 0) e->off += (uint64_t)n;
+            struct vfs_ofd *o = e->ofd;  /* DDR-1213 P1: shared offset */
+            kmutex_lock(&o->lock);
+            int n;
+            if (shm_vfs_grow_refused(&o->file, o->off, len))
+                n = -EBUSY;          /* DDR-1178 A4.8: a mapped file may not grow */
+            else
+                n = vfs_write(e->cap, &o->file, o->off, kbuf, len);
+            if (n > 0) o->off += (uint64_t)n;
+            kmutex_unlock(&o->lock);
             return n;
         }
         if (e->kind == FD_CONSOLE) {
@@ -118,10 +123,13 @@ static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
         if (e->kind == FD_PIPE) {
             if (e->flags == PIPE_WRITE_END) return -EBADF;
             n = (int)pipe_read(e->pipe, kbuf, len);
-        } else if (e->kind == FD_VFS && e->file) {
+        } else if (e->kind == FD_VFS && e->ofd) {
             if (!fd_can_read(e)) return -EBADF;   /* DDR-1182: O_WRONLY */
-            n = vfs_read(e->cap, e->file, e->off, kbuf, len);
-            if (n > 0) e->off += (uint64_t)n;
+            struct vfs_ofd *o = e->ofd;           /* DDR-1213 P1 */
+            kmutex_lock(&o->lock);
+            n = vfs_read(e->cap, &o->file, o->off, kbuf, len);
+            if (n > 0) o->off += (uint64_t)n;
+            kmutex_unlock(&o->lock);
         } else {
             return -EBADF;
         }

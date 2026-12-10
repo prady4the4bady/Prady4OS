@@ -34,21 +34,21 @@ static long sys_lseek(long fd, long offset, long whence, long a4, long a5, long 
     struct fd_entry *e = fd_get(current_thread, (int)fd);
     if (!e)
         return -EBADF;
-    if (e->kind != FD_VFS || !e->file)
+    if (e->kind != FD_VFS || !e->ofd)
         return -ESPIPE;                       /* console / non-seekable */
 
-    int64_t base;
-    switch (whence) {
-        case SEEK_SET: base = 0;                          break;
-        case SEEK_CUR: base = (int64_t)e->off;            break;
-        case SEEK_END: base = (int64_t)e->file->size;     break;
-        default:       return -EINVAL;
-    }
-    int64_t pos = base + (int64_t)offset;
-    if (pos < 0)
+    if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END)
         return -EINVAL;
-    e->off = (uint64_t)pos;
-    return (long)pos;
+    struct vfs_ofd *o = e->ofd;       /* DDR-1213 P1: the shared offset */
+    kmutex_lock(&o->lock);
+    int64_t base = whence == SEEK_SET ? 0
+                 : whence == SEEK_CUR ? (int64_t)o->off
+                 :                      (int64_t)o->file.size;
+    int64_t pos = base + (int64_t)offset;
+    if (pos >= 0)
+        o->off = (uint64_t)pos;
+    kmutex_unlock(&o->lock);
+    return pos < 0 ? -EINVAL : (long)pos;
 }
 
 static long sys_getcwd(long ubuf, long size, long a3, long a4, long a5, long a6) {

@@ -7,6 +7,7 @@
 #include "../../lock_stat.h"   /* DDR-1060: mnt_lock visibility on [apfreeze] */
 #include "pmm.h"        /* DDR-1190 A3: page-cache frames */
 #include "string.h"
+#include "kheap.h"      /* DDR-1213 P1: kmalloc/kfree of struct vfs_ofd */
 #include "spinlock.h"
 
 static const struct vfs_fs_ops *g_fs[VFS_MAX_FS];
@@ -1493,4 +1494,26 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
     if (g_pc) pc_drop(f->mnt, 0, 0);
     mnt_unlock(m);
     return 0;
+}
+
+/* DDR-1213 P1: open file descriptions. kmalloc does not zero, so every field
+ * is set here; a zeroed struct kmutex is an unlocked one. */
+struct vfs_ofd *vfs_ofd_new(const struct vfs_file *f) {
+    struct vfs_ofd *o = (struct vfs_ofd *)kmalloc(sizeof *o);
+    if (!o)
+        return 0;
+    memset(o, 0, sizeof *o);
+    o->file = *f;
+    o->off  = 0;
+    o->refs = 1;
+    return o;
+}
+
+void vfs_ofd_get(struct vfs_ofd *o) {
+    __atomic_add_fetch(&o->refs, 1, __ATOMIC_RELAXED);
+}
+
+void vfs_ofd_put(struct vfs_ofd *o) {
+    if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) == 0)
+        kfree(o);
 }

@@ -111,7 +111,7 @@ static long sys_epoll_create(long a_size, long a2, long a3, long a4, long a5, lo
     for (int i = 0; i < EPOLL_MAX; i++)
         ep->items[i].active = 0;
     struct fd_entry *e = &t->fdt.e[fd];
-    e->kind = FD_EPOLL; e->epoll = ep; e->file = 0; e->pipe = 0;
+    e->kind = FD_EPOLL; e->epoll = ep; e->ofd = 0; e->pipe = 0;
     e->off = 0; e->mnt = -1; e->cap = 0; e->flags = 0;
     return fd;
 }

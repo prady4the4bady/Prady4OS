@@ -10,6 +10,7 @@
 #pragma once
 #include <stdint.h>
 #include "cap.h"
+#include "kmutex.h"      /* DDR-1213 P1: struct vfs_ofd's offset lock */
 
 struct blk_device;                     /* defined in kernel/drivers/blk/blk.h */
 
@@ -26,6 +27,31 @@ struct vfs_file {
     uint16_t dirent_off;               /* FS-private (FAT32: byte offset of entry in cluster) */
     int      mnt;                      /* owning mount id (set by open/create)   */
 };
+
+/* DDR-1213 P1: an open file description. One per open(); fork and dup2 take a
+ * reference instead of copying, so every fd that names it shares one offset
+ * and one struct vfs_file (POSIX). `lock` serialises the offset: read, write,
+ * lseek, ftruncate and fsync hold it, so two sharers reading at once get
+ * disjoint ranges. It is a sleeping mutex because the holder does block I/O
+ * and copies to user memory. Paths that read at an explicit offset (mmap's
+ * fill, MAP_SHARED attach, fstat) do not take it. The access mode and the
+ * capability stay in each fd entry: both are fixed at open and copied
+ * unchanged by fork and dup2, so every sharer holds the same values. */
+struct vfs_ofd {
+    struct vfs_file file;              /* the shared open file                  */
+    uint64_t        off;               /* the shared offset (under lock)        */
+    int             refs;              /* fds naming it (atomic)                */
+    struct kmutex   lock;
+};
+
+/* A new description holding a copy of *f, with one reference and offset 0.
+ * NULL when the heap is exhausted. */
+struct vfs_ofd *vfs_ofd_new(const struct vfs_file *f);
+/* Take one more reference (fork, dup2). */
+void vfs_ofd_get(struct vfs_ofd *o);
+/* Drop one reference; the last one frees the description. Takes no lock, so
+ * thread teardown may call it. */
+void vfs_ofd_put(struct vfs_ofd *o);
 
 /* A driver allocates a per-mount context in mount() and receives it back in
  * every other op. ctx-based ops keep all volume state out of file-scope globals

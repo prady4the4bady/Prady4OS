@@ -67,9 +67,13 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
     if (fd < 0)
         return -EMFILE;
 
-    struct vfs_file *f = (struct vfs_file *)kmalloc(sizeof(struct vfs_file));
-    if (!f)
+    /* DDR-1213 P1: the open file description is made here, and the lookup
+     * fills its file. Every failure below drops it (vfs_ofd_put frees it). */
+    static const struct vfs_file zero_file;
+    struct vfs_ofd *o = vfs_ofd_new(&zero_file);
+    if (!o)
         return -ENOMEM;
+    struct vfs_file *f = &o->file;
 
     /* DDR-744: create-if-absent. Try the plain open first; only on failure with
      * O_CREAT set do we create (needs CAP_FS_WRITE, which vfs_create enforces). */
@@ -79,13 +83,13 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
      * happens -- an untracked create is worse than a refused one. */
     if (t->rb_log) {
         if (existed && (flags & O_TRUNC)) {
-            kfree(f);
+            vfs_ofd_put(o);
             return -EPERM;
         }
         if (!existed && (flags & O_CREAT)) {
             int rr = aether_rb_room(t, path);
             if (rr) {
-                kfree(f);
+                vfs_ofd_put(o);
                 return rr;
             }
         }
@@ -93,7 +97,7 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
     if (!existed &&
         (!(flags & O_CREAT) ||
          vfs_create(t->fs_cap, t->root_mnt, path, f) != 0)) {
-        kfree(f);                             /* fd_alloc doesn't claim the slot
+        vfs_ofd_put(o);                             /* fd_alloc doesn't claim the slot
                                                * until e->kind is set below */
         return -ENOENT;
     }
@@ -105,12 +109,12 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
      * vfs_unlink/vfs_create, so a read-only opener cannot truncate. */
     if (existed && (flags & O_TRUNC)) {
         if (file_busy(f)) {                    /* DDR-1178 A4.2 */
-            kfree(f);
+            vfs_ofd_put(o);
             return -EBUSY;
         }
         if (vfs_unlink(t->fs_cap, t->root_mnt, path) != 0 ||
             vfs_create(t->fs_cap, t->root_mnt, path, f) != 0) {
-            kfree(f);
+            vfs_ofd_put(o);
             return -EIO;
         }
     }
@@ -129,8 +133,8 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
 
     struct fd_entry *e = &t->fdt.e[fd];
     e->kind  = FD_VFS;
-    e->file  = f;
-    e->off   = 0;
+    e->ofd   = o;
+    e->off   = 0;                             /* unused for FD_VFS (o->off) */
     e->mnt   = t->root_mnt;
     e->cap   = t->fs_cap;
     e->flags = (int)flags | rb_ro;
@@ -142,7 +146,7 @@ static long sys_close(long fd, long a2, long a3, long a4, long a5, long a6) {
     (void)a2; (void)a3; (void)a4;
     if (!fd_get(current_thread, (int)fd))
         return -EBADF;
-    fd_free(current_thread, (int)fd);         /* frees the kmalloc'd vfs_file */
+    fd_free(current_thread, (int)fd);         /* drops the fd's description */
     return 0;
 }
 
@@ -155,21 +159,21 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
 
     struct stat st;
     memset(&st, 0, sizeof st);
-    if (e->kind == FD_VFS && e->file) {
-        st.st_size    = (int64_t)e->file->size;
+    if (e->kind == FD_VFS && e->ofd) {
+        st.st_size    = (int64_t)e->ofd->file.size;
         /* DDR-1189 A5 P3b-3: a file identity, because musl's ld.so takes a
          * library whose st_dev/st_ino match a loaded one as already loaded.
          * Both 0 (as before) made every library match ld.so's own entry. Never
          * 0 here; a mount with no ident op keeps 0/0 (none exists today). */
         uint64_t id;
-        if (vfs_ident(e->file, &id) == 0) {
-            st.st_dev = (uint64_t)e->file->mnt + 1;
+        if (vfs_ident(&e->ofd->file, &id) == 0) {
+            st.st_dev = (uint64_t)e->ofd->file.mnt + 1;
             st.st_ino = id + 1;
         }
         st.st_mode    = S_IFREG | 0644;
         st.st_nlink   = 1;
         st.st_blksize = 4096;
-        st.st_blocks  = (int64_t)((e->file->size + 511) / 512);
+        st.st_blocks  = (int64_t)((e->ofd->file.size + 511) / 512);
     } else if (e->kind == FD_SHM) {
         st.st_size = (int64_t)shm_obj_npages(e->mnt) * 4096;   /* DDR-1178 A3.2 */
         st.st_mode = S_IFREG | 0600;
@@ -207,20 +211,22 @@ static long sys_ftruncate(long fd, long len, long a3, long a4, long a5, long a6)
             return -EINVAL;
         return shm_obj_size(e->mnt, (uint32_t)(((uint64_t)len + 4095) / 4096));
     }
-    if (e->kind != FD_VFS || !e->file)
+    if (e->kind != FD_VFS || !e->ofd)
         return -EINVAL;            /* console/pipe: no length to set */
     if (!fd_can_write(e))
         return -EINVAL;            /* DDR-1182: opened O_RDONLY (Linux's errno) */
-    if (file_busy(e->file))
+    if (file_busy(&e->ofd->file))
         return -EBUSY;             /* DDR-1178 A4.2: a mapped file keeps its size */
+    struct vfs_ofd *o = e->ofd;    /* DDR-1213 P1: sharers' I/O waits for this */
 
     /* e->cap, not the thread's caps: the capability is the one captured when
      * this fd was OPENED, so a descriptor opened read-only cannot be
      * truncated later merely because the thread holds CAP_FS_WRITE for
      * something else. Same convention as vfs_write in sys_io.c. */
-    if (vfs_truncate(e->cap, e->file, (uint64_t)len) != 0)
-        return -EIO;
-    return 0;
+    kmutex_lock(&o->lock);
+    int r = vfs_truncate(e->cap, &o->file, (uint64_t)len);
+    kmutex_unlock(&o->lock);
+    return r != 0 ? -EIO : 0;
 }
 
 /* DDR-742: enumerate a directory one entry at a time. Resolves `path` against

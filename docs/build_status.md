@@ -8412,3 +8412,14 @@ QEMU (TCG) only, not verified on real hardware.
 - CodeRabbit on #185 (4866630043, 4866630058), both on `5977dca`.
 - `user/memtest.c`: arm A's child writes shm word 6 when its 30 s hold times out, before it exits. Y0's `idle_ok` now also needs word 6 = 0 and word 4 = 1 after the sample, and the line prints `held=`. MAIN polls word 4 only for a positive pid, and leaves the poll on the pid or on a `SYS_WAIT4` error other than `-EAGAIN` (still running), so a failed fork is red on B instead of a 720 s timeout.
 - Kernel unchanged. Gate: smoke-mempressure Y0. Mutants C18 and C18b are re-run in CI on this head; the M6.5 runs were cancelled. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C2.2 P1: open file descriptions (DDR-1213 P1, P1.1)
+
+- New `struct vfs_ofd` (`kernel/fs/vfs/vfs.h`): the shared `struct vfs_file`, the offset, a reference count and a sleeping lock. `sys_open` makes one; `fd_clone` (fork, thread create) and `sys_dup2` take a reference instead of copying; `fd_free` drops one and the last drop frees it.
+- FD_VFS entries hold `ofd` in place of `file`. The offset lives in the description; read, write, the io_uring read and write, lseek, ftruncate and fsync hold its lock. The access mode and capability stay in each entry (fixed at open).
+- Fixes DDR-1213 §1.1: after `fork` or `dup2`, both fds now share one offset (POSIX), and a FAT32 file grown through one fd reads in full through its dup.
+- Gate: new `smoke-vfs` (shard 4, 180 s, strict; `user/vfstest.c`), arms O1 (dup2), O2 (fork), O3 (FAT32 size), O4 (close keeps the other's description). Mutants V1, V2, V3 run in CI before merge.
+- **Locally:** zero warnings; default `kernel.bin` 1,855,960 B (sha256 `308de29904b959eb…`, +8,192 B for the embedded probe). `smoke-vfs` PASS; on the tree before P1, O1, O2 and O3 fail and O4 passes. `smoke-shell` PASS.
+- **Not gated:** two threads reading one description at once (disjoint ranges under the lock); the io_uring, lseek-race and ftruncate paths under sharing.
+
+QEMU (TCG) only, not verified on real hardware.
