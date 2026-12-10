@@ -154,11 +154,41 @@ run, so each is marked "from the code".
     (`sfs.c:1152-1182`), while `sfs_unlink` frees both with `free_run`
     (`sfs.c:1205`). Routing `O_TRUNC` through it would leak those blocks on
     every write-and-truncate cycle. P2 makes `sfs_truncate` free the old
-    extents and the old inode block with `free_run` after `sfs_commit`, the
-    order `sfs_unlink` uses, so a crash before the commit leaks rather than
-    corrupts. `free_run` is already a no-op when a snapshot may hold the
-    blocks. This fixes the same leak for `ftruncate`, which has had it since
-    DDR-866.
+    extents and the old inode block with `free_run`. `free_run` is already
+    a no-op when a snapshot may hold the blocks. This fixes the same leak
+    for `ftruncate`, which has had it since DDR-866.
+  - **A freed block is reusable only once a root without it is published**
+    (CodeRabbit on #189, 4873189209). An earlier draft said `sfs_unlink`
+    frees after `sfs_commit`; it does not. It calls `free_run` and then
+    `bt_insert` before `sfs_commit` (`sfs.c:1205-1234`). Two cases are
+    unsafe today:
+    - Inside a transaction, `sfs_commit` does not publish
+      (`sfs.c:344`), and `sfs_txn_abort` restores `saved_root`
+      (`sfs.c:394`). A block freed in the transaction and reused by a
+      later allocation in it is overwritten. The abort then restores a
+      root that still names that block.
+    - Outside a transaction, `bt_insert`'s copy-on-write node can take the
+      freed inode block (`alloc_block` is exact-fit on a one-block run)
+      before `sfs_commit` writes the superblock. A crash in that window
+      leaves the on-disk root naming an overwritten block.
+    P2 gives `free_run` a pending list, `pending_runs`, the same size as
+    `free_runs`. `free_run` appends there, never to `free_runs`.
+    `sfs_freelist_save` moves the pending runs into `free_runs`, and so
+    into the list it writes. It does this after its one-time
+    `alloc_block` for `free_list_blk` (`sfs.c:291`), so that allocation
+    cannot take a pending block before the superblock is written. The runs
+    become reusable in the same superblock write that publishes the root
+    without them. That is the plain
+    `sfs_commit` and `sfs_txn_commit` alike. `sfs_txn_abort` clears the
+    pending list. A full pending list leaks the run, the same bounded
+    policy `free_run` has today. This covers `sfs_unlink` as well as
+    `sfs_truncate`, so the crash window in `sfs_unlink` is closed by the
+    same change. One known gap stays out of scope: runs an aborted
+    transaction took from `free_runs` are not given back (a bounded leak,
+    not corruption).
+    No user path opens an SFS transaction today: `vfs_txn_begin`'s only
+    caller is the boot self-test in `kernel/main.c`. The gate is therefore a
+    kernel self-test.
   - ext4 refuses writes (and so `O_TRUNC`) as today.
 - New driver op `release(ctx, f)` frees an orphan's storage from the handle
   kept in the inode; NULL means the driver frees at unlink, as today, and the
@@ -186,6 +216,15 @@ run, so each is marked "from the code".
     is not guessed here.
   - **I7** (FAT32): open a file, write 8 bytes, open it again with
     `O_TRUNC`; the first fd sees size 0 and its read returns 0 bytes.
+  - **I8** (SFS, kernel self-test at boot): on a scratch SFS, write file A,
+    64 KiB, pattern `a`, and commit. Begin a transaction, truncate A to 0,
+    then write file B, 64 KiB, pattern `b`. B needs a run of the same size,
+    so without the pending list it reuses A's freed run. Abort, then read A
+    in full. It must read 64 KiB of `a`. Without the fix it reads `b`.
+    The arm prints one line, `[sfs] txnfree a_ok=1`.
+    The crash window outside a transaction is not gated. No harness
+    crashes between `bt_insert` and the superblock write; this is recorded
+    as not gated.
 - Mutants, each on its own arm (an arm may also go red under a mutant aimed
   elsewhere; what matters is that no two mutants have the same arm as their
   target, CodeRabbit on #189, 4872298060):
@@ -200,6 +239,9 @@ run, so each is marked "from the code".
   - **V4d**: `O_TRUNC` goes back to unlink plus create on SFS. Target I5.
   - **V4e**: `sfs_truncate` skips the new `free_run` calls. Target I6.
   - **V4f**: `O_TRUNC` goes back to unlink plus create on FAT32. Target I7.
+  - **V4g**: `free_run` appends to `free_runs` directly, skipping the
+    pending list. Target I8 (A reads `b`). I6 stays green, since reclaim
+    still happens.
 
 ### P3. The name cache (dentries)
 
