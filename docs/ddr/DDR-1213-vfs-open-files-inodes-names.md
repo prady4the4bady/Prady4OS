@@ -733,6 +733,37 @@ one is declined.
    New mutant V4r: `sfs_freelist_load` loads nothing; expected red on I10
    and I10b.
 
+**P2a.3 (Dec 11, CodeRabbit 4882882397 on #192; replaces P2a.2 item 4).**
+`ext_magic` lies outside both CRCs. Damage to those four bytes alone made
+a P2 record look like a pre-P2 one, and the pre-P2 path replayed the root
+with the superblock's list, which can name runs that root uses (in the I10
+crash it names C's run, which B now holds). No check on the magic can tell
+damage from a genuine pre-P2 record, so the rule no longer depends on it:
+
+- A record whose base CRC is valid and whose second area is valid (magic,
+  CRC, and a list block below the record's `next_free`) replays its root
+  with the list it names, as before.
+- Any other record with a valid base CRC (magic absent or damaged, area
+  CRC bad, list block invalid) replays its root and counters with **no**
+  free list: the in-memory list is emptied and `free_list_blk` set to 0
+  before the checkpoint, so the superblock names no list. Every run free
+  at that point leaks (bounded, never a reuse); the next save allocates a
+  list block afresh. This also covers genuine pre-P2 records, which before
+  P2a carried the same pairing hazard.
+- P2a.2 item 4 (do not replay when the magic is present but the area is
+  damaged) is withdrawn: the base CRC vouches for the root, and replaying
+  without reclamation keeps the committed transaction at no reuse risk.
+
+Gate: new self-test step (8), arm I10c, bit 128: the I10 crash, then the
+record's `ext_magic` is overwritten on disk, then a remount. B must read
+back intact (the root replayed), neither B's run nor its inode block may be
+in the loaded list, and the superblock must name no list. Sentinel
+`[sfs] cowlist nomagic ok=1` in `smoke-fs-sfs-rw`, `smoke-fs` and
+`smoke-fs-liveness`. Vacuity: on the tree before this note, the damaged
+record takes the pre-P2 path and loads the superblock's list, which holds
+C's run, the run B now uses, so the arm is red there. New mutant V4s: the
+pre-P2 path keeps the superblock's list; expected red on I10c only.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
