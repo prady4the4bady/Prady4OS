@@ -803,6 +803,29 @@ written. Expected `txn=LJFSF`: red on `smoke-part` only. V4i (journal
 before save) also changes the order; it is expected red on `smoke-part`
 as well as on its SFS arms.
 
+**P2a.5 (Dec 11, CodeRabbit review 6293026893 on #192).** A failed mount
+still admitted buffered appends. `sfs_defer_reserve` is the VFS's question
+"may this append wait in the append buffer" (DDR-1190 A3.17), and it did
+not check `c->failed`. After an unrelated publish failure, a one-byte
+append at EOF was taken into the buffer and `write` returned 1. The later
+`fsync` answers `-EIO` and keeps the buffer, so nothing is lost silently,
+but the mount accepted data it can no longer persist. That contradicts the
+fail-stop latch (P2a.2 item 3). `sfs_defer_reserve` now returns `-EIO`
+first when `c->failed` is set. Every VFS caller treats a negative answer
+as "do not buffer" (`kernel/fs/vfs/vfs.c`: the new-buffer path returns 0
+and the write goes to `sfs_write`, which answers `-EIO`). Healthy mounts
+are unchanged. Not gated: no harness fails a device write (the same limit
+as P2a.1).
+
+Size: the check alone put the `LOCKDEP=1` build's `.text` 23 B past a
+4 KiB boundary (1,901,016 B against the 1,900,544 B gate). The journal
+self-test, `sfs_selftest_journal` (3,881 B, run only by the self-test
+gates), is now compiled with `__attribute__((minsize))`. That makes it 54 B
+smaller and brings `LOCKDEP=1` back to 1,896,920 B, with 25 B of `.text`
+slack. Its behaviour is unchanged; the five arms and their sentinels are
+the check. The size question for P2b (#45, 7604548717) is now more
+pressing: the next kernel change of any size will likely need it answered.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
