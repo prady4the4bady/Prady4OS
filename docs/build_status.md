@@ -8523,3 +8523,11 @@ QEMU (TCG) only, not verified on real hardware.
 - **Not gated:** a failed allocation, device write or flush on the publication path (no harness injects one); a failed tombstone insert in `sfs_unlink`. A torn superblock is still not detected (`checksum` is never set or checked): an open defect, older than P2.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.1: a failed SFS mount answers `-EIO` on create (Codex on #192)
+
+- `kernel/fs/sfs/sfs.c`: `sfs_create` returns `-EIO` when `c->failed` is set, before walking; `-EIO` when the walk fails because an intermediate directory's publish failed; and passes `sfs_do_create`'s `-EIO` through. Before, those surfaced as `-ENOSPC` or `-ENOENT`. Other failures keep their codes.
+- **Locally:** zero warnings in all four builds; sizes unchanged (default 1,876,440 B, sha256 `d5d1ec46383a40cf…`; `LOCKDEP=1` 1,896,920 B). `smoke-fs-sfs-rw` PASS, `smoke-shell` PASS.
+- **Not gated:** no harness fails a device write.
+
+QEMU (TCG) only, not verified on real hardware.

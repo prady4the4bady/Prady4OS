@@ -927,10 +927,16 @@ static int sfs_create (void *ctx, const char *path, struct vfs_file *out) {
      * The rc travels out through vfs_create's driver passthrough untouched, so
      * DDR-888's -EPERM/-EINVAL split at the VFS layer can never name it — the
      * value is SFS's. Distinguish them here instead. */
+    if (c->failed)
+        return -EIO;                   /* DDR-1213 P2a.1: a failed mount says so */
     if (sfs_walk(c, path, 1 /* mkdir -p intermediates */, &parent, &name, &len) != 0)
-        return -ENOENT;                /* parent path unresolvable/uncreatable */
+        return c->failed ? -EIO        /* an intermediate mkdir's publish failed */
+                         : -ENOENT;    /* parent path unresolvable/uncreatable */
     uint64_t ino;
-    if (sfs_do_create(c, parent, name, len, 0 /* file */, &ino) != 0)
+    int r = sfs_do_create(c, parent, name, len, 0 /* file */, &ino);
+    if (r == -EIO)
+        return -EIO;                   /* DDR-1213 P2a.1: publication failed */
+    if (r != 0)
         return -ENOSPC;                /* no free inode/extent (or name clash) */
     out->size = 0;
     out->cookie = (uint32_t)ino;
