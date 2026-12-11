@@ -1462,8 +1462,7 @@ static __attribute__((noinline, minsize)) void fs_budget_proof(cap_t cap, int mn
         vfs_unlink(cap, mnt, "/BUDGET.TMP");
     }
     pmm_free_page(bp);
-    current_thread->fs_write_budget = saved_budget;            /* DDR-1214 */
-    current_thread->fs_budget_tick  = saved_tick;
+    /* MUTANT B1 (DDR-1214): the proof does not restore the bucket. */
     int ok_restore = current_thread->fs_write_budget == saved_budget &&
                      current_thread->fs_budget_tick == saved_tick;
     kputs((ok_refill && ok_limit && ok_restore) ? "PRADYOS_FS_BUDGET_OK\r\n"
