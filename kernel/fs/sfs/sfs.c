@@ -1561,8 +1561,7 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
                     sfs_freelist_load(c, j->free_list_blk);
                     c->free_list_alt = (j->free_list_blk == old_cur) ? old_alt : old_cur;
                 } else {
-                    c->free_run_count = 0;     /* the checkpoint names no list */
-                    c->free_list_blk  = 0;
+                    /* MUTANT V4s: keep the superblock's list (the pre-P2a.3 path) */
                     kputs("[sfs] journal record has no valid free-list area: replayed with no free list\r\n");
                 }
                 /* Checkpoint the recovered state. A failure sets c->failed;
