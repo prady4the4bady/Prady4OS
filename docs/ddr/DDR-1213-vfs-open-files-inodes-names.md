@@ -122,6 +122,31 @@ run, so each is marked "from the code".
   ends it with the count so far). Not gated: showing the interleave needs
   two threads racing inside one `writev`, and no gate controls that
   timing. There is no `readv` syscall to match.
+- **P1.3, three regressions found in review (CodeRabbit on #191, 4881325120
+  and 4881325135).**
+  - P1.2's `writev` path wrote through `vfs_fd_write_locked` and so skipped
+    two checks `fd_write_user` makes. The first is the access-mode check: an
+    `O_RDONLY` fd with `CAP_FS_WRITE` could write. The second is the
+    DDR-1170 byte-budget charge, so a budgeted task could write past its
+    limit with `writev`. The VFS `writev` now makes both, in the same order
+    as `fd_write_user`: the mode check on the first non-empty vector (so a
+    refused write costs no budget), then the charge before each vector's
+    bytes move. When the charge fails, the lock is released before
+    `sched_exit(137)`.
+  - A thread killed while it holds a description's lock leaves it locked.
+    `yield()` ends a user thread that has SIGKILL pending (DDR-1090), and a
+    read that waits in `mnt_lock` yields with the lock held. Exit releases
+    the mm lock in that case (DDR-1181 §4.4 R2) but nothing released this
+    one, so a sharer in another process would sleep on it for ever. Every
+    description-lock site now goes through `vfs_ofd_lock`/`vfs_ofd_unlock`,
+    which record the description in a new thread field, `ofd_held`.
+    `sched_exit` releases it when this thread is still its owner, as it
+    does for the mm lock. No path holds two description locks at once, so
+    one field is enough.
+  - Not gated: the access-mode and budget paths have gates for `write`
+    (DDR-1182, DDR-1170) but not for `writev` on a VFS fd. The kill case
+    needs a SIGKILL to land while `mnt_lock` is contended, and no gate
+    controls that timing. All three are recorded as not gated.
 
 ### P2. The inode table and deferred deletion (removes the A3.16 limit)
 
