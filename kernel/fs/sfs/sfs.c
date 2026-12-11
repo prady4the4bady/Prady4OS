@@ -442,16 +442,16 @@ static int sfs_journal_write(struct sfs_ctx *c);
 static int sfs_publish(struct sfs_ctx *c, int journal, int crash) {
     if (c->failed)
         return -EIO;
-    if (sfs_freelist_save(c) != 0)
-        return -EIO;
-    if (crash == SFS_CRASH_AFTER_SAVE)
-        return 0;
-    if (journal) {
+    if (journal) {                              /* MUTANT V4i: journal first */
         if (sfs_journal_write(c) != 0)
             return -EIO;
         if (crash == SFS_CRASH_AFTER_JOURNAL)
             return 0;
     }
+    if (sfs_freelist_save(c) != 0)
+        return -EIO;
+    if (crash == SFS_CRASH_AFTER_SAVE)
+        return 0;
     if (sfs_write_super(c) != 0)
         return -EIO;
     sfs_pending_publish(c);
@@ -1522,7 +1522,7 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
                  * for the old root and can hold runs the transaction
                  * allocated. A record without a valid second area (written
                  * before P2) replays root and counters only, as before. */
-                if (j->ext_magic == SFS_JOURNAL_EXT_MAGIC &&
+                if (0 && /* MUTANT V4i: replay ignores free_list_blk */ j->ext_magic == SFS_JOURNAL_EXT_MAGIC &&
                     j->ext_crc32 == sfs_crc32((const uint8_t *)j + 56, SFS_JOURNAL_EXT_LEN) &&
                     j->free_list_blk != 0 && j->free_list_blk < c->next_free) {
                     uint64_t old_cur = c->free_list_blk, old_alt = c->free_list_alt;
