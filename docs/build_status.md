@@ -8494,6 +8494,22 @@ QEMU (TCG) only, not verified on real hardware.
 
 QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-11 — C2.2 P1.2: `writev` holds the description lock across its vectors (Codex on #191)
+
+- `kernel/syscall/sys_io.c`: an FD_VFS `writev` takes the description's lock once and writes every vector with `vfs_fd_write_locked`. Before, each vector went through `fd_write_user`, which took and dropped the lock per call, so a sharer could advance the shared offset between two vectors of one `writev`.
+- **Locally:** zero warnings; default `kernel.bin` unchanged at 1,868,248 B. `smoke-vfs` PASS, `smoke-shell` PASS.
+- **Not gated:** two threads racing inside one `writev`.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P1.3: `writev` mode check and budget charge; a killed thread releases its description lock (CodeRabbit on #191)
+
+- `kernel/syscall/sys_io.c`: the FD_VFS `writev` branch now makes the two checks `fd_write_user` makes, in the same order. First the access mode (an `O_RDONLY` description returns `-EBADF`, so a refused write costs no budget), then the DDR-1170 lifetime-budget charge before each vector's bytes move. When the charge fails, the lock is released before `sched_exit(137)`. P1.2 had skipped both.
+- `kernel/fs/vfs/vfs.{c,h}`: `vfs_ofd_lock`/`vfs_ofd_unlock` record the held description in a new thread field, `ofd_held`. `vfs_ofd_exit_release` releases it if this thread still owns the lock. All eight description-lock sites (`sys_file.c`, `sys_io.c`, `sys_io_uring.c`, `sys_proc.c`) use them; none nests.
+- `kernel/proc/sched.{c,h}`: `ofd_held` is initialised in `sched_create_state` (kmalloc does not zero), and `sched_exit` calls `vfs_ofd_exit_release` after the mm-lock release. Before, a thread SIGKILLed inside `yield()` while holding a description lock exited still owning it, and a sharer in another process slept on it forever.
+- **Locally:** zero warnings in all four builds. Sizes: default `kernel.bin` 1,868,248 B (unchanged); `LOCKDEP=1` 1,888,728 B (11,816 B under the 1,900,544 B gate); `RCU_TORTURE=1` 1,884,632 B; `ZANCHOR_TEST=1` 1,872,344 B. `smoke-vfs` PASS (O1–O4), `smoke-shell` PASS.
+- **Not gated:** the `writev` mode check, the per-vector budget charge, and the release on a kill while holding the lock.
+
 ## 2026-12-11 — C2.2 P2a: SFS free-list safety (DDR-1213 P2, amendments A and B)
 
 - `kernel/fs/sfs/sfs.c`: `free_run` queues to a new `pending_runs` list; the runs join `free_runs` only after the superblock write succeeds, and `sfs_txn_abort` drops them. Before, a run freed in a transaction could be reused in it and then named again by the root the abort restored, and a run freed outside one could be reused before the superblock was written.
@@ -8503,7 +8519,7 @@ QEMU (TCG) only, not verified on real hardware.
 - `sfs_unlink` queues its frees only after the tombstone insert succeeds.
 - `kernel/fs/sfs/sfs.h`: the superblock takes `free_list_alt`, `orphan_count`, a pad and `orphans[32]` from `reserved` (3,736 B to 3,464 B). P2a always writes `orphan_count` 0; P2c fills it.
 - Gate: `sfs_selftest_journal` steps (4) to (7), arms I8 (`[sfs] txnfree a_ok=1`), I9 (`[sfs] cowlist crash ok=1`), I10 (`[sfs] cowlist replay ok=1`), I10b (`[sfs] cowlist commit ok=1`), sentinels in `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-rw`. Mutants V4g, V4h, V4i, V4k run in CI before merge.
-- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,872,344 B (sha256 `f4cfcc539d0408a9…`), `LOCKDEP=1` 1,896,920 B (3,624 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,888,728 B, `ZANCHOR_TEST=1` 1,876,440 B. `smoke-fs-sfs-rw` PASS with the four new lines; `smoke-shell` PASS.
+- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,876,440 B (sha256 `ac99cd965949254c…`), `LOCKDEP=1` 1,896,920 B (3,624 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,888,728 B, `ZANCHOR_TEST=1` 1,876,440 B, measured on the tree merged with P1.3 (f675e2b). `smoke-fs-sfs-rw` PASS with the four new lines; `smoke-vfs` PASS; `smoke-shell` PASS.
 - **Not gated:** a failed allocation, device write or flush on the publication path (no harness injects one); a failed tombstone insert in `sfs_unlink`. A torn superblock is still not detected (`checksum` is never set or checked): an open defect, older than P2.
 
 QEMU (TCG) only, not verified on real hardware.
