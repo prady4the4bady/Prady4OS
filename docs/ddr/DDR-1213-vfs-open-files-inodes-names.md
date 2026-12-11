@@ -673,6 +673,66 @@ when the walk fails with `c->failed` set, and `-EIO` passed through from
 unresolvable path, `-ENOSPC` for no inode or extent or a name clash). Not
 gated: no harness fails a device write (the same limit P2a records).
 
+**P2a.2 (Dec 11, CodeRabbit review 6292463573 on #192).** Eight findings;
+six change the design or the gate, one is kept as designed with a log line,
+one is declined.
+
+1. *Gate names.* The four P2a sentinels are in `smoke-fs`,
+   `smoke-fs-sfs-rw` and `smoke-fs-liveness` (`Makefile`), not
+   `smoke-fs-rw`; the records are corrected.
+2. *A failed mount serves the last published state.* A mutation replaces
+   `c->root_btree` before it publishes; when the publish fails, reads went on
+   seeing the unpublished root (an unlinked file absent, a created one
+   present) though no superblock names it. The context now keeps the last
+   published root and counters (`pub_root`, `pub_next_free`,
+   `pub_next_inode`), set at mount (after a replay, from the replayed
+   record, which is itself published) and after every successful superblock
+   write. Every failure in `sfs_publish` restores them and drops the pending
+   runs (a leak, never a reuse, as before). The B-tree is copy-on-write, so
+   restoring the root is the same three assignments `sfs_txn_abort` makes.
+   The next mount still decides whether the failed commit reached the disk
+   (the cases above); this mount shows only what it knows is on disk. Not
+   gated: no harness fails a device write.
+3. *Declined: retrying buffered writes after a failure.* The failed state
+   stays fail-stop, cleared only by a new mount, as written above: this
+   mount does not write to a device that failed it. The loss is not
+   silent: write-back errors reach `fsync`, `sync` and unmount, and unmount
+   keeps the mount and its pages while write-back fails (A3.13).
+   `vfs_txn_abort` drops buffered pages because the caller asked to discard
+   the transaction. Recorded limit: data written to a buffer and not written
+   back before the failure does not reach this mount's disk; the caller
+   learns it from `fsync`, `sync` or unmount.
+4. *A damaged second area is not a pre-P2 record.* Replay treated a record
+   whose `SJX1` area failed its CRC like a record from before P2: it
+   installed the record's root with the superblock's list, which can name
+   runs that root uses. A record is now pre-P2 only when `ext_magic` is not
+   `SJX1`. With the magic present and the area's CRC, or its list block,
+   invalid, the record is not replayed and the superblock's root and list
+   stand, a pair published together. (Both areas lie in the record's first
+   512 bytes, so a torn sector write does not separate them; this is media
+   damage.) Not gated.
+5. *Kept, with a line: a failed replay checkpoint.* When the superblock
+   write that checkpoints a replay fails, the mount sets `c->failed` and is
+   kept: reads serve the replayed state, which the journal holds on disk,
+   and every write returns `-EIO`. Failing the mount would hide readable
+   data. The mount now prints `[sfs] replay checkpoint failed: writes
+   return -EIO until remount`, so the state is visible. Not gated.
+6. *I8 must reach its steps.* The arm now requires `sfs_txn_begin`, the
+   unlink of A8, the write of B8 as one 16-block run, and `sfs_txn_abort`
+   to succeed before it compares A8's CRC; otherwise it prints `txnfree
+   FAIL reason=steps`.
+7. *I9 must reach the crash point.* The arm requires the unlink to succeed,
+   A9's data run to be among the freed runs in memory (pending or free),
+   and `sfs_publish(..., SFS_CRASH_AFTER_SAVE)` to return 0 before the
+   remount checks; otherwise `cowlist crash FAIL reason=steps`.
+8. *I10 and I10b keep a known free run.* Before the transaction, D (32 KiB,
+   one 8-block run) is written and unlinked in a plain commit. The
+   allocator is exact-fit and nothing in the step asks for 8 blocks, so D's
+   run stays free. After the remount the loaded list must hold D's run and
+   must not hold B's. A loader that drops every entry now fails both arms.
+   New mutant V4r: `sfs_freelist_load` loads nothing; expected red on I10
+   and I10b.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
