@@ -1197,7 +1197,7 @@ smoke-selftest:
 # smoke-user already runs the same 'compress/readback/tag OK' assertion at 60s.
 # This cannot mask a hang: boot_test.sh greps AFTER the window either way.
 smoke-fs: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'msix vec=56\nPRADYOS filesystem works!\nnested file ok\nlong name read works\n[rtc] 20\nkernel wrote this\ncreated+deleted /TMP.TXT OK\ncreate/lookup OK\nbyte-exact OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
+	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'msix vec=56\nPRADYOS filesystem works!\nnested file ok\nlong name read works\n[rtc] 20\nkernel wrote this\ncreated+deleted /TMP.TXT OK\ncreate/lookup OK\nbyte-exact OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-955: proves the bounded-wait path is present and that its deadline does
@@ -1230,7 +1230,7 @@ smoke-fs-rw: $(IMG) fat-image sfs-image
 # B+tree (create/lookup), and does a 64 KiB extent write -> read-back -> grow.
 # Asserts the SFS-specific self-test lines (create/lookup + byte-exact + grow).
 smoke-fs-sfs-rw: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'create/lookup OK\nbyte-exact OK\nto 69632 OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
+	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'create/lookup OK\nbyte-exact OK\nto 69632 OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # SFS hierarchical-directory gate (DDR-738): the kernel builds /etc/aether/config
@@ -3196,7 +3196,7 @@ smoke-fs-liveness: fat-image sfs-image
 	rm -f $(BUILD_DIR)/main.o $(BUILD_DIR)/kernel.elf $(BUILD_DIR)/kernel.bin $(IMG)
 	$(MAKE) image BSP_LIVENESS=1
 	SERIAL_LOG=build/gatelogs/fsliveness_serial.log \
-	    TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'msix vec=56\nPRADYOS filesystem works!\nnested file ok\nlong name read works\n[rtc] 20\nkernel wrote this\ncreated+deleted /TMP.TXT OK\ncreate/lookup OK\nbyte-exact OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
+	    TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'msix vec=56\nPRADYOS filesystem works!\nnested file ok\nlong name read works\n[rtc] 20\nkernel wrote this\ncreated+deleted /TMP.TXT OK\ncreate/lookup OK\nbyte-exact OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG) ; \
 	  rc=$$? ; \
 	  echo "[bsp-liveness] serial kept at build/gatelogs/fsliveness_serial.log" ; \

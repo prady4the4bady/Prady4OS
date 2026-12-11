@@ -8544,3 +8544,13 @@ QEMU (TCG) only, not verified on real hardware.
 - **Not gated:** the publish-failure restore, the damaged-`SJX1` rule and the checkpoint line (no harness fails a device write or damages a record).
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.3: a journal record without a valid `SJX1` area replays with no free list (CodeRabbit 4882882397 on #192)
+
+- `kernel/fs/sfs/sfs.c`: `ext_magic` lies outside both CRCs, so damage to it alone made a P2 record look pre-P2, and that path replayed the root with the superblock's list (which can name runs the root uses). Now any record with a valid base CRC but no valid second area (magic absent or damaged, area CRC bad, list block invalid) replays root and counters with the in-memory list emptied and `free_list_blk` 0, so the checkpoint names no list: a leak, never a reuse. Replaces P2a.2's "not replayed" rule. The mount prints `[sfs] journal record has no valid free-list area: replayed with no free list`.
+- Self-test: steps (6) I10 and (8) I10c share one loop and one setup helper (`st_reuse_setup`); I10c damages the record's `ext_magic` on disk (`st_damage_magic`) before the remount and requires B intact, B's run and inode block not listed, and no list named by the superblock. Sentinel `[sfs] cowlist nomagic ok=1` added to `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-liveness`. New mutant V4s (the no-area path keeps the superblock's list), expected red on I10c only.
+- **Size:** the first draft put `LOCKDEP=1` at 1,901,016 B, 472 B over the gate (`.text` crossed a 4 KiB boundary by 823 B). Sharing the I10/I10c code brought it back: `LOCKDEP=1` 1,896,920 B, 57 B of `.text` slack before the next boundary.
+- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,876,440 B (sha256 `450173f4557bf851…`), `LOCKDEP=1` 1,896,920 B, `RCU_TORTURE=1` 1,896,920 B, `ZANCHOR_TEST=1` 1,876,440 B. `smoke-fs-sfs-rw`, `smoke-fs-liveness`, `smoke-fs` and `smoke-shell` PASS; all five arms print `=1`.
+- **Not gated:** a damaged area CRC or list block with the magic intact (same path as I10c).
+
+QEMU (TCG) only, not verified on real hardware.

@@ -3999,7 +3999,7 @@ static void fs_test_thread(void *arg) {
                 vfs_unmount(smnt);
                 int jr = sfs_selftest_journal(sbd);
                 kputs("[sfs] journal ");
-                /* DDR-1213 P2a: bits 8..64 are arms I8..I10b; each prints its
+                /* DDR-1213 P2a: bits 8..128 are arms I8..I10c; each prints its
                  * own line inside the self-test, so this line keeps 1|2|4. */
                 kputs(jr >= 0 && (jr & 7) == 7 ? "abort/commit/replay OK\r\n" : "FAIL\r\n");
 

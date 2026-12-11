@@ -1539,37 +1539,36 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
             rd_block(c, c->txn_log_start, j);
             /* DDR-1213 P2a: the list that matches the replayed root is the
              * one the record names. The superblock's own list was saved for
-             * the old root and can hold runs the transaction allocated. A
-             * record from before P2 (no SJX1 magic) replays root and
-             * counters only, as before. DDR-1213 P2a.2: a record WITH the
-             * magic whose second area fails its CRC or names an invalid
-             * list block is not replayed; the superblock's root and list,
-             * published together, stand. */
-            int ext    = (j->ext_magic == SFS_JOURNAL_EXT_MAGIC);
-            int ext_ok = ext &&
+             * the old root and can hold runs the transaction allocated.
+             * DDR-1213 P2a.3: ext_magic lies outside both CRCs, so a record
+             * without a valid second area (magic absent or damaged, area CRC
+             * bad, list block invalid) may be a damaged P2 record as well as
+             * a pre-P2 one. Either way it replays root and counters with NO
+             * free list: every free run leaks (bounded), none is reused. */
+            int ext_ok = j->ext_magic == SFS_JOURNAL_EXT_MAGIC &&
                 j->ext_crc32 == sfs_crc32((const uint8_t *)j + 56, SFS_JOURNAL_EXT_LEN) &&
                 j->free_list_blk != 0 && j->free_list_blk < j->next_free;
             if (j->magic == SFS_JOURNAL_MAGIC &&
                 j->crc32 == sfs_crc32((const uint8_t *)j + 8, 40) &&
                 j->txn_id > c->generation) {
-                if (ext && !ext_ok) {
-                    kputs("[sfs] journal free-list area damaged: record not replayed\r\n");
+                c->root_btree = j->root_btree;
+                c->next_free  = j->next_free;
+                c->next_inode = j->next_inode;
+                c->generation = j->txn_id - 1;
+                if (ext_ok) {
+                    uint64_t old_cur = c->free_list_blk, old_alt = c->free_list_alt;
+                    sfs_freelist_load(c, j->free_list_blk);
+                    c->free_list_alt = (j->free_list_blk == old_cur) ? old_alt : old_cur;
                 } else {
-                    c->root_btree = j->root_btree;
-                    c->next_free  = j->next_free;
-                    c->next_inode = j->next_inode;
-                    c->generation = j->txn_id - 1;
-                    if (ext_ok) {
-                        uint64_t old_cur = c->free_list_blk, old_alt = c->free_list_alt;
-                        sfs_freelist_load(c, j->free_list_blk);
-                        c->free_list_alt = (j->free_list_blk == old_cur) ? old_alt : old_cur;
-                    }
-                    /* Checkpoint the recovered state. A failure sets c->failed;
-                     * the mount stays readable (the journal holds this state)
-                     * and every write returns -EIO (DDR-1213 P2a.2). */
-                    if (sfs_write_super(c) != 0)
-                        kputs("[sfs] replay checkpoint failed: writes return -EIO until remount\r\n");
+                    c->free_run_count = 0;     /* the checkpoint names no list */
+                    c->free_list_blk  = 0;
+                    kputs("[sfs] journal record has no valid free-list area: replayed with no free list\r\n");
                 }
+                /* Checkpoint the recovered state. A failure sets c->failed;
+                 * the mount stays readable (the journal holds this state)
+                 * and every write returns -EIO (DDR-1213 P2a.2). */
+                if (sfs_write_super(c) != 0)
+                    kputs("[sfs] replay checkpoint failed: writes return -EIO until remount\r\n");
             }
             pmm_free_page(jp);
         }
@@ -1973,6 +1972,34 @@ static int st_staged(struct sfs_ctx *c, uint64_t s0, uint32_t n) {
     return 0;
 }
 
+/* DDR-1213 P2a.2/P2a.3: the I10, I10b and I10c setup. D (one 8-block run)
+ * and C (one 16-block run) are freed in plain commits; a transaction then
+ * writes B, which must take C's run. Leaves the transaction open. */
+static int st_reuse_setup(struct sfs_ctx *c, uint8_t *w, uint64_t *d0, uint32_t *dn,
+                          uint64_t *b0, uint32_t *bn, uint64_t *bi) {
+    uint64_t c0 = 0, x = 0; uint32_t cn = 0;
+    return st_putn(c, "D", 8, w, 32768, d0, dn, &x) == 0 && *dn == 8 &&
+           sfs_unlink(c, "D") == 0 &&
+           st_put(c, "C", 4, w, &c0, &cn, &x) == 0 && cn == 16 &&
+           sfs_unlink(c, "C") == 0 && sfs_txn_begin(c) == 0 &&
+           st_put(c, "B", 5, w, b0, bn, bi) == 0 && *b0 == c0;
+}
+
+/* DDR-1213 P2a.3: damage the on-disk journal record's ext_magic only. */
+static int st_damage_magic(struct sfs_ctx *c) {
+    uint64_t jp = pmm_alloc_page();
+    int done = 0;
+    if (!jp) return 0;
+    struct sfs_journal_rec *j = (struct sfs_journal_rec *)(uintptr_t)jp;
+    rd_block(c, c->txn_log_start, j);
+    if (j->ext_magic == SFS_JOURNAL_EXT_MAGIC) {
+        j->ext_magic ^= 0x01000000u;
+        done = wr_block(c, c->txn_log_start, j) == 0;
+    }
+    pmm_free_page(jp);
+    return done;
+}
+
 /* The free-list block the ON-DISK superblock names. */
 static uint64_t st_sb_list(struct sfs_ctx *c) {
     uint64_t page = pmm_alloc_page(), v = 0;
@@ -2124,55 +2151,54 @@ int sfs_selftest_journal(struct blk_device *bd) {
     }
     if (ok) result |= 16;
 
-    /* (6) I10, bit 32: a transaction commit that crashes after the journal
-     *     write. B reuses C's freed run; the replayed root uses it, so the list
-     *     loaded with that root must not hold it. DDR-1213 P2a.2: D (32 KiB,
-     *     one 8-block run) is freed first in a plain commit; nothing in the
-     *     step asks for 8 blocks (exact-fit), so the loaded list must hold D's
-     *     run. A loader that drops every entry fails here. */
-    ok = 0;
-    if (sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
-        c = (struct sfs_ctx *)ctx;
-        uint64_t c0 = 0, ci = 0, b0 = 0, bi = 0; uint32_t cn = 0, bn = 0, crc_b = 0, crc2 = 0;
-        uint64_t d0 = 0, di = 0; uint32_t dn = 0;
-        int set = st_putn(c, "D10", 8, w, 32768, &d0, &dn, &di) == 0 && dn == 8 &&
-                  sfs_unlink(c, "D10") == 0 &&
-                  st_put(c, "C10", 4, w, &c0, &cn, &ci) == 0 && cn == 16 &&
-                  sfs_unlink(c, "C10") == 0 && sfs_txn_begin(c) == 0 &&
-                  st_put(c, "B10", 5, w, &b0, &bn, &bi) == 0 && b0 == c0 &&
-                  st_crc(c, "B10", r, &crc_b) == 0;
-        if (!set) {
-            kputs("[sfs] cowlist replay FAIL reason=setup\r\n");
-            sfs_umount(c);
-        } else {
+    /* (6) I10, bit 32, and (8) I10c, bit 128: a transaction commit that
+     *     crashes after the journal write. B reuses C's freed run; the
+     *     replayed root uses it, so no list loaded with that root may hold
+     *     it. D (one 8-block run) was freed first; nothing asks for 8 blocks
+     *     (exact-fit), so D's run stays free.
+     *     I10: the list the record names must hold D's run (DDR-1213 P2a.2;
+     *          a loader that drops every entry fails here).
+     *     I10c (DDR-1213 P2a.3): the record's ext_magic is damaged on disk
+     *          first. The record must still replay, with NO list, and the
+     *          superblock must name none. Before P2a.3 it took the pre-P2
+     *          path and loaded the superblock's list, which holds C's run. */
+    for (int dmg = 0; dmg < 2; dmg++) {
+        const char *arm = dmg ? "[sfs] cowlist nomagic" : "[sfs] cowlist replay";
+        uint64_t b0 = 0, bi = 0, d0 = 0; uint32_t bn = 0, dn = 0, crc_b = 0, crc2 = 0;
+        int set = 0;
+        ok = 0;
+        if (sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            set = st_reuse_setup(c, w, &d0, &dn, &b0, &bn, &bi) &&
+                  st_crc(c, "B", r, &crc_b) == 0;
             c->in_txn = 0;
-            (void)sfs_publish(c, 1, SFS_CRASH_AFTER_JOURNAL);
+            set = set && sfs_publish(c, 1, SFS_CRASH_AFTER_JOURNAL) == 0 &&
+                  (!dmg || st_damage_magic(c));
             sfs_umount(c);
-            if (sfs_mount(bd, &ctx) == 0) {
-                c = (struct sfs_ctx *)ctx;
-                ok = st_crc(c, "B10", r, &crc2) == 0 && crc2 == crc_b &&
-                     st_listed(c, d0, dn) &&
-                     !st_listed(c, b0, bn) && !st_listed(c, bi, 1);
-                sfs_umount(c);
-            }
-            kputs("[sfs] cowlist replay ok="); kputdec((uint64_t)ok); kputs("\r\n");
         }
+        if (!set) {
+            kputs(arm); kputs(" FAIL reason=setup\r\n");
+            continue;
+        }
+        if (sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            ok = st_crc(c, "B", r, &crc2) == 0 && crc2 == crc_b &&
+                 !st_listed(c, b0, bn) && !st_listed(c, bi, 1) &&
+                 (dmg ? st_sb_list(c) == 0 : st_listed(c, d0, dn));
+            sfs_umount(c);
+        }
+        kputs(arm); kputs(" ok="); kputdec((uint64_t)ok); kputs("\r\n");
+        if (ok) result |= dmg ? 128 : 32;
     }
-    if (ok) result |= 32;
 
     /* (7) I10b, bit 64: a transaction commit with no crash. The superblock and
      *     the journal must name the same list block, and that list must hold
-     *     D's run (freed first, as in I10) and not B's blocks. */
+     *     D's run and not B's blocks. */
     ok = 0;
     if (sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
         c = (struct sfs_ctx *)ctx;
-        uint64_t c0 = 0, ci = 0, b0 = 0, bi = 0; uint32_t cn = 0, bn = 0;
-        uint64_t d0 = 0, di = 0; uint32_t dn = 0;
-        int set = st_putn(c, "D11", 9, w, 32768, &d0, &dn, &di) == 0 && dn == 8 &&
-                  sfs_unlink(c, "D11") == 0 &&
-                  st_put(c, "C11", 6, w, &c0, &cn, &ci) == 0 && cn == 16 &&
-                  sfs_unlink(c, "C11") == 0 && sfs_txn_begin(c) == 0 &&
-                  st_put(c, "B11", 7, w, &b0, &bn, &bi) == 0 && b0 == c0 &&
+        uint64_t b0 = 0, bi = 0, d0 = 0; uint32_t bn = 0, dn = 0;
+        int set = st_reuse_setup(c, w, &d0, &dn, &b0, &bn, &bi) &&
                   sfs_txn_commit(c) == 0;
         sfs_umount(c);
         if (!set) {
