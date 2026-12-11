@@ -8493,3 +8493,11 @@ QEMU (TCG) only, not verified on real hardware.
 - **Not gated:** two threads reading one description at once (disjoint ranges under the lock); the io_uring, lseek-race and ftruncate paths under sharing.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P1.2: `writev` holds the description lock across its vectors (Codex on #191)
+
+- `kernel/syscall/sys_io.c`: an FD_VFS `writev` takes the description's lock once and writes every vector with `vfs_fd_write_locked`. Before, each vector went through `fd_write_user`, which took and dropped the lock per call, so a sharer could advance the shared offset between two vectors of one `writev`.
+- **Locally:** zero warnings; default `kernel.bin` unchanged at 1,868,248 B. `smoke-vfs` PASS, `smoke-shell` PASS.
+- **Not gated:** two threads racing inside one `writev`.
+
+QEMU (TCG) only, not verified on real hardware.

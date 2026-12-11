@@ -325,6 +325,33 @@ static long sys_writev(long fd, long uiov, long iovcnt, long a4, long a5, long a
         }
     }
 
+    /* DDR-1213 P1 (Codex on #191): an FD_VFS writev holds the description's
+     * lock across ALL its vectors. Taking it per vector (through
+     * fd_write_user) let another sharer advance the shared offset between
+     * two vectors, so one writev's buffers could end up interleaved. */
+    if (e->kind == FD_VFS && e->ofd) {
+        long vt = 0;
+        kmutex_lock(&e->ofd->lock);
+        for (long i = 0; i < iovcnt; i++) {
+            if (iov[i].len == 0)
+                continue;
+            if (iov[i].len > (uint64_t)__INT32_MAX__) {
+                if (vt == 0) vt = -EINVAL;
+                break;
+            }
+            long w = vfs_fd_write_locked(e, iov[i].base, (long)iov[i].len);
+            if (w < 0) {
+                if (vt == 0) vt = w;
+                break;
+            }
+            vt += w;
+            if (w < (long)iov[i].len)
+                break;                                /* short write */
+        }
+        kmutex_unlock(&e->ofd->lock);
+        return vt;
+    }
+
     long total = 0;
     for (long i = 0; i < iovcnt; i++) {
         if (iov[i].len == 0)
