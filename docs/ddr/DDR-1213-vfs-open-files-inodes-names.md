@@ -764,6 +764,45 @@ record takes the pre-P2 path and loads the superblock's list, which holds
 C's run, the run B now uses, so the arm is red there. New mutant V4s: the
 pre-P2 path keeps the superblock's list; expected red on I10c only.
 
+**P2a.4 (Dec 11, CI run 48710334442 on #192, shard 2).** `smoke-part`
+failed on `7496cfa` with `[part] trace plain=DDDDFSF txn=LFJFSF`. The
+pins are `plain=DDDLFSF txn=FJLFSF` (DDR-1143 §10.2). Two causes, both
+from P2a, and both present since its first code commit; I had not run
+`smoke-part` locally:
+
+1. The trace device in `kernel/main.c` labels a write `L` only when it
+   lands in the one list block it read from the superblock after the
+   warm-up commit. P2a alternates between two list blocks, so the next
+   save lands in the other one and prints as `D`.
+2. P2a saves the list before the journal record, because the record now
+   names the list block (P2a, copy-on-write list). The transaction window
+   therefore starts with the list save and its barrier: `L F J F S F`,
+   not `F J L F S F`.
+
+Decision:
+
+- The classifier labels a write `L` when it lands in the recorded list
+  block **or** when the block written starts with the list magic
+  (`SFS_FREELIST_MAGIC`, moved from `sfs.c` to `sfs.h` so both use one
+  definition). The block layout stays the primary rule; the magic covers
+  the alternate block, whose number the superblock never names.
+- The pins become `plain=DDDLFSF` (unchanged) and `txn=LFJFSF`. The new
+  transaction pin is stricter than the old one for what P2a needs: the
+  list block, which the record now names, must be written and flushed
+  before the record (`L F J`). The old pin `F J L` would now mean a
+  record naming a list block that is not yet durable. Data written before
+  the window is still flushed before `J`: the same barrier covers it.
+- DDR-1143 §10.2's table gets a note that the transaction pin changed here.
+
+Vacuity: on `7496cfa` the line reads `plain=DDDDFSF txn=LFJFSF`, so the
+new `plain` pin is red there (cause 1). On the pre-P2a tree the line
+reads `txn=FJLFSF`, so the new `txn` pin is red there.
+
+Mutant V4t: drop the barrier in `sfs_journal_write` before the record is
+written. Expected `txn=LJFSF`: red on `smoke-part` only. V4i (journal
+before save) also changes the order; it is expected red on `smoke-part`
+as well as on its SFS arms.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
