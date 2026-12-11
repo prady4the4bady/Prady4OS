@@ -340,7 +340,6 @@ static int sfs_write_super(struct sfs_ctx *c) {
  * names it is written after. Both blocks are allocated once, so a save still
  * consumes no block.
  */
-#define SFS_FREELIST_MAGIC 0x4C465346u          /* 'SFFL' */
 
 struct sfs_freelist_disk {
     uint32_t magic;

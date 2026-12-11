@@ -16,6 +16,7 @@ struct blk_device;                     /* kernel/drivers/blk/blk.h */
 #define SFS_VERSION    2u              /* v2: B+tree + inodes (slice 4e)        */
 #define SFS_BLOCK_SIZE 4096u
 #define SFS_SECTORS_PER_BLOCK (SFS_BLOCK_SIZE / 512u)   /* 8 sectors/block      */
+#define SFS_FREELIST_MAGIC 0x4C465346u  /* 'SFFL': first word of a free-list block */
 
 /* B+tree key-type flags (top bits of the uint64 key). */
 #define SFS_KEY_TYPE_MASK 0xC000000000000000ull

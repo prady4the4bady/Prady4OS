@@ -8554,3 +8554,12 @@ QEMU (TCG) only, not verified on real hardware.
 - **Not gated:** a damaged area CRC or list block with the magic intact (same path as I10c).
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.4: `smoke-part` trace pins follow the copy-on-write free list (CI run 48710334442 on #192)
+
+- CI run 48710334442, shard 2, failed `smoke-part` on `7496cfa`: `[part] trace plain=DDDDFSF txn=LFJFSF`, pins `plain=DDDLFSF txn=FJLFSF`. The failure was present since P2a's first code commit. I had not run `smoke-part` locally.
+- `kernel/main.c`: the trace device labels a write `L` when it lands in the recorded list block or when the block starts with `SFS_FREELIST_MAGIC`. The list alternates between two blocks and the superblock names one. `SFS_FREELIST_MAGIC` moved from `sfs.c` to `sfs.h`.
+- `Makefile` (`smoke-part`): transaction pin `txn=FJLFSF` → `txn=LFJFSF`. P2a saves and flushes the list before the record that names it. `plain=DDDLFSF` is unchanged.
+- New mutant V4t (no barrier before the journal record), expected `txn=LJFSF`, red on `smoke-part` only. V4i is now also expected red on `smoke-part`.
+
+QEMU (TCG) only, not verified on real hardware.

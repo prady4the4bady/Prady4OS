@@ -1485,7 +1485,10 @@ static uint64_t g_bc_t0, g_bc_b0;           /* DDR-1143 §10.2 cost stamp */
  * parent and records every WRITE and FLUSH as one letter, classifying a write
  * by the SFS block it lands in against the mounted volume's own layout:
  *   S = block 0 (superblock, the commit point)   J = the journal block
- *   L = the free-list block                      D = anything else
+ *   L = a free-list block                        D = anything else
+ * The list alternates between two blocks (DDR-1213 P2a) and the superblock
+ * names only one, so a block that starts with the list magic is also L
+ * (DDR-1213 P2a.4).
  *   F = a flush
  * Reads are not recorded; they order nothing. The letters, not a count, are
  * the assertion: "one flush happened" is satisfied by a flush in the wrong
@@ -1510,7 +1513,8 @@ static int trace_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t c
 static int trace_write(struct blk_device *bd, uint64_t lba, const void *buf, uint32_t count) {
     struct trace_dev *t = (struct trace_dev *)bd->drv;
     uint64_t blk = lba / 8;                       /* SFS: 8 sectors per block */
-    trace_put(t, blk == 0 ? 'S' : blk == t->jblk ? 'J' : blk == t->lblk ? 'L' : 'D');
+    int lst = blk == t->lblk || *(const uint32_t *)buf == SFS_FREELIST_MAGIC;
+    trace_put(t, blk == 0 ? 'S' : blk == t->jblk ? 'J' : lst ? 'L' : 'D');
     return t->parent->write(t->parent, lba, buf, count);
 }
 static int trace_flush(struct blk_device *bd) {
