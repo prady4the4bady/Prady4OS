@@ -514,7 +514,7 @@ static int sfs_journal_write(struct sfs_ctx *c) {
     /* DDR-1143 §10.2: the transaction's CoW blocks must be durable before the
      * record that names them, or replay can install a root over missing blocks.
      * The barrier also makes the list block durable before the record names it. */
-    int rc = sfs_barrier(c);
+    int rc = 0; /* MUTANT V4t: no barrier before the journal record */
     if (rc == 0)
         rc = wr_block(c, c->txn_log_start, j);
     pmm_free_page(page);
