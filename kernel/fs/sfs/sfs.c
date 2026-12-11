@@ -269,6 +269,7 @@ static int sfs_barrier(struct sfs_ctx *c) {
  * and c->free_list_alt; a second save here would write the other block and
  * swap the names back, so the superblock would name the old list while the
  * journal names the new one. Returns 0, or -EIO with c->failed set. */
+static int sfs_freelist_save(struct sfs_ctx *c);   /* MUTANT V4k */
 static int sfs_write_super(struct sfs_ctx *c) {
     uint64_t page = pmm_alloc_page();
     if (!page) {
@@ -291,6 +292,7 @@ static int sfs_write_super(struct sfs_ctx *c) {
                          ? (c->total_blocks - c->next_free) : 0;
     /* DDR-889: the list was saved BEFORE this write (sfs_publish); the
      * superblock is the commit point, so it records where the list went. */
+    (void)sfs_freelist_save(c);                  /* MUTANT V4k: saves again */
     sb->free_extent_tree = c->free_list_blk;
     sb->free_list_alt    = c->free_list_alt;     /* DDR-1213 P2a */
     sb->orphan_count     = 0;                    /* P2c fills the orphan list */
