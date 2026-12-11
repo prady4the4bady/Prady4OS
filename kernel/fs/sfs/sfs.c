@@ -391,16 +391,13 @@ static int sfs_freelist_save(struct sfs_ctx *c) {
         fl->runs[n].count = c->pending_runs[i].count;
     }
     fl->count = n;                              /* the block's own bound: 254 */
-    int rc = wr_block(c, c->free_list_alt, fl); /* never the published block */
+    int rc = wr_block(c, c->free_list_blk, fl); /* MUTANT V4h: in place */
     pmm_free_page(page);
     if (rc != 0) {
         c->failed = 1;
         return -EIO;
     }
-    uint64_t t = c->free_list_blk;              /* publish-to-be: swap names */
-    c->free_list_blk = c->free_list_alt;
-    c->free_list_alt = t;
-    return 0;
+    return 0;                                   /* MUTANT V4h: no swap */
 }
 
 static void sfs_freelist_load(struct sfs_ctx *c, uint64_t blk) {
