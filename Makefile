@@ -1540,6 +1540,13 @@ smoke-iso-userspace: iso
 	@# 1. the root actually mounted — the DDR-971 failure was its absence
 	@grep -q 'ramdisk. formatted SFS' build/iso_user.log || { echo "[iso-user] FAIL: no ramdisk root"; tail -20 build/iso_user.log; exit 1; }
 	@grep -qE '\[fs\] mounted' build/iso_user.log || { echo "[iso-user] FAIL: nothing mounted"; tail -20 build/iso_user.log; exit 1; }
+	@# DDR-1214 arm I: the kernel's SFS self-test and the boot-loaded ELFs wrote
+	@#    to the ISO's ramdisks. They failed whenever the ADR-032 budget proof left
+	@#    the init thread's bucket empty in the current tick. Each pattern is one
+	@#    kputs in kernel/main.c, so another thread's output cannot split it.
+	@grep -qF 'byte-exact OK' build/iso_user.log || { echo "[iso-user] FAIL: SFS 64K write/read (DDR-1214)"; grep -aF '[sfs]' build/iso_user.log | tail -8; exit 1; }
+	@grep -qF '[sfs] hier dirs OK' build/iso_user.log || { echo "[iso-user] FAIL: SFS hier dirs (DDR-1214)"; grep -aF '[sfs]' build/iso_user.log | tail -8; exit 1; }
+	@if grep -qF '[user] SFS write failed' build/iso_user.log; then echo "[iso-user] FAIL: boot ELF not written to SFS (DDR-1214)"; grep -aF '[user] SFS write failed' build/iso_user.log | head -8; exit 1; fi
 	@# 2. userspace came up
 	@grep -q 'PRISM_READY' build/iso_user.log || { echo "[iso-user] FAIL: PRISM never started"; tail -30 build/iso_user.log; exit 1; }
 	@grep -q 'aetherd:' build/iso_user.log || { echo "[iso-user] FAIL: AETHER daemon never started"; tail -30 build/iso_user.log; exit 1; }

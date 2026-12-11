@@ -8571,3 +8571,15 @@ QEMU (TCG) only, not verified on real hardware.
 - **Not gated:** no harness fails a device write (the same limit as P2a.1).
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — DDR-1214: the ADR-032 budget proof gives the init thread its bucket back
+
+- `kernel/main.c`: the ADR-032 token-bucket proof moves out of `fs_test_thread` into `fs_budget_proof` (`noinline, minsize`). It saves `fs_write_budget` and `fs_budget_tick` before its two writes and restores both after. `PRADYOS_FS_BUDGET_OK` now also requires the restore.
+- **Why:** the proof's refused write stamps `fs_budget_tick` with the current tick and left the bucket at 0. Every later write of the init thread in that tick then returned `-EAGAIN`. On the ISO that failed the SFS 64 KiB and hier-dirs self-tests and the placement of the boot ELFs; when `COMPOSIT.ELF` and `SURFTEST.ELF` were not written, `smoke-iso-userspace` went red on `surface lifecycle` (CI run 48716326820, shard 0). Locally, `afe92a2` failed the 64 KiB test in 6 of 6 ISO boots; with this change, 0 of 9 (6 raw boots and 3 gate runs).
+- `fs_test_thread` is compiled with `minsize` (27,839 B to 26,937 B, the moved proof included), so the change shrinks `.text` instead of growing it. End of the last `.text` symbol in `LOCKDEP=1`: `0x...891b7` to `0x...89147` (−112 B).
+- `Makefile` `smoke-iso-userspace`, arm I: requires `byte-exact OK` and `[sfs] hier dirs OK`, and fails on any `[user] SFS write failed`.
+- **Locally:** zero warnings in all four builds. Sizes unchanged at page granularity: default `kernel.bin` 1,868,248 B; `LOCKDEP=1` 1,888,728 B; `RCU_TORTURE=1` 1,884,632 B; `ZANCHOR_TEST=1` 1,872,344 B. `smoke-fs-budget`, `smoke-iso-userspace` (×4), `smoke-sfs-dirs`, `smoke-fs-sfs-rw` and `smoke-shell` PASS.
+- **Gated:** arm B (`smoke-fs-budget`), mutant B1; arm I (`smoke-iso-userspace`), mutant B2.
+- DDR-1199 §3 (the original `surface lifecycle` failure, run 40230621123) has no artifact. This mechanism is consistent with it but not proven to be it, and that record stays open.
+
+QEMU (TCG) only, not verified on real hardware.
