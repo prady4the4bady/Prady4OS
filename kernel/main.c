@@ -1468,6 +1468,9 @@ static __attribute__((noinline, minsize)) void fs_budget_proof(cap_t cap, int mn
                      current_thread->fs_budget_tick == saved_tick;
     kputs((ok_refill && ok_limit && ok_restore) ? "PRADYOS_FS_BUDGET_OK\r\n"
                                                 : "PRADYOS_FS_BUDGET_FAIL\r\n");
+    /* MUTANT B2 (DDR-1214): after reporting, leave the bucket refusing. */
+    current_thread->fs_write_budget = 0;
+    current_thread->fs_budget_tick  = g_ticks + 1000000;
 }
 
 static void fs_write_test(cap_t cap, int mnt) {
