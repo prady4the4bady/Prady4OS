@@ -8563,3 +8563,11 @@ QEMU (TCG) only, not verified on real hardware.
 - New mutant V4t (no barrier before the journal record), expected `txn=LJFSF`, red on `smoke-part` only. V4i is now also expected red on `smoke-part`.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.5: a failed SFS mount refuses buffered appends (CodeRabbit 6293026893 on #192)
+
+- `kernel/fs/sfs/sfs.c`: `sfs_defer_reserve` returns `-EIO` first when `c->failed` is set. Before, a failed mount still let the VFS take an append at EOF into its append buffer, so `write` returned success for data the mount could not persist (the later `fsync` reported `-EIO` and kept the buffer). Now the VFS does not buffer, and the write reaches `sfs_write`, which answers `-EIO`. Healthy mounts are unchanged.
+- **Size:** the check put `LOCKDEP=1` 23 B past a 4 KiB `.text` boundary (1,901,016 B). `sfs_selftest_journal` (self-test only) is now compiled with `__attribute__((minsize))`: 54 B smaller, `LOCKDEP=1` back to 1,896,920 B with 25 B of `.text` slack.
+- **Not gated:** no harness fails a device write (the same limit as P2a.1).
+
+QEMU (TCG) only, not verified on real hardware.

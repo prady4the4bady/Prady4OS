@@ -1242,6 +1242,8 @@ static long sfs_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base
                               uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
     (void)old_end; (void)new_end;
+    if (c->failed)
+        return -EIO;                            /* DDR-1213 P2a.5 */
     if (f->dirent_clus != 0)
         return -EPERM;
     uint64_t ip = pmm_alloc_page();
@@ -2022,7 +2024,9 @@ static uint64_t st_journal_list(struct sfs_ctx *c) {
     return v;
 }
 
-int sfs_selftest_journal(struct blk_device *bd) {
+/* DDR-1213 P2a.5: self-test only, compiled for size; LOCKDEP=1 has a few
+ * bytes of .text before the next 4 KiB step of the size gate. */
+__attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
     void *ctx;
     struct sfs_ctx *c;
     uint64_t ino;
