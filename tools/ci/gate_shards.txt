@@ -247,3 +247,4 @@
 2	smoke-schedclass	240	strict
 7	smoke-mempressure	720	strict
 7	smoke-pagecache	300	strict
+4	smoke-vfs	180	strict

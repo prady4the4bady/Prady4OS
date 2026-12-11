@@ -8483,4 +8483,31 @@ QEMU (TCG) only, not verified on real hardware.
 - Local check (not CI evidence): smoke-mempressure passed on the fixed tree (`PRADYOS_MEM_I6 mapped=1 state=2 bad=0`); with M24h applied it failed on I6 only (`bad=512`), every other arm passing. The CI mutant run on the new head is the evidence.
 - Size: unchanged (default 1,860,056 B, no warnings).
 
+## 2026-12-10 — C2.2 P1: open file descriptions (DDR-1213 P1, P1.1)
+
+- New `struct vfs_ofd` (`kernel/fs/vfs/vfs.h`): the shared `struct vfs_file`, the offset, a reference count and a sleeping lock. `sys_open` makes one; `fd_clone` (fork, thread create) and `sys_dup2` take a reference instead of copying; `fd_free` drops one and the last drop frees it.
+- FD_VFS entries hold `ofd` in place of `file`. The offset lives in the description; read, write, the io_uring read and write, lseek, ftruncate and fsync hold its lock. The access mode and capability stay in each entry (fixed at open).
+- Fixes DDR-1213 §1.1: after `fork` or `dup2`, both fds now share one offset (POSIX), and a FAT32 file grown through one fd reads in full through its dup.
+- Gate: new `smoke-vfs` (shard 4, 180 s, strict; `user/vfstest.c`), arms O1 (dup2), O2 (fork), O3 (FAT32 size), O4 (close keeps the other's description). Mutants V1, V2, V3 run in CI before merge.
+- **Locally:** zero warnings; after merging `5caa9e2` (#189), default `kernel.bin` 1,868,248 B (sha256 `0bed7d7a383c49c2…`, +8,192 B for the embedded probe), `LOCKDEP=1` 1,884,632 B and `RCU_TORTURE=1` 1,884,632 B (15,912 B under the 1,900,544 B gate), `ZANCHOR_TEST=1` 1,868,248 B. `smoke-vfs` PASS; on the tree before P1, O1, O2 and O3 fail and O4 passes. `smoke-shell` PASS.
+- **Not gated:** two threads reading one description at once (disjoint ranges under the lock); the io_uring, lseek-race and ftruncate paths under sharing.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P1.2: `writev` holds the description lock across its vectors (Codex on #191)
+
+- `kernel/syscall/sys_io.c`: an FD_VFS `writev` takes the description's lock once and writes every vector with `vfs_fd_write_locked`. Before, each vector went through `fd_write_user`, which took and dropped the lock per call, so a sharer could advance the shared offset between two vectors of one `writev`.
+- **Locally:** zero warnings; default `kernel.bin` unchanged at 1,868,248 B. `smoke-vfs` PASS, `smoke-shell` PASS.
+- **Not gated:** two threads racing inside one `writev`.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P1.3: `writev` mode check and budget charge; a killed thread releases its description lock (CodeRabbit on #191)
+
+- `kernel/syscall/sys_io.c`: the FD_VFS `writev` branch now makes the two checks `fd_write_user` makes, in the same order. First the access mode (an `O_RDONLY` description returns `-EBADF`, so a refused write costs no budget), then the DDR-1170 lifetime-budget charge before each vector's bytes move. When the charge fails, the lock is released before `sched_exit(137)`. P1.2 had skipped both.
+- `kernel/fs/vfs/vfs.{c,h}`: `vfs_ofd_lock`/`vfs_ofd_unlock` record the held description in a new thread field, `ofd_held`. `vfs_ofd_exit_release` releases it if this thread still owns the lock. All eight description-lock sites (`sys_file.c`, `sys_io.c`, `sys_io_uring.c`, `sys_proc.c`) use them; none nests.
+- `kernel/proc/sched.{c,h}`: `ofd_held` is initialised in `sched_create_state` (kmalloc does not zero), and `sched_exit` calls `vfs_ofd_exit_release` after the mm-lock release. Before, a thread SIGKILLed inside `yield()` while holding a description lock exited still owning it, and a sharer in another process slept on it forever.
+- **Locally:** zero warnings in all four builds. Sizes: default `kernel.bin` 1,868,248 B (unchanged); `LOCKDEP=1` 1,888,728 B (11,816 B under the 1,900,544 B gate); `RCU_TORTURE=1` 1,884,632 B; `ZANCHOR_TEST=1` 1,872,344 B. `smoke-vfs` PASS (O1–O4), `smoke-shell` PASS.
+- **Not gated:** the `writev` mode check, the per-vector budget charge, and the release on a kill while holding the lock.
+
 QEMU (TCG) only, not verified on real hardware.

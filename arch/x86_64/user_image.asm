@@ -626,3 +626,9 @@ global pcachetest_elf_end
 pcachetest_elf:
     incbin "build/pcachetest.elf"   ; DDR-1190 A3: smoke-pagecache
 pcachetest_elf_end:
+
+global vfstest_elf
+global vfstest_elf_end
+vfstest_elf:
+    incbin "build/vfstest.elf"      ; DDR-1213 P1: smoke-vfs
+vfstest_elf_end:

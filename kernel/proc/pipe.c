@@ -9,7 +9,7 @@
 #include "console.h"     /* DDR-790: kputs/kputhex/kputdec for the destroy trace */
 #include "sched.h"
 #include "fd.h"
-#include "vfs.h"          /* struct vfs_file (dup2 of an FD_VFS) */
+#include "vfs.h"          /* vfs_ofd_get (dup2 of an FD_VFS, DDR-1213 P1) */
 #include "shm.h"          /* shm_hold (dup2 of an FD_SHM, DDR-1178 A3) */
 #include "syscall.h"
 #include "uaccess.h"
@@ -144,7 +144,7 @@ static void install(struct fd_entry *e, struct pipe *p, int flags) {
     e->off   = 0;
     e->mnt   = -1;
     e->cap   = 0;
-    e->file  = 0;
+    e->ofd   = 0;
 }
 
 static long sys_pipe(long ufds, long a2, long a3, long a4, long a5, long a6) {
@@ -198,11 +198,8 @@ static long sys_dup2(long a_old, long a_new, long a3, long a4, long a5, long a6)
         pipe_incref(ne->pipe, ne->flags == PIPE_WRITE_END);
     } else if (ne->kind == FD_SHM) {
         shm_hold(ne->mnt);                  /* DDR-1178 A3.2: one per entry */
-    } else if (ne->kind == FD_VFS && ne->file) {
-        struct vfs_file *nf = (struct vfs_file *)kmalloc(sizeof(struct vfs_file));
-        if (!nf) { ne->kind = FD_NONE; ne->file = 0; return -ENOMEM; }
-        memcpy(nf, oe->file, sizeof(struct vfs_file));
-        ne->file = nf;                     /* independent open-file copy */
+    } else if (ne->kind == FD_VFS && ne->ofd) {
+        vfs_ofd_get(ne->ofd);              /* DDR-1213 P1: one description */
     }
     return newfd;
 }

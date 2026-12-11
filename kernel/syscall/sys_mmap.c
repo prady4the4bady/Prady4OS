@@ -253,24 +253,24 @@ static long shm_fd_map(struct tcb *t, int obj, uint64_t addr, uint64_t len, int 
 #define OF_RDWR     2
 static long file_shared_map(struct tcb *t, struct fd_entry *fe, uint64_t addr,
                             uint64_t len, int prot, long a_off) {
-    if (!fe->file)
+    if (!fe->ofd)
         return -ENODEV;
     int acc = fe->flags & OF_ACCMODE;
     if (acc == OF_WRONLY)
         return -EACCES;                          /* a mapping reads the file */
     uint64_t ident;
-    if (vfs_ident(fe->file, &ident) != 0)
+    if (vfs_ident(&fe->ofd->file, &ident) != 0)
         return -ENODEV;                          /* the fs cannot name the file */
     /* Write-capable: an O_RDWR fd on a filesystem that overwrites in place
      * (D5). The check reads the stored open mode; DDR-1182 enforces it for
      * write(2) as well. */
-    int wok = acc == OF_RDWR && vfs_shared_write(fe->file->mnt) &&
+    int wok = acc == OF_RDWR && vfs_shared_write(fe->ofd->file.mnt) &&
               vfs_write_authorized(fe->cap);   /* A4.8: once, as the mapper */
     if ((prot & PROT_WRITE) && !wok)
         return -EACCES;
     if (a_off < 0 || ((uint64_t)a_off & (PAGE_SIZE - 1)))
         return -EINVAL;
-    uint64_t size = fe->file->size;
+    uint64_t size = fe->ofd->file.size;
     if (size == 0)
         return -EINVAL;
     uint64_t fpages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
@@ -292,7 +292,7 @@ static long file_shared_map(struct tcb *t, struct fd_entry *fe, uint64_t addr,
      * thread) is never charged again (A4.2). */
     if (wok && vfs_write_prepay(npages * PAGE_SIZE) < 0)
         return -EAGAIN;
-    int obj = shm_file_attach(fe->file, ident, fe->cap);
+    int obj = shm_file_attach(&fe->ofd->file, ident, fe->cap);
     if (obj < 0)
         return obj;
     if (first + npages > shm_obj_npages(obj)) {
@@ -351,7 +351,7 @@ static long fixed_replace(struct tcb *t, struct fd_entry *fe, uint64_t addr,
         if (!frame)
             return -ENOMEM;
         if (fe) {
-            int n = vfs_read(fe->cap, fe->file, (uint64_t)a_off + i * PAGE_SIZE,
+            int n = vfs_read(fe->cap, &fe->ofd->file, (uint64_t)a_off + i * PAGE_SIZE,
                              frame, (uint32_t)PAGE_SIZE);
             if (n < 0) {
                 ptnode_free(frame);
@@ -488,7 +488,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
             return -EBADF;
         if (fe->kind == FD_SHM)
             return -EINVAL;                     /* DDR-1178 A3.2: no private copy */
-        if (fe->kind != FD_VFS || !fe->file)
+        if (fe->kind != FD_VFS || !fe->ofd)
             return -ENODEV;                     /* a pipe or the console has no
                                                  * byte at an offset. Distinct
                                                  * from -EBADF on purpose, per
@@ -567,7 +567,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
          * end must read as. So the correct behaviour falls out of doing nothing,
          * and only a NEGATIVE return needs a branch. */
         if (fe) {
-            int n = vfs_read(fe->cap, fe->file,
+            int n = vfs_read(fe->cap, &fe->ofd->file,
                              (uint64_t)a_off + i * PAGE_SIZE,
                              frame, (uint32_t)PAGE_SIZE);
             if (n < 0) {
@@ -866,7 +866,7 @@ static long sys_shm_open_impl(long a_name, long a_oflag, long a_mode, long a4, l
     e->kind  = FD_SHM;
     e->mnt   = obj;
     e->off   = 0;
-    e->file  = 0;
+    e->ofd   = 0;
     e->pipe  = 0;
     e->epoll = 0;
     e->cap   = 0;
