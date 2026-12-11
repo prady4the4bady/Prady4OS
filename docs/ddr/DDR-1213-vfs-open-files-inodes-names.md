@@ -112,6 +112,16 @@ run, so each is marked "from the code".
     locally on `f349505` plus the gate: `off1=1 off2=1`, `b`; `p`;
     `got=0`). O4 guards the reference count P1 adds; V3 is what shows it is
     not vacuous.
+- **P1.2, `writev` holds the lock across its vectors** (Codex on #191,
+  4880991082). `sys_writev` wrote each vector through `fd_write_user`,
+  which takes and drops the description's lock per call. Two sharers of
+  one description could then interleave: another writer advances the
+  shared offset between this call's vectors. An FD_VFS `writev` now takes
+  the lock once and writes every vector under it (`vfs_fd_write_locked`),
+  with the same stop rules as before (an error ends it, and a short write
+  ends it with the count so far). Not gated: showing the interleave needs
+  two threads racing inside one `writev`, and no gate controls that
+  timing. There is no `readv` syscall to match.
 
 ### P2. The inode table and deferred deletion (removes the A3.16 limit)
 
