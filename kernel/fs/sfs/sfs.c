@@ -416,7 +416,7 @@ static void sfs_freelist_load(struct sfs_ctx *c, uint64_t blk) {
      * at that block would hand the allocator arbitrary "free" runs and then
      * write real data over live blocks — silent cross-file corruption. An
      * unrecognised list is dropped: blocks leak, which is bounded and safe. */
-    if (fl->magic == SFS_FREELIST_MAGIC && fl->count <= 254) {
+    if (0 && /* MUTANT V4r: the loader loads nothing */ fl->magic == SFS_FREELIST_MAGIC && fl->count <= 254) {
         for (uint32_t i = 0; i < fl->count; i++) {
             /* Each run must lie inside the volume and below the high water, or
              * it is not a block this filesystem ever allocated. */
