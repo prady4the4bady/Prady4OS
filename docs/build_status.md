@@ -8518,7 +8518,7 @@ QEMU (TCG) only, not verified on real hardware.
 - `wr_block` and `sfs_barrier` return the device result. One publication path (`sfs_publish`) checks the list write, the barrier, the journal write and the superblock write; a failure returns `-EIO` and sets `c->failed`, after which every change on that mount returns `-EIO`.
 - `sfs_unlink` queues its frees only after the tombstone insert succeeds.
 - `kernel/fs/sfs/sfs.h`: the superblock takes `free_list_alt`, `orphan_count`, a pad and `orphans[32]` from `reserved` (3,736 B to 3,464 B). P2a always writes `orphan_count` 0; P2c fills it.
-- Gate: `sfs_selftest_journal` steps (4) to (7), arms I8 (`[sfs] txnfree a_ok=1`), I9 (`[sfs] cowlist crash ok=1`), I10 (`[sfs] cowlist replay ok=1`), I10b (`[sfs] cowlist commit ok=1`), sentinels in `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-rw`. Mutants V4g, V4h, V4i, V4k run in CI before merge.
+- Gate: `sfs_selftest_journal` steps (4) to (7), arms I8 (`[sfs] txnfree a_ok=1`), I9 (`[sfs] cowlist crash ok=1`), I10 (`[sfs] cowlist replay ok=1`), I10b (`[sfs] cowlist commit ok=1`), sentinels in `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-liveness`. Mutants V4g, V4h, V4i, V4k run in CI before merge.
 - **Locally:** zero warnings in all four builds; default `kernel.bin` 1,876,440 B (sha256 `ac99cd965949254c…`), `LOCKDEP=1` 1,896,920 B (3,624 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,888,728 B, `ZANCHOR_TEST=1` 1,876,440 B, measured on the tree merged with P1.3 (f675e2b). `smoke-fs-sfs-rw` PASS with the four new lines; `smoke-vfs` PASS; `smoke-shell` PASS.
 - **Not gated:** a failed allocation, device write or flush on the publication path (no harness injects one); a failed tombstone insert in `sfs_unlink`. A torn superblock is still not detected (`checksum` is never set or checked): an open defect, older than P2.
 
@@ -8529,5 +8529,18 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel/fs/sfs/sfs.c`: `sfs_create` returns `-EIO` when `c->failed` is set, before walking; `-EIO` when the walk fails because an intermediate directory's publish failed; and passes `sfs_do_create`'s `-EIO` through. Before, those surfaced as `-ENOSPC` or `-ENOENT`. Other failures keep their codes.
 - **Locally:** zero warnings in all four builds; sizes unchanged (default 1,876,440 B, sha256 `d5d1ec46383a40cf…`; `LOCKDEP=1` 1,896,920 B). `smoke-fs-sfs-rw` PASS, `smoke-shell` PASS.
 - **Not gated:** no harness fails a device write.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.2: CodeRabbit review 6292463573 on #192 (DDR-1213 P2a.2)
+
+- `kernel/fs/sfs/sfs.c`: the context keeps the last published root and counters (`pub_root`, `pub_next_free`, `pub_next_inode`), set at mount (after any replay) and after each successful superblock write. Every failure in `sfs_publish` restores them and drops the pending runs, so a failed mount serves only state that is on disk. Before, reads after a failed publish saw the unpublished root. `sfs_snapshot` also drops its new entry when the publish fails.
+- Replay: a journal record whose `SJX1` magic is present but whose second area fails its CRC or names an invalid list block is not replayed; the superblock's root and list stand. Before, such a record was treated as pre-P2 and its root was installed with the superblock's list. A record without the magic replays as before.
+- A failed replay checkpoint keeps the mount (readable; writes return `-EIO`) and now prints `[sfs] replay checkpoint failed: writes return -EIO until remount`.
+- Self-tests: I8 requires the begin, unlink, 16-block write and abort to succeed (`txnfree FAIL reason=steps` otherwise); I9 requires the unlink, A9's run freed in memory and the crash-point publish to return 0 (`cowlist crash FAIL reason=steps`); I10 and I10b free D (32 KiB, one 8-block run) first and require the loaded list to hold D's run. New mutant V4r (a loader that loads nothing), expected red on I10 and I10b.
+- Gate names corrected: the P2a sentinels are in `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-liveness`.
+- Declined: retrying buffered writes after a failure. The failed state stays fail-stop until remount; `fsync`, `sync` and unmount return the error, unmount keeps the mount (A3.13), and only an explicit `vfs_txn_abort` discards buffers.
+- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,876,440 B (sha256 `08fd13048bddd16c…`), `LOCKDEP=1` 1,896,920 B (3,624 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,896,920 B (+8,192 B, one page), `ZANCHOR_TEST=1` 1,876,440 B. `smoke-fs-sfs-rw`, `smoke-fs-liveness`, `smoke-fs` and `smoke-shell` PASS; the four arms print `=1`.
+- **Not gated:** the publish-failure restore, the damaged-`SJX1` rule and the checkpoint line (no harness fails a device write or damages a record).
 
 QEMU (TCG) only, not verified on real hardware.
