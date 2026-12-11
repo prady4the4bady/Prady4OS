@@ -135,9 +135,31 @@ why arm B exists too.
 - **B2:** keep the restore and the check (arm B stays green), then leave the bucket
   in the proof's refusing state: `fs_write_budget = 0`,
   `fs_budget_tick = g_ticks + 1000000`. Expected: red on arm I in
-  `smoke-iso-userspace`, deterministically, since no refill can happen for 10,000 s.
-  Other SFS gates (`smoke-fs-sfs-rw`, `smoke-sfs-dirs`) may also go red; that is
-  allowed.
+  `smoke-iso-userspace`. The reason is not that no refill can happen for
+  10,000 s: the first refused write stamps `fs_budget_tick = now`, so a later
+  tick refills again. It is that between `fs_budget_proof(cap, mnt)` and the
+  64 KiB `vfs_write` in `fs_write_test` the init thread makes no budgeted write,
+  so the 64 KiB write is the first to meet the empty bucket with a future tick,
+  gets `-EAGAIN`, and `byte-exact OK` never prints (corrected after CodeRabbit
+  on #193, comment 4885011959). Other SFS gates (`smoke-fs-sfs-rw`,
+  `smoke-sfs-dirs`) may also go red; that is allowed.
+
+### CI evidence (#193, head `722a349`, merged as `4d1e19e`)
+
+- Head green on all 20 jobs: run
+  [48742548346](https://github.com/prady4the4bady/Prady4OS/actions/runs/48742548346).
+- **B1** (`mut/ddr1214m-B1`, run
+  [48742544139](https://github.com/prady4the4bady/Prady4OS/actions/runs/48742544139)):
+  red on arm B (`PRADYOS_FS_BUDGET_FAIL`, shard 8) and arm I (shard 0,
+  `SFS 64K write/read`). Also red on shard 3 `smoke-scroll` ("compositor saw no
+  wheel"), mechanism not established; the same shard is green on the head.
+- **B2** (`mut/ddr1214m-B2`, run
+  [48749594412](https://github.com/prady4the4bady/Prady4OS/actions/runs/48749594412)):
+  red on arm I (shard 0, `SFS 64K write/read`). It is also red on most other
+  shards through existing checks: the global forbidden `hier dirs FAIL`
+  (disk boots), and `smoke-fs`'s required `byte-exact OK` (shard 9). Shard 8
+  stopped at `smoke-rqstress` before reaching `smoke-fs-budget`, so CI did not
+  show arm B green under B2; locally on `afe5bc0` it was green.
 
 ## 5. Honesty labels
 
