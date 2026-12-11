@@ -661,6 +661,18 @@ only decides which PR carries which part. This was decided under the
 Each of the three is its own PR off `dev/phase1`, with its arms and mutants
 shown red in CI before merge.
 
+**P2a.1 (Dec 11, Codex on #192): a failed mount answers `-EIO` on create
+too.** Once `c->failed` is set, `sfs_do_create` returns `-EIO`, but
+`sfs_create` turned every nonzero result into `-ENOSPC`. A create whose
+intermediate directory fails mid-walk lost the error too: `sfs_walk`
+returns -1, which `sfs_create` maps to `-ENOENT`. Every other SFS entry
+point (write, truncate, unlink, rename, set_tag) already checks
+`c->failed` first. `sfs_create` now does the same: `-EIO` up front, `-EIO`
+when the walk fails with `c->failed` set, and `-EIO` passed through from
+`sfs_do_create`. The other failures keep their codes (`-ENOENT` for an
+unresolvable path, `-ENOSPC` for no inode or extent or a name clash). Not
+gated: no harness fails a device write (the same limit P2a records).
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
