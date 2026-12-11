@@ -617,6 +617,215 @@ New mutants:
 Before P2's code commit this amendment is reported on #45, as §4's
 operator-answers note requires.
 
+#### P2 amendment B (Dec 11): P2 lands as three PRs, P2a, P2b and P2c
+
+P2 as written has seventeen gate arms and seventeen mutants. One PR that
+large cannot be reviewed or bisected well, so P2 lands in three PRs, in the
+order its own text already requires (the reclaim lands only with or after
+the copy-on-write free list). Nothing in P2's design changes; the split
+only decides which PR carries which part. This was decided under the
+"take the safest option" rule of 7600369636 and is reported on #45.
+
+- **P2a, SFS free-list safety** (kernel only; no VFS change):
+  - the pending list (`pending_runs`), moved into `free_runs` only after the
+    superblock write succeeds; `sfs_txn_abort` clears it;
+  - the copy-on-write free list (`free_list_alt`), saved exactly once per
+    commit, and `sfs_write_super` no longer saves it;
+  - the journal record's second area (`"SJX1"`, its own CRC) carrying
+    `free_list_blk`; replay installs it;
+  - `wr_block` and `sfs_barrier` return the device result; a failed
+    save, journal write or superblock write returns `-EIO` and sets
+    `c->failed`;
+  - `sfs_unlink` queues its frees only after the tombstone `bt_insert`
+    succeeds.
+  - The superblock fields and the journal's second area are laid out in
+    full in P2a, as amendment A gives them: `free_list_alt`,
+    `orphan_count`, the pad and `orphans[32]`. P2a always writes
+    `orphan_count` 0. So P2c changes no on-disk layout.
+  - Arms I8, I9, I10, I10b (bits 8, 16, 32, 64 of `sfs_selftest_journal`);
+    mutants V4g, V4h, V4i, V4k. Each new step prints its own line, so
+    each mutant's red is visible on its own arm, not only as the journal
+    line's `FAIL`.
+- **P2b, the inode table and orphans:** `struct vfs_inode`; one handle per
+  file; the unlink rekey; the rename rekey; the inode's key used by every
+  cache operation; the `dirent_clus` guard; `O_TRUNC` through
+  `vfs_truncate`; `fat32_truncate` to 0; the `release` op and the
+  name-only unlink flag. Arms I1, I1b, I2, I3, I4, I4b, I5, I7, I11, I13,
+  I14; mutants V4, V4b, V5, V4c, V4d, V4f, V4j, V4n, V4o, V4p, V4q.
+  Until P2c, a crash with an SFS orphan open leaks its blocks, the same
+  recorded limit FAT32 has; it never frees a block a file still uses.
+- **P2c, reclaim and the orphan list:** `sfs_truncate` frees what it drops
+  (I6, V4e); the orphan list is filled, published and walked at mount
+  (amendment A: I12, I12b, V4l, V4m).
+
+Each of the three is its own PR off `dev/phase1`, with its arms and mutants
+shown red in CI before merge.
+
+**P2a.1 (Dec 11, Codex on #192): a failed mount answers `-EIO` on create
+too.** Once `c->failed` is set, `sfs_do_create` returns `-EIO`, but
+`sfs_create` turned every nonzero result into `-ENOSPC`. A create whose
+intermediate directory fails mid-walk lost the error too: `sfs_walk`
+returns -1, which `sfs_create` maps to `-ENOENT`. Every other SFS entry
+point (write, truncate, unlink, rename, set_tag) already checks
+`c->failed` first. `sfs_create` now does the same: `-EIO` up front, `-EIO`
+when the walk fails with `c->failed` set, and `-EIO` passed through from
+`sfs_do_create`. The other failures keep their codes (`-ENOENT` for an
+unresolvable path, `-ENOSPC` for no inode or extent or a name clash). Not
+gated: no harness fails a device write (the same limit P2a records).
+
+**P2a.2 (Dec 11, CodeRabbit review 6292463573 on #192).** Eight findings;
+six change the design or the gate, one is kept as designed with a log line,
+one is declined.
+
+1. *Gate names.* The four P2a sentinels are in `smoke-fs`,
+   `smoke-fs-sfs-rw` and `smoke-fs-liveness` (`Makefile`), not
+   `smoke-fs-rw`; the records are corrected.
+2. *A failed mount serves the last published state.* A mutation replaces
+   `c->root_btree` before it publishes; when the publish fails, reads went on
+   seeing the unpublished root (an unlinked file absent, a created one
+   present) though no superblock names it. The context now keeps the last
+   published root and counters (`pub_root`, `pub_next_free`,
+   `pub_next_inode`), set at mount (after a replay, from the replayed
+   record, which is itself published) and after every successful superblock
+   write. Every failure in `sfs_publish` restores them and drops the pending
+   runs (a leak, never a reuse, as before). The B-tree is copy-on-write, so
+   restoring the root is the same three assignments `sfs_txn_abort` makes.
+   The next mount still decides whether the failed commit reached the disk
+   (the cases above); this mount shows only what it knows is on disk. Not
+   gated: no harness fails a device write.
+3. *Declined: retrying buffered writes after a failure.* The failed state
+   stays fail-stop, cleared only by a new mount, as written above: this
+   mount does not write to a device that failed it. The loss is not
+   silent: write-back errors reach `fsync`, `sync` and unmount, and unmount
+   keeps the mount and its pages while write-back fails (A3.13).
+   `vfs_txn_abort` drops buffered pages because the caller asked to discard
+   the transaction. Recorded limit: data written to a buffer and not written
+   back before the failure does not reach this mount's disk; the caller
+   learns it from `fsync`, `sync` or unmount.
+4. *A damaged second area is not a pre-P2 record.* Replay treated a record
+   whose `SJX1` area failed its CRC like a record from before P2: it
+   installed the record's root with the superblock's list, which can name
+   runs that root uses. A record is now pre-P2 only when `ext_magic` is not
+   `SJX1`. With the magic present and the area's CRC, or its list block,
+   invalid, the record is not replayed and the superblock's root and list
+   stand, a pair published together. (Both areas lie in the record's first
+   512 bytes, so a torn sector write does not separate them; this is media
+   damage.) Not gated.
+5. *Kept, with a line: a failed replay checkpoint.* When the superblock
+   write that checkpoints a replay fails, the mount sets `c->failed` and is
+   kept: reads serve the replayed state, which the journal holds on disk,
+   and every write returns `-EIO`. Failing the mount would hide readable
+   data. The mount now prints `[sfs] replay checkpoint failed: writes
+   return -EIO until remount`, so the state is visible. Not gated.
+6. *I8 must reach its steps.* The arm now requires `sfs_txn_begin`, the
+   unlink of A8, the write of B8 as one 16-block run, and `sfs_txn_abort`
+   to succeed before it compares A8's CRC; otherwise it prints `txnfree
+   FAIL reason=steps`.
+7. *I9 must reach the crash point.* The arm requires the unlink to succeed,
+   A9's data run to be among the freed runs in memory (pending or free),
+   and `sfs_publish(..., SFS_CRASH_AFTER_SAVE)` to return 0 before the
+   remount checks; otherwise `cowlist crash FAIL reason=steps`.
+8. *I10 and I10b keep a known free run.* Before the transaction, D (32 KiB,
+   one 8-block run) is written and unlinked in a plain commit. The
+   allocator is exact-fit and nothing in the step asks for 8 blocks, so D's
+   run stays free. After the remount the loaded list must hold D's run and
+   must not hold B's. A loader that drops every entry now fails both arms.
+   New mutant V4r: `sfs_freelist_load` loads nothing; expected red on I10
+   and I10b.
+
+**P2a.3 (Dec 11, CodeRabbit 4882882397 on #192; replaces P2a.2 item 4).**
+`ext_magic` lies outside both CRCs. Damage to those four bytes alone made
+a P2 record look like a pre-P2 one, and the pre-P2 path replayed the root
+with the superblock's list, which can name runs that root uses (in the I10
+crash it names C's run, which B now holds). No check on the magic can tell
+damage from a genuine pre-P2 record, so the rule no longer depends on it:
+
+- A record whose base CRC is valid and whose second area is valid (magic,
+  CRC, and a list block below the record's `next_free`) replays its root
+  with the list it names, as before.
+- Any other record with a valid base CRC (magic absent or damaged, area
+  CRC bad, list block invalid) replays its root and counters with **no**
+  free list: the in-memory list is emptied and `free_list_blk` set to 0
+  before the checkpoint, so the superblock names no list. Every run free
+  at that point leaks (bounded, never a reuse); the next save allocates a
+  list block afresh. This also covers genuine pre-P2 records, which before
+  P2a carried the same pairing hazard.
+- P2a.2 item 4 (do not replay when the magic is present but the area is
+  damaged) is withdrawn: the base CRC vouches for the root, and replaying
+  without reclamation keeps the committed transaction at no reuse risk.
+
+Gate: new self-test step (8), arm I10c, bit 128: the I10 crash, then the
+record's `ext_magic` is overwritten on disk, then a remount. B must read
+back intact (the root replayed), neither B's run nor its inode block may be
+in the loaded list, and the superblock must name no list. Sentinel
+`[sfs] cowlist nomagic ok=1` in `smoke-fs-sfs-rw`, `smoke-fs` and
+`smoke-fs-liveness`. Vacuity: on the tree before this note, the damaged
+record takes the pre-P2 path and loads the superblock's list, which holds
+C's run, the run B now uses, so the arm is red there. New mutant V4s: the
+pre-P2 path keeps the superblock's list; expected red on I10c only.
+
+**P2a.4 (Dec 11, CI run 48710334442 on #192, shard 2).** `smoke-part`
+failed on `7496cfa` with `[part] trace plain=DDDDFSF txn=LFJFSF`. The
+pins are `plain=DDDLFSF txn=FJLFSF` (DDR-1143 §10.2). Two causes, both
+from P2a, and both present since its first code commit; I had not run
+`smoke-part` locally:
+
+1. The trace device in `kernel/main.c` labels a write `L` only when it
+   lands in the one list block it read from the superblock after the
+   warm-up commit. P2a alternates between two list blocks, so the next
+   save lands in the other one and prints as `D`.
+2. P2a saves the list before the journal record, because the record now
+   names the list block (P2a, copy-on-write list). The transaction window
+   therefore starts with the list save and its barrier: `L F J F S F`,
+   not `F J L F S F`.
+
+Decision:
+
+- The classifier labels a write `L` when it lands in the recorded list
+  block **or** when the block written starts with the list magic
+  (`SFS_FREELIST_MAGIC`, moved from `sfs.c` to `sfs.h` so both use one
+  definition). The block layout stays the primary rule; the magic covers
+  the alternate block, whose number the superblock never names.
+- The pins become `plain=DDDLFSF` (unchanged) and `txn=LFJFSF`. The new
+  transaction pin is stricter than the old one for what P2a needs: the
+  list block, which the record now names, must be written and flushed
+  before the record (`L F J`). The old pin `F J L` would now mean a
+  record naming a list block that is not yet durable. Data written before
+  the window is still flushed before `J`: the same barrier covers it.
+- DDR-1143 §10.2's table gets a note that the transaction pin changed here.
+
+Vacuity: on `7496cfa` the line reads `plain=DDDDFSF txn=LFJFSF`, so the
+new `plain` pin is red there (cause 1). On the pre-P2a tree the line
+reads `txn=FJLFSF`, so the new `txn` pin is red there.
+
+Mutant V4t: drop the barrier in `sfs_journal_write` before the record is
+written. Expected `txn=LJFSF`: red on `smoke-part` only. V4i (journal
+before save) also changes the order; it is expected red on `smoke-part`
+as well as on its SFS arms.
+
+**P2a.5 (Dec 11, CodeRabbit review 6293026893 on #192).** A failed mount
+still admitted buffered appends. `sfs_defer_reserve` is the VFS's question
+"may this append wait in the append buffer" (DDR-1190 A3.17), and it did
+not check `c->failed`. After an unrelated publish failure, a one-byte
+append at EOF was taken into the buffer and `write` returned 1. The later
+`fsync` answers `-EIO` and keeps the buffer, so nothing is lost silently,
+but the mount accepted data it can no longer persist. That contradicts the
+fail-stop latch (P2a.2 item 3). `sfs_defer_reserve` now returns `-EIO`
+first when `c->failed` is set. Every VFS caller treats a negative answer
+as "do not buffer" (`kernel/fs/vfs/vfs.c`: the new-buffer path returns 0
+and the write goes to `sfs_write`, which answers `-EIO`). Healthy mounts
+are unchanged. Not gated: no harness fails a device write (the same limit
+as P2a.1).
+
+Size: the check alone put the `LOCKDEP=1` build's `.text` 23 B past a
+4 KiB boundary (1,901,016 B against the 1,900,544 B gate). The journal
+self-test, `sfs_selftest_journal` (3,881 B, run only by the self-test
+gates), is now compiled with `__attribute__((minsize))`. That makes it 54 B
+smaller and brings `LOCKDEP=1` back to 1,896,920 B, with 25 B of `.text`
+slack. Its behaviour is unchanged; the five arms and their sentinels are
+the check. The size question for P2b (#45, 7604548717) is now more
+pressing: the next kernel change of any size will likely need it answered.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with

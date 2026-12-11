@@ -16,6 +16,7 @@ struct blk_device;                     /* kernel/drivers/blk/blk.h */
 #define SFS_VERSION    2u              /* v2: B+tree + inodes (slice 4e)        */
 #define SFS_BLOCK_SIZE 4096u
 #define SFS_SECTORS_PER_BLOCK (SFS_BLOCK_SIZE / 512u)   /* 8 sectors/block      */
+#define SFS_FREELIST_MAGIC 0x4C465346u  /* 'SFFL': first word of a free-list block */
 
 /* B+tree key-type flags (top bits of the uint64 key). */
 #define SFS_KEY_TYPE_MASK 0xC000000000000000ull
@@ -49,6 +50,8 @@ struct sfs_snap {
 };
 
 /* Superblock (block 0), padded to a full 4 KiB block. */
+#define SFS_MAX_ORPHANS 32u            /* DDR-1213 P2 amendment A */
+
 struct sfs_superblock {
     uint64_t magic;
     uint32_t version;
@@ -67,8 +70,17 @@ struct sfs_superblock {
     uint32_t checksum;                 /* CRC32 of the superblock (0 = unset)    */
     uint32_t snapshot_count;           /* number of retained snapshots           */
     struct sfs_snap snapshots[SFS_MAX_SNAPSHOTS];   /* 256 bytes                 */
-    uint8_t  reserved[3736];           /* pad to 4096 (360 B of fields above)    */
+    /* DDR-1213 P2 amendments A and B: taken from `reserved`, which an image
+     * from before P2 has zeroed, so it reads as "no alternate list block, no
+     * orphans". `free_extent_tree` names the current free-list block and
+     * `free_list_alt` the other one, which the next save writes. */
+    uint64_t free_list_alt;
+    uint32_t orphan_count;             /* P2c fills it; P2a always writes 0      */
+    uint32_t orphan_pad;
+    uint64_t orphans[SFS_MAX_ORPHANS];
+    uint8_t  reserved[3464];           /* pad to 4096 (632 B of fields above)    */
 };
+_Static_assert(sizeof(struct sfs_superblock) == 4096, "sfs superblock != 4096");
 
 /* B+tree node types. */
 #define SFS_NODE_LEAF     1u

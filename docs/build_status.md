@@ -8510,4 +8510,64 @@ QEMU (TCG) only, not verified on real hardware.
 - **Locally:** zero warnings in all four builds. Sizes: default `kernel.bin` 1,868,248 B (unchanged); `LOCKDEP=1` 1,888,728 B (11,816 B under the 1,900,544 B gate); `RCU_TORTURE=1` 1,884,632 B; `ZANCHOR_TEST=1` 1,872,344 B. `smoke-vfs` PASS (O1–O4), `smoke-shell` PASS.
 - **Not gated:** the `writev` mode check, the per-vector budget charge, and the release on a kill while holding the lock.
 
+## 2026-12-11 — C2.2 P2a: SFS free-list safety (DDR-1213 P2, amendments A and B)
+
+- `kernel/fs/sfs/sfs.c`: `free_run` queues to a new `pending_runs` list; the runs join `free_runs` only after the superblock write succeeds, and `sfs_txn_abort` drops them. Before, a run freed in a transaction could be reused in it and then named again by the root the abort restored, and a run freed outside one could be reused before the superblock was written.
+- The free list is copy-on-write: two blocks, `free_extent_tree` and the new `free_list_alt`. The one save per commit writes the block the published superblock does not name, then swaps the names; `sfs_write_super` no longer saves the list. Before, the one block was rewritten in place, so a crash between the list and superblock writes paired a root with the wrong list (DDR-889's in-place write, closed here).
+- The journal record gains a second area (`"SJX1"`, its own CRC over 272 bytes) naming the list block; replay loads that list with the replayed root. The first CRC's 40-byte span is unchanged, so records from before P2 replay as before.
+- `wr_block` and `sfs_barrier` return the device result. One publication path (`sfs_publish`) checks the list write, the barrier, the journal write and the superblock write; a failure returns `-EIO` and sets `c->failed`, after which every change on that mount returns `-EIO`.
+- `sfs_unlink` queues its frees only after the tombstone insert succeeds.
+- `kernel/fs/sfs/sfs.h`: the superblock takes `free_list_alt`, `orphan_count`, a pad and `orphans[32]` from `reserved` (3,736 B to 3,464 B). P2a always writes `orphan_count` 0; P2c fills it.
+- Gate: `sfs_selftest_journal` steps (4) to (7), arms I8 (`[sfs] txnfree a_ok=1`), I9 (`[sfs] cowlist crash ok=1`), I10 (`[sfs] cowlist replay ok=1`), I10b (`[sfs] cowlist commit ok=1`), sentinels in `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-liveness`. Mutants V4g, V4h, V4i, V4k run in CI before merge.
+- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,876,440 B (sha256 `ac99cd965949254c…`), `LOCKDEP=1` 1,896,920 B (3,624 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,888,728 B, `ZANCHOR_TEST=1` 1,876,440 B, measured on the tree merged with P1.3 (f675e2b). `smoke-fs-sfs-rw` PASS with the four new lines; `smoke-vfs` PASS; `smoke-shell` PASS.
+- **Not gated:** a failed allocation, device write or flush on the publication path (no harness injects one); a failed tombstone insert in `sfs_unlink`. A torn superblock is still not detected (`checksum` is never set or checked): an open defect, older than P2.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.1: a failed SFS mount answers `-EIO` on create (Codex on #192)
+
+- `kernel/fs/sfs/sfs.c`: `sfs_create` returns `-EIO` when `c->failed` is set, before walking; `-EIO` when the walk fails because an intermediate directory's publish failed; and passes `sfs_do_create`'s `-EIO` through. Before, those surfaced as `-ENOSPC` or `-ENOENT`. Other failures keep their codes.
+- **Locally:** zero warnings in all four builds; sizes unchanged (default 1,876,440 B, sha256 `d5d1ec46383a40cf…`; `LOCKDEP=1` 1,896,920 B). `smoke-fs-sfs-rw` PASS, `smoke-shell` PASS.
+- **Not gated:** no harness fails a device write.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.2: CodeRabbit review 6292463573 on #192 (DDR-1213 P2a.2)
+
+- `kernel/fs/sfs/sfs.c`: the context keeps the last published root and counters (`pub_root`, `pub_next_free`, `pub_next_inode`), set at mount (after any replay) and after each successful superblock write. Every failure in `sfs_publish` restores them and drops the pending runs, so a failed mount serves only state that is on disk. Before, reads after a failed publish saw the unpublished root. `sfs_snapshot` also drops its new entry when the publish fails.
+- Replay: a journal record whose `SJX1` magic is present but whose second area fails its CRC or names an invalid list block is not replayed; the superblock's root and list stand. Before, such a record was treated as pre-P2 and its root was installed with the superblock's list. A record without the magic replays as before.
+- A failed replay checkpoint keeps the mount (readable; writes return `-EIO`) and now prints `[sfs] replay checkpoint failed: writes return -EIO until remount`.
+- Self-tests: I8 requires the begin, unlink, 16-block write and abort to succeed (`txnfree FAIL reason=steps` otherwise); I9 requires the unlink, A9's run freed in memory and the crash-point publish to return 0 (`cowlist crash FAIL reason=steps`); I10 and I10b free D (32 KiB, one 8-block run) first and require the loaded list to hold D's run. New mutant V4r (a loader that loads nothing), expected red on I10 and I10b.
+- Gate names corrected: the P2a sentinels are in `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-liveness`.
+- Declined: retrying buffered writes after a failure. The failed state stays fail-stop until remount; `fsync`, `sync` and unmount return the error, unmount keeps the mount (A3.13), and only an explicit `vfs_txn_abort` discards buffers.
+- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,876,440 B (sha256 `08fd13048bddd16c…`), `LOCKDEP=1` 1,896,920 B (3,624 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,896,920 B (+8,192 B, one page), `ZANCHOR_TEST=1` 1,876,440 B. `smoke-fs-sfs-rw`, `smoke-fs-liveness`, `smoke-fs` and `smoke-shell` PASS; the four arms print `=1`.
+- **Not gated:** the publish-failure restore, the damaged-`SJX1` rule and the checkpoint line (no harness fails a device write or damages a record).
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.3: a journal record without a valid `SJX1` area replays with no free list (CodeRabbit 4882882397 on #192)
+
+- `kernel/fs/sfs/sfs.c`: `ext_magic` lies outside both CRCs, so damage to it alone made a P2 record look pre-P2, and that path replayed the root with the superblock's list (which can name runs the root uses). Now any record with a valid base CRC but no valid second area (magic absent or damaged, area CRC bad, list block invalid) replays root and counters with the in-memory list emptied and `free_list_blk` 0, so the checkpoint names no list: a leak, never a reuse. Replaces P2a.2's "not replayed" rule. The mount prints `[sfs] journal record has no valid free-list area: replayed with no free list`.
+- Self-test: steps (6) I10 and (8) I10c share one loop and one setup helper (`st_reuse_setup`); I10c damages the record's `ext_magic` on disk (`st_damage_magic`) before the remount and requires B intact, B's run and inode block not listed, and no list named by the superblock. Sentinel `[sfs] cowlist nomagic ok=1` added to `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-liveness`. New mutant V4s (the no-area path keeps the superblock's list), expected red on I10c only.
+- **Size:** the first draft put `LOCKDEP=1` at 1,901,016 B, 472 B over the gate (`.text` crossed a 4 KiB boundary by 823 B). Sharing the I10/I10c code brought it back: `LOCKDEP=1` 1,896,920 B, 57 B of `.text` slack before the next boundary.
+- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,876,440 B (sha256 `450173f4557bf851…`), `LOCKDEP=1` 1,896,920 B, `RCU_TORTURE=1` 1,896,920 B, `ZANCHOR_TEST=1` 1,876,440 B. `smoke-fs-sfs-rw`, `smoke-fs-liveness`, `smoke-fs` and `smoke-shell` PASS; all five arms print `=1`.
+- **Not gated:** a damaged area CRC or list block with the magic intact (same path as I10c).
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.4: `smoke-part` trace pins follow the copy-on-write free list (CI run 48710334442 on #192)
+
+- CI run 48710334442, shard 2, failed `smoke-part` on `7496cfa`: `[part] trace plain=DDDDFSF txn=LFJFSF`, pins `plain=DDDLFSF txn=FJLFSF`. The failure was present since P2a's first code commit. I had not run `smoke-part` locally.
+- `kernel/main.c`: the trace device labels a write `L` when it lands in the recorded list block or when the block starts with `SFS_FREELIST_MAGIC`. The list alternates between two blocks and the superblock names one. `SFS_FREELIST_MAGIC` moved from `sfs.c` to `sfs.h`.
+- `Makefile` (`smoke-part`): transaction pin `txn=FJLFSF` → `txn=LFJFSF`. P2a saves and flushes the list before the record that names it. `plain=DDDLFSF` is unchanged.
+- New mutant V4t (no barrier before the journal record), expected `txn=LJFSF`, red on `smoke-part` only. V4i is now also expected red on `smoke-part`.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.5: a failed SFS mount refuses buffered appends (CodeRabbit 6293026893 on #192)
+
+- `kernel/fs/sfs/sfs.c`: `sfs_defer_reserve` returns `-EIO` first when `c->failed` is set. Before, a failed mount still let the VFS take an append at EOF into its append buffer, so `write` returned success for data the mount could not persist (the later `fsync` reported `-EIO` and kept the buffer). Now the VFS does not buffer, and the write reaches `sfs_write`, which answers `-EIO`. Healthy mounts are unchanged.
+- **Size:** the check put `LOCKDEP=1` 23 B past a 4 KiB `.text` boundary (1,901,016 B). `sfs_selftest_journal` (self-test only) is now compiled with `__attribute__((minsize))`: 54 B smaller, `LOCKDEP=1` back to 1,896,920 B with 25 B of `.text` slack.
+- **Not gated:** no harness fails a device write (the same limit as P2a.1).
+
 QEMU (TCG) only, not verified on real hardware.
