@@ -460,16 +460,16 @@ static int sfs_publish_failed(struct sfs_ctx *c) {
 static int sfs_publish(struct sfs_ctx *c, int journal, int crash) {
     if (c->failed)
         return sfs_publish_failed(c);
-    if (sfs_freelist_save(c) != 0)
-        return sfs_publish_failed(c);
-    if (crash == SFS_CRASH_AFTER_SAVE)
-        return 0;
-    if (journal) {
+    if (journal) {                              /* MUTANT V4i: journal first */
         if (sfs_journal_write(c) != 0)
             return sfs_publish_failed(c);
         if (crash == SFS_CRASH_AFTER_JOURNAL)
             return 0;
     }
+    if (sfs_freelist_save(c) != 0)
+        return sfs_publish_failed(c);
+    if (crash == SFS_CRASH_AFTER_SAVE)
+        return 0;
     if (sfs_write_super(c) != 0)
         return sfs_publish_failed(c);
     c->pub_root       = c->root_btree;
@@ -1555,7 +1555,7 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
                 c->next_free  = j->next_free;
                 c->next_inode = j->next_inode;
                 c->generation = j->txn_id - 1;
-                if (ext_ok) {
+                if (0 && ext_ok) {   /* MUTANT V4i: replay ignores the list block */
                     uint64_t old_cur = c->free_list_blk, old_alt = c->free_list_alt;
                     sfs_freelist_load(c, j->free_list_blk);
                     c->free_list_alt = (j->free_list_blk == old_cur) ? old_alt : old_cur;
