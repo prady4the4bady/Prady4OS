@@ -1517,3 +1517,22 @@ void vfs_ofd_put(struct vfs_ofd *o) {
     if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) == 0)
         kfree(o);
 }
+
+void vfs_ofd_lock(struct vfs_ofd *o) {
+    kmutex_lock(&o->lock);
+    current_thread->ofd_held = o;
+}
+
+void vfs_ofd_unlock(struct vfs_ofd *o) {
+    current_thread->ofd_held = 0;
+    kmutex_unlock(&o->lock);
+}
+
+void vfs_ofd_exit_release(struct tcb *t) {
+    struct vfs_ofd *o = (struct vfs_ofd *)t->ofd_held;
+    t->ofd_held = 0;
+    /* Only this thread can be the owner it compares against, so the unlocked
+     * read is stable for that test (the same reasoning as the mm lock). */
+    if (o && __atomic_load_n(&o->lock.owner, __ATOMIC_ACQUIRE) == t)
+        kmutex_unlock(&o->lock);
+}

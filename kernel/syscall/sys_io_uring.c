@@ -102,14 +102,14 @@ static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
             if (e->flags & FD_RB_RO)
                 return -EPERM;       /* DDR-1171: rollback task, existing file */
             struct vfs_ofd *o = e->ofd;  /* DDR-1213 P1: shared offset */
-            kmutex_lock(&o->lock);
+            vfs_ofd_lock(o);
             int n;
             if (shm_vfs_grow_refused(&o->file, o->off, len))
                 n = -EBUSY;          /* DDR-1178 A4.8: a mapped file may not grow */
             else
                 n = vfs_write(e->cap, &o->file, o->off, kbuf, len);
             if (n > 0) o->off += (uint64_t)n;
-            kmutex_unlock(&o->lock);
+            vfs_ofd_unlock(o);
             return n;
         }
         if (e->kind == FD_CONSOLE) {
@@ -126,10 +126,10 @@ static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
         } else if (e->kind == FD_VFS && e->ofd) {
             if (!fd_can_read(e)) return -EBADF;   /* DDR-1182: O_WRONLY */
             struct vfs_ofd *o = e->ofd;           /* DDR-1213 P1 */
-            kmutex_lock(&o->lock);
+            vfs_ofd_lock(o);
             n = vfs_read(e->cap, &o->file, o->off, kbuf, len);
             if (n > 0) o->off += (uint64_t)n;
-            kmutex_unlock(&o->lock);
+            vfs_ofd_unlock(o);
         } else {
             return -EBADF;
         }

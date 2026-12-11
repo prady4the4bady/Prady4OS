@@ -8501,3 +8501,13 @@ QEMU (TCG) only, not verified on real hardware.
 - **Not gated:** two threads racing inside one `writev`.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P1.3: `writev` mode check and budget charge; a killed thread releases its description lock (CodeRabbit on #191)
+
+- `kernel/syscall/sys_io.c`: the FD_VFS `writev` branch now makes the two checks `fd_write_user` makes, in the same order. First the access mode (an `O_RDONLY` description returns `-EBADF`, so a refused write costs no budget), then the DDR-1170 lifetime-budget charge before each vector's bytes move. When the charge fails, the lock is released before `sched_exit(137)`. P1.2 had skipped both.
+- `kernel/fs/vfs/vfs.{c,h}`: `vfs_ofd_lock`/`vfs_ofd_unlock` record the held description in a new thread field, `ofd_held`. `vfs_ofd_exit_release` releases it if this thread still owns the lock. All eight description-lock sites (`sys_file.c`, `sys_io.c`, `sys_io_uring.c`, `sys_proc.c`) use them; none nests.
+- `kernel/proc/sched.{c,h}`: `ofd_held` is initialised in `sched_create_state` (kmalloc does not zero), and `sched_exit` calls `vfs_ofd_exit_release` after the mm-lock release. Before, a thread SIGKILLed inside `yield()` while holding a description lock exited still owning it, and a sharer in another process slept on it forever.
+- **Locally:** zero warnings in all four builds. Sizes: default `kernel.bin` 1,868,248 B (unchanged); `LOCKDEP=1` 1,888,728 B (11,816 B under the 1,900,544 B gate); `RCU_TORTURE=1` 1,884,632 B; `ZANCHOR_TEST=1` 1,872,344 B. `smoke-vfs` PASS (O1–O4), `smoke-shell` PASS.
+- **Not gated:** the `writev` mode check, the per-vector budget charge, and the release on a kill while holding the lock.
+
+QEMU (TCG) only, not verified on real hardware.

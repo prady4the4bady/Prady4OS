@@ -52,6 +52,14 @@ void vfs_ofd_get(struct vfs_ofd *o);
 /* Drop one reference; the last one frees the description. Takes no lock, so
  * thread teardown may call it. */
 void vfs_ofd_put(struct vfs_ofd *o);
+/* DDR-1213 P1.3: take/release the description's lock, recording it in the
+ * current thread's `ofd_held`, so sched_exit can release a lock a killed
+ * thread still holds (yield() ends a SIGKILLed thread mid-syscall). */
+void vfs_ofd_lock(struct vfs_ofd *o);
+void vfs_ofd_unlock(struct vfs_ofd *o);
+/* Called by sched_exit for the exiting thread: release a held description
+ * lock it still owns. */
+void vfs_ofd_exit_release(struct tcb *t);
 
 /* A driver allocates a per-mount context in mount() and receives it back in
  * every other op. ctx-based ops keep all volume state out of file-scope globals

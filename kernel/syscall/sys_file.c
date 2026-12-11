@@ -223,9 +223,9 @@ static long sys_ftruncate(long fd, long len, long a3, long a4, long a5, long a6)
      * this fd was OPENED, so a descriptor opened read-only cannot be
      * truncated later merely because the thread holds CAP_FS_WRITE for
      * something else. Same convention as vfs_write in sys_io.c. */
-    kmutex_lock(&o->lock);
+    vfs_ofd_lock(o);
     int r = vfs_truncate(e->cap, &o->file, (uint64_t)len);
-    kmutex_unlock(&o->lock);
+    vfs_ofd_unlock(o);
     return r != 0 ? -EIO : 0;
 }
 

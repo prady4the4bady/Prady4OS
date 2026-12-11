@@ -175,9 +175,9 @@ static long fd_write_user(struct fd_entry *e, uint64_t uptr, long count) {
      * fewer vfs_write iterations, and each SFS extent now holds a full block so a
      * ring-3 SFS file reaches 4 extents * 4 KiB = 16 KiB instead of ~1 KiB. */
     if (e->kind == FD_VFS && e->ofd) {
-        kmutex_lock(&e->ofd->lock);
+        vfs_ofd_lock(e->ofd);
         long r = vfs_fd_write_locked(e, uptr, count);
-        kmutex_unlock(&e->ofd->lock);
+        vfs_ofd_unlock(e->ofd);
         return r;
     }
 
@@ -331,13 +331,25 @@ static long sys_writev(long fd, long uiov, long iovcnt, long a4, long a5, long a
      * two vectors, so one writev's buffers could end up interleaved. */
     if (e->kind == FD_VFS && e->ofd) {
         long vt = 0;
-        kmutex_lock(&e->ofd->lock);
+        vfs_ofd_lock(e->ofd);
         for (long i = 0; i < iovcnt; i++) {
             if (iov[i].len == 0)
                 continue;
             if (iov[i].len > (uint64_t)__INT32_MAX__) {
                 if (vt == 0) vt = -EINVAL;
                 break;
+            }
+            /* DDR-1213 P1.3: what fd_write_user does per call, in its order:
+             * the access mode first (a refused write costs no budget), then
+             * the DDR-1170 charge before any byte moves. */
+            if (!fd_can_write(e)) {
+                if (vt == 0) vt = -EBADF;
+                break;
+            }
+            if (aether_budget_charge(current_thread, TASK_BUDGET_BYTES,
+                                     (uint64_t)iov[i].len) < 0) {
+                vfs_ofd_unlock(e->ofd);
+                sched_exit(137);                      /* never returns */
             }
             long w = vfs_fd_write_locked(e, iov[i].base, (long)iov[i].len);
             if (w < 0) {
@@ -348,7 +360,7 @@ static long sys_writev(long fd, long uiov, long iovcnt, long a4, long a5, long a
             if (w < (long)iov[i].len)
                 break;                                /* short write */
         }
-        kmutex_unlock(&e->ofd->lock);
+        vfs_ofd_unlock(e->ofd);
         return vt;
     }
 
@@ -409,9 +421,9 @@ static long sys_read(long fd, long ubuf, long count, long a4, long a5, long a6) 
         return -EBADF;
 
     if (e->kind == FD_VFS && e->ofd) {
-        kmutex_lock(&e->ofd->lock);
+        vfs_ofd_lock(e->ofd);
         long r = vfs_fd_read_locked(e, (uint64_t)ubuf, count);
-        kmutex_unlock(&e->ofd->lock);
+        vfs_ofd_unlock(e->ofd);
         return r;
     }
 
@@ -514,9 +526,9 @@ static long sys_fsync(long a_fd, long a2, long a3, long a4, long a5, long a6) {
     if (!e || e->kind != FD_VFS || !e->ofd)
         return -EBADF;
     struct vfs_ofd *o = e->ofd;   /* DDR-1213 P1: a sharer's write is not torn */
-    kmutex_lock(&o->lock);
+    vfs_ofd_lock(o);
     int r = vfs_fsync(&o->file);
-    kmutex_unlock(&o->lock);
+    vfs_ofd_unlock(o);
     return r;
 }
 
