@@ -91,9 +91,17 @@ The 86 probe ELFs leave `user_image.asm`. The 7 product ELFs stay embedded.
   - pack missing: `[probe] pack absent`, once, and `[probe] skip NAME` at each
     site. That probe's gate then fails on its own missing required patterns,
     so a missing pack is never a silent green.
-  - pinned length or hash mismatch: `[probe] REFUSED NAME`. This is appended
-    to `GLOBAL_FORBIDDEN`, after the 78 existing entries, so a corrupted pack
-    fails every gate that boots it, not only the probe's own gate.
+  - pinned length or hash mismatch: `[probe] REFUSED NAME why=len` or
+    `[probe] REFUSED NAME why=hash`. The length is compared first, so each
+    refusal names exactly one cause (the PX2 arm in §7 depends on this).
+  - pack found and its header valid: `[probe] pack ok n=<count>`, once.
+  - `[probe] REFUSED` is appended to `GLOBAL_FORBIDDEN`, after the 78 existing
+    entries. **That list only reaches the gates that scan it:** every gate run
+    through `tools/qemu_runner/boot_test.sh`, plus the four Makefile recipes
+    that call `tools/ci/scan_forbidden.sh`. The other direct-QEMU recipes do
+    not scan it. `smoke-iso-x86` (`Makefile:1460-1492`), for one, only greps
+    `NEXUS KERNEL OK` and `[uefi] handoff`. §3.4 says what P1 does about the
+    recipes that carry the pack.
 - Installed systems have no pack. The roughly 24 probes that load unguarded on
   every boot stop running there, and the boot prints the `pack absent` line
   once. The guarded probes already never run on an installed system, which has
@@ -108,8 +116,20 @@ The 86 probe ELFs leave `user_image.asm`. The 7 product ELFs stay embedded.
   - each of the 34 direct `qemu-system-x86_64` recipes in the Makefile gets it,
     including the ISO gates (`smoke-iso-x86`, `smoke-iso-userspace`) and the
     UEFI ones.
-- If a recipe is missed, its probes do not run and its required patterns fail,
-  so a miss is red, not green.
+- A missed recipe is red **only where the recipe's required patterns come
+  from a moved probe**: the probe prints `skip` instead of its pass line, and
+  the pattern is missing. A recipe whose patterns do not come from a probe
+  (for example `smoke-iso-x86`, which checks only `NEXUS KERNEL OK` and
+  `[uefi] handoff`) stays green with the pack missing, and it also does not
+  scan `GLOBAL_FORBIDDEN`. So P1 adds, to every direct recipe it gives
+  `PROBE_DRIVE`:
+  - a required `[probe] pack ok` line, so a missing or unreadable pack drive
+    is red there;
+  - a `[probe] REFUSED` scan, through `tools/ci/scan_forbidden.sh` as the four
+    existing callers do, so a corrupted pack is red there too.
+  - P1 lists each direct recipe it touches and which of the two checks it
+    already had. A recipe that boots no probe does not get `PROBE_DRIVE` and
+    gets neither check.
 - Drive count: `VBLK_MAX` is 8 (`kernel/drivers/blk/virtio_blk.c:31`). Gates
   attach at most four virtio disks today (boot, FAT, SFS, ext4), so the pack
   is the fifth. [Guessing] Partition-registering gates (`blk_part.c` registers
@@ -191,20 +211,32 @@ whether it would pass on the unfixed tree:
     `REFUSED` on purpose. It runs through `boot_test.sh`'s per-gate
     `FORBIDDEN_SENTINEL`-style override, as other deliberate-failure arms do;
     P1 names the exact mechanism.
-- **Arm PA (no pack drive):** require `[probe] pack absent`, `PRISM_READY`,
-  and no moved probe's pass line.
+- **Arm PA (no pack drive):** select one moved probe through `QEMU_PROBES`
+  (so its call site runs), boot with no pack drive, and require
+  `[probe] pack absent`, `[probe] skip <that name>` and `PRISM_READY`. Forbid
+  that probe's pass line and any `[boot-load] FAILED` line.
   - Unfixed tree: no `pack absent` line, so red.
+  - Without the selection the guarded call site never runs, so no `skip`
+    line could be required and K3 would pass PA. That is why PA selects.
+- **Arm PX2 (table length lies):** boot with a pack whose table entry for one
+  moved probe claims one sector more than the pinned length (the extra sector
+  is zero-filled, so the bytes up to the pinned length are intact). Require
+  `[probe] REFUSED <that name> why=len`.
+  - Unfixed tree: no `REFUSED` line, so red.
+  - Runs under the same per-gate override as PX.
 
 Mutants (each changes the loader only; predicted from the state each arm reads):
 
 | Mutant | Change | Expected red |
 |---|---|---|
 | K1 | skip the SHA-256 compare | PX (the flipped probe runs and passes or crashes; `REFUSED` absent) |
-| K2 | skip the length check and trust the pack table's length | PX built with a pack whose table entry is one sector long (a second PX image; P1 decides whether this is its own arm, PX2) |
-| K3 | when the pack is absent, run the embedded-era path (return 0 with a zero length) instead of `skip` | PA (`pack absent` present but a `[boot-load] FAILED ... reason=elf` appears and `skip` is missing) |
+| K2 | skip the length check and trust the pack table's length | PX2 (the hash then runs over the longer table length and fails, so the line reads `why=hash`, not the required `why=len`) |
+| K3 | when the pack is absent, run the embedded-era path (return 0 with a zero length) instead of `skip` | PA (`skip <name>` missing, and the zero-length ELF prints `[boot-load] FAILED`) |
 
-K2 needs its own pack image to show red. If it cannot be made to land on a
-different arm from K1, P1 says so and drops it, rather than counting it.
+K1 and K2 land on different arms (PX and PX2), and K3 on PA. If P1 finds that
+PX2 cannot tell K2 from a correct loader (for example because the length and
+hash compares cannot be ordered as §3.3 says), P1 records K2 as **not
+covered** rather than counting it.
 
 ## 8. Questions for the operator
 
