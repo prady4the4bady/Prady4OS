@@ -8583,3 +8583,16 @@ QEMU (TCG) only, not verified on real hardware.
 - DDR-1199 §3 (the original `surface lifecycle` failure, run 40230621123) has no artifact. This mechanism is consistent with it but not proven to be it, and that record stays open.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-14 — DDR-1215 P1: gate-only crypto probes out of `kernel.bin` (fw_cfg probe pack)
+
+- `tools/probepack.py`: builds `build/probes.pack` (header `PRDYPRB1`, a table of `{name, offset, length}`, 512-aligned ELFs) and `build/gen/probe_pins.h` (each probe's length and SHA-256) from the same ELFs, inside the `$(KERNEL_BIN)` recipe. It also builds the gate's two broken packs: `probes_px.pack` (one byte of `hkdftest` flipped) and `probes_px2.pack` (`hkdftest`'s table length one sector over its pin).
+- `kernel/drivers/fwcfg/fwcfg.c`: the directory walk also records `opt/org.pradyos/probepack`; `fwcfg_file_read` reads a byte range through the legacy data port.
+- `kernel/probe/probepack.c`: `probe_get` checks, in order, header (`why=pack`), one table entry (`why=missing`), table length against the pin before any read (`why=len`), range (`why=range`), SHA-256 against the pin (`why=hash`). Prints `[probe] pack ok`, `pack absent`, `skip NAME`, `REFUSED NAME why=...` and `ok NAME off= bytes= ms=`.
+- `kernel/main.c`: `probe_spawn` replaces the eight embedded loads (`hkdf`, `x25519`, `sha512`, `aead`, `ed25519`, `sha256`, `shake`, `mldsa`); a failed load prints `[probe] LOADFAIL NAME rc=` (five of the eight sites printed nothing before). `arch/x86_64/user_image.asm`: their eight `incbin` blocks removed.
+- `tools/qemu_runner/boot_test.sh`: attaches the pack over fw_cfg (`QEMU_PROBEPACK`, `none` to omit); `GLOBAL_FORBIDDEN` entry 79 `[probe] REFUSED`; `GLOBAL_FORBIDDEN_ALLOW` drops named entries for one run (exact entries only, else the run fails before booting).
+- Gate `smoke-probepack` (shard 3), arms P, PX, PX2, PA (DDR-1215 A1.6).
+- **Locally:** zero warnings in all four builds. Default `kernel.bin` 1,712,600 B (was 1,876,440 B; sha256 `d209cbf2f3a2f684…`), `LOCKDEP=1` 1,733,080 B (was 1,896,920 B; 167,464 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,728,984 B, `ZANCHOR_TEST=1` 1,716,696 B. `smoke-probepack` PASS (all four arms), `smoke-mldsa` PASS (`[probe] ok mldsatest off=95744 bytes=72536 ms=82`, the farthest probe in the pack), `smoke-shell` PASS (79 patterns).
+- **Not gated:** `why=pack`, `why=missing`, `why=range`; the `-ENOMEM` path.
+
+QEMU (TCG) only, not verified on real hardware.
