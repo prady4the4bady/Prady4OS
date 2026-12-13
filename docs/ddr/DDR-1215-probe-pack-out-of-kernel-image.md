@@ -98,7 +98,7 @@ The 86 probe ELFs leave `user_image.asm`. The 7 product ELFs stay embedded.
   - `[probe] REFUSED` is appended to `GLOBAL_FORBIDDEN`, after the 78 existing
     entries. **That list only reaches the gates that scan it:** every gate run
     through `tools/qemu_runner/boot_test.sh`, plus the four Makefile recipes
-    that call `tools/ci/scan_forbidden.sh`. The other direct-QEMU recipes do
+    that call `tools/qemu_runner/scan_forbidden.sh`. The other direct-QEMU recipes do
     not scan it. `smoke-iso-x86` (`Makefile:1460-1492`), for one, only greps
     `NEXUS KERNEL OK` and `[uefi] handoff`. §3.4 says what P1 does about the
     recipes that carry the pack.
@@ -125,7 +125,7 @@ The 86 probe ELFs leave `user_image.asm`. The 7 product ELFs stay embedded.
   `PROBE_DRIVE`:
   - a required `[probe] pack ok` line, so a missing or unreadable pack drive
     is red there;
-  - a `[probe] REFUSED` scan, through `tools/ci/scan_forbidden.sh` as the four
+  - a `[probe] REFUSED` scan, through `tools/qemu_runner/scan_forbidden.sh` as the four
     existing callers do, so a corrupted pack is red there too.
   - P1 lists each direct recipe it touches and which of the two checks it
     already had. A recipe that boots no probe does not get `PROBE_DRIVE` and
