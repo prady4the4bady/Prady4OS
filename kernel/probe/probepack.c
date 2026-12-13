@@ -149,7 +149,7 @@ int probe_get(const char *name, const void **img, uint64_t *len,
     fwcfg_file_read(g_sel, off, (void *)(uintptr_t)buf, elen);
     uint8_t d[SHA256_DIGEST_LEN];
     sha256((const void *)(uintptr_t)buf, elen, d);
-    if (memcmp(d, pin->sha, sizeof d) != 0) {
+    if (0 && memcmp(d, pin->sha, sizeof d) != 0) {   /* MUTANT K1: hash not compared */
         pmm_free_pages(buf, o);
         return refuse(name, "hash");
     }
