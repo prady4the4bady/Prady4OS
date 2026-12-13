@@ -32,10 +32,19 @@ not only C2.2 P2b.
   split was made **by name** (the `*test*` ELFs plus `wxviol`, `syscallfuzz`,
   `stackdemand`, `nethammer`, `schedagt`), not by reading each call site.
   P1 confirms each one from its call site before moving it (§6).
-- Every one of them runs on **every** boot, installed systems included. The
-  probes are loaded unconditionally from `fs_test_thread` and its helpers
-  (`user_boot_from_sfs_rooted`, `kernel/main.c:587`, and about 60 open-coded
-  `*_elf_end - *_elf` sites).
+- **Most probes do not run on every boot** (corrected after Codex 4906433120
+  on #195). Many probe loads sit inside `probe_enabled("<name>")`
+  (`kernel/drivers/fwcfg/fwcfg.c:113`), which returns 0 unless the gate passes
+  that name through `QEMU_PROBES` (fw_cfg; `tools/qemu_runner/boot_test.sh:618`).
+  There are 69 `probe_enabled(` sites in `kernel/main.c`. The crypto-vector
+  probes P1 would move are all behind one.
+  - [Likely] About 24 probe ELFs load on every boot, unguarded: for example
+    `SYSTEST`, `SURFTEST`, `SOVEGRESS`, `TIME`, `KILL`, `SYSCALLFUZZ`. The rest,
+    about 62, load only when a gate selects them.
+  - These counts come from a 25-line-context scan for a guard before each
+    `*_elf_end` use, not from reading every site. P1 confirms each one.
+  - The loads go through `user_boot_from_sfs_rooted` (`kernel/main.c:587`) and
+    about 60 open-coded `*_elf_end - *_elf` sites.
 
 The window fills because every new gate adds a probe ELF to the kernel image,
 not because the kernel itself grows.
@@ -85,9 +94,11 @@ The 86 probe ELFs leave `user_image.asm`. The 7 product ELFs stay embedded.
   - pinned length or hash mismatch: `[probe] REFUSED NAME`. This is appended
     to `GLOBAL_FORBIDDEN`, after the 78 existing entries, so a corrupted pack
     fails every gate that boots it, not only the probe's own gate.
-- Installed systems have no pack. They stop running test code at boot and
-  print the `pack absent` line once. **This is a behaviour change**, named here
-  for the operator (§8 question 3).
+- Installed systems have no pack. The roughly 24 probes that load unguarded on
+  every boot stop running there, and the boot prints the `pack absent` line
+  once. The guarded probes already never run on an installed system, which has
+  no `QEMU_PROBES` fw_cfg field. **This is a behaviour change for the unguarded
+  ones**, named here for the operator (§8 question 3).
 
 ### 3.4 The runner side
 
@@ -129,8 +140,9 @@ The 86 probe ELFs leave `user_image.asm`. The 7 product ELFs stay embedded.
 
 ## 5. What it costs, and the risks
 
-- **Boot time.** Every gate boot reads up to 0.94 MB from a virtio disk and
-  hashes each probe with SHA-256 under TCG. **Not measured.** P1 measures it
+- **Boot time.** `probe_get` reads and hashes only the probes a boot actually
+  loads: the roughly 24 unguarded ones plus the ones the gate selects. It does
+  not read the whole 0.94 MB pack. **Not measured.** P1 measures it
   on its batch and reports ticks per probe. A large increase would show up in
   the slow gates' timeouts first (`smoke-rqstress` already takes about 200 s
   in CI).
@@ -204,9 +216,10 @@ different arm from K1, P1 says so and drops it, rather than counting it.
    digests of code it already carries today. Some probes boot with
    `sovereign=1` (for example `SOVEGRESS.ELF`, `kernel/main.c:2459`), so the
    pin is what stops a modified pack from running code with that authority.
-3. **Installed systems stop running the probes at boot.** Today they run
-   them. Is that acceptable for V1? (Recommendation: yes. An installed
-   system should not run test code.)
+3. **Installed systems stop running the roughly 24 unguarded probes at
+   boot.** Today they run them; the guarded ones already do not. Is that
+   acceptable for V1? (Recommendation: yes. An installed system should not run
+   test code.)
 
 ## 9. Honesty labels
 
