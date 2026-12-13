@@ -136,7 +136,7 @@ int probe_get(const char *name, const void **img, uint64_t *len,
         return refuse(name, "missing");
 
     uint32_t off = le32(hit + 16), elen = le32(hit + 20);
-    if (elen != pin->len || elen > PROBE_MAX_LEN)
+    if (elen > PROBE_MAX_LEN)   /* MUTANT K2: table length trusted */
         return refuse(name, "len");
     if ((uint64_t)off + elen > g_size)
         return refuse(name, "range");
