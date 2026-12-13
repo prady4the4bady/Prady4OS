@@ -138,7 +138,7 @@ why arm B exists too.
   `smoke-iso-userspace`. The reason is not that no refill can happen for
   10,000 s: the first refused write stamps `fs_budget_tick = now`, so a later
   tick refills again. It is that between `fs_budget_proof(cap, mnt)` and the
-  64 KiB `vfs_write` in `fs_write_test` the init thread makes no budgeted write,
+  64 KiB `vfs_write` in `fs_test_thread` the init thread makes no budgeted write,
   so the 64 KiB write is the first to meet the empty bucket with a future tick,
   gets `-EAGAIN`, and `byte-exact OK` never prints (corrected after CodeRabbit
   on #193, comment 4885011959). Other SFS gates (`smoke-fs-sfs-rw`,

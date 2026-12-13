@@ -1,0 +1,263 @@
+# DDR-1215: gate-only probe ELFs leave `kernel.bin` for a hash-pinned probe pack
+
+Status: PROPOSED, design only. Nothing here is built. The choice between this
+design (DDR-1183 A6.3 option S1) and a further window raise (an A7) is the
+operator's (#45 7604548717, 7616088313). If the operator picks the window
+raise, this DDR is closed unmerged.
+
+Scope: the kernel image size gate (DDR-1183), the boot-time probe loads in
+`kernel/main.c`, `arch/x86_64/user_image.asm`, the Makefile probe rules, and
+the QEMU command lines of the gates. No boot-loader change, no change to the
+stage-2 chunk count, no KASLR change.
+
+## 1. The problem
+
+The `LOCKDEP=1` build binds the 1,900,544 B gate. CI printed it at
+1,896,920 B on `722a349` (#193,
+[run 48742548346](https://github.com/prady4the4bady/Prady4OS/actions/runs/48742548346)).
+That leaves 3,624 B of headroom. Measured locally on the merged tree, its `.text`
+ends 121 B before the next 4 KiB page. A change that adds more than 121 B of
+`.text`, or a new probe ELF in `.rodata`, takes that build to at least
+1,901,016 B, which is over the gate. So almost every kernel PR is now blocked,
+not only C2.2 P2b.
+
+## 2. Where the bytes are (measured on `722a349`, default build)
+
+- `arch/x86_64/user_image.asm` has 93 `incbin` lines totalling **1,221,632 B**,
+  65% of the 1,876,440 B `kernel.bin`. The figure is `stat -c %s` of each
+  `build/*.elf` it names.
+- Product user space is 7 ELFs, **277,112 B**: `init`, `compositor`, `prism`,
+  `aether_daemon`, `agent_base`, `cmusl` and `hello`.
+- The other 86 are **944,520 B**. [Likely] all of them are gate probes. This
+  split was made **by name** (the `*test*` ELFs plus `wxviol`, `syscallfuzz`,
+  `stackdemand`, `nethammer`, `schedagt`), not by reading each call site.
+  P1 confirms each one from its call site before moving it (§6).
+- **Most probes do not run on every boot** (corrected after Codex 4906433120
+  on #195). Many probe loads sit inside `probe_enabled("<name>")`
+  (`kernel/drivers/fwcfg/fwcfg.c:113`), which returns 0 unless the gate passes
+  that name through `QEMU_PROBES` (fw_cfg; `tools/qemu_runner/boot_test.sh:618`).
+  There are 69 `probe_enabled(` sites in `kernel/main.c`. The crypto-vector
+  probes P1 would move are all behind one.
+  - [Likely] About 24 probe ELFs load on every boot, unguarded: for example
+    `SYSTEST`, `SURFTEST`, `SOVEGRESS`, `TIME`, `KILL`, `SYSCALLFUZZ`. The rest,
+    about 62, load only when a gate selects them.
+  - These counts come from a 25-line-context scan for a guard before each
+    `*_elf_end` use, not from reading every site. P1 confirms each one.
+  - The loads go through `user_boot_from_sfs_rooted` (`kernel/main.c:587`) and
+    about 60 open-coded `*_elf_end - *_elf` sites.
+
+The window fills because every new gate adds a probe ELF to the kernel image,
+not because the kernel itself grows.
+
+## 3. Decision (proposed): a probe pack on its own read-only drive
+
+### 3.1 What moves
+
+The 86 probe ELFs leave `user_image.asm`. The 7 product ELFs stay embedded.
+`hello` stays because Phase 5a's load-from-SFS proof uses it; it is 4,384 B.
+
+### 3.2 The pack
+
+- `build/probes.img` is a raw image the Makefile builds from the probe ELFs
+  with a new host tool, `tools/probepack.py`.
+  - LBA 0 holds a header: magic `PRDYPRB1`, a version, and an entry count.
+  - Then comes a table of `{name[16], offset, length}`.
+  - The ELFs follow, each 512-aligned.
+- The same tool writes `build/probe_pins.c`, which is compiled into the kernel.
+  It is a table of `{id, name, length, SHA-256}` for each probe.
+- **The kernel trusts its own table, not the pack's.** The pack table only
+  locates the bytes. Before a probe is used, the kernel checks its length and
+  SHA-256 against the pinned entry. The pack cannot add a probe, rename one,
+  or change one byte of one that the kernel did not pin at build time.
+- The pack is attached read-only (`readonly=on`). Nothing in the kernel writes
+  to it.
+
+### 3.3 The kernel side
+
+- After block-device init, `probe_pack_init()` scans the registered block
+  devices for the magic at LBA 0 and keeps the first match. The reads are raw
+  `blk` reads, not VFS writes, so they spend nothing from any thread's ADR-032
+  write bucket. This avoids a DDR-1214-style interaction.
+- The call sites keep their shape. One new call replaces each pair of
+  `xxx_elf`/`xxx_elf_end` symbols:
+  `int probe_get(enum probe_id id, uint64_t *phys, uint32_t *len)`.
+  - It allocates PMM pages for the probe, reads it, and verifies the length
+    and hash.
+  - It returns 0 or a negative errno. The caller frees the pages after the
+    existing SFS or FAT32 write, as it does today with its read buffer.
+  - The largest probe today is `mldsatest`, 72,536 B, well under the existing
+    256 KiB `USER_ELF_MAX`.
+- What gets printed (one `kline` each, so another CPU cannot split the line):
+  - pack missing: `[probe] pack absent`, once, and `[probe] skip NAME` at each
+    site. That probe's gate then fails on its own missing required patterns,
+    so a missing pack is never a silent green.
+  - pinned length or hash mismatch: `[probe] REFUSED NAME why=len` or
+    `[probe] REFUSED NAME why=hash`. The length is compared first, so each
+    refusal names exactly one cause (the PX2 arm in §7 depends on this).
+  - pack found and its header valid: `[probe] pack ok n=<count>`, once.
+  - `[probe] REFUSED` is appended to `GLOBAL_FORBIDDEN`, after the 78 existing
+    entries. **That list only reaches the gates that scan it:** every gate run
+    through `tools/qemu_runner/boot_test.sh`, plus the four Makefile recipes
+    that call `tools/qemu_runner/scan_forbidden.sh`. The other direct-QEMU recipes do
+    not scan it. `smoke-iso-x86` (`Makefile:1460-1492`), for one, only greps
+    `NEXUS KERNEL OK` and `[uefi] handoff`. §3.4 says what P1 does about the
+    recipes that carry the pack.
+- Installed systems have no pack. The roughly 24 probes that load unguarded on
+  every boot stop running there, and the boot prints the `pack absent` line
+  once. The guarded probes already never run on an installed system, which has
+  no `QEMU_PROBES` fw_cfg field. **This is a behaviour change for the unguarded
+  ones**, named here for the operator (§8 question 3).
+
+### 3.4 The runner side
+
+- A Makefile variable, `PROBE_DRIVE`, is added to the `-drive`/`-device` pair
+  of every gate's QEMU command line:
+  - `tools/qemu_runner/boot_test.sh` gets it once, next to `BOOTDISK`;
+  - each of the 34 direct `qemu-system-x86_64` recipes in the Makefile gets it,
+    including the ISO gates (`smoke-iso-x86`, `smoke-iso-userspace`) and the
+    UEFI ones.
+- A missed recipe is red **only where the recipe's required patterns come
+  from a moved probe**: the probe prints `skip` instead of its pass line, and
+  the pattern is missing. A recipe whose patterns do not come from a probe
+  (for example `smoke-iso-x86`, which checks only `NEXUS KERNEL OK` and
+  `[uefi] handoff`) stays green with the pack missing, and it also does not
+  scan `GLOBAL_FORBIDDEN`. So P1 adds, to every direct recipe it gives
+  `PROBE_DRIVE`:
+  - a required `[probe] pack ok` line, so a missing or unreadable pack drive
+    is red there;
+  - a `[probe] REFUSED` scan, through `tools/qemu_runner/scan_forbidden.sh` as the four
+    existing callers do, so a corrupted pack is red there too.
+  - P1 lists each direct recipe it touches and which of the two checks it
+    already had. A recipe that boots no probe does not get `PROBE_DRIVE` and
+    gets neither check.
+- Drive count: `VBLK_MAX` is 8 (`kernel/drivers/blk/virtio_blk.c:31`). Gates
+  attach at most four virtio disks today (boot, FAT, SFS, ext4), so the pack
+  is the fifth. [Guessing] Partition-registering gates (`blk_part.c` registers
+  partitions as block devices) could approach `BLK_MAX`; P1 measures the peak
+  device count per gate before relying on this.
+
+### 3.5 CI
+
+- [Likely] No workflow change is needed:
+  - the build job uploads `build/` with `!build/*.img` excluded
+    (`.github/workflows/ci.yml:227`), and each shard rebuilds images with
+    make;
+  - `probes.img` rebuilds the same way from the uploaded ELFs, and the shards
+    already check `kernel.sha256`;
+  - the pinned hashes come from the same ELFs.
+- If P1 finds a workflow change is needed after all, that part goes to the
+  operator (stop list).
+
+## 4. What it buys
+
+- [Likely] `kernel.bin` drops by about 0.94 MB, from 1,876,440 B to roughly
+  0.94 MB. The loader adds about 1–2 KiB of `.text`, and the pin table adds
+  86 × 64 B ≈ 5.5 KiB of `.rodata`. Page rounding moves the result by up to
+  8 KiB. The real numbers come from CI on each phase.
+- That is about 29 of the 58 stage-2 chunks. The window stops binding for the
+  foreseeable future, without a boot-loader change.
+- The installed kernel stops carrying test code.
+
+## 5. What it costs, and the risks
+
+- **Boot time.** `probe_get` reads and hashes only the probes a boot actually
+  loads: the roughly 24 unguarded ones plus the ones the gate selects. It does
+  not read the whole 0.94 MB pack. **Not measured.** P1 measures it
+  on its batch and reports ticks per probe. A large increase would show up in
+  the slow gates' timeouts first (`smoke-rqstress` already takes about 200 s
+  in CI).
+- **ISO gates gain a disk.** Today `smoke-iso-userspace` boots with no disk
+  at all. With S1 its probes (for example `SURFTEST.ELF`) come from the pack
+  drive. The ISO's product path (ramdisk root, PRISM) still runs with no disk
+  in an installed or live use. The gate no longer shows the probes working
+  disk-free; that is the point of the change.
+- **Probe gates now depend on virtio-blk at a second place.** They already
+  boot from a virtio-blk disk.
+- **About 60 call sites change**, mechanically. P2 moves them in batches, one
+  batch per PR, so a mistake is caught by one batch's gates.
+- **One more failure line in `GLOBAL_FORBIDDEN`** (79 entries after P1). It is
+  append-only, inserted before the final list line, and checked with the
+  CLAUDE.md §9 command.
+
+## 6. Phases
+
+**P1 must pay for itself in the same PR.** It adds about 1–2 KiB of loader
+code to a build with 121 B of `.text` slack. So P1 is the infrastructure plus
+the first batch moved: the crypto-vector probes (`hkdftest`, `x25519test`,
+`sha512test`, `aeadtest`, `ed25519test`, `sha256test`, `shaketest`,
+`mldsatest`: 165,504 B together, measured on `722a349`, against about 1–2 KiB
+of new loader code and one possible extra `.text` page). These are self-contained vector
+checks with no product role. P1 confirms that from each call site before it
+moves them.
+
+**P2…Pn** move the rest in batches grouped by gate shard. Each batch removes
+its `incbin` lines in the same PR, so the size win lands as it goes, and each
+PR is gated by its own probes' gates.
+
+## 7. Gate and mutants for P1
+
+New gate `smoke-probepack`, three arms. Each was checked for vacuity, meaning
+whether it would pass on the unfixed tree:
+
+- **Arm P (pack present):** boot with the pack drive and require
+  `[probe] pack ok n=<count>` plus one moved probe's existing pass line.
+  - Unfixed tree: no `[probe]` line exists, so red. Not vacuous.
+- **Arm PX (one byte flipped):** boot with a copy of the pack that has one
+  byte flipped inside one moved probe. Require `[probe] REFUSED <that name>`,
+  and require that the probe's pass line is **absent** and the other moved
+  probes' pass lines are present.
+  - Unfixed tree: no `REFUSED` line, so red.
+  - This arm cannot run under the global forbidden list, because it prints
+    `REFUSED` on purpose. It runs through `boot_test.sh`'s per-gate
+    `FORBIDDEN_SENTINEL`-style override, as other deliberate-failure arms do;
+    P1 names the exact mechanism.
+- **Arm PA (no pack drive):** select one moved probe through `QEMU_PROBES`
+  (so its call site runs), boot with no pack drive, and require
+  `[probe] pack absent`, `[probe] skip <that name>` and `PRISM_READY`. Forbid
+  that probe's pass line and any `[boot-load] FAILED` line.
+  - Unfixed tree: no `pack absent` line, so red.
+  - Without the selection the guarded call site never runs, so no `skip`
+    line could be required and K3 would pass PA. That is why PA selects.
+- **Arm PX2 (table length lies):** boot with a pack whose table entry for one
+  moved probe claims one sector more than the pinned length (the extra sector
+  is zero-filled, so the bytes up to the pinned length are intact). Require
+  `[probe] REFUSED <that name> why=len`.
+  - Unfixed tree: no `REFUSED` line, so red.
+  - Runs under the same per-gate override as PX.
+
+Mutants (each changes the loader only; predicted from the state each arm reads):
+
+| Mutant | Change | Expected red |
+|---|---|---|
+| K1 | skip the SHA-256 compare | PX (the flipped probe runs and passes or crashes; `REFUSED` absent) |
+| K2 | skip the length check and trust the pack table's length | PX2 (the hash then runs over the longer table length and fails, so the line reads `why=hash`, not the required `why=len`) |
+| K3 | when the pack is absent, run the embedded-era path (return 0 with a zero length) instead of `skip` | PA (`skip <name>` missing, and the zero-length ELF prints `[boot-load] FAILED`) |
+
+K1 and K2 land on different arms (PX and PX2), and K3 on PA. If P1 finds that
+PX2 cannot tell K2 from a correct loader (for example because the length and
+hash compares cannot be ordered as §3.3 says), P1 records K2 as **not
+covered** rather than counting it.
+
+## 8. Questions for the operator
+
+1. **S1, or a further window raise (A7, 58 → 59 chunks, gate 1,933,312 B)?**
+   The recommendation is S1 (DDR-1183 A6.3): each raise buys about 32 KiB, and
+   C2.2 still has P2b, P2c, P3, P4 and P5 to land.
+2. **Is a hash-pinned probe pack a "trust root" change** under the stop list
+   (7302991087)? It adds no key and no signature. The kernel pins SHA-256
+   digests of code it already carries today. Some probes boot with
+   `sovereign=1` (for example `SOVEGRESS.ELF`, `kernel/main.c:2459`), so the
+   pin is what stops a modified pack from running code with that authority.
+3. **Installed systems stop running the roughly 24 unguarded probes at
+   boot.** Today they run them; the guarded ones already do not. Is that
+   acceptable for V1? (Recommendation: yes. An installed system should not run
+   test code.)
+
+## 9. Honesty labels
+
+- QEMU (TCG) only, not verified on real hardware.
+- All sizes in §2 are local `stat` figures on `722a349`, except the CI-printed
+  1,876,440 B and 1,896,920 B. §4's savings are estimates until P1's CI run
+  prints them.
+- No open defect is declared closed: OPEN-1, OPEN-2, OPEN-12, OPEN-13, U1–U3
+  and DDR-1199 §3 stay as recorded.
