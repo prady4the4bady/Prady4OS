@@ -826,6 +826,156 @@ slack. Its behaviour is unchanged; the five arms and their sentinels are
 the check. The size question for P2b (#45, 7604548717) is now more
 pressing: the next kernel change of any size will likely need it answered.
 
+#### P2b.1 (Dec 13): how P2b is built
+
+P2b's behaviour is the P2 text above; this note fixes the choices that text
+leaves open, so the code and the gate can be checked against one record.
+The size question that held P2b (#45 7604548717) is settled: DDR-1215 P1
+moves the crypto probes out of `kernel.bin`, which leaves about 160 KiB under
+the `LOCKDEP=1` gate.
+
+**Which handles are inodes.** Only files opened through a description
+(`sys_open`, so every user fd) get an inode. Kernel callers of `vfs_open` and
+`vfs_create` (the boot self-tests, `exec`, the vault, the installer) keep a
+private `struct vfs_file`, as before, and hold no reference: there is no
+`vfs_close`, so they cannot drop one. An unlink of a file that only a kernel
+caller holds frees it at once, as today. A `MAP_SHARED` file object keeps its
+copy too; that is safe because `unlink`, `rename` and an `O_TRUNC` open of a
+mapped file already return `-EBUSY` (DDR-1178 A4.2, `path_busy`/`file_busy`).
+
+**The structures.**
+- `struct vfs_file` gains `key` (the page-cache key) and `keyed` (1 when
+  `key` is valid). A private handle has `keyed` 0. Every page-cache call
+  (read, write, deferral, write-back, truncate, drop, the probe) takes the key
+  from one helper: `key` when `keyed`, else `fs->ident`, as before. The cache's
+  own copies of a handle (`pc_fh`, `pc_ab`) carry the field, so a rekey that
+  updates them reaches write-back too.
+- `struct vfs_inode` holds the one shared `struct vfs_file`, a reference
+  count (one per description), an orphan flag and a list link. Each mount
+  keeps a list of its inodes, changed only under the mount lock. A description
+  now points at its inode's handle (`struct vfs_ofd.file` becomes a pointer);
+  every call site that read `o->file.x` reads `o->file->x`.
+- `sys_open` looks the file up into a local handle, then calls
+  `vfs_ofd_open`, which, under the mount lock, finds the inode by
+  (mount, key) or inserts one with the local handle and `keyed` 1. A second
+  open of a file already open therefore shares the first one's size, first
+  cluster and key (arm I11).
+
+**The last close.** `vfs_ofd_put` drops the description; its last drop calls
+`vfs_inode_put`, which takes the mount lock. The inode's last drop unlinks it
+from the list; if it is an orphan it also drops the inode's cached pages (its
+data is about to be freed, so they are not written back) and calls the
+driver's `release`. Every caller of `fd_free` runs in thread context that may
+sleep: the syscalls, `aether_rb_replay`, and `sched_free_tcb`, which the
+reaper runs (it already does vmm teardown there). The lock order is the one
+reads and writes already use: description lock, then mount lock.
+
+**Unlink.** `vfs_unlink` looks the name up (as A3.11 already does) and
+searches the mount's list for a live inode with that key. If one exists, has
+references and the driver has `release`, the VFS:
+- calls `unlink(ctx, path, 1)`: the new `name_only` argument. FAT32 writes the
+  tombstone and frees no cluster; SFS writes the tombstone and queues no free.
+  A driver with no `release` (pdrive; ext4 has no unlink) is never asked
+  for `name_only` and keeps freeing at unlink (the P2 rule for a NULL
+  `release`). The VFS still takes that inode off its key, as below, so a file
+  created later in the freed slot never shares it; the old fd then reads
+  whatever the slot holds, which is the A3.16 limit, now on pdrive only;
+- marks the inode an orphan and gives it the mount's next private key (a
+  counter with bit 63 set; no driver's ident sets that bit);
+- moves its cached pages, write-back handle and append buffer to that key,
+  and sets `gone` in the inode and in those copies (below);
+- does not drop the pages (A3.14's discard is for a file nothing holds), so a
+  dirty page is still read through the fd (I14).
+Without a referenced inode the unlink is the old one, with `name_only` 0 and
+the same discard.
+
+**Rename.** After a successful `fs->rename`, the VFS opens the new name and,
+if a live inode had the old key, moves it and its cache entries to the new key
+and copies `dirent_clus` and `dirent_off` from the new handle. A destination
+with a referenced inode is first orphaned exactly as an unlink of it would
+(name-only unlink, then the orphan steps), so the rename itself replaces
+nothing and frees nothing an open fd still reads. SFS keeps its
+ident across a rename (the inode number is reused), so the move finds the
+same key and does nothing; pdrive has no rename.
+
+**O_TRUNC.** An existing file opened with `O_TRUNC` is truncated through
+`vfs_truncate(o->file, 0)` on its inode; the unlink-plus-create path and the
+DDR-782 comment go. The `file_busy` refusal stays. On SFS, `sfs_truncate`
+still leaks what it drops until P2c (recorded above). ext4 refuses, as today.
+
+**The orphan marker is a flag, not `dirent_clus` 0.** P2 says the VFS sets
+an orphan's `dirent_clus` to 0 and FAT32 skips its entry update on 0. Built
+that way, mutant V4p (`fat32_truncate` updates the entry of an orphan) cannot
+be shown red on I4b: with the place zeroed, the update would write zeros at
+offsets 20 to 31 of the sector "cluster 0" names (`clus_first_sector(0)`,
+two clusters below the data area, inside the second FAT), not into B's
+entry, and nothing a gate reads changes. So `struct vfs_file` gains `gone`
+(1 for an orphan); the orphan keeps its old place, and `fat32_write`,
+`fat32_truncate` and `fat32_cur_size` test `gone`. V4c (orphaning leaves
+`gone` clear) then overwrites B's entry through a write (I4), and V4p
+(`fat32_truncate` ignores `gone`) through a truncate (I4b), each on its own
+arm, as P2 intends. The key is private either way, so the kept place never
+names the orphan to a lookup.
+
+**FAT32.**
+- `fat32_write` skips `dirent_update` when `gone` is set.
+- `fat32_truncate(f, 0)` frees the chain from `cookie`, sets `cookie` and
+  `size` to 0 and updates the directory entry unless `gone` is set; any
+  other length returns `-ENOSYS`.
+- `fat32_cur_size` answers -1 (cannot vouch) for an orphan.
+- `fat32_release(f)` frees the chain from `cookie`.
+- `fat32_unlink(..., 1)` tombstones only.
+- `free_units(ctx)`, a new optional op, returns `free_clus`, for arm I3.
+
+**SFS.** `sfs_unlink(..., 1)` writes the tombstone and commits, queuing no
+free. `sfs_release(f)` reads the inode named by `cookie` (its inode key
+outlives the tombstone, as it does today), queues its extents and its inode
+block with `free_run`, and commits. A crash before that commit leaks the
+blocks (recorded above: the orphan list is P2c).
+
+**The probe.** `SYS_PCACHE_PROBE` gains two read-only ops on the fd's mount:
+`VFS_PC_FSKIND` (1 FAT32, 2 SFS, 0 other, from the driver's name) and
+`VFS_PC_FREE` (`free_units`, or `-ENOSYS`). The call stays sovereign-only, so
+the vfs probe is now spawned sovereign: it gains no authority beyond reading
+these counts and the existing probe ops. The probe is spawned twice, rooted on
+FAT32 (`VFSTEST`) and on SFS (`VFSTEST2`); each asks `VFS_PC_FSKIND` and runs
+that filesystem's arms. The P1 arms O1 to O4 run in the FAT32 instance only,
+unchanged.
+
+**The arms, as built.** Each prints one `PRADYOS_VFS_<arm>` line with its
+values; the gate `smoke-vfs` requires them.
+- FAT32: I1 (8 KiB of pattern A; unlink; a new file C written with 8 KiB of
+  pattern C, which `free_chain`'s lowered `free_hint` puts in A's freed
+  clusters; then A's fd reads pattern A), I2, I3 (free count before the
+  create equals the count after the last close), I4, I4b, I7, I11, I13, I14.
+- SFS: I1b, I2, I5. I1b writes 16 KiB, not P2's 64 KiB: `sys_write`
+  hands the VFS 4 KiB chunks, each an SFS extent, and an SFS file holds four
+  inline extents, so a 64 KiB write stops at 16,384 bytes. B is written the
+  same way, so under V4q its one-block requests take A's freed runs.
+- The pins: I3's and I11's cluster counts are 16, the test image's 512-byte
+  clusters for 8 KiB. Before each read that must come from the device the
+  arm drops the mount's clean pages (`DISCARD`), after an `fsync`, because
+  `DISCARD` also drops an unflushed append buffer.
+- Seen while building the arms, not fixed here: a `read(2)` into an
+  anonymous page that a `fork` had made copy-on-write in the parent returned
+  `-EFAULT`. The FAT32 instance maps its buffers after O2's and O4's forks.
+  This is a separate defect, recorded for its own item; it is not verified
+  beyond this observation.
+- Vacuity on the tree before P2b: I1, I1b and I2 read the new file's or
+  reused bytes; I3 holds (unlink frees at once), so it guards the `release`
+  call that P2b adds, and V5 shows it is not vacuous; I4, I4b and I13 change
+  the new file's entry or read the moved file's bytes; I5 and I7 see the old
+  size through the earlier fds (O_TRUNC reached a new file); I11 allocates two
+  chains; I14 reads freed or reused clusters, or misses the dirty pages.
+- The mutants are the P2 list's V4, V4b, V5, V4c, V4d, V4f, V4j, V4n, V4o,
+  V4p and V4q, each with its P2 target arm, shown red in CI before merge.
+
+**Recorded limits added by P2b.** An inode exists only for user
+descriptions (above). pdrive keeps freeing at unlink, so an fd open on an
+unlinked pdrive file keeps the A3.16 limit. `ftruncate` to a
+non-zero length on FAT32 stays `-ENOSYS`. QEMU (TCG) only, not verified on
+real hardware.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
