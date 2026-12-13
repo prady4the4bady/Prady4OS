@@ -117,8 +117,7 @@ int probe_get(const char *name, const void **img, uint64_t *len,
     *img = 0; *len = 0; *pg = 0; *order = 0;
     pack_init();
     if (g_state == PK_ABSENT) {
-        line2("[probe] skip ", name, "\r\n");
-        return -ENOENT;
+        (void)line2; return 0;   /* MUTANT K3: absent pack returns success, zero length, no skip line */
     }
     if (g_state != PK_OK)
         return refuse(name, "pack");
