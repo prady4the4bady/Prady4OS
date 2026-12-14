@@ -261,3 +261,142 @@ covered** rather than counting it.
   prints them.
 - No open defect is declared closed: OPEN-1, OPEN-2, OPEN-12, OPEN-13, U1–U3
   and DDR-1199 §3 stay as recorded.
+
+## 10. Operator answers (#45 comment 7682196520, Dec 14)
+
+1. **S1, not another window raise.** P1 and the later batches go ahead in §6's
+   order. The stage-2 window is not raised again for this.
+2. **Not a trust-root change, on conditions.** The pack adds no key, secret or
+   signing step. The length and SHA-256 pins are generated at build time and
+   live in `kernel.bin`. A length or hash mismatch is refused, fail closed, and
+   `[probe] REFUSED` stays in `GLOBAL_FORBIDDEN`. No code path may load the
+   pack as trusted product code. **If a later step would make the pack a signed
+   or verified-boot artifact, stop and ask the operator (C3.3).**
+3. **Installed systems stop running the test probes at boot.** Installed and
+   production images ship without the pack. CI and test builds keep it and keep
+   running the probes.
+
+## Amendment 1 (P1, before code): the pack travels over fw_cfg, not a disk
+
+Written before the P1 code, after reading the call sites the design touches.
+§3.2's file format, §3.3's pins and refusal rules and §7's arms stand; what
+changes is how the pack reaches the kernel, and three details §7 left open.
+
+### A1.1 Why not a virtio disk (measured on `db328ef`)
+
+A fifth virtio-blk disk shifts block indices that `kernel/main.c` hard-codes:
+
+- `vfs_mount(3)` is the ext4 disk when `blk_count() > 3` (`main.c:2107`);
+- the **last** device is peeked for a host-authored SFS image
+  (`blk_count() - 1`, `main.c:2120-2121`; DDR-768/769/770 gates);
+- index 2 is formatted as the scratch SFS disk (`main.c:2170`);
+- the installer paths test `blk_count() != 1` (`main.c:1836`) and
+  `blk_count() == 0` (`main.c:5365`).
+
+Attached last, the pack breaks the DDR-768 peek; attached anywhere else, it
+moves ext4 or SFS. Making every one of those sites skip the pack is a wider
+change than P1 and a new way to break gates that do not use probes.
+
+### A1.2 The transport: one fw_cfg file
+
+- The runner passes `-fw_cfg name=opt/org.pradyos/probepack,file=<pack>`.
+  The kernel already reads fw_cfg for `QEMU_PROBES`
+  (`kernel/drivers/fwcfg/fwcfg.c`, DDR-804). `fwcfg_init` now also records the
+  pack file's selector and size during the same directory walk.
+- **One file, not one per probe:** QEMU's fw_cfg directory has a fixed number
+  of file slots, and the kernel clamps its walk at 64 entries
+  (`FWCFG_MAX_ENTRIES`). 86 probe files would not fit; one pack does.
+- Reads use the existing legacy data port (`0x511`, one byte per `inb`),
+  sequential from offset 0 after a select, so reaching a probe at offset X
+  costs X discarded reads. P1 reads at most about 165 KB per boot. **Boot time
+  is measured in P1, not assumed.** If later batches make it matter, the fw_cfg
+  DMA interface (`0x514`) is the follow-up, with its own DDR.
+- Real hardware has no fw_cfg device, so an installed system reports `pack
+  absent` and skips the probes, which is §10 answer 3. The pack is not a block
+  device, so nothing can mount it or write it.
+- The file is `build/probes.pack`, not `.img`. CI's build job uploads `build/`
+  except `*.img` and `*.iso` (`.github/workflows/ci.yml:236-239`), so the pack
+  reaches every shard with `kernel.bin`, and **no workflow change** is needed.
+  It is produced inside the `$(KERNEL_BIN)` recipe from the same ELFs as the
+  pins, so the two cannot drift.
+
+### A1.3 The runner side for P1
+
+- All eight moved probes are selected only by gates that run through
+  `tools/qemu_runner/boot_test.sh` (`smoke-hkdf`, `smoke-x25519`,
+  `smoke-sha512`, `smoke-aead`, `smoke-ed25519`, `smoke-sha256`, `smoke-shake`,
+  `smoke-mldsa`; `Makefile:3518-3540, 4061-4074, 5509-5533`). So P1 changes
+  only `boot_test.sh`. §3.4's direct-recipe checks apply to the first later
+  batch that moves a probe a direct recipe uses; that batch's PR lists them.
+- `boot_test.sh` attaches the pack when `QEMU_PROBEPACK` (default
+  `build/probes.pack`) names an existing file. `QEMU_PROBEPACK=none` boots
+  without it (arm PA).
+
+### A1.4 Kernel lines (final for P1)
+
+- `[probe] pack ok n=<count> bytes=<size>`, once, at the first fetch, when the
+  header is valid.
+- `[probe] pack absent`, once, at the first fetch, when there is no fw_cfg file.
+- `[probe] skip <name>`, at each fetch while the pack is absent.
+- `[probe] REFUSED <name> why=<cause>`, fail closed, with exactly one cause:
+  - `why=pack`: bad magic, version or count in the header;
+  - `why=missing`: no table entry, or more than one, for that name;
+  - `why=len`: the table's length is not the pinned length (checked before any
+    data is read or hashed);
+  - `why=range`: offset plus length runs past the fw_cfg file;
+  - `why=hash`: the SHA-256 of the bytes read is not the pinned digest.
+- `[probe] LOADFAIL <name> rc=<rc>` when a verified image fails `elf_load`.
+  Today the `hkdf`, `x25519`, `sha512`, `aead` and `ed25519` sites print nothing
+  on a failed load (`main.c:2662-2715`); that is the silent-failure shape
+  OPEN-11 recorded, so P1's shared spawn helper reports it for all eight.
+
+### A1.5 The forbidden-list exception the PX arms need
+
+- `[probe] REFUSED` joins `GLOBAL_FORBIDDEN` as entry 79, inserted before the
+  final list line.
+- Arms PX and PX2 print it on purpose. The only switch today is
+  `SKIP_GLOBAL_FORBIDDEN` (`boot_test.sh:490`), which drops **all** 78 other
+  entries: a panic during the arm would then pass.
+- P1 adds `GLOBAL_FORBIDDEN_ALLOW` to `boot_test.sh`: a newline list of entries
+  removed from the global list for that one run.
+  - Each must equal an existing entry exactly, or the harness fails before
+    booting, so a typo cannot silently allow nothing or the wrong thing.
+  - Unset (every existing gate), the list is unchanged. **Nothing an existing
+    gate checks is loosened.**
+  - The arms that set it also **require** the specific `REFUSED <name> why=`
+    line, so the allowed pattern is asserted, not ignored.
+
+### A1.6 Arms and mutants, as built
+
+Gate `smoke-probepack`, four boots through `boot_test.sh`, each with
+`QEMU_PROBES=hkdf,x25519`:
+
+| Arm | Pack | Requires | Forbids |
+|---|---|---|---|
+| P | `build/probes.pack` | `[probe] pack ok n=8`, `PRADYOS_HKDF_VECTORS_OK`, `PRADYOS_X25519_VECTORS_OK` | `[probe] skip`, `[probe] LOADFAIL` (and all 79 global entries) |
+| PX | `build/probes_px.pack`: one byte of `hkdftest` flipped | `[probe] REFUSED hkdftest why=hash`, `PRADYOS_X25519_VECTORS_OK` | `PRADYOS_HKDF_VECTORS_OK`, `[probe] LOADFAIL` (globals minus `[probe] REFUSED`) |
+| PX2 | `build/probes_px2.pack`: `hkdftest`'s table length one sector over the pin, zero-filled, bytes up to the pin intact | `[probe] REFUSED hkdftest why=len`, `PRADYOS_X25519_VECTORS_OK` | `PRADYOS_HKDF_VECTORS_OK`, `[probe] LOADFAIL` (globals minus `[probe] REFUSED`) |
+| PA | none | `[probe] pack absent`, `[probe] skip hkdftest`, `[probe] skip x25519test`, `PRISM_READY` | `PRADYOS_HKDF_VECTORS_OK`, `[probe] LOADFAIL` |
+
+Vacuity, checked arm by arm against the unfixed tree (`db328ef`): no `[probe]`
+line exists there, so P, PX, PX2 and PA are each red on their first required
+line.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| K1 | skip the SHA-256 compare | PX (no `REFUSED`; the flipped probe loads) |
+| K2 | skip the length compare and use the table's length | PX2 (the hash then covers the extra sector, so the line reads `why=hash`) |
+| K3 | when the pack is absent, return success with a zero length instead of `skip` | PA (no `skip` line; `elf_load` of zero bytes prints `LOADFAIL`) |
+
+Each mutant is predicted to be green on the arms it does not target: K1 still
+refuses on length in PX2 and skips in PA; K2 still refuses on hash in PX and
+skips in PA; K3 changes only the absent path. CI shows which arms each mutant
+actually turns red.
+
+### A1.7 Size, predicted and then measured
+
+- P1 removes eight `incbin` blocks: 165,504 B on `722a349`.
+- It adds the loader (`kernel/probe/probepack.c`), a fw_cfg read helper, eight
+  pins (8 × 48 B) and the spawn helper. [Likely] under 4 KiB in total.
+- CI on the P1 head prints the real sizes for the default and `LOCKDEP=1`
+  builds. They go in the PR and in CLAUDE.md's size line after merge.

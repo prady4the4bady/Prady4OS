@@ -210,36 +210,6 @@ egressaudittest_elf:
 egressaudittest_elf_end:
 
 ; DDR-800 (R1): sovereign-egress audit probe.
-global hkdftest_elf
-global hkdftest_elf_end
-hkdftest_elf:
-    incbin "build/hkdftest.elf"
-hkdftest_elf_end:
-
-global x25519test_elf
-global x25519test_elf_end
-x25519test_elf:
-    incbin "build/x25519test.elf"
-x25519test_elf_end:
-
-global sha512test_elf
-global sha512test_elf_end
-sha512test_elf:
-    incbin "build/sha512test.elf"
-sha512test_elf_end:
-
-global aeadtest_elf
-global aeadtest_elf_end
-aeadtest_elf:
-    incbin "build/aeadtest.elf"
-aeadtest_elf_end:
-
-global ed25519test_elf
-global ed25519test_elf_end
-ed25519test_elf:
-    incbin "build/ed25519test.elf"
-ed25519test_elf_end:
-
 global acctest_elf
 global acctest_elf_end
 acctest_elf:
@@ -398,27 +368,9 @@ lockboxtest_elf:
     incbin "build/lockboxtest.elf"
 lockboxtest_elf_end:
 
-global sha256test_elf
-global sha256test_elf_end
-sha256test_elf:
-    incbin "build/sha256test.elf"
-sha256test_elf_end:
-
-; DDR-1052: FIPS 202 SHA-3/SHAKE known-answer probe. Keccak is the prerequisite
-; for ML-KEM and ML-DSA, both of which are built on SHAKE128/256.
-global shaketest_elf
-global shaketest_elf_end
-shaketest_elf:
-    incbin "build/shaketest.elf"
-shaketest_elf_end:
-
-; DDR-1054: FIPS 204 ML-DSA-44 keyGen, against NIST's own ACVP vectors.
-global mldsatest_elf
-global mldsatest_elf_end
-mldsatest_elf:
-    incbin "build/mldsatest.elf"
-mldsatest_elf_end:
-
+; DDR-1215 P1: the crypto-vector probes (hkdf, x25519, sha512, aead, ed25519,
+; sha256, shake, mldsa) are no longer embedded. They travel in build/probes.pack
+; over fw_cfg and are checked against pins in kernel.bin (kernel/probe/).
 global sigpipetest_elf
 global sigpipetest_elf_end
 sigpipetest_elf:

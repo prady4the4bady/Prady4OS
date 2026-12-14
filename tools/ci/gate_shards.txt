@@ -248,3 +248,4 @@
 7	smoke-mempressure	720	strict
 7	smoke-pagecache	300	strict
 4	smoke-vfs	180	strict
+3	smoke-probepack	360	strict
