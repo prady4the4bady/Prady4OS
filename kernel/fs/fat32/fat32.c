@@ -728,9 +728,7 @@ static int fat32_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
         free_chain(c, f->cookie);
     f->cookie = 0;
     f->size = 0;
-    if (!f->gone)
-        return dirent_update(c, f->dirent_clus, f->dirent_off, 0, 0);
-    return 0;
+    return dirent_update(c, f->dirent_clus, f->dirent_off, 0, 0);   /* MUTANT V4p */
 }
 
 /* DDR-1213 P2b: the last close of a file unlinked while open. */
