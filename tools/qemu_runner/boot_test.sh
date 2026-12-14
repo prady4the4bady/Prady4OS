@@ -486,8 +486,30 @@ GLOBAL_FORBIDDEN="$(printf '%s\n' \
     '[uline] TRUNC' \
     '[schedcheck]' \
     '[vmm] FAIL: user leaf under a kernel-shared top-level entry' \
+    '[probe] REFUSED' \
     '[percpu] gs FAIL' '[percpu] current FAIL')"
 [ -n "${SKIP_GLOBAL_FORBIDDEN:-}" ] && GLOBAL_FORBIDDEN=""
+
+# DDR-1215 A1.5: drop named entries from the global list for THIS run only.
+# smoke-probepack's PX/PX2 arms print '[probe] REFUSED' on purpose and require
+# the exact `REFUSED <name> why=` line in EXTRA_SENTINEL, so the one entry they
+# need gone is asserted, not ignored -- while the other 78 still apply, unlike
+# SKIP_GLOBAL_FORBIDDEN. Each name must equal an existing entry exactly, or the
+# run fails before booting: a typo must not silently allow nothing (or the
+# wrong thing). Unset -- every other gate -- the list is unchanged.
+if [ -n "${GLOBAL_FORBIDDEN_ALLOW:-}" ]; then
+    while IFS= read -r __al; do
+        [ -z "$__al" ] && continue
+        if ! printf '%s\n' "$GLOBAL_FORBIDDEN" | grep -qxF -- "$__al"; then
+            echo "[smoke] FAIL — GLOBAL_FORBIDDEN_ALLOW names '$__al', which is not a GLOBAL_FORBIDDEN entry."
+            exit 1
+        fi
+        GLOBAL_FORBIDDEN="$(printf '%s\n' "$GLOBAL_FORBIDDEN" | grep -vxF -- "$__al")"
+        echo "[smoke] GLOBAL_FORBIDDEN_ALLOW: '$__al' is not forbidden for this run (DDR-1215 A1.5)"
+    done <<EOF
+$GLOBAL_FORBIDDEN_ALLOW
+EOF
+fi
 
 # Fails the run when any probe reported a failure, whichever gate is running.
 #
@@ -624,6 +646,18 @@ if [ -n "${QEMU_PROBES:-}" ]; then
     # passed exactly one probe.
     _probes_escaped="${QEMU_PROBES//,/,,}"
     FWCFG=(-fw_cfg name=opt/org.pradyos/probes,string="${_probes_escaped}")
+fi
+# DDR-1215 A1.2/A1.3: the probe pack (gate-only probe ELFs, out of kernel.bin),
+# passed as one fw_cfg file. Attached whenever it exists; the kernel reads it
+# only when a selected probe needs it. QEMU_PROBEPACK=none boots without it.
+QEMU_PROBEPACK="${QEMU_PROBEPACK:-build/probes.pack}"
+if [ "$QEMU_PROBEPACK" != "none" ]; then
+    if [ -f "$QEMU_PROBEPACK" ]; then
+        FWCFG+=(-fw_cfg "name=opt/org.pradyos/probepack,file=$QEMU_PROBEPACK")
+    elif [ "$QEMU_PROBEPACK" != "build/probes.pack" ]; then
+        echo "[smoke] FAIL — QEMU_PROBEPACK=$QEMU_PROBEPACK does not exist."
+        exit 1
+    fi
 fi
 
 # DDR-841: machine/CPU are overridable so smoke-chipset can drive the SAME

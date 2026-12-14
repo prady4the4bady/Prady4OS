@@ -8584,6 +8584,17 @@ QEMU (TCG) only, not verified on real hardware.
 
 QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-14 — DDR-1215 P1: gate-only crypto probes out of `kernel.bin` (fw_cfg probe pack)
+
+- `tools/probepack.py`: builds `build/probes.pack` (header `PRDYPRB1`, a table of `{name, offset, length}`, 512-aligned ELFs) and `build/gen/probe_pins.h` (each probe's length and SHA-256) from the same ELFs, inside the `$(KERNEL_BIN)` recipe. It also builds the gate's two broken packs: `probes_px.pack` (one byte of `hkdftest` flipped) and `probes_px2.pack` (`hkdftest`'s table length one sector over its pin).
+- `kernel/drivers/fwcfg/fwcfg.c`: the directory walk also records `opt/org.pradyos/probepack`; `fwcfg_file_read` reads a byte range through the legacy data port.
+- `kernel/probe/probepack.c`: `probe_get` checks, in order, header (`why=pack`), one table entry (`why=missing`), table length against the pin before any read (`why=len`), range (`why=range`), SHA-256 against the pin (`why=hash`). Prints `[probe] pack ok`, `pack absent`, `skip NAME`, `REFUSED NAME why=...` and `ok NAME off= bytes= ms=`.
+- `kernel/main.c`: `probe_spawn` replaces the eight embedded loads (`hkdf`, `x25519`, `sha512`, `aead`, `ed25519`, `sha256`, `shake`, `mldsa`); a failed load prints `[probe] LOADFAIL NAME rc=` (five of the eight sites printed nothing before). `arch/x86_64/user_image.asm`: their eight `incbin` blocks removed.
+- `tools/qemu_runner/boot_test.sh`: attaches the pack over fw_cfg (`QEMU_PROBEPACK`, `none` to omit); `GLOBAL_FORBIDDEN` entry 79 `[probe] REFUSED`; `GLOBAL_FORBIDDEN_ALLOW` drops named entries for one run (exact entries only, else the run fails before booting).
+- Gate `smoke-probepack` (shard 3), arms P, PX, PX2, PA (DDR-1215 A1.6).
+- **Locally:** zero warnings in all four builds. Default `kernel.bin` 1,712,600 B (was 1,876,440 B; sha256 `d209cbf2f3a2f684…`), `LOCKDEP=1` 1,733,080 B (was 1,896,920 B; 167,464 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,728,984 B, `ZANCHOR_TEST=1` 1,716,696 B. `smoke-probepack` PASS (all four arms), `smoke-mldsa` PASS (`[probe] ok mldsatest off=95744 bytes=72536 ms=82`, the farthest probe in the pack), `smoke-shell` PASS (79 patterns).
+- **Not gated:** `why=pack`, `why=missing`, `why=range`; the `-ENOMEM` path.
+
 ## 2026-12-14 — C2.2 P2b: the inode table and orphans (DDR-1213 P2b, P2b.1)
 
 - `kernel/fs/vfs`: `struct vfs_inode`, one per file open through a description, on a per-mount list under `g_ino_lk`. `vfs_open_desc` looks the file up and finds or inserts its inode in one mount-lock hold; every description of a file reads, writes and truncates through the inode's one handle. `struct vfs_file` gains the page-cache `key`, `keyed` and `gone`; every cache call takes the key from `fkey`.
@@ -8592,6 +8603,6 @@ QEMU (TCG) only, not verified on real hardware.
 - FAT32: `truncate` (length 0 only), `release`, `free_units`; `fat32_write`, `fat32_truncate` and `fat32_cur_size` respect `gone`. SFS: `sfs_unlink(..., name_only)` queues no free; `sfs_release` queues the runs and commits. pdrive keeps freeing at unlink.
 - `SYS_PCACHE_PROBE` ops `VFS_PC_FSKIND` and `VFS_PC_FREE` (read-only). The vfs probe is sovereign and spawned twice (FAT32 and SFS roots; the SFS one in `smnt_pid`).
 - Gate `smoke-vfs`: FAT32 arms I1, I2F, I3, I4, I4B, I7, I11, I13, I14; SFS arms I1B, I2S, I5. All pass locally on this tree (TCG). Mutants V4, V4b, V5, V4c, V4d, V4f, V4j, V4n, V4o, V4p, V4q, one per target arm.
-- **Locally:** zero warnings; default `kernel.bin` 1,880,536 B on `db328ef` (+4,096 B). The `LOCKDEP=1` build needs DDR-1215 P1's room, so this lands after #196.
+- **Locally, on `57f4efa` (DDR-1215 P1) merged in:** zero warnings in all four builds. `kernel.bin` default 1,728,984 B, `LOCKDEP=1` 1,749,464 B, `RCU_TORTURE=1` 1,745,368 B, `ZANCHOR_TEST=1` 1,728,984 B (P1 alone: 1,712,600 B and 1,733,080 B; +16,384 B each). CI prints the sizes of record.
 
 QEMU (TCG) only, not verified on real hardware.

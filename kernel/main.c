@@ -61,6 +61,7 @@
 #include "vdso_page.h"
 #include "metric_page.h"  /* F#68/DDR-795: sealed objective root page */
 #include "fwcfg.h"        /* DDR-804: per-boot probe selection */
+#include "probepack.h"     /* DDR-1215: gate-only probes from the fw_cfg pack */
 #include "display.h"      /* DDR-1142: virtio-gpu or UEFI GOP framebuffer */
 #include "kimg.h"         /* DDR-1143 §10.4: pristine kernel image */
 #include "rng.h"          /* DDR-816: kernel entropy */
@@ -438,16 +439,6 @@ extern const unsigned char egressaudittest_elf[];     /* DDR-801: per-destinatio
 extern const unsigned char egressaudittest_elf_end[];
 extern const unsigned char sovegresstest_elf[];       /* DDR-800: sovereign-egress audit */
 extern const unsigned char sovegresstest_elf_end[];
-extern const unsigned char hkdftest_elf[];            /* DDR-818: HKDF vectors */
-extern const unsigned char hkdftest_elf_end[];
-extern const unsigned char x25519test_elf[];          /* DDR-820: X25519 vectors */
-extern const unsigned char x25519test_elf_end[];
-extern const unsigned char sha512test_elf[];          /* DDR-821: SHA-512 vectors */
-extern const unsigned char sha512test_elf_end[];
-extern const unsigned char aeadtest_elf[];            /* DDR-819: AEAD vectors */
-extern const unsigned char aeadtest_elf_end[];
-extern const unsigned char ed25519test_elf[];         /* DDR-821: Ed25519 vectors */
-extern const unsigned char ed25519test_elf_end[];
 extern const unsigned char acctest_elf[];             /* DDR-813: ACC gate */
 extern const unsigned char acctest_elf_end[];
 extern const unsigned char lockboxtest_elf[];         /* DDR-812: metric lockbox */
@@ -521,12 +512,6 @@ extern const unsigned char accrottest_elf[];          /* DDR-815: ACC rotation *
 extern const unsigned char accrottest_elf_end[];
 extern const unsigned char agstest_elf[];             /* DDR-814: AGS goal signing */
 extern const unsigned char agstest_elf_end[];
-extern const unsigned char sha256test_elf[];          /* DDR-811: SHA-256 vectors */
-extern const unsigned char sha256test_elf_end[];
-extern const unsigned char shaketest_elf[];           /* DDR-1052: FIPS 202 KATs */
-extern const unsigned char shaketest_elf_end[];
-extern const unsigned char mldsatest_elf[];           /* DDR-1054: FIPS 204 KATs */
-extern const unsigned char mldsatest_elf_end[];
 extern const unsigned char sigpipetest_elf[];         /* DDR-805: SIGPIPE probe */
 extern const unsigned char sigpipetest_elf_end[];
 extern const unsigned char privacynettest_elf[];      /* DDR-802: privacy netfilter */
@@ -585,6 +570,32 @@ static struct tcb *user_boot_from_sfs(cap_t cap, int smnt, const char *fname,
  * unblocked. That ordering is the whole point -- this helper unblocks
  * internally, so a caller assigning ->root_mnt on the returned pointer would
  * race a thread that is already runnable (see main.c:1831). */
+/* DDR-1215 P1: load a gate-only probe from the probe pack, verified against the
+ * kernel's pins. Returns the BLOCKED thread (elf_load's contract) or 0. Every
+ * failure says so on one line: `skip` and `REFUSED` come from probe_get, and a
+ * verified image elf_load rejects prints `LOADFAIL` here (OPEN-11's lesson: a
+ * silent failed spawn looks like a probe that ran and said nothing). */
+static struct tcb *probe_spawn(const char *pin, const char *tname) {
+    const void *img;
+    uint64_t len, pg;
+    unsigned order;
+    int rc = probe_get(pin, &img, &len, &pg, &order);
+    if (rc == -ENOENT || rc == -EACCES)
+        return 0;
+    struct tcb *t = 0;
+    if (rc == 0)
+        rc = elf_load(img, len, tname, &t);
+    probe_put(pg, order);
+    if (rc == ELF_OK && t)
+        return t;
+    kline k; kline_init(&k);
+    kline_s(&k, "[probe] LOADFAIL "); kline_s(&k, pin);
+    kline_s(&k, rc < 0 ? " rc=-" : " rc=");
+    kline_d(&k, (uint64_t)(rc < 0 ? -(int64_t)rc : (int64_t)rc));
+    kline_s(&k, "\r\n"); kline_emit(&k);
+    return 0;
+}
+
 static struct tcb *user_boot_from_sfs_rooted(cap_t cap, int smnt, const char *fname,
                                const unsigned char *elf, const unsigned char *elf_end,
                                int sovereign, int root_mnt) {
@@ -2661,32 +2672,26 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 }
                 /* DDR-818: HKDF RFC 5869 vector probe, opt-in via DDR-804. */
                 if (probe_enabled("hkdf")) {
-                    struct tcb *hk = 0;
-                    uint64_t hklen = (uint64_t)((uintptr_t)hkdftest_elf_end - (uintptr_t)hkdftest_elf);
-                    if (elf_load((void *)(uintptr_t)hkdftest_elf, hklen,
-                                 "HKDFTEST", &hk) == ELF_OK && hk) {
+                    struct tcb *hk = probe_spawn("hkdftest", "HKDFTEST");   /* DDR-1215 P1 */
+                    if (hk) {
                         sched_unblock(hk);
-                        kputs("[user] ELF loaded (embedded); HKDF vector probe spawned\r\n");
+                        kputs("[user] ELF loaded (pack); HKDF vector probe spawned\r\n");
                     }
                 }
                 /* DDR-820: X25519 RFC 7748 vector probe, opt-in via DDR-804. */
                 if (probe_enabled("x25519")) {
-                    struct tcb *xk = 0;
-                    uint64_t xklen = (uint64_t)((uintptr_t)x25519test_elf_end - (uintptr_t)x25519test_elf);
-                    if (elf_load((void *)(uintptr_t)x25519test_elf, xklen,
-                                 "X25519", &xk) == ELF_OK && xk) {
+                    struct tcb *xk = probe_spawn("x25519test", "X25519");   /* DDR-1215 P1 */
+                    if (xk) {
                         sched_unblock(xk);
-                        kputs("[user] ELF loaded (embedded); X25519 vector probe spawned\r\n");
+                        kputs("[user] ELF loaded (pack); X25519 vector probe spawned\r\n");
                     }
                 }
                 /* DDR-821: SHA-512 FIPS 180-4 vector probe, opt-in via DDR-804. */
                 if (probe_enabled("sha512")) {
-                    struct tcb *s5 = 0;
-                    uint64_t s5len = (uint64_t)((uintptr_t)sha512test_elf_end - (uintptr_t)sha512test_elf);
-                    if (elf_load((void *)(uintptr_t)sha512test_elf, s5len,
-                                 "SHA512", &s5) == ELF_OK && s5) {
+                    struct tcb *s5 = probe_spawn("sha512test", "SHA512");   /* DDR-1215 P1 */
+                    if (s5) {
                         sched_unblock(s5);
-                        kputs("[user] ELF loaded (embedded); SHA-512 vector probe spawned\r\n");
+                        kputs("[user] ELF loaded (pack); SHA-512 vector probe spawned\r\n");
                     }
                 }
                 /* DDR-819: ChaCha20-Poly1305 vector probe, opt-in via DDR-804.
@@ -2694,22 +2699,18 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * gate and no build wiring — DDR-813 must not consume it
                  * ungated. */
                 if (probe_enabled("aead")) {
-                    struct tcb *ae = 0;
-                    uint64_t aelen = (uint64_t)((uintptr_t)aeadtest_elf_end - (uintptr_t)aeadtest_elf);
-                    if (elf_load((void *)(uintptr_t)aeadtest_elf, aelen,
-                                 "AEAD", &ae) == ELF_OK && ae) {
+                    struct tcb *ae = probe_spawn("aeadtest", "AEAD");   /* DDR-1215 P1 */
+                    if (ae) {
                         sched_unblock(ae);
-                        kputs("[user] ELF loaded (embedded); AEAD vector probe spawned\r\n");
+                        kputs("[user] ELF loaded (pack); AEAD vector probe spawned\r\n");
                     }
                 }
                 /* DDR-821: Ed25519 RFC 8032 vector probe, opt-in via DDR-804. */
                 if (probe_enabled("ed25519")) {
-                    struct tcb *ed = 0;
-                    uint64_t edlen = (uint64_t)((uintptr_t)ed25519test_elf_end - (uintptr_t)ed25519test_elf);
-                    if (elf_load((void *)(uintptr_t)ed25519test_elf, edlen,
-                                 "ED25519", &ed) == ELF_OK && ed) {
+                    struct tcb *ed = probe_spawn("ed25519test", "ED25519");   /* DDR-1215 P1 */
+                    if (ed) {
                         sched_unblock(ed);
-                        kputs("[user] ELF loaded (embedded); Ed25519 vector probe spawned\r\n");
+                        kputs("[user] ELF loaded (pack); Ed25519 vector probe spawned\r\n");
                     }
                 }
                 /* DDR-813: ACC envelope gate, opt-in via DDR-804. */
@@ -3002,60 +3003,24 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     }
                 }
                 if (probe_enabled("sha256")) {
-                    struct tcb *sh = 0;
-                    uint64_t shlen = (uint64_t)((uintptr_t)sha256test_elf_end - (uintptr_t)sha256test_elf);
-                    /* OPEN-11: this spawn used to be `if (... == ELF_OK && sh)`
-                     * with no else, so a failed load printed NOTHING and the gate
-                     * timed out looking like the probe had run and stayed silent.
-                     * A load that fails must say so, and say why. */
-                    int shrc = elf_load((void *)(uintptr_t)sha256test_elf, shlen,
-                                        "SHA256", &sh);
-                    if (shrc == ELF_OK && sh) {
+                    struct tcb *sh = probe_spawn("sha256test", "SHA256");   /* DDR-1215 P1 */
+                    if (sh) {
                         sched_unblock(sh);
-                        kputs("[user] ELF loaded (embedded); SHA-256 vector probe spawned\r\n");
-                    } else {
-                        kputs("[user] SHA-256 probe elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)shrc);
-                        kputs(" free_frames=");
-                        kputhex(pmm_free_page_count());
-                        kputs("\r\n");
+                        kputs("[user] ELF loaded (pack); SHA-256 vector probe spawned\r\n");
                     }
                 }
                 if (probe_enabled("shake")) {
-                    struct tcb *sk = 0;
-                    uint64_t sklen = (uint64_t)((uintptr_t)shaketest_elf_end - (uintptr_t)shaketest_elf);
-                    /* OPEN-11's lesson, applied: a load that fails must SAY so.
-                     * A silent failed spawn looks exactly like a probe that ran
-                     * and stayed quiet, and the gate then times out blaming the
-                     * wrong thing. */
-                    int skrc = elf_load((void *)(uintptr_t)shaketest_elf, sklen,
-                                        "SHAKE", &sk);
-                    if (skrc == ELF_OK && sk) {
+                    struct tcb *sk = probe_spawn("shaketest", "SHAKE");   /* DDR-1215 P1 */
+                    if (sk) {
                         sched_unblock(sk);
-                        kputs("[user] ELF loaded (embedded); FIPS 202 SHAKE vector probe spawned\r\n");
-                    } else {
-                        kputs("[user] SHAKE probe elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)skrc);
-                        kputs("\r\n");
+                        kputs("[user] ELF loaded (pack); FIPS 202 SHAKE vector probe spawned\r\n");
                     }
                 }
                 if (probe_enabled("mldsa")) {
-                    struct tcb *md = 0;
-                    uint64_t mdlen = (uint64_t)((uintptr_t)mldsatest_elf_end
-                                                - (uintptr_t)mldsatest_elf);
-                    /* OPEN-11's lesson: a load that fails must SAY so. A silent
-                     * failed spawn is indistinguishable from a probe that ran
-                     * and stayed quiet, and the gate then blames the crypto. */
-                    int mdrc = elf_load((void *)(uintptr_t)mldsatest_elf, mdlen,
-                                        "MLDSA", &md);
-                    if (mdrc == ELF_OK && md) {
+                    struct tcb *md = probe_spawn("mldsatest", "MLDSA");   /* DDR-1215 P1 */
+                    if (md) {
                         sched_unblock(md);
-                        kputs("[user] ELF loaded (embedded); FIPS 204 ML-DSA-44 keyGen+sign probe spawned\r\n");
-                    } else {
-                        kline k; kline_init(&k);          /* DDR-1055 */
-                        kline_s(&k, "[user] MLDSA probe elf_load FAILED rc=");
-                        kline_d(&k, (uint64_t)(int64_t)mdrc);
-                        kline_s(&k, "\r\n"); kline_emit(&k);
+                        kputs("[user] ELF loaded (pack); FIPS 204 ML-DSA-44 keyGen+sign probe spawned\r\n");
                     }
                 }
                 if (probe_enabled("sigpipe")) {
