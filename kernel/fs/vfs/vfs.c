@@ -1402,7 +1402,7 @@ int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
             vf.size = ab->base + ab->len;
     }
     uint64_t fl = spin_lock_irqsave(&g_ino_lk);
-    struct vfs_inode *ino = keyed ? ino_find(m, key) : 0;
+    struct vfs_inode *ino = keyed && 0 ? ino_find(m, key) : 0;   /* MUTANT V4j */
     if (ino) {
         ino->refs++;
     } else {
