@@ -1012,7 +1012,7 @@ static int vfs_read_dev(struct vfs_mount *m, const struct vfs_file *f, uint64_t 
     if (pc_on(m)) {
         /* DDR-1190 A3.2: whole pages from the cache; a hit calls no fs op. */
         int mi = (int)(m - g_mounts);
-        uint64_t ident = fkey(m, f);
+        uint64_t ident = m->fs->ident(m->ctx, f);   /* MUTANT V4o */
         /* A3.14: the cache serves only whole cached pages and only bytes
          * inside the reader's f->size; anything else goes to the filesystem,
          * whose own size rule then applies, as before the cache. */
