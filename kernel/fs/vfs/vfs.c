@@ -1486,8 +1486,7 @@ int vfs_unlink(cap_t cap, int mnt, const char *path) {
         uint64_t fl = spin_lock_irqsave(&g_ino_lk);
         struct vfs_inode *ino = ino_find(m, uid);
         if (ino) {
-            ino_orphan(m, ino);
-            orphaned = 1;
+            orphaned = 1;   /* MUTANT V4b: no orphan at unlink */
         }
         spin_unlock_irqrestore(&g_ino_lk, fl);
         if (!orphaned && keep)            /* its last close raced the unlink */
