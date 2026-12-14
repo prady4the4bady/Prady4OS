@@ -1023,6 +1023,124 @@ bytes no device holds.
   (run 49191172812) and locally. The fixed tree must turn R0 green with no
   other arm changing; arm T is the check on the tail-buffer case above.
 
+#### P2b.3 (Dec 14): three Codex findings on #197
+
+Codex reviewed `c4c1fce` (4908285839, 4908285845, 4908285855). Each was
+checked against the code; the facts below are from the code, not a run.
+
+**1. `fat32_truncate` freed the chain before the entry (P1, fixed).**
+- It called `free_chain` and then `dirent_update`. A crash or a failed
+  directory write between them leaves the entry naming clusters that are
+  already free, and the next allocation can hand them to another file.
+- `fat32_unlink` already orders it the safe way (entry first, DDR-1190
+  A3.16). `fat32_truncate` now does the same: it updates the entry (unless
+  the file is an orphan), returns the error untouched if that fails, and
+  only then frees the chain and clears the handle. The worst interruption
+  now leaks the old chain.
+- Not gated: no gate injects a directory-write failure or a crash between
+  two sector writes.
+
+**2. An SFS rename over a held destination made two commits (P2, fixed).**
+- P2b unlinks a held destination by name first (its own SFS commit), then
+  calls `sfs_rename`. If the rename then fails (`-ENOSPC` from `bt_insert`,
+  or `-EIO`), or the system stops between the two, the destination's name
+  is gone and the source still has its old one. `sfs_rename` alone is one
+  commit for both names (`sfs.c`, "ONE commit covers both changes").
+- SFS does not need the first step: `sfs_rename` replaces the destination's
+  entry and never frees the inode it named. A new driver flag,
+  `rename_keeps_dst` (SFS only), makes `vfs_rename` skip the name-only
+  unlink and orphan the held inode in memory after the rename succeeds. A
+  failed rename now changes nothing.
+- FAT32 keeps the first step: `fat32_rename` frees the destination's chain
+  (`free_chain`) and removes the destination before it writes the source's
+  new entry, by design (DDR-958 §6). A failure there leaves the state it
+  always left.
+- Limit, recorded: on SFS a destination replaced while held is not put on
+  P2c's on-disk orphan list, so a crash before its last close leaks its
+  blocks (never reuses them). That is the same as a rename over an SFS
+  file nobody holds, which leaks today until P5 adds link counts.
+- Gated in part: the success path stays under the existing rename arms
+  (I13 on FAT32; D3S, which holds B open across an SFS rename, from P3).
+  The failure path is not gated (no gate makes `bt_insert` fail).
+
+**3. `st_ino` changes when an open file is unlinked or renamed (P2, not
+changed).**
+- True: `vfs_ident` returns the cache key, and an orphan takes a private
+  key; a FAT32 rename moves the key with the entry.
+- Codex asks for the file's original identity instead. That one is unique
+  only while the file has its name: once A is unlinked and held, a new file
+  can take A's freed FAT32 slot or SFS inode number, and so A's original
+  identity, while A is still open. Two live files would then share
+  `st_dev`/`st_ino`.
+- musl's `ld.so` treats equal `st_dev`/`st_ino` as one library
+  (`sys_file.c:156`), so a shared value is the worse error. The key is
+  unique among live files by construction.
+- Recorded as a limit: an open file's `st_ino` changes when it is unlinked
+  (P2b) or renamed on FAT32 (FAT32's identity follows its entry, as before
+  P2b). A stable and unique number needs an identity allocator; it is not
+  in P2b.
+
+#### P2b.4 (Dec 14): five CodeRabbit findings on #197
+
+CodeRabbit reviewed `105cec2` (review 6324706139). Each finding was checked
+against the code; the facts below are from the code, not a run.
+
+**1. `fat32_truncate` order (4908335803).** The same finding as Codex
+4908285839; fixed by P2b.3 item 1.
+
+**2. A failed rename can remove a held destination (4908335832, fixed in
+part).**
+- On SFS, P2b.3 item 2 already removed the separate name-only unlink.
+- The finding's second case is real on every driver: `vfs_rename` wrote the
+  mount's deferred writes back *after* the held destination's name-only
+  unlink, so a failed write-back returned an error with the destination
+  already unnamed. The write-back and the cache drop now run first, before
+  the source and destination are opened; a failed write-back returns with
+  nothing renamed or unlinked. Nothing writes in between: the mount lock is
+  held throughout.
+- FAT32 keeps the name-only unlink before `fat32_rename`, because
+  `fat32_rename` frees the destination's chain itself (DDR-958 §6) and the
+  held file still reads it. A failure inside `fat32_rename` after that
+  unlink leaves the destination unnamed and its data readable until the
+  last close. Recorded as a limit; an atomic FAT32 replace is not in P2b.
+- Not gated: no gate makes the write-back or the driver's rename fail.
+
+**3. `ino_shrink` misses orphans (4908335811, fixed).**
+- `ino_find` skips orphans, and an orphan's append buffer carries its
+  private key. A drop of that buffer left the orphan's shared size above
+  what the device holds, and `SEEK_END` read it.
+- `ino_shrink` now matches the key exactly over the whole list, orphans
+  included. Keys stay unique: a live key is a driver identity (bit 63
+  clear), a private key is `(1<<63) | ++okey`, issued once per mount.
+  `ino_find` keeps its orphan exclusion (open, unlink and rename rely on it).
+- Not gated: no gate drops an orphan's buffer with unsent bytes.
+
+**4. Transaction abort after a held-file unlink (4908335826, fixed by
+refusal).**
+- `vfs_txn_abort` restores the driver's saved root, which names the file
+  again, but the VFS inode stays an orphan, so its last close calls
+  `release` and frees blocks a name still uses. The same holds for a rename
+  over a held destination inside a transaction.
+- The one transaction caller (`kernel/main.c`, the `/T.TXT` boot check)
+  never unlinks. The safest change is to refuse: while the mount has a
+  transaction open, `vfs_unlink` of a held file and `vfs_rename` over a held
+  destination return `-EBUSY` before anything changes. Restoring orphan
+  state on abort needs a per-transaction list and is not in P2b.
+- Not gated: no gate unlinks inside a transaction.
+
+**5. SFS `O_TRUNC` leaks the old storage (outside the diff, fixed).**
+- P2b made `O_TRUNC` on an existing file call `sfs_truncate` on the shared
+  inode, instead of unlink and create. `sfs_truncate` writes a new inode
+  and never queues the old extents or the old inode block, so every
+  rewrite of a nonempty file leaks them; the old unlink path queued them.
+- This was planned for P2c (P2c.1, arm I6, mutant V4e). It moves into P2b
+  so P2b does not leak on its own: the same code, unchanged. The old runs
+  are captured before the inode is rewritten and passed to `free_run` only
+  after the new inode's `bt_insert` succeeds; they stay pending until the
+  commit publishes, and `free_run` still queues nothing while a snapshot
+  exists. A failed insert or commit queues nothing.
+- Gated when P2c lands (arm I6, mutant V4e); not gated by P2b alone.
+
 #### P2c.1 (Dec 14): how P2c is built
 
 P2c is the third P2 PR (amendment B): `sfs_truncate` frees what it drops,

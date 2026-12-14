@@ -724,12 +724,18 @@ static int fat32_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
     struct fat32_ctx *c = (struct fat32_ctx *)ctx;
     if (len != 0)
         return -ENOSYS;
-    if (valid_chain(f->cookie))
-        free_chain(c, f->cookie);
+    /* DDR-1213 P2b.3: the entry first, as fat32_unlink (A3.16): a failure
+     * leaves the file whole, and an interruption after it leaks the chain. */
+    if (!f->gone) {
+        int r = dirent_update(c, f->dirent_clus, f->dirent_off, 0, 0);
+        if (r != 0)
+            return r;
+    }
+    uint32_t old = f->cookie;
     f->cookie = 0;
     f->size = 0;
-    if (!f->gone)
-        return dirent_update(c, f->dirent_clus, f->dirent_off, 0, 0);
+    if (valid_chain(old))
+        free_chain(c, old);
     return 0;
 }
 

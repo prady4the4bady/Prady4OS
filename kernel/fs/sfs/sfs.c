@@ -2426,6 +2426,7 @@ static const struct vfs_fs_ops sfs_ops = {
     .write      = sfs_write,
     .unlink     = sfs_unlink,
     .rename     = sfs_rename,        /* DDR-956 */
+    .rename_keeps_dst = 1,           /* DDR-1213 P2b.3: one commit */
     .readdir    = sfs_readdir,
     .txn_begin  = sfs_txn_begin,
     .txn_commit = sfs_txn_commit,
