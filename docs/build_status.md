@@ -8606,3 +8606,15 @@ QEMU (TCG) only, not verified on real hardware.
 - **Locally, on `57f4efa` (DDR-1215 P1) merged in:** zero warnings in all four builds. `kernel.bin` default 1,728,984 B, `LOCKDEP=1` 1,749,464 B, `RCU_TORTURE=1` 1,745,368 B, `ZANCHOR_TEST=1` 1,728,984 B (P1 alone: 1,712,600 B and 1,733,080 B; +16,384 B each). CI prints the sizes of record.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-14 — C2.2 P2c: SFS truncate reclaim and the orphan list (DDR-1213 P2c.1, P2c.2)
+
+- `sfs_truncate` queues the old data extents and the old inode block with `free_run` once the new inode's key is inserted; nothing is queued before that. Ends the DDR-866 `ftruncate` leak.
+- SFS orphan list: `sfs_unlink(..., name_only)` adds the inode number before its commit; `sfs_release` removes it in the commit that queues its runs. Three copies in `struct sfs_ctx` (current, published, saved at `sfs_txn_begin`); a failed publication and a transaction abort restore them. `sfs_write_super` and the journal's second area carry the list (`ext_crc32` covers it). A full list (32) prints `[sfs] orphan list full` once per mount (not gated).
+- Mount: the list comes from the superblock, or from the replayed record when its second area is valid (none otherwise). A count over 32 or inode 0 is dropped. The orphan pass frees each listed inode's runs, empties the list, commits once and prints `[sfs] orphan pass n=<count>`.
+- SFS `free_units` (blocks above `next_free` plus `free_runs`) for `VFS_PC_FREE`.
+- Arms: I6 (`smoke-vfs`, bound 330, P2c.2); I12 `[sfs] orphan pass ok=1` and I12b `[sfs] orphan replay ok=1` (`sfs_selftest_journal` bits 256 and 512; sentinels in `smoke-fs`, `smoke-fs-sfs-rw`, `smoke-fs-liveness`).
+- **Locally:** zero warnings in all four builds. `kernel.bin` default 1,728,984 B, `LOCKDEP=1` 1,749,464 B, `RCU_TORTURE=1` 1,745,368 B, `ZANCHOR_TEST=1` 1,733,080 B (unchanged from P2b at page granularity). `smoke-fs`, `smoke-fs-sfs-rw`, `smoke-vfs`, `smoke-shell` pass (TCG). I6 drift 282 on three runs; V4e 377.
+- **Open, not fixed here:** `sfs_write` never queues the inode block and B-tree nodes it replaces (about 14 blocks per I6 cycle; P2c.2).
+
+QEMU (TCG) only, not verified on real hardware.
