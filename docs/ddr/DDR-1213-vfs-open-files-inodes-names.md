@@ -976,6 +976,97 @@ unlinked pdrive file keeps the A3.16 limit. `ftruncate` to a
 non-zero length on FAT32 stays `-ENOSYS`. QEMU (TCG) only, not verified on
 real hardware.
 
+#### P2c.1 (Dec 14): how P2c is built
+
+P2c is the third P2 PR (amendment B): `sfs_truncate` frees what it drops,
+and the SFS orphan list of amendment A is filled, published and walked at
+mount. It changes no on-disk layout: P2a laid out the superblock fields and
+the journal's second area, and always wrote `orphan_count` 0.
+
+**Truncate reclaim (I6, V4e).** `sfs_truncate` reads the old inode before it
+rewrites it. Once the new inode's key is inserted (`bt_insert` succeeded),
+it queues the old data extents and the old inode block with `free_run`, and
+commits. As in `sfs_unlink` (P2a), nothing is queued before the insert
+succeeds, and `free_run` keeps the runs pending until a superblock naming a
+root without them is on disk (P2a). Inside a transaction an abort drops them
+(`sfs_txn_abort` empties `pending_runs`). `free_run` already skips while a
+snapshot exists. This also ends the `ftruncate` leak DDR-866 has had.
+
+**The orphan list in memory.** `struct sfs_ctx` gains three copies of the
+list, each a count plus `orphans[SFS_MAX_ORPHANS]`:
+- the current list;
+- `pub_orphans`, the list the last superblock or replayed record on disk
+  names. A failed publication restores it with the root (P2a.2).
+- `saved_orphans`, the list at `sfs_txn_begin`. An abort restores it with
+  the root.
+
+Who changes the list:
+- `sfs_unlink(..., name_only=1)` adds the inode number once the tombstone
+  insert succeeds, and before its commit, so the commit that publishes the
+  root without the name also publishes the list naming the inode. A full
+  list (32) keeps the inode in memory only. That orphan is freed at its last
+  close as in P2b, and leaks if a crash comes first. `[sfs] orphan list full`
+  prints once per mount (recorded limit, amendment A; not gated).
+- `sfs_release` removes the inode number from the list in the same commit
+  that queues its runs. The published list therefore never names an inode
+  whose runs the published free list holds.
+
+**Publication.** `sfs_write_super` and `sfs_journal_write` copy the current
+list into the fields P2a reserved. The journal's second-area CRC
+(`ext_crc32`) covers them.
+
+**Mount.**
+- With no replay, the list comes from the superblock.
+- A replay with a valid second area takes the record's list. A replay
+  without a valid second area takes none: it already loads no free list
+  (P2a.3), and its orphans leak.
+- A count over 32 or an inode number of 0 is dropped (a leak, never a free).
+
+After `pub_*` is set, the orphan pass:
+1. Queues each listed inode's runs with `sfs_inode_runs` and `free_run`.
+2. Empties the list.
+3. Commits once and prints `[sfs] orphan pass n=<count>`.
+
+A pass cut short by a crash runs again from the same published state; no
+block is freed twice.
+
+With P2c, unmounting an SFS mount while an orphan is open no longer leaks
+for good: the published list names the orphan, and the next mount frees it.
+FAT32 keeps the P2b limit.
+
+**Arms.**
+- **I6** (SFS, user probe, `PRADYOS_VFS_I6`):
+  - `free_units` for SFS is the blocks above `next_free` plus the blocks in
+    `free_runs`. These are the blocks the allocator can hand out. Pending
+    runs are excluded until published, which the arm's `fsync` forces.
+  - The arm notes the count, then 20 times writes 16 KiB of xorshift bytes
+    (the SFS file limit the P2b arms use), calls `fsync`, and reopens the
+    file with `O_TRUNC`.
+  - The DDR's plan of 64 KiB per cycle does not fit an SFS file written
+    through the VFS (4 inline extents, one per 4 KiB chunk; P2b.1).
+  - Without the reclaim, each cycle leaks at least the 4 data blocks and
+    the truncated inode block. The bound is the fixed tree's measured
+    drift plus a margin; P2c.2 records both before the code commit.
+- **I12 and I12b** (kernel self-test `sfs_selftest_journal`, bits 256 and
+  512): bit 128 is already I10c (P2a.3), so these two take the next bits.
+  Each is set up as amendment A gives it, with `sfs_unlink(c, A, 1)` for
+  the held unlink:
+  - **I12** ("[sfs] orphan pass ok="). Before the simulated crash, the
+    on-disk superblock must name one orphan, or the arm prints
+    `reason=list`.
+  - **I12b** ("[sfs] orphan replay ok=") crashes with
+    `SFS_CRASH_AFTER_JOURNAL`. Before remount, the superblock must name no
+    orphan and the journal one, or it prints `reason=steps`.
+  - After the remount, both check the following, then print their line:
+    - A's run and its inode block are in the loaded free list;
+    - the on-disk superblock names no orphan.
+
+**Mutants.**
+- **V4e**: `sfs_truncate` queues nothing. Target I6.
+- **V4l**: mount skips the orphan pass. Target I12; I12b goes red too.
+- **V4m**: replay ignores the record's list and keeps the superblock's.
+  Target I12b; I12 stays green.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
