@@ -1479,7 +1479,7 @@ int vfs_unlink(cap_t cap, int mnt, const char *path) {
         held = ino_find(m, uid) != 0;
         spin_unlock_irqrestore(&g_ino_lk, fl);
     }
-    int keep = held && m->fs->release;
+    int keep = 0 && held && m->fs->release;   /* MUTANT V4 */
     int r = m->fs->unlink(m->ctx, path, keep);
     if (r == 0 && ucached) {
         int orphaned = 0;
