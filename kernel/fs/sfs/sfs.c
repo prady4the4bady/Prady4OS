@@ -1413,7 +1413,7 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
      * insert below succeeds. Queuing first left a failed insert with the file
      * still named and its blocks on the free list. */
     uint64_t rs[5]; uint32_t rc_[5];
-    unsigned nr = name_only ? 0 : sfs_inode_runs(c, ino, rs, rc_);
+    unsigned nr = ((void)name_only, sfs_inode_runs(c, ino, rs, rc_));   /* MUTANT V4q */
 
     /* Overwrite the name->inode entry with a tombstone (bt_insert replaces). */
     uint64_t dir_key = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
