@@ -1067,6 +1067,42 @@ FAT32 keeps the P2b limit.
 - **V4m**: replay ignores the record's list and keeps the superblock's.
   Target I12b; I12 stays green.
 
+#### P2c.2 (Dec 14): the I6 bound, measured
+
+I6 was run locally (`make smoke-vfs`, QEMU TCG) on the P2c code before the
+code commit, three times on the fixed tree and once with V4e applied.
+
+| Tree | `drift` (blocks, 20 cycles) |
+|---|---|
+| fixed, run 1 | 282 |
+| fixed, run 2 | 282 |
+| fixed, run 3 | 282 |
+| V4e (truncate queues nothing) | 377 |
+
+- The drift is the same on every run: the arm's writes are deterministic.
+- The V4e excess is 95 = 19 × 5. The first `O_TRUNC` truncates the empty
+  file `open_new` made, so it frees nothing. Each of the other 19 frees 4
+  data blocks and the old inode block. This matches the mechanism P2c.1
+  names.
+- **Bound: `I6_BOUND` = 330.** That is 48 above the fixed drift and 47
+  below V4e. If a later change moves the fixed drift past 330, I6 goes red;
+  re-measure and re-record here. Never raise the bound without that.
+
+**The 282 residual is an open leak.**
+- [Certain, from the code] `free_run` is called only from `sfs_truncate`,
+  `sfs_unlink`, `sfs_release` and the orphan pass.
+- Every `sfs_write` copy-on-writes the inode block and the B-tree nodes on
+  its path (`alloc_block`). The old copies are never queued, so each write
+  leaks them: about 14 blocks per cycle here.
+- P2c does not fix this. It is a separate defect, outside P2c's scope
+  (one feature per PR), and I6's bound does not claim the file system leaks
+  nothing.
+- The fix (queue the replaced inode block and B-tree nodes at commit) is
+  listed for the C2.2 work after P5. It needs its own design, because a
+  replaced node can still be named by the published root until the next
+  superblock is on disk; `free_run`'s pending list already handles that
+  case.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
