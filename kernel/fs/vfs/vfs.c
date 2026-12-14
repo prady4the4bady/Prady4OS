@@ -1327,8 +1327,7 @@ static void ino_orphan(struct vfs_mount *m, struct vfs_inode *ino) {
     uint64_t to = (1ull << 63) | ++m->okey;
     ino->orphan = 1;
     ino->f.key = to;
-    ino->f.gone = 1;
-    pc_rekey((int)(m - g_mounts), from, to, 1, ino->f.dirent_clus, ino->f.dirent_off);
+    pc_rekey((int)(m - g_mounts), from, to, 0,   /* MUTANT V4c: gone not set */ ino->f.dirent_clus, ino->f.dirent_off);
 }
 
 /* Drop one reference. The last drop takes the inode off its mount's list;
