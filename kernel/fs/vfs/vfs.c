@@ -744,6 +744,8 @@ static int pc_writeback_mount(struct vfs_mount *m, int mi, int all) {
 /* Drop pages: one file (file = 1) or the whole mount, dirty pages included,
  * and their write-back handles. The caller writes back first where A3.11 says
  * so. Mount lock held. */
+static void ino_shrink(struct vfs_mount *m, uint64_t key, uint64_t size);
+
 static void pc_drop(int mi, int file, uint64_t ident) {
     for (uint32_t i = 0; g_pc && i < g_pc_cap; i++) {
         uint64_t frame = 0;
@@ -767,9 +769,16 @@ static void pc_drop(int mi, int file, uint64_t ident) {
          * match is this mount's, whose lock is held, so it stays. */
         fl = spin_lock_irqsave(&g_pc_lk);
         int go = ab->used && ab->mnt == mi && (!file || ab->ident == ident);
+        uint64_t key = ab->ident, dev = ab->base + ab->sent;
+        if (dev < ab->dend)                 /* A3.18 tail: the device's end */
+            dev = ab->dend;
         spin_unlock_irqrestore(&g_pc_lk, fl);
-        if (go)
+        if (go) {
             pc_ab_drop(&g_mounts[mi], ab);
+            /* DDR-1213 P2b.2: bytes never sent are gone; the shared size
+             * falls back to the device's, max(dend, base + sent). */
+            ino_shrink(&g_mounts[mi], key, dev);
+        }
     }
 }
 
@@ -1309,6 +1318,16 @@ static struct vfs_inode *ino_find(struct vfs_mount *m, uint64_t key) {
         if (!i->orphan && i->f.key == key)
             return i;
     return 0;
+}
+
+/* DDR-1213 P2b.2: lower the open inode with this key to `size`, never
+ * raise it. Mount lock held; takes g_ino_lk. */
+static void ino_shrink(struct vfs_mount *m, uint64_t key, uint64_t size) {
+    uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+    struct vfs_inode *ino = ino_find(m, key);
+    if (ino && ino->f.size > size)
+        ino->f.size = size;
+    spin_unlock_irqrestore(&g_ino_lk, fl);
 }
 
 static void ino_unlist(struct vfs_mount *m, struct vfs_inode *ino) {

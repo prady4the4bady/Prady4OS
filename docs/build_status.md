@@ -8604,6 +8604,7 @@ QEMU (TCG) only, not verified on real hardware.
 - `SYS_PCACHE_PROBE` ops `VFS_PC_FSKIND` and `VFS_PC_FREE` (read-only). The vfs probe is sovereign and spawned twice (FAT32 and SFS roots; the SFS one in `smnt_pid`).
 - Gate `smoke-vfs`: FAT32 arms I1, I2F, I3, I4, I4B, I7, I11, I13, I14; SFS arms I1B, I2S, I5. All pass locally on this tree (TCG). Mutants V4, V4b, V5, V4c, V4d, V4f, V4j, V4n, V4o, V4p, V4q, one per target arm.
 - **Locally, on `57f4efa` (DDR-1215 P1) merged in:** zero warnings in all four builds. `kernel.bin` default 1,728,984 B, `LOCKDEP=1` 1,749,464 B, `RCU_TORTURE=1` 1,745,368 B, `ZANCHOR_TEST=1` 1,728,984 B (P1 alone: 1,712,600 B and 1,733,080 B; +16,384 B each). CI prints the sizes of record.
+- **P2b.2 (smoke-pagecache arm R0, red in CI run 49191172812 shard 7):** `pc_drop` now lowers the shared inode's size to the device's, `max(dend, base + sent)`, when it drops an append buffer (`ino_shrink`, under `g_ino_lk`, after `g_pc_lk`; never raises, no I/O). A first draft used `base + sent` and turned arm T red locally (an A3.18 tail buffer starts below `dend`); fixed before push. Locally: smoke-pagecache PASS (R0 `deferred=1`, R `kept=1`, T `deferred=1`), smoke-vfs PASS, smoke-shell PASS; zero warnings in all four builds; sizes unchanged (default 1,728,984 B, `LOCKDEP=1` 1,749,464 B, `RCU_TORTURE=1` 1,745,368 B, `ZANCHOR_TEST=1` 1,728,984 B). Gated by R0 (the unfixed tree is its red) and T (the tail case).
 
 QEMU (TCG) only, not verified on real hardware.
 

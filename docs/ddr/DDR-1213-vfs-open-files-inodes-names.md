@@ -976,6 +976,53 @@ unlinked pdrive file keeps the A3.16 limit. `ftruncate` to a
 non-zero length on FAT32 stays `-ENOSYS`. QEMU (TCG) only, not verified on
 real hardware.
 
+#### P2b.2 (Dec 14): a dropped append buffer leaves the shared size behind
+
+**Failing artefact.** On `afaa935` (#197),
+`build-and-boot (shard 7)` failed at `smoke-pagecache` (run 49191172812):
+`PRADYOS_PC_R0 deferred=0`, while every other page-cache arm passed. The
+same shard is green on the base `57f4efa` (run 49189613986).
+
+**Values, measured locally** (TCG, the arm's terms printed): A's write
+16, fsync 0, B's write 8, fsync 0, A's write at 40 returns 4, and the
+reopened size is **44**. R0 expects 24 (DDR-1190 A3.23: "A's write was
+deferred, and DISCARD dropped it").
+
+**Mechanism.**
+- Before P2b, A's handle was private. Its size (44 after the deferred
+  hole write) died with it, and the reopen read the device's 24.
+- With P2b, A and B share one inode, and B is still open across the
+  reopen. `VFS_PC_DISCARD` calls `pc_drop`, which frees the append buffer
+  holding `[24, 44)`. Nothing lowers the shared handle's size, so the
+  reopen inherits 44 bytes the device does not hold.
+- The same holds for any `pc_drop` of a buffer with bytes not yet sent.
+  The only callers that can drop such bytes are `VFS_PC_DISCARD` (a test
+  probe) and an unlink's drop of a file that is gone. Every other caller
+  writes the mount back first, and a transaction disables caching.
+
+**Fix.**
+- When `pc_drop` drops an append buffer, the inode with that key (if one
+  is open) has its size lowered to the device's size,
+  `max(dend, base + sent)`. That is the device end `pc_ab_flush` uses when
+  it reserves the rest again.
+  - `base + sent` alone is wrong for an A3.18 tail buffer: it starts at
+    the last page's start (`base` below `dend`) with `sent` 0, while the
+    device already holds bytes up to `dend`. A first draft used it, and
+    smoke-pagecache arm T went red locally (`PRADYOS_PC_T deferred=0`: the
+    read at FILE_LEN + 3 was clamped to the page start). Fixed before any
+    push.
+- It never raises a size.
+- It needs no device I/O: the values are read under `g_pc_lk`, and the
+  inode is changed after that, under `g_ino_lk`.
+
+**Why R0 is not changed.** Expecting 44 would accept a size that names
+bytes no device holds.
+- R0 still fails if the hole write went straight to the device: the
+  device's size would then be 44.
+- The unfixed tree is the check that R0 sees this. It went red in CI
+  (run 49191172812) and locally. The fixed tree must turn R0 green with no
+  other arm changing; arm T is the check on the tail-buffer case above.
+
 #### P2c.1 (Dec 14): how P2c is built
 
 P2c is the third P2 PR (amendment B): `sfs_truncate` frees what it drops,
@@ -1102,6 +1149,7 @@ code commit, three times on the fixed tree and once with V4e applied.
   replaced node can still be named by the published root until the next
   superblock is on disk; `free_run`'s pending list already handles that
   case.
+
 
 ### P3. The name cache (dentries)
 
