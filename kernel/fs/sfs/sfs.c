@@ -1290,10 +1290,25 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
     uint64_t ip = pmm_alloc_page();
     if (!ip) return -1;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    if (!inode_block_of(c, f->cookie, in)) { pmm_free_page(ip); return -1; }
+    uint64_t oiblk = inode_block_of(c, f->cookie, in);
+    if (!oiblk) { pmm_free_page(ip); return -1; }
 
     uint64_t oldsz = in->size;
     if (len == oldsz) { pmm_free_page(ip); return 0; }   /* exact no-op */
+
+    /* DDR-1213 P2c.1: the runs the old inode holds (its extents, then its
+     * block). Queued only once the new inode's key is in the tree. */
+    uint64_t ors[5]; uint32_t orc[5];
+    unsigned onr = 0;
+    {
+        unsigned ne = in->extent_count > 4 ? 4 : in->extent_count;
+        for (unsigned e = 0; e < ne; e++) {
+            ors[onr] = in->inline_extents[e].block_start;
+            orc[onr] = in->inline_extents[e].block_count;
+            onr++;
+        }
+        ors[onr] = oiblk; orc[onr] = 1; onr++;
+    }
 
     /* Materialise the surviving prefix BEFORE touching the inode, so a failure
      * here leaves the file exactly as it was. */
@@ -1350,6 +1365,8 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
     s.v.ino.inode_block = niblk;
     if (bt_insert(c, &s))
         return -1;
+    for (unsigned i = 0; i < onr; i++)            /* DDR-1213 P2c.1: pending */
+        free_run(c, ors[i], orc[i]);              /* until the commit        */
     if (sfs_commit(c) != 0)                       /* DDR-1213 P2a */
         return -EIO;
     f->size = len;
@@ -2264,6 +2281,7 @@ static const struct vfs_fs_ops sfs_ops = {
     .write      = sfs_write,
     .unlink     = sfs_unlink,
     .rename     = sfs_rename,        /* DDR-956 */
+    .rename_keeps_dst = 1,           /* DDR-1213 P2b.3: one commit */
     .readdir    = sfs_readdir,
     .txn_begin  = sfs_txn_begin,
     .txn_commit = sfs_txn_commit,

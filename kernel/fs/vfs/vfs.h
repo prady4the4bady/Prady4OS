@@ -152,6 +152,10 @@ struct vfs_fs_ops {
     /* DDR-1213 P2b: optional, for the gate. The mount's free allocation
      * units (FAT32: clusters). NULL: -ENOSYS. */
     long (*free_units)(void *ctx);
+    /* DDR-1213 P2b.3: 1 if rename replaces the destination's name in one
+     * commit and never frees what it named (SFS); vfs_rename then orphans a
+     * held destination after the rename instead of unlinking it first. */
+    int rename_keeps_dst;
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);

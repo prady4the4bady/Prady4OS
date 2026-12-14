@@ -1324,9 +1324,11 @@ static struct vfs_inode *ino_find(struct vfs_mount *m, uint64_t key) {
  * raise it. Mount lock held; takes g_ino_lk. */
 static void ino_shrink(struct vfs_mount *m, uint64_t key, uint64_t size) {
     uint64_t fl = spin_lock_irqsave(&g_ino_lk);
-    struct vfs_inode *ino = ino_find(m, key);
-    if (ino && ino->f.size > size)
-        ino->f.size = size;
+    /* P2b.4: an exact match, orphans included; an orphan's buffer carries
+     * its private key, which ino_find never matches. Keys are unique. */
+    for (struct vfs_inode *ino = m->inodes; ino; ino = ino->next)
+        if (ino->f.key == key && ino->f.size > size)
+            ino->f.size = size;
     spin_unlock_irqrestore(&g_ino_lk, fl);
 }
 
@@ -1498,6 +1500,10 @@ int vfs_unlink(cap_t cap, int mnt, const char *path) {
         held = ino_find(m, uid) != 0;
         spin_unlock_irqrestore(&g_ino_lk, fl);
     }
+    if (held && m->txn) {                 /* DDR-1213 P2b.4: an abort would */
+        mnt_unlock(m);                    /* rename it, still an orphan      */
+        return -EBUSY;
+    }
     int keep = held && m->fs->release;
     int r = m->fs->unlink(m->ctx, path, keep);
     if (r == 0 && ucached) {
@@ -1536,11 +1542,18 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
         return -ENOSYS;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     int mi = (int)(m - g_mounts);
+    /* DDR-1190 A3.11: write back, then drop. DDR-1213 P2b.4: before a held
+     * destination is touched, so a failed write-back changes no name. */
+    if (g_pc) {
+        int w = pc_writeback_mount(m, mi, 1);
+        if (w) { mnt_unlock(m); return w; }
+        pc_drop(mi, 0, 0);
+    }
     /* DDR-1213 P2b: the source's key, and a referenced destination orphaned
      * first, exactly as an unlink of it would (name only), so the rename
      * replaces nothing an open fd still reads. */
-    uint64_t skey = 0;
-    int shave = 0;
+    uint64_t skey = 0, dlate = 0;
+    int shave = 0, dorph = 0;
     if (m->fs->ident && m->fs->open) {
         struct vfs_file sv, dv;
         memset(&sv, 0, sizeof sv);
@@ -1557,7 +1570,14 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
             uint64_t fl = spin_lock_irqsave(&g_ino_lk);
             int dheld = dkey != skey && ino_find(m, dkey) != 0;
             spin_unlock_irqrestore(&g_ino_lk, fl);
-            if (dheld) {
+            if (dheld && m->txn) {        /* DDR-1213 P2b.4, as vfs_unlink */
+                mnt_unlock(m);
+                return -EBUSY;
+            }
+            if (dheld && m->fs->rename_keeps_dst) {
+                dorph = 1;                /* DDR-1213 P2b.3: after the rename */
+                dlate = dkey;
+            } else if (dheld) {
                 int u = m->fs->unlink(m->ctx, new_path, 1);
                 if (u != 0) { mnt_unlock(m); return u; }
                 int orphaned = 0;
@@ -1573,12 +1593,18 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
             }
         }
     }
-    if (g_pc) {                           /* DDR-1190 A3.11: write back, then drop */
-        int w = pc_writeback_mount(m, mi, 1);
-        if (w) { mnt_unlock(m); return w; }
-        pc_drop(mi, 0, 0);
-    }
     int r = m->fs->rename(m->ctx, old_path, new_path);
+    /* DDR-1213 P2b.3: the rename replaced the held destination's name in one
+     * commit; its inode becomes an orphan now. A failed rename changed
+     * nothing. A destination closed meanwhile keeps its storage (as any SFS
+     * rename over an unheld file, until P5). */
+    if (r == 0 && dorph) {
+        uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+        struct vfs_inode *d = ino_find(m, dlate);
+        if (d)
+            ino_orphan(m, d);
+        spin_unlock_irqrestore(&g_ino_lk, fl);
+    }
     /* DDR-1213 P2b: a FAT32 rename moves the entry, so the file's ident
      * changes; a referenced inode follows it to the new key and entry. */
     if (r == 0 && shave) {
