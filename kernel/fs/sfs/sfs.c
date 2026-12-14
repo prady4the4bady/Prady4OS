@@ -1553,6 +1553,9 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path) {
     }
 
     struct sfs_leaf_slot s;
+    /* DDR-1213 P2b.5: bt_insert is copy-on-write and moves root_btree only on
+     * success, so restoring these two undoes a half-done rename. */
+    uint64_t sroot = c->root_btree, snext = c->next_free;
 
     /* 1: new name -> the SAME inode (bt_insert replaces any existing entry, so
      *    an occupied destination is overwritten inside this transaction). */
@@ -1561,16 +1564,22 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path) {
     s.v.dir.inode_num = ino;
     s.v.dir.name_len = (uint8_t)nlen;
     for (int i = 0; i < nlen; i++) s.v.dir.name[i] = nname[i];
-    if (bt_insert(c, &s))
+    if (bt_insert(c, &s)) {
+        c->root_btree = sroot;
+        c->next_free = snext;
         return -1;
+    }
 
     /* 2: old name -> tombstone, exactly as sfs_unlink writes it. */
     memset(&s, 0, sizeof s);
     s.key = okey;
     s.v.dir.inode_num = 0;
     s.v.dir.name_len = 0;
-    if (bt_insert(c, &s))
+    if (bt_insert(c, &s)) {
+        c->root_btree = sroot;           /* the new name goes too */
+        c->next_free = snext;
         return -1;
+    }
 
     if (sfs_commit(c) != 0)              /* ONE commit covers both changes */
         return -EIO;                     /* DDR-1213 P2a */
