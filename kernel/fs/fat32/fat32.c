@@ -726,7 +726,7 @@ static int fat32_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
         return -ENOSYS;
     /* DDR-1213 P2b.3: the entry first, as fat32_unlink (A3.16): a failure
      * leaves the file whole, and an interruption after it leaks the chain. */
-    if (!f->gone) {
+    {                                                    /* MUTANT V4p2 */
         int r = dirent_update(c, f->dirent_clus, f->dirent_off, 0, 0);
         if (r != 0)
             return r;
