@@ -1350,8 +1350,7 @@ static void vfs_inode_put(struct vfs_inode *ino) {
         if (m->gen == ino->mgen) {
             if (g_pc)
                 pc_drop(mnt, 1, ino->f.key);
-            if (m->fs->release)
-                m->fs->release(m->ctx, &ino->f);
+            /* MUTANT V5: no release at last close */
         }
         mnt_unlock(m);
     }
