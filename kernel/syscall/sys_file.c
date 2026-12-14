@@ -104,7 +104,11 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
             vfs_ofd_put(o);
             return -EBUSY;
         }
-        if (vfs_truncate(t->fs_cap, o->file, 0) != 0) {
+        if (vfs_pcache_probe(VFS_PC_FSKIND, o->file) == 2) {   /* MUTANT V4d: SFS O_TRUNC is unlink+create */
+            if (vfs_unlink(t->fs_cap, t->root_mnt, path) != 0) { vfs_ofd_put(o); return -EIO; }
+            vfs_ofd_put(o); o = 0;
+            if (vfs_open_desc(t->fs_cap, t->root_mnt, path, 1, &o) != 0) return -EIO;
+        } else if (vfs_truncate(t->fs_cap, o->file, 0) != 0) {
             vfs_ofd_put(o);
             return -EIO;
         }
