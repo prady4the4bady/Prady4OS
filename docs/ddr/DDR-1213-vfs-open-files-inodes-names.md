@@ -1141,6 +1141,26 @@ refusal).**
   exists. A failed insert or commit queues nothing.
 - Gated when P2c lands (arm I6, mutant V4e); not gated by P2b alone.
 
+#### P2b.5 (Dec 14): `sfs_rename` restores the root after a failed insert
+
+CodeRabbit (4908451420, on the thread of 4908335832) checked `1e741dc`. P2b.3
+item 2 says a failed SFS rename changes nothing; that was not true of
+`sfs_rename` itself. Checked against the code:
+- `sfs_rename` makes two `bt_insert` calls: the new name onto the inode,
+  then the old name's tombstone. `bt_insert` is pure copy-on-write. It
+  writes new blocks and sets `c->root_btree` only on success.
+- If the second insert fails (`pmm_alloc_page` returns 0), the function
+  returns `-1` with `c->root_btree` already naming the inode under both
+  names. Nothing restores it, so the next commit of any other operation on
+  the mount publishes the inode with two names and no link count (DDR-956's
+  code; older than P2b).
+- Fix: `sfs_rename` saves `root_btree` and `next_free` before the first
+  insert and restores both if either insert fails. That is safe because
+  the old root's blocks are never written in place. A block the failed
+  insert took from the in-memory free-run list is not returned (a bounded
+  leak until the next mount, as any allocator failure in SFS today).
+- Not gated: no gate makes `pmm_alloc_page` fail inside `bt_insert`.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
