@@ -1569,7 +1569,7 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
             nv.mnt = mnt;
             uint64_t nkey = m->fs->ident(m->ctx, &nv);
             uint64_t fl = spin_lock_irqsave(&g_ino_lk);
-            struct vfs_inode *s = nkey != skey ? ino_find(m, skey) : 0;
+            struct vfs_inode *s = 0 && nkey != skey ? ino_find(m, skey) : 0;   /* MUTANT V4n */
             if (s) {
                 s->f.key = nkey;
                 s->f.dirent_clus = nv.dirent_clus;
