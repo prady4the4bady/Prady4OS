@@ -26,6 +26,29 @@ struct vfs_file {
     uint32_t dirent_clus;              /* FS-private (FAT32: cluster holding the dir entry) */
     uint16_t dirent_off;               /* FS-private (FAT32: byte offset of entry in cluster) */
     int      mnt;                      /* owning mount id (set by open/create)   */
+    /* DDR-1213 P2b: the page-cache key. A description's inode sets it (keyed
+     * 1); every cache call then uses it, so an orphan or a renamed file keeps
+     * its pages under the key it moved to. A private handle (keyed 0) uses
+     * fs->ident, as before. vfs_open and vfs_create zero the handle first. */
+    uint64_t key;
+    uint8_t  keyed;
+    /* DDR-1213 P2b: 1 for an orphan, whose directory place (dirent_clus,
+     * dirent_off) is no longer its own: that slot may hold another file now.
+     * FAT32 then writes no directory entry for it. */
+    uint8_t  gone;
+};
+
+/* DDR-1213 P2b: one per file open through a description (user fds). Holds the
+ * one shared handle every description of the file reads, writes and truncates
+ * through. refs counts descriptions; the list and refs are changed under
+ * g_ino_lk (vfs.c). An orphan was unlinked while referenced: it is off its
+ * (mount, ident) key, and the last drop calls the driver's release. */
+struct vfs_inode {
+    struct vfs_file   f;
+    int               refs;
+    uint8_t           orphan;
+    uint32_t          mgen;            /* the mount's generation at insert       */
+    struct vfs_inode *next;
 };
 
 /* DDR-1213 P1: an open file description. One per open(); fork and dup2 take a
@@ -38,19 +61,25 @@ struct vfs_file {
  * capability stay in each fd entry: both are fixed at open and copied
  * unchanged by fork and dup2, so every sharer holds the same values. */
 struct vfs_ofd {
-    struct vfs_file file;              /* the shared open file                  */
+    struct vfs_file *file;             /* DDR-1213 P2b: the inode's handle      */
+    struct vfs_inode *ino;
     uint64_t        off;               /* the shared offset (under lock)        */
     int             refs;              /* fds naming it (atomic)                */
     struct kmutex   lock;
 };
 
-/* A new description holding a copy of *f, with one reference and offset 0.
- * NULL when the heap is exhausted. */
-struct vfs_ofd *vfs_ofd_new(const struct vfs_file *f);
+/* DDR-1213 P2b: open (create = 0) or create (create = 1) `path` on `mnt` and
+ * return a new description, with one reference and offset 0, bound to the
+ * file's inode (found or inserted under the mount lock, in the same hold as
+ * the lookup). 0 and *out on success; otherwise what vfs_open or vfs_create
+ * returns, or -ENOMEM. */
+int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
+                  struct vfs_ofd **out);
 /* Take one more reference (fork, dup2). */
 void vfs_ofd_get(struct vfs_ofd *o);
-/* Drop one reference; the last one frees the description. Takes no lock, so
- * thread teardown may call it. */
+/* Drop one reference; the last one frees the description and drops its
+ * inode, whose last drop takes the mount lock (an orphan's release does block
+ * I/O). Every caller runs in thread context that may sleep (DDR-1213 P2b.1). */
 void vfs_ofd_put(struct vfs_ofd *o);
 /* DDR-1213 P1.3: take/release the description's lock, recording it in the
  * current thread's `ofd_held`, so sched_exit can release a lock a killed
@@ -73,7 +102,10 @@ struct vfs_fs_ops {
     int (*create) (void *ctx, const char *path, struct vfs_file *out);             /* create empty regular file */
     int (*read)   (void *ctx, const struct vfs_file *f, uint64_t off, void *buf, uint32_t len);
     int (*write)  (void *ctx, struct vfs_file *f, uint64_t off, const void *buf, uint32_t len);
-    int (*unlink) (void *ctx, const char *path);
+    /* DDR-1213 P2b: name_only 1 removes the name and frees nothing; the VFS
+     * passes it only to a driver with `release`, which frees at the last
+     * close. */
+    int (*unlink) (void *ctx, const char *path, int name_only);
     /* DDR-956: optional; NULL-safe -- vfs_rename returns -ENOSYS. */
     int (*rename) (void *ctx, const char *old_path, const char *new_path);
     int (*readdir)(void *ctx, const char *path, int index, char *name, uint32_t *size);
@@ -114,6 +146,12 @@ struct vfs_fs_ops {
      * the filesystem cannot vouch for it (the handle no longer names the
      * file). NULL: a write past a handle's size is not deferred. */
     int (*cur_size)(void *ctx, const struct vfs_file *f, uint64_t *size);
+    /* DDR-1213 P2b: optional. Free an orphan's storage (the last close of a
+     * file unlinked while open). NULL: the driver frees at unlink. */
+    void (*release)(void *ctx, struct vfs_file *f);
+    /* DDR-1213 P2b: optional, for the gate. The mount's free allocation
+     * units (FAT32: clusters). NULL: -ENOSYS. */
+    long (*free_units)(void *ctx);
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);
@@ -186,6 +224,10 @@ void vfs_yieldstall_wait(void);
 #define VFS_PC_DISCARD 1
 #define VFS_PC_DIRTY   2
 #define VFS_PC_RESV    3
+/* DDR-1213 P2b: read-only. FSKIND: 1 FAT32, 2 SFS, 0 other. FREE: the mount's
+ * free units (fs->free_units), or -ENOSYS. */
+#define VFS_PC_FSKIND  4
+#define VFS_PC_FREE    5
 int      vfs_fsync(const struct vfs_file *f);
 int      vfs_sync_all(void);
 uint64_t vfs_pcache_shrink(uint64_t want);

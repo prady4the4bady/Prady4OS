@@ -8583,3 +8583,15 @@ QEMU (TCG) only, not verified on real hardware.
 - DDR-1199 §3 (the original `surface lifecycle` failure, run 40230621123) has no artifact. This mechanism is consistent with it but not proven to be it, and that record stays open.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-14 — C2.2 P2b: the inode table and orphans (DDR-1213 P2b, P2b.1)
+
+- `kernel/fs/vfs`: `struct vfs_inode`, one per file open through a description, on a per-mount list under `g_ino_lk`. `vfs_open_desc` looks the file up and finds or inserts its inode in one mount-lock hold; every description of a file reads, writes and truncates through the inode's one handle. `struct vfs_file` gains the page-cache `key`, `keyed` and `gone`; every cache call takes the key from `fkey`.
+- Unlink of a file held open: the driver removes the name only (`unlink(..., name_only)`), the inode takes a private key and `gone`, its pages and buffers move with it (`pc_rekey`), and the last close drops its pages and calls the new `release` op. Rename moves a held FAT32 inode to its new entry and key, and orphans a held destination first. Unmount detaches open inodes (an open orphan's storage then leaks, recorded).
+- `sys_open`: `O_TRUNC` truncates the shared inode through `vfs_truncate`; the unlink-plus-create path is gone.
+- FAT32: `truncate` (length 0 only), `release`, `free_units`; `fat32_write`, `fat32_truncate` and `fat32_cur_size` respect `gone`. SFS: `sfs_unlink(..., name_only)` queues no free; `sfs_release` queues the runs and commits. pdrive keeps freeing at unlink.
+- `SYS_PCACHE_PROBE` ops `VFS_PC_FSKIND` and `VFS_PC_FREE` (read-only). The vfs probe is sovereign and spawned twice (FAT32 and SFS roots; the SFS one in `smnt_pid`).
+- Gate `smoke-vfs`: FAT32 arms I1, I2F, I3, I4, I4B, I7, I11, I13, I14; SFS arms I1B, I2S, I5. All pass locally on this tree (TCG). Mutants V4, V4b, V5, V4c, V4d, V4f, V4j, V4n, V4o, V4p, V4q, one per target arm.
+- **Locally:** zero warnings; default `kernel.bin` 1,880,536 B on `db328ef` (+4,096 B). The `LOCKDEP=1` build needs DDR-1215 P1's room, so this lands after #196.
+
+QEMU (TCG) only, not verified on real hardware.

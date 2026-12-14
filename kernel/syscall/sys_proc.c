@@ -43,7 +43,7 @@ static long sys_lseek(long fd, long offset, long whence, long a4, long a5, long 
     vfs_ofd_lock(o);
     int64_t base = whence == SEEK_SET ? 0
                  : whence == SEEK_CUR ? (int64_t)o->off
-                 :                      (int64_t)o->file.size;
+                 :                      (int64_t)o->file->size;
     int64_t pos = base + (int64_t)offset;
     if (pos >= 0)
         o->off = (uint64_t)pos;

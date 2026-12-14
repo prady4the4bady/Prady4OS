@@ -67,17 +67,14 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
     if (fd < 0)
         return -EMFILE;
 
-    /* DDR-1213 P1: the open file description is made here, and the lookup
-     * fills its file. Every failure below drops it (vfs_ofd_put frees it). */
-    static const struct vfs_file zero_file;
-    struct vfs_ofd *o = vfs_ofd_new(&zero_file);
-    if (!o)
-        return -ENOMEM;
-    struct vfs_file *f = &o->file;
+    /* DDR-1213 P1: the open file description is made by the lookup itself;
+     * P2b binds it to the file's inode in the same mount-lock hold. Every
+     * failure below drops it (vfs_ofd_put frees it). */
+    struct vfs_ofd *o = 0;
 
     /* DDR-744: create-if-absent. Try the plain open first; only on failure with
      * O_CREAT set do we create (needs CAP_FS_WRITE, which vfs_create enforces). */
-    int existed = (vfs_open(t->fs_cap, t->root_mnt, path, f) == 0);
+    int existed = (vfs_open_desc(t->fs_cap, t->root_mnt, path, 0, &o) == 0);
     /* DDR-1171: a rollback task may only do what can be undone. O_TRUNC on an
      * existing file destroys data, and a create needs a log slot BEFORE it
      * happens -- an untracked create is worse than a refused one. */
@@ -88,32 +85,26 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
         }
         if (!existed && (flags & O_CREAT)) {
             int rr = aether_rb_room(t, path);
-            if (rr) {
-                vfs_ofd_put(o);
+            if (rr)
                 return rr;
-            }
         }
     }
     if (!existed &&
         (!(flags & O_CREAT) ||
-         vfs_create(t->fs_cap, t->root_mnt, path, f) != 0)) {
-        vfs_ofd_put(o);                             /* fd_alloc doesn't claim the slot
+         vfs_open_desc(t->fs_cap, t->root_mnt, path, 1, &o) != 0))
+        return -ENOENT;                       /* fd_alloc doesn't claim the slot
                                                * until e->kind is set below */
-        return -ENOENT;
-    }
 
-    /* DDR-782: O_TRUNC. vfs_fs_ops has no truncate op — no FS driver can shorten
-     * a file — so truncation-to-zero is unlink + create, the only primitives that
-     * exist, and exactly what a shell '>' needs. A freshly created file is already
-     * empty, so only an existing one is re-created. CAP_FS_WRITE is enforced by
-     * vfs_unlink/vfs_create, so a read-only opener cannot truncate. */
+    /* DDR-1213 P2b: O_TRUNC truncates the file every description of it
+     * shares, not the name (POSIX). CAP_FS_WRITE is enforced by vfs_truncate,
+     * so a read-only opener cannot truncate; a driver without truncate
+     * (ext4) refuses. */
     if (existed && (flags & O_TRUNC)) {
-        if (file_busy(f)) {                    /* DDR-1178 A4.2 */
+        if (file_busy(o->file)) {              /* DDR-1178 A4.2 */
             vfs_ofd_put(o);
             return -EBUSY;
         }
-        if (vfs_unlink(t->fs_cap, t->root_mnt, path) != 0 ||
-            vfs_create(t->fs_cap, t->root_mnt, path, f) != 0) {
+        if (vfs_truncate(t->fs_cap, o->file, 0) != 0) {
             vfs_ofd_put(o);
             return -EIO;
         }
@@ -160,20 +151,20 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
     struct stat st;
     memset(&st, 0, sizeof st);
     if (e->kind == FD_VFS && e->ofd) {
-        st.st_size    = (int64_t)e->ofd->file.size;
+        st.st_size    = (int64_t)e->ofd->file->size;
         /* DDR-1189 A5 P3b-3: a file identity, because musl's ld.so takes a
          * library whose st_dev/st_ino match a loaded one as already loaded.
          * Both 0 (as before) made every library match ld.so's own entry. Never
          * 0 here; a mount with no ident op keeps 0/0 (none exists today). */
         uint64_t id;
-        if (vfs_ident(&e->ofd->file, &id) == 0) {
-            st.st_dev = (uint64_t)e->ofd->file.mnt + 1;
+        if (vfs_ident(e->ofd->file, &id) == 0) {
+            st.st_dev = (uint64_t)e->ofd->file->mnt + 1;
             st.st_ino = id + 1;
         }
         st.st_mode    = S_IFREG | 0644;
         st.st_nlink   = 1;
         st.st_blksize = 4096;
-        st.st_blocks  = (int64_t)((e->ofd->file.size + 511) / 512);
+        st.st_blocks  = (int64_t)((e->ofd->file->size + 511) / 512);
     } else if (e->kind == FD_SHM) {
         st.st_size = (int64_t)shm_obj_npages(e->mnt) * 4096;   /* DDR-1178 A3.2 */
         st.st_mode = S_IFREG | 0600;
@@ -215,7 +206,7 @@ static long sys_ftruncate(long fd, long len, long a3, long a4, long a5, long a6)
         return -EINVAL;            /* console/pipe: no length to set */
     if (!fd_can_write(e))
         return -EINVAL;            /* DDR-1182: opened O_RDONLY (Linux's errno) */
-    if (file_busy(&e->ofd->file))
+    if (file_busy(e->ofd->file))
         return -EBUSY;             /* DDR-1178 A4.2: a mapped file keeps its size */
     struct vfs_ofd *o = e->ofd;    /* DDR-1213 P1: sharers' I/O waits for this */
 
@@ -224,7 +215,7 @@ static long sys_ftruncate(long fd, long len, long a3, long a4, long a5, long a6)
      * truncated later merely because the thread holds CAP_FS_WRITE for
      * something else. Same convention as vfs_write in sys_io.c. */
     vfs_ofd_lock(o);
-    int r = vfs_truncate(e->cap, &o->file, (uint64_t)len);
+    int r = vfs_truncate(e->cap, o->file, (uint64_t)len);
     vfs_ofd_unlock(o);
     return r != 0 ? -EIO : 0;
 }

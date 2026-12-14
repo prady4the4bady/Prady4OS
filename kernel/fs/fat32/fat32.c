@@ -12,6 +12,7 @@
 #include "console.h"
 #include "string.h"
 #include "rtc.h"
+#include "errno.h"     /* DDR-1213 P2b: -ENOSYS from fat32_truncate */
 
 #define ATTR_VOLUME_ID 0x08
 #define ATTR_DIRECTORY 0x10
@@ -645,7 +646,10 @@ static int fat32_write(void *ctx, struct vfs_file *f, uint64_t off, const void *
     /* 4) Update size + the directory entry. */
     uint64_t newsize = (end > f->size) ? end : f->size;
     f->size = newsize;
-    dirent_update(c, f->dirent_clus, f->dirent_off, f->cookie, (uint32_t)newsize);
+    /* DDR-1213 P2b: an orphan (`gone`) has no entry of its own; its old slot
+     * may hold another file now. */
+    if (!f->gone)
+        dirent_update(c, f->dirent_clus, f->dirent_off, f->cookie, (uint32_t)newsize);
 
     /* 5) Read-back verification (mandate): re-read [off,end) and compare. */
     uint32_t verified = 0;
@@ -690,7 +694,9 @@ static int dirent_tombstone(struct fat32_ctx *c, uint32_t ent_clus, uint16_t ent
  * DDR-1190 A3.16: the entry goes first. If its write fails the file still
  * owns its clusters (a cached dirty page may yet be written to them); a
  * failure after it only leaks the chain. */
-static int fat32_unlink(void *ctx, const char *path) {
+/* DDR-1213 P2b: name_only tombstones the entry and frees no cluster; the
+ * file is still open, and fat32_release frees its chain at the last close. */
+static int fat32_unlink(void *ctx, const char *path, int name_only) {
     struct fat32_ctx *c = (struct fat32_ctx *)ctx;
     char key[11];
     const char *leaf; int leaf_len;
@@ -705,9 +711,39 @@ static int fat32_unlink(void *ctx, const char *path) {
     int r = dirent_tombstone(c, di.ent_clus, di.ent_off);
     if (r != 0)
         return r;
-    if (valid_chain(di.first_clus))
+    if (!name_only && valid_chain(di.first_clus))
         free_chain(c, di.first_clus);
     return 0;
+}
+
+/* DDR-1213 P2b: truncate to length 0 only, so O_TRUNC empties the file every
+ * description shares. Frees the chain, clears the first cluster and the size,
+ * and updates the entry unless the file is an orphan (`gone`): an orphan's
+ * size lives only in its inode. Any other length is unsupported. */
+static int fat32_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
+    struct fat32_ctx *c = (struct fat32_ctx *)ctx;
+    if (len != 0)
+        return -ENOSYS;
+    if (valid_chain(f->cookie))
+        free_chain(c, f->cookie);
+    f->cookie = 0;
+    f->size = 0;
+    if (!f->gone)
+        return dirent_update(c, f->dirent_clus, f->dirent_off, 0, 0);
+    return 0;
+}
+
+/* DDR-1213 P2b: the last close of a file unlinked while open. */
+static void fat32_release(void *ctx, struct vfs_file *f) {
+    struct fat32_ctx *c = (struct fat32_ctx *)ctx;
+    if (valid_chain(f->cookie))
+        free_chain(c, f->cookie);
+    f->cookie = 0;
+}
+
+/* DDR-1213 P2b: free clusters, for the gate's arm I3. */
+static long fat32_free_units(void *ctx) {
+    return (long)((struct fat32_ctx *)ctx)->free_clus;
 }
 
 /* Rename/move a regular file within one mount (DDR-958).
@@ -837,6 +873,8 @@ static void fat32_defer_unreserve(void *ctx, uint64_t units) {
  * is live and still names the handle's chain; -1 otherwise. */
 static int fat32_cur_size(void *ctx, const struct vfs_file *f, uint64_t *size) {
     struct fat32_ctx *c = (struct fat32_ctx *)ctx;
+    if (f->gone)
+        return -1;                               /* DDR-1213 P2b: an orphan */
     if (f->dirent_clus < 2 || f->dirent_clus >= c->total_clus)
         return -1;
     uint32_t sec = clus_first_sector(c, f->dirent_clus) + f->dirent_off / 512;
@@ -870,6 +908,9 @@ static const struct vfs_fs_ops fat32_ops = {
     .defer_unreserve = fat32_defer_unreserve,
     .size_by_handle  = 1,      /* fat32_read clamps to the handle's size */
     .cur_size        = fat32_cur_size,           /* DDR-1190 A3.23 */
+    .truncate        = fat32_truncate,           /* DDR-1213 P2b: length 0 */
+    .release         = fat32_release,
+    .free_units      = fat32_free_units,
 };
 
 void fat32_register(void) {
