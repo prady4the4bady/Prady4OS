@@ -1289,6 +1289,54 @@ code commit, three times on the fixed tree and once with V4e applied.
   case.
 
 
+#### P2c.3 (Dec 15): three review findings on #200
+
+**1. A held rename destination is not on the orphan list (Codex, 4928853363).**
+- [Certain, from the code] `vfs_rename` lets `sfs_rename` replace a held
+  destination's name in one commit (P2b.3), then orphans its inode in
+  memory. `sfs_rename` does not know the destination is held, so the list
+  on disk never names it. A crash before its last close leaks its runs,
+  which is the leak P2c.1 exists to end.
+- Fix: the `rename` op gains P5.1's `dst_held` argument now, with P5.1's
+  meaning (1 when an open description holds the destination). `vfs_rename`
+  passes its `dheld`. When `dst_held` is set and the replaced destination
+  is a file, `sfs_rename` adds its inode to the orphan list after both
+  inserts succeed and before its one commit, through the same helper
+  `sfs_unlink` uses (`sfs_orphan_add`, P5's name). A failed insert adds
+  nothing. FAT32 ignores the argument: `vfs_rename` unlinks a held FAT32
+  destination first (its `rename_keeps_dst` is 0).
+- An unheld destination keeps the P2b behaviour (its storage leaks until
+  P5.1 frees it in the rename's commit); P2c does not widen to that.
+- **Arm I12c** (kernel self-test, bit 1024, `[sfs] orphan rename ok=`):
+  format; write A12 and B12 (64 KiB each); `sfs_rename(c, "B12", "A12", 1)`;
+  the on-disk superblock must name one orphan, or the arm prints
+  `reason=list`. Crash (unmount with no last close), remount. Then A12's
+  run and inode block are in the loaded free list, B12's run is not, and
+  the on-disk superblock names no orphan.
+- **Mutant V4r**: `sfs_rename` ignores `dst_held`. Target I12c
+  (`reason=list`); I12 and I12b stay green. Vacuity: on the unfixed tree
+  the superblock names no orphan after the rename, so I12c is red there.
+
+**2. A failed run read drops the orphan record (CodeRabbit, 4928910179).**
+- [Certain, from the code] `sfs_inode_runs` returns 0 both when its page
+  allocation fails and when the inode has no runs to read. The mount's
+  orphan pass then empties the list, and `sfs_release` removes the entry,
+  so a transient allocation failure turns a recoverable orphan into a
+  permanent leak.
+- Fix: `sfs_inode_runs` returns -1 when its page allocation fails. The
+  orphan pass keeps each entry whose read returned -1 and removes the rest;
+  `sfs_release` leaves the entry on the list and frees nothing. The next
+  mount's pass retries it. An inode block that cannot be read still gives
+  0 runs and the entry is removed (a leak, never a free of the wrong
+  blocks; DDR-762-v2's rule). `sfs_unlink` of an unheld file treats -1 as
+  no runs, as before.
+- Not gated: the gate cannot make `pmm_alloc_page` fail at that call.
+
+**3. I6 ignores a failed `fsync` (CodeRabbit, 4928910189).**
+- [Certain, from the code] A failed `SYS_FSYNC` leaves the cycle's runs
+  pending, so the drift would be measured on an unpublished free list. The
+  arm now counts it in `bad`, which the sentinel requires to be 0.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
