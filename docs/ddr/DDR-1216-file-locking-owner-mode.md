@@ -182,7 +182,7 @@ arm can pass without the code.
 | V20 | close does not apply the POSIX close rule | FL7 |
 | V21 | unlocking a middle part removes the whole lock (no split) | FL8 (`left=0`) |
 | V22 | no deadlock walk | FL9 (the 3 s `cwait` bound fires: `dl=-99`) |
-| V23 | exit does not release POSIX locks | FL10 |
+| V23 | exit does not release POSIX locks | FL10 (`after=-11`); also FL9 (`b=-99`): the child that gets `-EDEADLK` exits holding its first range, and the other child waits for that exit to release it |
 | V24 | the waiter does not recheck on a signal | FL11 (the 3 s `cwait` bound fires: `r=-99`) |
 
 Every arm that could hang (FL5, FL9, FL11, FL13) waits for its children with a
