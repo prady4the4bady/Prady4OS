@@ -480,6 +480,47 @@ sleeps (it sleeps in `sched_block_timeout`, which calls `schedule`, not
 `yield`, so SIGKILL does not end it there: `lk_wait` returns `-EINTR`,
 frees its slot, and the thread exits on its way out; unchanged).
 
+## P1.4 The SFS probe outlives DDR-967's wait (local smoke-vfs, Dec 15)
+
+**Failing artefact.** Two local `smoke-vfs` boots, one on the P1.3 code and
+one on the P2 code, failed the same way: `PRADYOS_VFS_FL13 child=-11 thr=0`,
+then `VFSTEST FAIL: FL open -2` at the next create (FL14 on the P1.3 tree, W1
+on the P2 tree). Both serial logs show, between FL12 and FL13:
+
+    [sfs] DDR-967 wait expired; umounting with a probe still live
+
+followed by the destructive SFS self-tests (`txnfree`, `cowlist crash`,
+`cowlist replay`, `cowlist commit`), each mounting and unmounting the same
+volume. A third boot of the same P2 code with only diagnostic prints added
+passed: the boot thread's self-tests started after the probe had finished.
+
+**Mechanism.** `fs_test_thread` (`kernel/main.c`, the DDR-967 block) waits for
+the SFS-rooted probes in `smnt_pid[]` with a fixed bound of `g_ticks + 400`
+(4 s at 100 Hz), then falls through, unmounts the volume and reformats it.
+The vfs probe's SFS run is one of those probes. Each P1 arm adds time to it:
+FL13's child makes 40 tries 50 ms apart and expects all of them to fail, so it
+always spends 2 s; FL5, FL9, FL14 and FL15 wait on purpose too. With FL1–FL12
+the run fit inside 4 s; with FL13 and later it does not, so whether a create
+after FL13 finds the volume depends on scheduling. `sys_open` reports any
+create failure as `-ENOENT`, which is the `-2`.
+
+**Change.** Raise the bound to `g_ticks + 2000` (20 s). Nothing else in the
+wait changes: it still waits by pid, and still falls through on expiry, so a
+hung probe still cannot wedge the boot (DDR-967 §3); it only delays the
+self-tests by at most 16 s more. No arm, sentinel or mutant changes, and no
+arm is shortened: shortening FL13's tries would make it blind to a lock
+released late by the reaper, which is what it exists to catch.
+
+**Why 20 s.** The P1 and P2 arms add about 3 s of deliberate waiting on top
+of a run that already came within the 4 s bound locally; CI's TCG runners are
+slower than local ones. 20 s leaves several times that margin, and every
+smoke boot has a 180 s timeout.
+
+**Evidence plan.** The expiry line must be absent from `smoke-vfs` on the
+lock PR's head in CI, and the gate must pass there. Not gated: no gate fails
+if the wait expires again; a later arm that pushes the run past 20 s would
+show up as this same `FL open -2` signature, and this section names it.
+
 ## P2.1 How P2 is built (design before code, Dec 15)
 
 Reading the gates before writing P2 showed two arms of §3.4 that cannot run
