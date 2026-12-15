@@ -374,3 +374,72 @@ exit). A thread's exit is a third path through `fd_free`, so it gets its own.
 Everything else in §2 stands: the calls and numbers of §2.3, the conflict,
 split and merge rules, `-EAGAIN`, `-EINTR`, `-EDEADLK`, the arms FL1 to FL12
 and the mutants V18 to V24.
+
+## P2.1 How P2 is built (design before code, Dec 15)
+
+Reading the gates before writing P2 showed two arms of §3.4 that cannot run
+as written, and settled the open details.
+
+1. **W3 cannot run in `smoke-vfs`.** That gate's SFS disk is blank
+   (`sfs-image` is `dd if=/dev/zero`) and the kernel formats it at boot, so
+   after P2 every SFS inode the probe can reach was written with
+   `SFS_MODE_SET`. No file "from an old image" exists there. W3 moves into
+   the kernel's SFS self-test as arm **W3k**, run by `sfs_selftest_journal`
+   (result bit 2048) in the gates that already assert `[sfs] orphan rename
+   ok=1` (`smoke-fs`, `smoke-fs-sfs-rw`, `smoke-fs-liveness`):
+   - format, write a file, then rewrite its inode block copy-on-write with
+     `mode = 0` and `uid` bytes 0, which is what every inode written before
+     P2 holds (§1);
+   - `getattr` must report 0644, uid 0, gid 0; then `setmode(0600)` and a
+     remount must report 0600 with `SFS_MODE_SET` set on disk.
+   - Line: `[sfs] oldmode ok=1`. V26 now targets W3k (`ok=0`). Vacuity: on
+     the unfixed tree the line does not exist, so each gate's sentinel fails.
+2. **W5 needs the ext4 disk.** `boot_test.sh` attaches ext4 only when
+   `build/ext4.img` exists, and `smoke-vfs` does not build it, so in a fresh
+   CI job W5 would see no `/ext4` mount. `smoke-vfs` gains the `ext4-image`
+   prerequisite (as `smoke-fs-ext4` and `smoke-rootmount` have). W5 runs on
+   the SFS run through `/ext4/EXT4.TXT`. Nothing else in `smoke-vfs` reads
+   `/ext4`, and M1 to M3 use `/sfs` and `/fat` only.
+3. **Ops.** `getattr(ctx, f, *mode, *uid, *gid)` (0 or -1; `mode` is the
+   permission bits only, `& 07777`) and `setmode(ctx, f, mode)` (0 or a
+   negative errno), after `nlink` in `vfs_fs_ops`. `vfs_getattr` and
+   `vfs_setmode` take the mount lock as `vfs_nlink` does and use the same
+   generation check; a stale handle reports the defaults and `setmode`
+   returns `-EIO`.
+4. **SFS.**
+   - `sfs_inode` becomes `... uint16_t mode; uint32_t gid; ... uint8_t
+     tag[3956]; uint32_t uid;` with `_Static_assert`s on the size (4096) and
+     `offsetof(uid)` (4092). The host `mkfs_sfs` includes the same header
+     and writes neither field, so its images read 0644/0755, uid 0.
+   - The one inode writer for new files and directories (`sfs.c` line 857)
+     and the format's root inode set `SFS_MODE_SET | 0644` (file) or
+     `SFS_MODE_SET | 0755` (directory), uid 0, gid 0.
+   - `getattr` reads the inode block through the live root; without
+     `SFS_MODE_SET` it reports 0644 (0755 for `SFS_INO_DIR`).
+     A snapshot handle (`dirent_clus != 0`) reports the defaults, as
+     `sfs_nlink` returns 1 for it; reading the snapshot's own inode is
+     not built.
+   - `setmode` rewrites the inode block copy-on-write (as `sfs_relink`),
+     queues the old block to the free list only after the insert succeeds,
+     and commits (one commit). A snapshot handle gets `-EROFS`.
+5. **FAT32** reads the entry's attribute byte at `(dirent_clus,
+   dirent_off)` for read-only (0444) and directory (0755); `setmode` is
+   `-EPERM`. **ext4** reads `i_mode` (offset 0), `i_uid` (2) and `i_gid`
+   (24) plus the high halves at offsets 120 and 122 of the inode; `setmode`
+   is `-EROFS`.
+6. **`SYS_FCHMOD` 135** (`fd, mode`): `-EBADF` for a bad fd or one that is
+   not a VFS file; `-EPERM` without `CAP_FS_WRITE` in the fd's capability,
+   and while the caller is under a rollback log (DDR-1171; a mode change is
+   not recorded there, as `ftruncate` refuses); otherwise
+   `vfs_setmode(mode & 07777)`. `sys_fstat` fills `st_mode` as `S_IFREG`
+   plus the reported bits, and `st_uid`, `st_gid`.
+7. **Arms** W1, W2 and W5 on the SFS run (after FL13); W4 on the FAT32 run
+   (after FL1F). Expected lines as §3.4, with W3 replaced by W3k above.
+8. **Mutants**: V25 (`sfs_setmode` returns 0 without writing) on W2; V26
+   (`getattr` returns the raw field, ignoring `SFS_MODE_SET`) on W3k only:
+   W1 and W2 read inodes written with `SFS_MODE_SET`; V27 (FAT32 `setmode`
+   returns 0) on W4 (`r=0`).
+
+Not gated, as §3.5 says: the stored uid and gid. Also not gated: FAT32's
+0444 for a read-only file and 0755 for a directory (no arm opens either),
+ext4's reported mode, and the snapshot defaults.
