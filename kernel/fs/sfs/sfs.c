@@ -1725,7 +1725,7 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
     /* DDR-1213 P2c.1: the orphan pass. Each listed inode's runs are queued,
      * the list is emptied, and one commit publishes both. A pass cut short
      * runs again from the same published state. */
-    if (c->orphan_count) {
+    if (0 && c->orphan_count) {   /* MUTANT V4l */
         uint32_t n = c->orphan_count, kept = 0;
         for (uint32_t i = 0; i < n; i++) {
             uint64_t rs[5]; uint32_t rc_[5];
