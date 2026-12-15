@@ -1596,7 +1596,7 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
 
     /* DDR-1213 P2c.3: a held destination's inode is an orphan from this
      * commit on, so the list it publishes names it (as sfs_unlink's). */
-    if (dst_file && dst_held)
+    if (0 && dst_file && dst_held)   /* MUTANT V4r */
         sfs_orphan_add(c, dst_ino);
 
     if (sfs_commit(c) != 0)              /* ONE commit covers both changes */
