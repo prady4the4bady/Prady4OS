@@ -375,6 +375,111 @@ Everything else in §2 stands: the calls and numbers of §2.3, the conflict,
 split and merge rules, `-EAGAIN`, `-EINTR`, `-EDEADLK`, the arms FL1 to FL12
 and the mutants V18 to V24.
 
+## P1.3 Locks end at exit, not at reap (CodeRabbit on #201, Dec 15)
+
+CodeRabbit's review of `5a7f4bb` found four faults in P1.1 and P1.2. All
+four are real; each is traced here against the code on `c22-lock`.
+
+1. **A zombie keeps its locks** (4929787801). Every fd is dropped in
+   `sched_free_tcb` (`sched.c:2275`), which runs when the thread is reaped.
+   The reaper frees only a zombie whose parent is dead (`sched.c:4087`), so
+   a child that exits while its parent lives keeps its POSIX locks, and the
+   descriptions behind its flock locks, until the parent calls `wait4`.
+   Another process blocks on them meanwhile. FL10 cannot see this: its
+   parent reaps the child before it tries the lock.
+2. **A worker's exit can drop the process's lock** (4929787845). A thread
+   made by `SYS_THREAD_CREATE` has its own fd table (a copy made at
+   creation). If it opens a file, locks it and exits, its fd drop is the
+   description's last put and then the inode's last put, and the safety net
+   of P1.1 item 4 removes the lock while the process still runs.
+3. **A worker's lock outlives the process** (4929787819). The close rule
+   applies only to the fds of the thread that exits. A lock taken through a
+   worker's own fd on a file the leader never opened is found by no close
+   at process exit; it ends only when the inode does.
+4. **FL13 depends on reap timing** (4929787861). A thread has
+   `parent_pid = 0` (`sched.c:2012`), so it is freed by the reaper on a
+   later pass after a grace period (`sched_reap_deferred`), with no bound in
+   the code. "The 2 s of tries cover the reap" has nothing behind it: if the
+   reap comes later, V24b passes FL13.
+
+**The change.** Fds are dropped at exit, by the exiting thread, and POSIX
+locks are released when the process ends, whichever thread ends it.
+- **Fds close at exit.** `sched_exit_common` drops every fd of the exiting
+  thread's table, in its own context, after `vfs_ofd_exit_release` and
+  before the `clear_tid` write and the zombie state. It is the same call
+  `close` makes, with no POSIX close rule (`fd_free_ex(t, i, 0)`).
+  `sched_free_tcb` keeps its loop, which then finds empty slots. The exit
+  path can do filesystem work: the rollback replay already does
+  (`aether_rb_replay`). No mount lock is held there: SIGKILL is honoured in
+  `mnt_lock`'s acquire loop only, and a description lock is released just
+  before (DDR-1213 P1.3).
+- **Process locks end with the process.** When the last thread of the
+  process exits (`last` in `sched_exit_common`), every POSIX record owned by
+  its `tgid` is removed and the waiters are woken (`vfs_lock_exit(tgid)`).
+  This is the only POSIX release at exit; the leader's exit no longer applies
+  the close rule, because the process may still run (a leader can end with
+  `SYS_THREAD_EXIT`).
+- **A POSIX record holds an inode reference.** Each record takes one
+  reference on its inode and gives it back when it is removed, so no fd drop
+  can make the inode's last put while the process holds a lock on it. The
+  references are taken and dropped outside `g_lk_lk` (which stays a leaf):
+  the caller of `F_SETLK`/`F_SETLKW` holds the description, so it holds the
+  inode, and the count of the process's records on that inode before and
+  after the call fixes how many references to take or drop. The close rule
+  drops its references after the lock is released, before the description's
+  own put. The exit release gathers up to `VFS_LK_PER_PROC` (32) inodes and
+  puts them after the lock is released; that put may be the last one.
+- The safety net of P1.1 item 4 can no longer find a POSIX record (each
+  holds the inode) nor a flock record (removed at the description's last
+  put, before the inode put). It stays, as a net.
+
+**Pipes change too.** Every fd kind now closes at exit: a pipe's reader sees
+EOF when the writer exits, not when the writer is reaped. That is what
+POSIX requires; nothing in the gates depends on the old timing (to be
+confirmed by the full local and CI runs).
+
+**Arms.**
+- **FL13 (changed claim):** the thread's fds are dropped before `clear_tid`
+  is written, so when the parent sees `thr=0` the drop has happened. The
+  child's tries stay as they are; they no longer carry the claim.
+- **FL14 (new), item 1:** a child takes a POSIX write lock on `[0,100)` and
+  exits. The parent does not call `wait4`: it tries `F_SETLK` on `[0,10)`
+  every 50 ms for 2 s and must get 0 (`got=0`), then reaps the child.
+  Expected `PRADYOS_VFS_FL14 got=0`. On the P1 code the zombie holds the
+  lock (the reaper skips it) and every try gets `-EAGAIN`.
+- **FL15 (new), items 2 and 3:** a child process C creates a thread W. W
+  opens a separate file `FL15.LCK`, takes a POSIX write lock on `[0,10)` and
+  exits; C waits for `thr=0`, writes a byte on a pipe to the parent and
+  waits on a second pipe. The parent opens the file and tries `F_SETLK` on
+  `[0,10)`: `held` must be `-EAGAIN` (C's lock survives W's exit). The
+  parent then lets C exit, reaps it, and tries again: `after` must be 0 (the
+  lock ended with C). Expected `PRADYOS_VFS_FL15 held=-11 after=0`.
+
+**Mutants** (FL13's target stays V24b).
+- **V23 (changed):** `vfs_lock_exit` is not called. Target FL10
+  (`after=-11`); also FL15 (`after=-11`), FL14 (`got=-11`) and FL9 as in §2.6.
+- **V24b (changed):** the exit drop applies the close rule for every thread
+  (`fd_free_ex(t, i, 1)`). Target FL13 (`child=0`).
+- **V24c (new):** `vfs_lock_exit` runs from `sched_free_tcb`, at reap,
+  instead of at exit. Target FL14 (`got=-11`); FL10 and FL15 stay green
+  (both reap before they try).
+- **V24d (new):** a POSIX record takes no inode reference. Target FL15
+  (`held=0`): W's exit is the inode's last put, and the safety net removes
+  C's lock.
+
+**Vacuity**, each arm on the tree its mutant makes: under V24c the zombie
+keeps the lock, so FL14's tries all fail; under V24d W's fd drop precedes
+`thr=0` and is the last put, so C's lock is gone before the parent tries;
+under V24b the drop precedes `thr=0`, so the child's first try succeeds; under
+V23 nothing releases the dead process's records. None of these depends on
+the reaper's timing.
+
+**Not gated:** the 32-inode bound of the exit release (a process cannot hold
+more than `VFS_LK_PER_PROC` records); a waiter in `F_SETLKW` killed while it
+sleeps (it sleeps in `sched_block_timeout`, which calls `schedule`, not
+`yield`, so SIGKILL does not end it there: `lk_wait` returns `-EINTR`,
+frees its slot, and the thread exits on its way out; unchanged).
+
 ## P2.1 How P2 is built (design before code, Dec 15)
 
 Reading the gates before writing P2 showed two arms of §3.4 that cannot run
