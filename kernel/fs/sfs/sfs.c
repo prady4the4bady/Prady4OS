@@ -1395,7 +1395,7 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
     if (bt_insert(c, &s))
         return -1;
     for (unsigned i = 0; i < onr; i++)            /* DDR-1213 P2c.1: pending */
-        free_run(c, ors[i], orc[i]);              /* until the commit        */
+        { (void)ors[i]; (void)orc[i]; }           /* MUTANT V4e: truncate queues nothing */
     if (sfs_commit(c) != 0)                       /* DDR-1213 P2a */
         return -EIO;
     f->size = len;
