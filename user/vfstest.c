@@ -19,12 +19,24 @@
  *       by the first close fails here (mutant V3).
  *
  * On the tree before P1, O1, O2 and O3 fail; O4 passes there (it guards the
- * reference count P1 adds, and V3 shows it is not vacuous). */
+ * reference count P1 adds, and V3 shows it is not vacuous).
+ *
+ * DDR-1213 P2b (P2b.1): the inode table. The probe is spawned twice, rooted
+ * on FAT32 (VFSTEST, which also runs O1 to O4) and on SFS (VFSTEST2); each
+ * asks SYS_PCACHE_PROBE's FSKIND and runs that filesystem's arms:
+ *   FAT32: I1 I2 I3 I4 I4b I7 I11 I13 I14     SFS: I1b I2 I5
+ * Before each read that must come from the device, every clean cached page of
+ * the mount is dropped (DISCARD), so a cache hit cannot hide a freed or
+ * reused block. The probe is sovereign for those probe ops only. */
 #include "pradyos.h"
 
 #define O_RDWR    0x2
 #define O_CREAT   0x40
 #define O_TRUNC   0x200
+#define PC_DISCARD 1
+#define PC_DIRTY   2
+#define PC_FSKIND  4
+#define PC_FREE    5
 #define SEEK_SET  0
 #define SEEK_CUR  1
 
@@ -197,6 +209,290 @@ static void arm_o4(void) {
     say("PRADYOS_VFS_O4W wr=", wr, " close=", cl, 0, 0, 0, 0);
 }
 
+
+/* ---- DDR-1213 P2b ------------------------------------------------------- */
+
+static long probe(long fd, long op) { return nsi(SYS_PCACHE_PROBE, op, fd, 0); }
+
+static long open_rw(const char *path) {
+    long fd = nsi(SYS_OPEN, (long)path, O_RDWR, 0);
+    if (fd < 0)
+        fail("open_rw ", fd);
+    return fd;
+}
+
+static long st_size(long fd) {
+    long st[18];                                    /* struct stat, 144 B */
+    if (nsi(SYS_FSTAT, fd, (long)st, 0) != 0)
+        return -1;
+    return st[6];                                   /* st_size at +48     */
+}
+
+/* xorshift bytes: incompressible, so SFS's LZ4 cannot shrink them. */
+static void fill(char *b, long n, unsigned seed) {
+    unsigned x = seed * 2654435761u + 1;
+    for (long i = 0; i < n; i++) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        b[i] = (char)x;
+    }
+}
+
+static int same(const char *a, const char *b, long n) {
+    for (long i = 0; i < n; i++)
+        if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+static long put(long fd, const char *b, long n) {
+    long w = nsi(SYS_WRITE, fd, (long)b, n);
+    if (w != n)
+        fail("write ", w);
+    return w;
+}
+
+/* Read n bytes at offset 0 through fd, after dropping the mount's cached
+ * pages, so the bytes come from the device. Returns the count read. */
+static long rd0(long fd, char *b, long n, int discard) {
+    if (discard)
+        probe(fd, PC_DISCARD);
+    nsi(SYS_LSEEK, fd, 0, SEEK_SET);
+    long got = 0;
+    while (got < n) {
+        long k = nsi(SYS_READ, fd, (long)(b + got), n - got);
+        if (k < 0 && got == 0)
+            return k;                               /* the error, not 0 */
+        if (k <= 0) break;
+        got += k;
+    }
+    return got;
+}
+
+/* user.ld has no writable segment (not even for a pointer): the three
+ * 64 KiB buffers are one anonymous MAP_FIXED mapping at a fixed address in
+ * the user range, made in vfs_main before the first P2b arm. */
+#define BUFBASE 0x8800000000L
+#define g_a ((char *)BUFBASE)
+#define g_b ((char *)(BUFBASE + 65536))
+#define g_r ((char *)(BUFBASE + 2 * 65536))
+
+static inline long nsi6(long n, long a1, long a2, long a3,
+                        long a4, long a5, long a6) {
+    long r;
+    register long r10 __asm__("r10") = a4;
+    register long r8  __asm__("r8")  = a5;
+    register long r9  __asm__("r9")  = a6;
+    __asm__ volatile("syscall" : "=a"(r)
+                     : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
+                     : "rcx", "r11", "memory");
+    return r;
+}
+
+static void bufs(void) {
+    long p = nsi6(SYS_MMAP, BUFBASE, 3 * 65536, 3 /* PROT_READ|PROT_WRITE */,
+                  0x32 /* MAP_PRIVATE|MAP_FIXED|MAP_ANON */, -1, 0);
+    if (p != BUFBASE)
+        fail("mmap ", p);
+    for (long i = 0; i < 3 * 65536; i++)            /* fault every page in */
+        g_a[i] = 0;
+}
+
+/* I1: open A, unlink it, write C into the clusters free_chain would hand
+ * back; A's fd still reads A. */
+static void arm_i1(void) {
+    long fd = open_new("/I1A.TXT");
+    fill(g_a, 8192, 11);
+    put(fd, g_a, 8192);
+    nsi(SYS_FSYNC, fd, 0, 0);                       /* no append buffer left */
+    long u = nsi(SYS_UNLINK, (long)"/I1A.TXT", 0, 0);
+    long c = open_new("/I1C.TXT");
+    fill(g_b, 8192, 12);
+    put(c, g_b, 8192);
+    nsi(SYS_CLOSE, c, 0, 0);
+    long got = rd0(fd, g_r, 8192, 1);
+    int ok = got == 8192 && same(g_r, g_a, 8192);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_I1 unlink=", u, " got=", got, " same=", ok, 0, 0);
+}
+
+/* I2: open A, unlink, create A again and write it; the old fd reads the old
+ * bytes, a new open the new ones. On FAT32 the create reuses the slot. */
+static void arm_i2(const char *tag) {
+    long fd = open_new("/I2.TXT");
+    put(fd, "OLDOLDOL", 8);
+    nsi(SYS_FSYNC, fd, 0, 0);                       /* DISCARD drops buffers */
+    long u = nsi(SYS_UNLINK, (long)"/I2.TXT", 0, 0);
+    long n = open_new("/I2.TXT");
+    put(n, "NEWNEWNE", 8);
+    nsi(SYS_FSYNC, n, 0, 0);
+    nsi(SYS_CLOSE, n, 0, 0);
+    long gold = rd0(fd, g_r, 8, 1);
+    int oldok = gold == 8 && same(g_r, "OLDOLDOL", 8);
+    long n2 = open_rw("/I2.TXT");
+    long gnew = rd0(n2, g_r, 8, 0);
+    int newok = gnew == 8 && same(g_r, "NEWNEWNE", 8);
+    nsi(SYS_CLOSE, n2, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say(tag, NONE, " unlink=", u, " old=", oldok, " new=", newok);
+}
+
+/* I3 (FAT32): the unlink frees nothing while the fd is open (held=1), and
+ * the last close frees it all (same=1). The count is taken after the create,
+ * so a directory cluster the create may add is not in it. */
+static void arm_i3(void) {
+    long fd = open_new("/I3.TXT");
+    long f0 = probe(fd, PC_FREE);
+    fill(g_a, 8192, 31);
+    put(fd, g_a, 8192);
+    nsi(SYS_FSYNC, fd, 0, 0);                       /* every cluster counted */
+    long f1 = probe(fd, PC_FREE);
+    nsi(SYS_UNLINK, (long)"/I3.TXT", 0, 0);
+    long f2 = probe(fd, PC_FREE);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    long s = open_new("/I3S.TXT");                  /* any fd on the mount */
+    long f3 = probe(s, PC_FREE);
+    nsi(SYS_CLOSE, s, 0, 0);
+    say("PRADYOS_VFS_I3 used=", f0 - f1, " held=", f2 == f1, " same=", f3 == f0, 0, 0);
+}
+
+/* I4 (FAT32): open A, unlink, create A in the same slot with 4 bytes, then
+ * grow the old file through its fd. The new file's entry is unchanged. */
+static void arm_i4(void) {
+    long fd = open_new("/I4.TXT");
+    put(fd, "AAAAAAAA", 8);
+    nsi(SYS_UNLINK, (long)"/I4.TXT", 0, 0);
+    long n = open_new("/I4.TXT");
+    put(n, "BBBB", 4);
+    nsi(SYS_CLOSE, n, 0, 0);
+    fill(g_a, 4096, 41);
+    nsi(SYS_LSEEK, fd, 8, SEEK_SET);
+    long w = nsi(SYS_WRITE, fd, (long)g_a, 4096);
+    nsi(SYS_FSYNC, fd, 0, 0);
+    long n2 = open_rw("/I4.TXT");
+    long got = rd0(n2, g_r, 64, 1);
+    int ok = got == 4 && same(g_r, "BBBB", 4);
+    nsi(SYS_CLOSE, n2, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_I4 grow=", w, " got=", got, " same=", ok, 0, 0);
+}
+
+/* I4b (FAT32): open A, unlink, create B (it takes A's slot), ftruncate A's
+ * fd to 0. B's entry is unchanged. */
+static void arm_i4b(void) {
+    long fd = open_new("/I4B.TXT");
+    put(fd, "AAAAAAAA", 8);
+    nsi(SYS_UNLINK, (long)"/I4B.TXT", 0, 0);
+    long b = open_new("/I4BB.TXT");
+    put(b, "BBBBBBBB", 8);
+    nsi(SYS_CLOSE, b, 0, 0);
+    long tr = nsi(SYS_FTRUNCATE, fd, 0, 0);
+    long b2 = open_rw("/I4BB.TXT");
+    long got = rd0(b2, g_r, 64, 1);
+    int ok = got == 8 && same(g_r, "BBBBBBBB", 8);
+    nsi(SYS_CLOSE, b2, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_I4B trunc=", tr, " got=", got, " same=", ok, 0, 0);
+}
+
+/* I5 (SFS) and I7 (FAT32): O_TRUNC empties the file every earlier fd sees. */
+static void arm_trunc(const char *tag) {
+    long a = open_new("/IT.TXT");
+    long b = open_rw("/IT.TXT");
+    put(a, "12345678", 8);
+    long t = nsi(SYS_OPEN, (long)"/IT.TXT", O_RDWR | O_TRUNC, 0);
+    long sa = st_size(a), sb = st_size(b);
+    long got = rd0(a, g_r, 64, 1);
+    if (t >= 0) nsi(SYS_CLOSE, t, 0, 0);
+    nsi(SYS_CLOSE, a, 0, 0);
+    nsi(SYS_CLOSE, b, 0, 0);
+    say(tag, NONE, " size1=", sa, " size2=", sb, " rd=", got);
+}
+
+/* I11 (FAT32): two opens of one empty file share one handle: two 4 KiB
+ * writes, one through each, make one chain holding both parts. */
+static void arm_i11(void) {
+    long c = open_new("/I11.TXT");
+    nsi(SYS_CLOSE, c, 0, 0);
+    long a = open_rw("/I11.TXT");
+    long b = open_rw("/I11.TXT");
+    long f0 = probe(a, PC_FREE);
+    fill(g_a, 8192, 111);
+    put(a, g_a, 4096);
+    nsi(SYS_LSEEK, b, 4096, SEEK_SET);
+    put(b, g_a + 4096, 4096);
+    nsi(SYS_FSYNC, a, 0, 0);
+    nsi(SYS_FSYNC, b, 0, 0);
+    long f1 = probe(a, PC_FREE);
+    long got = rd0(a, g_r, 8192, 1);
+    int ok = got == 8192 && same(g_r, g_a, 8192);
+    nsi(SYS_CLOSE, a, 0, 0);
+    nsi(SYS_CLOSE, b, 0, 0);
+    say("PRADYOS_VFS_I11 got=", got, " same=", ok, " used=", f0 - f1, 0, 0);
+}
+
+/* I13 (FAT32): open A, rename A to B, create A. A's first fd and B read
+ * "old", the new A reads "new". */
+static void arm_i13(void) {
+    long fd = open_new("/I13A.TXT");
+    put(fd, "old", 3);
+    long rn = nsi(SYS_RENAME, (long)"/I13A.TXT", (long)"/I13B.TXT", 0);
+    long n = open_new("/I13A.TXT");
+    put(n, "new", 3);
+    nsi(SYS_CLOSE, n, 0, 0);
+    long g1 = rd0(fd, g_r, 16, 1);
+    int fdok = g1 == 3 && same(g_r, "old", 3);
+    long b = open_rw("/I13B.TXT");
+    long g2 = rd0(b, g_r, 16, 0);
+    int bok = g2 == 3 && same(g_r, "old", 3);
+    nsi(SYS_CLOSE, b, 0, 0);
+    long a2 = open_rw("/I13A.TXT");
+    long g3 = rd0(a2, g_r, 16, 0);
+    int aok = g3 == 3 && same(g_r, "new", 3);
+    nsi(SYS_CLOSE, a2, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_I13 rename=", rn, " fd=", fdok, " b=", bok, " a=", aok);
+}
+
+/* I14 (FAT32): an overwrite inside the size leaves dirty pages; after the
+ * unlink they are still dirty (dirty>0 checked first, so the arm cannot pass
+ * on a written-back file) and the read through the fd returns them. No
+ * DISCARD here: it would drop the pages under test. */
+static void arm_i14(void) {
+    long fd = open_new("/I14.TXT");
+    fill(g_a, 8192, 141);
+    put(fd, g_a, 8192);
+    nsi(SYS_FSYNC, fd, 0, 0);
+    fill(g_b, 8192, 142);
+    nsi(SYS_LSEEK, fd, 0, SEEK_SET);
+    put(fd, g_b, 8192);                             /* deferred: dirty pages */
+    long d0 = probe(fd, PC_DIRTY);
+    nsi(SYS_UNLINK, (long)"/I14.TXT", 0, 0);
+    long d1 = probe(fd, PC_DIRTY);
+    long got = rd0(fd, g_r, 8192, 0);
+    int ok = got == 8192 && same(g_r, g_b, 8192);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_I14 dirty0=", d0 > 0, " dirty1=", d1 > 0, " got=", got, " same=", ok);
+}
+
+/* I1b (SFS): open A (16 KiB: four 4 KiB writes, four one-block extents, the
+ * most a file's four inline extents hold), unlink; B, written the same way,
+ * would take A's runs if the unlink had queued them; A's fd still reads A. */
+static void arm_i1b(void) {
+    long fd = open_new("/I1BA");
+    fill(g_a, 16384, 1);
+    put(fd, g_a, 16384);
+    nsi(SYS_FSYNC, fd, 0, 0);
+    long u = nsi(SYS_UNLINK, (long)"/I1BA", 0, 0);
+    long b = open_new("/I1BB");
+    fill(g_b, 16384, 2);
+    put(b, g_b, 16384);
+    nsi(SYS_FSYNC, b, 0, 0);
+    nsi(SYS_CLOSE, b, 0, 0);
+    long got = rd0(fd, g_r, 16384, 1);
+    int ok = got == 16384 && same(g_r, g_a, 16384);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_I1B unlink=", u, " got=", got, " same=", ok, 0, 0);
+}
+
 __asm__(".globl _start\n"
         "_start:\n"
         "  and $-16, %rsp\n"
@@ -204,11 +500,41 @@ __asm__(".globl _start\n"
         "  ud2\n");
 
 __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
+    long kind = probe(1, PC_FSKIND);               /* stdout is not a file */
+    long s = nsi(SYS_OPEN, (long)"/VFSK.TXT", O_RDWR | O_CREAT, 0);
+    if (s >= 0) {
+        kind = probe(s, PC_FSKIND);
+        nsi(SYS_CLOSE, s, 0, 0);
+    }
+    if (kind == 2) {                                /* SFS (VFSTEST2)     */
+        say("PRADYOS_VFS_SFS_START", NONE, 0, 0, 0, 0, 0, 0);
+        bufs();
+        arm_i1b();
+        arm_i2("PRADYOS_VFS_I2S");
+        arm_trunc("PRADYOS_VFS_I5");
+        say("PRADYOS_VFS_SFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
+        nsi(SYS_EXIT, 0, 0, 0);
+        for (;;) { }
+    }
+    if (kind != 1)
+        fail("fskind ", kind);
     say("PRADYOS_VFS_START", NONE, 0, 0, 0, 0, 0, 0);
     arm_o1();
     arm_o2();
     arm_o3();
     arm_o4();
+    bufs();             /* after O2/O4's forks: a page present at a fork is
+                         * copy-on-write, and a read(2) into one returned
+                         * -EFAULT on this tree (recorded in P2b.1) */
+    arm_i1();
+    arm_i2("PRADYOS_VFS_I2F");
+    arm_i3();
+    arm_i4();
+    arm_i4b();
+    arm_trunc("PRADYOS_VFS_I7");
+    arm_i11();
+    arm_i13();
+    arm_i14();
     say("PRADYOS_VFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
     nsi(SYS_EXIT, 0, 0, 0);
     for (;;) { }

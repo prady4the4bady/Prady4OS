@@ -20,6 +20,12 @@ struct vfs_mount {
     int                      used;
     int                      busy;     /* DDR-SMP-3c-locks-3: per-mount sleep-mutex */
     int                      txn;      /* DDR-1190 A3: a transaction is open; no caching */
+    /* DDR-1213 P2b: the mount's inodes (under g_ino_lk), the next private key
+     * an orphan takes, and a generation that changes at every mount, so a
+     * late last close never releases into a different volume. */
+    struct vfs_inode        *inodes;
+    uint64_t                 okey;
+    uint32_t                 gen;
 };
 static struct vfs_mount g_mounts[VFS_MAX_MOUNTS];
 
@@ -179,6 +185,13 @@ static int pc_ready(void) {
 }
 
 /* A mount is cached when its filesystem names files and no transaction is open. */
+/* DDR-1213 P2b: the page-cache key of a handle. An inode's handle carries
+ * its key (it moves on orphaning and on a FAT32 rename); a private handle's
+ * key is its ident, as before. Every cache call takes the key from here. */
+static uint64_t fkey(const struct vfs_mount *m, const struct vfs_file *f) {
+    return f->keyed ? f->key : m->fs->ident(m->ctx, f);
+}
+
 static int pc_on(const struct vfs_mount *m) {
     return m->fs->ident && !m->txn && pc_ready();
 }
@@ -731,6 +744,8 @@ static int pc_writeback_mount(struct vfs_mount *m, int mi, int all) {
 /* Drop pages: one file (file = 1) or the whole mount, dirty pages included,
  * and their write-back handles. The caller writes back first where A3.11 says
  * so. Mount lock held. */
+static void ino_shrink(struct vfs_mount *m, uint64_t key, uint64_t size);
+
 static void pc_drop(int mi, int file, uint64_t ident) {
     for (uint32_t i = 0; g_pc && i < g_pc_cap; i++) {
         uint64_t frame = 0;
@@ -754,10 +769,46 @@ static void pc_drop(int mi, int file, uint64_t ident) {
          * match is this mount's, whose lock is held, so it stays. */
         fl = spin_lock_irqsave(&g_pc_lk);
         int go = ab->used && ab->mnt == mi && (!file || ab->ident == ident);
+        uint64_t key = ab->ident, dev = ab->base + ab->sent;
+        if (dev < ab->dend)                 /* A3.18 tail: the device's end */
+            dev = ab->dend;
         spin_unlock_irqrestore(&g_pc_lk, fl);
-        if (go)
+        if (go) {
             pc_ab_drop(&g_mounts[mi], ab);
+            /* DDR-1213 P2b.2: bytes never sent are gone; the shared size
+             * falls back to the device's, max(dend, base + sent). */
+            ino_shrink(&g_mounts[mi], key, dev);
+        }
     }
+}
+
+/* DDR-1213 P2b: move a file's cached pages, write-back handle and append
+ * buffer from key `from` to key `to`, and give the two handle copies the
+ * file's new key, `gone` flag and directory place (an orphan's is gone, so
+ * fat32_write never writes back to its old entry). Mount lock held. */
+static void pc_rekey(int mi, uint64_t from, uint64_t to, uint8_t gone,
+                     uint32_t dclus, uint16_t doff) {
+    uint64_t fl = spin_lock_irqsave(&g_pc_lk);
+    for (uint32_t i = 0; g_pc && i < g_pc_cap; i++)
+        if (g_pc[i].frame && g_pc[i].mnt == mi && g_pc[i].ident == from)
+            g_pc[i].ident = to;
+    for (unsigned k = 0; k < PC_FH; k++) {
+        struct pc_fh *h = &g_pc_fh[k];
+        if (h->used && h->mnt == mi && h->ident == from) {
+            h->ident = to;
+            h->vf.key = to; h->vf.keyed = 1; h->vf.gone = gone;
+            h->vf.dirent_clus = dclus; h->vf.dirent_off = doff;
+        }
+    }
+    for (unsigned k = 0; k < PC_AB; k++) {
+        struct pc_ab *ab = &g_pc_ab[k];
+        if (ab->used && ab->mnt == mi && ab->ident == from) {
+            ab->ident = to;
+            ab->vf.key = to; ab->vf.keyed = 1; ab->vf.gone = gone;
+            ab->vf.dirent_clus = dclus; ab->vf.dirent_off = doff;
+        }
+    }
+    spin_unlock_irqrestore(&g_pc_lk, fl);
 }
 
 /* A3.6: drop clean pages, least recently used first, until `want` frames are
@@ -861,6 +912,9 @@ int vfs_mount(unsigned blk_index) {
             g_mounts[id].fs   = g_fs[i];
             g_mounts[id].bd   = bd;
             g_mounts[id].ctx  = ctx;
+            g_mounts[id].inodes = 0;   /* DDR-1213 P2b */
+            g_mounts[id].okey = 0;
+            g_mounts[id].gen++;
             g_mounts[id].used = 1;
             return id;
         }
@@ -898,6 +952,9 @@ int vfs_mount_virtual(const char *fsname) {
         g_mounts[id].fs   = g_fs[i];
         g_mounts[id].bd   = 0;
         g_mounts[id].ctx  = ctx;
+        g_mounts[id].inodes = 0;       /* DDR-1213 P2b */
+        g_mounts[id].okey = 0;
+        g_mounts[id].gen++;
         g_mounts[id].used = 1;
         return id;
     }
@@ -924,9 +981,10 @@ int vfs_open(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     if (!m || !m->fs->open || !cap_ok(cap, CAP_FS_READ))
         return -1;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    memset(out, 0, sizeof *out);          /* DDR-1213 P2b: keyed 0 */
     int r = m->fs->open(m->ctx, path, out);
     if (r == 0 && pc_ab_on(m)) {          /* DDR-1190 A3.17: the logical size */
-        struct pc_ab *ab = pc_ab_get((int)(m - g_mounts), m->fs->ident(m->ctx, out));
+        struct pc_ab *ab = pc_ab_get((int)(m - g_mounts), fkey(m, out));
         if (ab && ab->base + ab->len > out->size)
             out->size = ab->base + ab->len;
     }
@@ -949,6 +1007,7 @@ int vfs_create(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     if (!m || !m->fs->create)
         return -EINVAL;                /* mount problem: bad id, or no create op */
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    memset(out, 0, sizeof *out);          /* DDR-1213 P2b: keyed 0 */
     int r = m->fs->create(m->ctx, path, out);
     mnt_unlock(m);
     if (r == 0) out->mnt = mnt;
@@ -962,7 +1021,7 @@ static int vfs_read_dev(struct vfs_mount *m, const struct vfs_file *f, uint64_t 
     if (pc_on(m)) {
         /* DDR-1190 A3.2: whole pages from the cache; a hit calls no fs op. */
         int mi = (int)(m - g_mounts);
-        uint64_t ident = m->fs->ident(m->ctx, f);
+        uint64_t ident = fkey(m, f);
         /* A3.14: the cache serves only whole cached pages and only bytes
          * inside the reader's f->size; anything else goes to the filesystem,
          * whose own size rule then applies, as before the cache. */
@@ -1010,7 +1069,7 @@ int vfs_read(cap_t cap, const struct vfs_file *f, uint64_t off, void *buf, uint3
     struct pc_ab *ab = 0;
     uint64_t b0 = 0, b1 = 0, end = off + len, ident = 0;
     if (len && pc_ab_on(m)) {
-        ident = m->fs->ident(m->ctx, f);
+        ident = fkey(m, f);
         ab = pc_ab_get((int)(m - g_mounts), ident);
         if (ab) {
             b0 = ab->base;
@@ -1075,7 +1134,7 @@ int vfs_truncate(cap_t cap, struct vfs_file *f, uint64_t len) {
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     if (m->fs->ident && g_pc) {           /* DDR-1190 A3.11: write back, then drop */
         int mi = (int)(m - g_mounts);
-        uint64_t ident = m->fs->ident(m->ctx, f);
+        uint64_t ident = fkey(m, f);
         int w = pc_writeback(m, mi, ident, 1);
         if (w) { mnt_unlock(m); return w; }
         pc_drop(mi, 1, ident);
@@ -1155,11 +1214,11 @@ static int vfs_write_part(struct vfs_mount *m, int mi, struct vfs_file *f,
     int cached = 0;
     /* DDR-1190 A3.17: an append waits in the file's append buffer. */
     if (len && pc_ab_on(m)) {
-        ident = m->fs->ident(m->ctx, f);
+        ident = fkey(m, f);
         done = pc_ab_write(m, mi, f, ident, off, buf, len, &r);
     }
     if (!done && pc_on(m)) {
-        ident = m->fs->ident(m->ctx, f);
+        ident = fkey(m, f);
         cached = 1;
         /* DDR-1190 A3.3, A3.11: an overwrite inside the size, on an in-place
          * filesystem, is deferred; it changes neither the size nor the chain. */
@@ -1197,7 +1256,7 @@ int vfs_ident(const struct vfs_file *f, uint64_t *out) {
     struct vfs_mount *m = mnt_get(f->mnt);
     if (!m || !m->fs->ident)
         return -ENODEV;
-    *out = m->fs->ident(m->ctx, f);
+    *out = fkey(m, f);
     return 0;
 }
 
@@ -1230,19 +1289,166 @@ int vfs_write_prepaid(struct vfs_file *f, uint64_t off, const void *buf, uint32_
         return -1;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     if (pc_ab_on(m)) {                     /* A3.17: the buffer lands first */
-        struct pc_ab *ab = pc_ab_get((int)(m - g_mounts), m->fs->ident(m->ctx, f));
+        struct pc_ab *ab = pc_ab_get((int)(m - g_mounts), fkey(m, f));
         int w = ab ? pc_ab_flush(m, (int)(m - g_mounts), ab) : 0;
         if (w) { mnt_unlock(m); return w; }
     }
     int r = m->fs->write(m->ctx, f, off, buf, len);
     if (r > 0 && m->fs->ident && g_pc) {   /* DDR-1190 A3.5: msync write-back */
         int mi = (int)(m - g_mounts);
-        uint64_t ident = m->fs->ident(m->ctx, f);
+        uint64_t ident = fkey(m, f);
         pc_update(mi, ident, off, buf, (uint32_t)r);
         pc_fh_grow(mi, ident, f->size);       /* A3.16 */
     }
     mnt_unlock(m);
     return r;
+}
+
+/* ---- DDR-1213 P2b: the inode table ---------------------------------------
+ *
+ * One inode per file open through a description. A mount's inodes are on its
+ * list; the list, each inode's refs, orphan flag and key are changed under
+ * g_ino_lk. An orphan stays on the list (so unmount can detach it) but no
+ * lookup finds it. Lock order: mount lock, then g_ino_lk, then g_pc_lk. */
+static spinlock_t g_ino_lk = SPINLOCK_INIT;
+
+/* The live inode with this key. g_ino_lk held. */
+static struct vfs_inode *ino_find(struct vfs_mount *m, uint64_t key) {
+    for (struct vfs_inode *i = m->inodes; i; i = i->next)
+        if (!i->orphan && i->f.key == key)
+            return i;
+    return 0;
+}
+
+/* DDR-1213 P2b.2: lower the open inode with this key to `size`, never
+ * raise it. Mount lock held; takes g_ino_lk. */
+static void ino_shrink(struct vfs_mount *m, uint64_t key, uint64_t size) {
+    uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+    /* P2b.4: an exact match, orphans included; an orphan's buffer carries
+     * its private key, which ino_find never matches. Keys are unique. */
+    for (struct vfs_inode *ino = m->inodes; ino; ino = ino->next)
+        if (ino->f.key == key && ino->f.size > size)
+            ino->f.size = size;
+    spin_unlock_irqrestore(&g_ino_lk, fl);
+}
+
+static void ino_unlist(struct vfs_mount *m, struct vfs_inode *ino) {
+    for (struct vfs_inode **pp = &m->inodes; *pp; pp = &(*pp)->next)
+        if (*pp == ino) {
+            *pp = ino->next;
+            return;
+        }
+}
+
+/* Take a referenced inode off its key: a private key (bit 63 set, which no
+ * driver's ident sets), `gone` set (its directory place is no longer its
+ * own), and its cache entries moved with it. Mount lock and g_ino_lk held. */
+static void ino_orphan(struct vfs_mount *m, struct vfs_inode *ino) {
+    uint64_t from = ino->f.key;
+    uint64_t to = (1ull << 63) | ++m->okey;
+    ino->orphan = 1;
+    ino->f.key = to;
+    ino->f.gone = 1;
+    pc_rekey((int)(m - g_mounts), from, to, 1, ino->f.dirent_clus, ino->f.dirent_off);
+}
+
+/* Drop one reference. The last drop takes the inode off its mount's list;
+ * an orphan's also drops its cached pages (its storage is about to go) and
+ * calls the driver's release, under the mount lock, only if the mount is
+ * still the one the inode was made on. */
+static void vfs_inode_put(struct vfs_inode *ino) {
+    uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+    int last = --ino->refs == 0;
+    int mnt = ino->f.mnt;
+    struct vfs_mount *m = mnt >= 0 && mnt < VFS_MAX_MOUNTS ? &g_mounts[mnt] : 0;
+    if (last && m)
+        ino_unlist(m, ino);
+    int orphan = ino->orphan;
+    spin_unlock_irqrestore(&g_ino_lk, fl);
+    if (!last)
+        return;
+    if (orphan && m && mnt_lock_live(m)) {
+        if (m->gen == ino->mgen) {
+            if (g_pc)
+                pc_drop(mnt, 1, ino->f.key);
+            if (m->fs->release)
+                m->fs->release(m->ctx, &ino->f);
+        }
+        mnt_unlock(m);
+    }
+    kfree(ino);
+}
+
+int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
+                  struct vfs_ofd **out) {
+    struct vfs_mount *m = mnt_get(mnt);
+    if (create) {
+        if (!cap_ok(cap, CAP_FS_WRITE))
+            return -EPERM;
+        if (!m || !m->fs->create)
+            return -EINVAL;
+    } else if (!m || !m->fs->open || !cap_ok(cap, CAP_FS_READ)) {
+        return -1;
+    }
+    /* kmalloc does not zero: both are cleared before use. */
+    struct vfs_ofd *o = (struct vfs_ofd *)kmalloc(sizeof *o);
+    struct vfs_inode *fresh = (struct vfs_inode *)kmalloc(sizeof *fresh);
+    if (!o || !fresh) {
+        if (o) kfree(o);
+        if (fresh) kfree(fresh);
+        return -ENOMEM;
+    }
+    memset(o, 0, sizeof *o);
+    memset(fresh, 0, sizeof *fresh);
+    if (!mnt_lock_live(m)) {
+        kfree(o);
+        kfree(fresh);
+        return -EIO;
+    }
+    struct vfs_file vf;
+    memset(&vf, 0, sizeof vf);
+    int r = create ? m->fs->create(m->ctx, path, &vf) : m->fs->open(m->ctx, path, &vf);
+    if (r != 0) {
+        mnt_unlock(m);
+        kfree(o);
+        kfree(fresh);
+        return r;
+    }
+    vf.mnt = mnt;
+    int keyed = m->fs->ident != 0;
+    uint64_t key = keyed ? m->fs->ident(m->ctx, &vf) : 0;
+    if (keyed && pc_ab_on(m)) {           /* DDR-1190 A3.17: the logical size */
+        struct pc_ab *ab = pc_ab_get((int)(m - g_mounts), key);
+        if (ab && ab->base + ab->len > vf.size)
+            vf.size = ab->base + ab->len;
+    }
+    uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+    struct vfs_inode *ino = keyed ? ino_find(m, key) : 0;
+    if (ino) {
+        ino->refs++;
+    } else {
+        ino = fresh;
+        fresh = 0;
+        ino->f = vf;
+        ino->f.key = key;
+        ino->f.keyed = (uint8_t)keyed;
+        ino->refs = 1;
+        ino->mgen = m->gen;
+        if (keyed) {                      /* no ident: never shared, no orphan */
+            ino->next = m->inodes;
+            m->inodes = ino;
+        }
+    }
+    spin_unlock_irqrestore(&g_ino_lk, fl);
+    mnt_unlock(m);
+    if (fresh)
+        kfree(fresh);
+    o->file = &ino->f;
+    o->ino  = ino;
+    o->off  = 0;
+    o->refs = 1;
+    *out = o;
+    return 0;
 }
 
 int vfs_unlink(cap_t cap, int mnt, const char *path) {
@@ -1277,16 +1483,43 @@ int vfs_unlink(cap_t cap, int mnt, const char *path) {
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     uint64_t uid = 0;
     int ucached = 0;
-    if (m->fs->ident && m->fs->open && g_pc) {   /* DDR-1190 A3.11: discard */
-        struct vfs_file vf;
+    struct vfs_file vf;
+    memset(&vf, 0, sizeof vf);
+    if (m->fs->ident && m->fs->open) {    /* DDR-1190 A3.11, DDR-1213 P2b */
         if (m->fs->open(m->ctx, path, &vf) == 0) {
-            uid = m->fs->ident(m->ctx, &vf);
+            vf.mnt = mnt;
+            uid = fkey(m, &vf);
             ucached = 1;
         }
     }
-    int r = m->fs->unlink(m->ctx, path);
-    if (r == 0 && ucached)                /* A3.14: only once it is gone */
-        pc_drop((int)(m - g_mounts), 1, uid);
+    /* DDR-1213 P2b: a file open through a description loses only its name
+     * now (name_only), on a driver that can free it at the last close. */
+    int held = 0;
+    if (ucached) {
+        uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+        held = ino_find(m, uid) != 0;
+        spin_unlock_irqrestore(&g_ino_lk, fl);
+    }
+    if (held && m->txn) {                 /* DDR-1213 P2b.4: an abort would */
+        mnt_unlock(m);                    /* rename it, still an orphan      */
+        return -EBUSY;
+    }
+    int keep = held && m->fs->release;
+    int r = m->fs->unlink(m->ctx, path, keep);
+    if (r == 0 && ucached) {
+        int orphaned = 0;
+        uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+        struct vfs_inode *ino = ino_find(m, uid);
+        if (ino) {
+            ino_orphan(m, ino);
+            orphaned = 1;
+        }
+        spin_unlock_irqrestore(&g_ino_lk, fl);
+        if (!orphaned && keep)            /* its last close raced the unlink */
+            m->fs->release(m->ctx, &vf);
+        if (!orphaned && g_pc)            /* A3.14: only once it is gone */
+            pc_drop((int)(m - g_mounts), 1, uid);
+    }
     mnt_unlock(m);
     return r;
 }
@@ -1308,13 +1541,89 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     if (!m->fs->rename)
         return -ENOSYS;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
-    if (g_pc) {                           /* DDR-1190 A3.11: write back, then drop */
-        int mi = (int)(m - g_mounts);
+    int mi = (int)(m - g_mounts);
+    /* DDR-1190 A3.11: write back, then drop. DDR-1213 P2b.4: before a held
+     * destination is touched, so a failed write-back changes no name. */
+    if (g_pc) {
         int w = pc_writeback_mount(m, mi, 1);
         if (w) { mnt_unlock(m); return w; }
         pc_drop(mi, 0, 0);
     }
+    /* DDR-1213 P2b: the source's key, and a referenced destination orphaned
+     * first, exactly as an unlink of it would (name only), so the rename
+     * replaces nothing an open fd still reads. */
+    uint64_t skey = 0, dlate = 0;
+    int shave = 0, dorph = 0;
+    if (m->fs->ident && m->fs->open) {
+        struct vfs_file sv, dv;
+        memset(&sv, 0, sizeof sv);
+        memset(&dv, 0, sizeof dv);
+        if (m->fs->open(m->ctx, old_path, &sv) == 0) {
+            sv.mnt = mnt;
+            skey = fkey(m, &sv);
+            shave = 1;
+        }
+        if (shave && m->fs->release && m->fs->unlink &&
+            m->fs->open(m->ctx, new_path, &dv) == 0) {
+            dv.mnt = mnt;
+            uint64_t dkey = fkey(m, &dv);
+            uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+            int dheld = dkey != skey && ino_find(m, dkey) != 0;
+            spin_unlock_irqrestore(&g_ino_lk, fl);
+            if (dheld && m->txn) {        /* DDR-1213 P2b.4, as vfs_unlink */
+                mnt_unlock(m);
+                return -EBUSY;
+            }
+            if (dheld && m->fs->rename_keeps_dst) {
+                dorph = 1;                /* DDR-1213 P2b.3: after the rename */
+                dlate = dkey;
+            } else if (dheld) {
+                int u = m->fs->unlink(m->ctx, new_path, 1);
+                if (u != 0) { mnt_unlock(m); return u; }
+                int orphaned = 0;
+                fl = spin_lock_irqsave(&g_ino_lk);
+                struct vfs_inode *d = ino_find(m, dkey);
+                if (d) {
+                    ino_orphan(m, d);
+                    orphaned = 1;
+                }
+                spin_unlock_irqrestore(&g_ino_lk, fl);
+                if (!orphaned)
+                    m->fs->release(m->ctx, &dv);
+            }
+        }
+    }
     int r = m->fs->rename(m->ctx, old_path, new_path);
+    /* DDR-1213 P2b.3: the rename replaced the held destination's name in one
+     * commit; its inode becomes an orphan now. A failed rename changed
+     * nothing. A destination closed meanwhile keeps its storage (as any SFS
+     * rename over an unheld file, until P5). */
+    if (r == 0 && dorph) {
+        uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+        struct vfs_inode *d = ino_find(m, dlate);
+        if (d)
+            ino_orphan(m, d);
+        spin_unlock_irqrestore(&g_ino_lk, fl);
+    }
+    /* DDR-1213 P2b: a FAT32 rename moves the entry, so the file's ident
+     * changes; a referenced inode follows it to the new key and entry. */
+    if (r == 0 && shave) {
+        struct vfs_file nv;
+        memset(&nv, 0, sizeof nv);
+        if (m->fs->open(m->ctx, new_path, &nv) == 0) {
+            nv.mnt = mnt;
+            uint64_t nkey = m->fs->ident(m->ctx, &nv);
+            uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+            struct vfs_inode *s = nkey != skey ? ino_find(m, skey) : 0;
+            if (s) {
+                s->f.key = nkey;
+                s->f.dirent_clus = nv.dirent_clus;
+                s->f.dirent_off = nv.dirent_off;
+                pc_rekey(mi, skey, nkey, 0, nv.dirent_clus, nv.dirent_off);
+            }
+            spin_unlock_irqrestore(&g_ino_lk, fl);
+        }
+    }
     mnt_unlock(m);
     return r;
 }
@@ -1353,6 +1662,16 @@ int vfs_unmount(int mnt) {
         pc_drop((int)(m - g_mounts), 0, 0);
     }
     m->txn = 0;
+    /* DDR-1213 P2b: open files lose their mount (every op on them then fails
+     * as for any unmounted file). An orphan still open is not released: its
+     * storage leaks on the volume, never reused (recorded). */
+    {
+        uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+        for (struct vfs_inode *i = m->inodes; i; i = i->next)
+            i->f.mnt = -1;
+        m->inodes = 0;
+        spin_unlock_irqrestore(&g_ino_lk, fl);
+    }
     if (m->fs && m->fs->umount)
         m->fs->umount(m->ctx);
     m->ctx  = 0;
@@ -1428,7 +1747,7 @@ int vfs_fsync(const struct vfs_file *f) {
     if (!mnt_lock_live(m)) return -EIO;
     int r = 0;
     if (m->fs->ident && g_pc)
-        r = pc_writeback(m, f->mnt, m->fs->ident(m->ctx, f), 1);
+        r = pc_writeback(m, f->mnt, fkey(m, f), 1);
     int fr = pc_flush_dev(m);
     mnt_unlock(m);
     return r ? r : fr;
@@ -1460,7 +1779,7 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
         if (!mnt_lock_live(m)) return -EIO;
         long n = 0;
         if (g_pc && m->fs->ident) {
-            uint64_t ident = m->fs->ident(m->ctx, f);
+            uint64_t ident = fkey(m, f);
             uint64_t fl = spin_lock_irqsave(&g_pc_lk);
             for (uint32_t i = 0; i < g_pc_cap; i++)
                 if (g_pc[i].frame && g_pc[i].valid && g_pc[i].dirty &&
@@ -1478,13 +1797,25 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
         if (!mnt_lock_live(m)) return -EIO;
         long n = -ENOENT;
         if (g_pc && m->fs->ident) {
-            uint64_t ident = m->fs->ident(m->ctx, f);
+            uint64_t ident = fkey(m, f);
             uint64_t fl = spin_lock_irqsave(&g_pc_lk);
             struct pc_ab *ab = pc_ab_find(f->mnt, ident);
             if (ab)
                 n = (long)ab->resv;
             spin_unlock_irqrestore(&g_pc_lk, fl);
         }
+        mnt_unlock(m);
+        return n;
+    }
+    if (op == VFS_PC_FSKIND) {                               /* DDR-1213 P2b */
+        const char *n = m->fs->name;
+        return n && name_eq(n, "fat32") ? 1 : n && name_eq(n, "sfs") ? 2 : 0;
+    }
+    if (op == VFS_PC_FREE) {
+        if (!m->fs->free_units)
+            return -ENOSYS;
+        if (!mnt_lock_live(m)) return -EIO;
+        long n = m->fs->free_units(m->ctx);
         mnt_unlock(m);
         return n;
     }
@@ -1496,26 +1827,20 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
     return 0;
 }
 
-/* DDR-1213 P1: open file descriptions. kmalloc does not zero, so every field
- * is set here; a zeroed struct kmutex is an unlocked one. */
-struct vfs_ofd *vfs_ofd_new(const struct vfs_file *f) {
-    struct vfs_ofd *o = (struct vfs_ofd *)kmalloc(sizeof *o);
-    if (!o)
-        return 0;
-    memset(o, 0, sizeof *o);
-    o->file = *f;
-    o->off  = 0;
-    o->refs = 1;
-    return o;
-}
+/* DDR-1213 P1: open file descriptions; P2b: vfs_open_desc makes them, bound
+ * to their inode. A zeroed struct kmutex is an unlocked one. */
 
 void vfs_ofd_get(struct vfs_ofd *o) {
     __atomic_add_fetch(&o->refs, 1, __ATOMIC_RELAXED);
 }
 
 void vfs_ofd_put(struct vfs_ofd *o) {
-    if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) == 0)
+    if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        struct vfs_inode *ino = o->ino;
         kfree(o);
+        if (ino)
+            vfs_inode_put(ino);           /* DDR-1213 P2b */
+    }
 }
 
 void vfs_ofd_lock(struct vfs_ofd *o) {

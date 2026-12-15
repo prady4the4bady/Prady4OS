@@ -32,10 +32,10 @@ static long vfs_fd_write_locked(struct fd_entry *e, uint64_t uptr, long count) {
      * call lands at the end as one act), and it is what an lseek-at-open
      * append cannot give when writers share a file. */
     if (e->flags & O_APPEND)
-        o->off = o->file.size;
+        o->off = o->file->size;
     /* DDR-1178 A4.8: a mapped file may not grow; write-back would cut it
      * back to the size it had when mapped. In-place writes stay allowed. */
-    if (shm_vfs_grow_refused(&o->file, o->off, (uint64_t)count))
+    if (shm_vfs_grow_refused(o->file, o->off, (uint64_t)count))
         return -EBUSY;
     uint64_t kp = pmm_alloc_page();
     if (!kp)
@@ -49,7 +49,7 @@ static long vfs_fd_write_locked(struct fd_entry *e, uint64_t uptr, long count) {
             pmm_free_page(kp);
             return total > 0 ? total : -EFAULT;
         }
-        int w = vfs_write(e->cap, &o->file, o->off, kbuf, chunk);
+        int w = vfs_write(e->cap, o->file, o->off, kbuf, chunk);
         if (w < 0) {
             pmm_free_page(kp);
             /* DDR-1089: PROPAGATE, do not flatten. This used to return -EIO
@@ -394,7 +394,7 @@ static long vfs_fd_read_locked(struct fd_entry *e, uint64_t ubuf, long count) {
     while (remaining > 0) {
         uint32_t chunk = (remaining > (long)sizeof kbuf) ? (uint32_t)sizeof kbuf
                                                          : (uint32_t)remaining;
-        int n = vfs_read(e->cap, &o->file, o->off, kbuf, chunk);
+        int n = vfs_read(e->cap, o->file, o->off, kbuf, chunk);
         if (n < 0)
             return total > 0 ? total : -EIO;
         if (n == 0)
@@ -527,7 +527,7 @@ static long sys_fsync(long a_fd, long a2, long a3, long a4, long a5, long a6) {
         return -EBADF;
     struct vfs_ofd *o = e->ofd;   /* DDR-1213 P1: a sharer's write is not torn */
     vfs_ofd_lock(o);
-    int r = vfs_fsync(&o->file);
+    int r = vfs_fsync(o->file);
     vfs_ofd_unlock(o);
     return r;
 }
@@ -546,7 +546,7 @@ static long sys_pcache_probe(long a_op, long a_fd, long a3, long a4, long a5, lo
     struct fd_entry *e = fd_get(t, (int)a_fd);
     if (!e || e->kind != FD_VFS || !e->ofd)
         return -EBADF;
-    return vfs_pcache_probe((int)a_op, &e->ofd->file);
+    return vfs_pcache_probe((int)a_op, e->ofd->file);
 }
 
 void sys_io_register(void) {

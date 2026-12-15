@@ -187,7 +187,8 @@ static int pd_write(void *ctx, struct vfs_file *vf, uint64_t off,
     return (int)len;
 }
 
-static int pd_unlink(void *ctx, const char *path) {
+static int pd_unlink(void *ctx, const char *path, int name_only) {
+    (void)name_only;                 /* DDR-1213 P2b: no release; never asked */
     struct pd_ctx *c = (struct pd_ctx *)ctx;
     struct pd_file *f = find(c, path);
     if (!f)

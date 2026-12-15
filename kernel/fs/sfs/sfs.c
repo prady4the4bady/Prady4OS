@@ -1290,10 +1290,25 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
     uint64_t ip = pmm_alloc_page();
     if (!ip) return -1;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    if (!inode_block_of(c, f->cookie, in)) { pmm_free_page(ip); return -1; }
+    uint64_t oiblk = inode_block_of(c, f->cookie, in);
+    if (!oiblk) { pmm_free_page(ip); return -1; }
 
     uint64_t oldsz = in->size;
     if (len == oldsz) { pmm_free_page(ip); return 0; }   /* exact no-op */
+
+    /* DDR-1213 P2c.1: the runs the old inode holds (its extents, then its
+     * block). Queued only once the new inode's key is in the tree. */
+    uint64_t ors[5]; uint32_t orc[5];
+    unsigned onr = 0;
+    {
+        unsigned ne = in->extent_count > 4 ? 4 : in->extent_count;
+        for (unsigned e = 0; e < ne; e++) {
+            ors[onr] = in->inline_extents[e].block_start;
+            orc[onr] = in->inline_extents[e].block_count;
+            onr++;
+        }
+        ors[onr] = oiblk; orc[onr] = 1; onr++;
+    }
 
     /* Materialise the surviving prefix BEFORE touching the inode, so a failure
      * here leaves the file exactly as it was. */
@@ -1350,6 +1365,8 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
     s.v.ino.inode_block = niblk;
     if (bt_insert(c, &s))
         return -1;
+    for (unsigned i = 0; i < onr; i++)            /* DDR-1213 P2c.1: pending */
+        free_run(c, ors[i], orc[i]);              /* until the commit        */
     if (sfs_commit(c) != 0)                       /* DDR-1213 P2a */
         return -EIO;
     f->size = len;
@@ -1359,7 +1376,34 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
 /* DDR-741: remove a file or an EMPTY directory by tombstoning its DIR entry
  * (inode_num = 0). No B+tree delete and no block reclamation (bounded leak until
  * reformat). Handles both files and dirs through the single vfs_unlink op. */
-static int sfs_unlink(void *ctx, const char *path) {
+/* DDR-762-v2: the runs an inode holds (its data extents, then its inode
+ * block), read for reclaim. A read failure gives none (a leak, never a
+ * corruption). Returns the count, at most 5. */
+static unsigned sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_t *rc_) {
+    unsigned nr = 0;
+    uint64_t ip = pmm_alloc_page();
+    if (!ip)
+        return 0;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    uint64_t iblk = inode_block_of(c, ino, in);
+    if (iblk) {
+        unsigned ne = in->extent_count;
+        if (ne > 4) ne = 4;                     /* only 4 inline extents exist */
+        for (unsigned e = 0; e < ne; e++) {
+            rs[nr]  = in->inline_extents[e].block_start;   /* the whole run */
+            rc_[nr] = in->inline_extents[e].block_count;
+            nr++;
+        }
+        rs[nr] = iblk; rc_[nr] = 1; nr++;      /* the inode block */
+    }
+    pmm_free_page(ip);
+    return nr;
+}
+
+/* DDR-1213 P2b: name_only removes the name (the tombstone) and queues no
+ * free: the file is still open, and sfs_release frees it at the last close.
+ * Its inode key stays in the tree, so reads through the open fd go on. */
+static int sfs_unlink(void *ctx, const char *path, int name_only) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
     if (c->failed)
         return -EIO;                            /* DDR-1213 P2a */
@@ -1385,25 +1429,8 @@ static int sfs_unlink(void *ctx, const char *path) {
      * DDR-1213 P2a: the runs are READ here but queued only after the tombstone
      * insert below succeeds. Queuing first left a failed insert with the file
      * still named and its blocks on the free list. */
-    uint64_t rs[5]; uint32_t rc_[5]; unsigned nr = 0;
-    {
-        uint64_t ip = pmm_alloc_page();
-        if (ip) {
-            struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-            uint64_t iblk = inode_block_of(c, ino, in);
-            if (iblk) {
-                unsigned ne = in->extent_count;
-                if (ne > 4) ne = 4;             /* only 4 inline extents exist */
-                for (unsigned e = 0; e < ne; e++) {
-                    rs[nr]  = in->inline_extents[e].block_start;   /* the whole run */
-                    rc_[nr] = in->inline_extents[e].block_count;
-                    nr++;
-                }
-                rs[nr] = iblk; rc_[nr] = 1; nr++;  /* the inode block */
-            }
-            pmm_free_page(ip);
-        }
-    }
+    uint64_t rs[5]; uint32_t rc_[5];
+    unsigned nr = name_only ? 0 : sfs_inode_runs(c, ino, rs, rc_);
 
     /* Overwrite the name->inode entry with a tombstone (bt_insert replaces). */
     uint64_t dir_key = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
@@ -1419,6 +1446,21 @@ static int sfs_unlink(void *ctx, const char *path) {
     if (sfs_commit(c) != 0)
         return -EIO;
     return 0;
+}
+
+/* DDR-1213 P2b: the last close of a file unlinked while open. Queue its runs
+ * and commit, as sfs_unlink does for a file nothing held. A failed mount
+ * writes nothing (the runs leak). Until P2c's orphan list, a crash before
+ * this commit leaks them too; it never frees a block a file still uses. */
+static void sfs_release(void *ctx, struct vfs_file *f) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return;
+    uint64_t rs[5]; uint32_t rc_[5];
+    unsigned nr = sfs_inode_runs(c, f->cookie, rs, rc_);
+    for (unsigned i = 0; i < nr; i++)
+        free_run(c, rs[i], rc_[i]);
+    (void)sfs_commit(c);
 }
 
 /* DDR-956: atomic rename. Same contract as sfs_unlink -- the VFS layer already
@@ -1464,6 +1506,9 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path) {
     }
 
     struct sfs_leaf_slot s;
+    /* DDR-1213 P2b.5: bt_insert is copy-on-write and moves root_btree only on
+     * success, so restoring these two undoes a half-done rename. */
+    uint64_t sroot = c->root_btree, snext = c->next_free;
 
     /* 1: new name -> the SAME inode (bt_insert replaces any existing entry, so
      *    an occupied destination is overwritten inside this transaction). */
@@ -1472,16 +1517,22 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path) {
     s.v.dir.inode_num = ino;
     s.v.dir.name_len = (uint8_t)nlen;
     for (int i = 0; i < nlen; i++) s.v.dir.name[i] = nname[i];
-    if (bt_insert(c, &s))
+    if (bt_insert(c, &s)) {
+        c->root_btree = sroot;
+        c->next_free = snext;
         return -1;
+    }
 
     /* 2: old name -> tombstone, exactly as sfs_unlink writes it. */
     memset(&s, 0, sizeof s);
     s.key = okey;
     s.v.dir.inode_num = 0;
     s.v.dir.name_len = 0;
-    if (bt_insert(c, &s))
+    if (bt_insert(c, &s)) {
+        c->root_btree = sroot;           /* the new name goes too */
+        c->next_free = snext;
         return -1;
+    }
 
     if (sfs_commit(c) != 0)              /* ONE commit covers both changes */
         return -EIO;                     /* DDR-1213 P2a */
@@ -1980,9 +2031,9 @@ static int st_reuse_setup(struct sfs_ctx *c, uint8_t *w, uint64_t *d0, uint32_t 
                           uint64_t *b0, uint32_t *bn, uint64_t *bi) {
     uint64_t c0 = 0, x = 0; uint32_t cn = 0;
     return st_putn(c, "D", 8, w, 32768, d0, dn, &x) == 0 && *dn == 8 &&
-           sfs_unlink(c, "D") == 0 &&
+           sfs_unlink(c, "D", 0) == 0 &&
            st_put(c, "C", 4, w, &c0, &cn, &x) == 0 && cn == 16 &&
-           sfs_unlink(c, "C") == 0 && sfs_txn_begin(c) == 0 &&
+           sfs_unlink(c, "C", 0) == 0 && sfs_txn_begin(c) == 0 &&
            st_put(c, "B", 5, w, b0, bn, bi) == 0 && *b0 == c0;
 }
 
@@ -2104,7 +2155,7 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
             uint64_t b0 = 0, bi = 0; uint32_t bn = 0, crc2 = 0;
             /* DDR-1213 P2a.2: every step must succeed, or the arm says so. */
             int steps = sfs_txn_begin(c) == 0;
-            steps = steps && sfs_unlink(c, "A8") == 0;
+            steps = steps && sfs_unlink(c, "A8", 0) == 0;
             steps = steps && st_put(c, "B8", 2, w, &b0, &bn, &bi) == 0 && bn == 16;
             int ab = c->in_txn ? sfs_txn_abort(c) : -1;
             if (!steps || ab != 0) {
@@ -2132,7 +2183,7 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
             sfs_umount(c);
         } else {
             c->in_txn = 1;                     /* unlink without its commit ... */
-            int un = sfs_unlink(c, "A9");
+            int un = sfs_unlink(c, "A9", 0);
             c->in_txn = 0;
             /* DDR-1213 P2a.2: the arm must reach the crash point with A9's run
              * freed in memory, or it says so. */
@@ -2239,6 +2290,7 @@ static const struct vfs_fs_ops sfs_ops = {
     .write      = sfs_write,
     .unlink     = sfs_unlink,
     .rename     = sfs_rename,        /* DDR-956 */
+    .rename_keeps_dst = 1,           /* DDR-1213 P2b.3: one commit */
     .readdir    = sfs_readdir,
     .txn_begin  = sfs_txn_begin,
     .txn_commit = sfs_txn_commit,
@@ -2246,6 +2298,7 @@ static const struct vfs_fs_ops sfs_ops = {
     .umount     = sfs_umount,
     .truncate   = sfs_truncate,          /* DDR-866 */
     .ident = sfs_ident,     /* DDR-1178 A4.2 */
+    .release    = sfs_release,           /* DDR-1213 P2b */
     .defer_reserve = sfs_defer_reserve,  /* DDR-1190 A3.17 */
 };
 

@@ -4813,14 +4813,14 @@ smoke-pagecache: $(IMG) fat-image sfs-image
 # not a stale copy's 0); O4 a forked child's close leaves the parent's
 # description usable. Mutants V1 (fork copies), V2 (dup2 copies), V3 (the
 # first close frees) each turn their own arm red.
-VFS_SENT := PRADYOS_VFS_O1 off1=2 off2=2 len=2\nPRADYOS_VFS_O1D ab\nPRADYOS_VFS_O2 off=2 len=2 saw=1\nPRADYOS_VFS_O2D cp\nPRADYOS_VFS_O3 seek=0 got=100 same=1\nPRADYOS_VFS_O4 st=0 seek=0 rd=3 same=1\nPRADYOS_VFS_O4W wr=1 close=0\nPRADYOS_VFS_DONE
+VFS_SENT := PRADYOS_VFS_O1 off1=2 off2=2 len=2\nPRADYOS_VFS_O1D ab\nPRADYOS_VFS_O2 off=2 len=2 saw=1\nPRADYOS_VFS_O2D cp\nPRADYOS_VFS_O3 seek=0 got=100 same=1\nPRADYOS_VFS_O4 st=0 seek=0 rd=3 same=1\nPRADYOS_VFS_O4W wr=1 close=0\nPRADYOS_VFS_I1 unlink=0 got=8192 same=1\nPRADYOS_VFS_I2F unlink=0 old=1 new=1\nPRADYOS_VFS_I3 used=16 held=1 same=1\nPRADYOS_VFS_I4 grow=4096 got=4 same=1\nPRADYOS_VFS_I4B trunc=0 got=8 same=1\nPRADYOS_VFS_I7 size1=0 size2=0 rd=0\nPRADYOS_VFS_I11 got=8192 same=1 used=16\nPRADYOS_VFS_I13 rename=0 fd=1 b=1 a=1\nPRADYOS_VFS_I14 dirty0=1 dirty1=1 got=8192 same=1\nPRADYOS_VFS_DONE\nPRADYOS_VFS_I1B unlink=0 got=16384 same=1\nPRADYOS_VFS_I2S unlink=0 old=1 new=1\nPRADYOS_VFS_I5 size1=0 size2=0 rd=0\nPRADYOS_VFS_SFS_DONE
 smoke-vfs: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/vfs.log KEEP_SERIAL=1 TIMEOUT_S=180 QEMU_PROBES=vfs \
 	EXTRA_SENTINEL="$$(printf '$(VFS_SENT)')" \
 	FORBIDDEN_SENTINEL="$$(printf 'VFSTEST FAIL\nvfs probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[vfs] PASS -- O1 (dup2 shares the offset), O2 (fork shares it), O3 (FAT32 size shared), O4 (a close keeps the other's description)"
+	@echo "[vfs] PASS -- O1-O4 (shared descriptions); P2b inodes: FAT32 I1 I2F I3 I4 I4b I7 I11 I13 I14, SFS I1b I2S I5"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable

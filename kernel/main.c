@@ -2187,7 +2187,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
              * down REFORMATS this volume, so it waits on these before
              * umounting. 0 = that probe was never spawned. Locals, not a
              * writable global (DDR-826). */
-            uint32_t smnt_pid[7] = { 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS */
+            uint32_t smnt_pid[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS */
             if (smnt >= 0) {
                 kputs("[sfs] mounted ");
                 kputs(vfs_fs_name(smnt));
@@ -3649,13 +3649,15 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     }
                 }
                 /* DDR-1213 P1: C2.2, gate smoke-vfs (open file descriptions).
-                 * Unprivileged: it only opens, writes and forks. */
+                 * P2b: sovereign, for SYS_PCACHE_PROBE's DISCARD, DIRTY,
+                 * FSKIND and FREE ops (P2b.1); FAT32-rooted. */
                 if (probe_enabled("vfs")) {
                     uint64_t vlen = (uint64_t)((uintptr_t)vfstest_elf_end -
                                                (uintptr_t)vfstest_elf);
                     struct tcb *vt = 0;
                     if (elf_load((void *)(uintptr_t)vfstest_elf, vlen,
                                  "VFSTEST", &vt) == ELF_OK && vt) {
+                        vt->is_sovereign = 1;         /* authority BEFORE the first run */
                         sched_unblock(vt);
                         kputs("[user] vfs probe spawned\r\n");
                     } else {
@@ -3780,6 +3782,24 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] pcache SFS probe spawned (SFS-rooted)\r\n");
                     } else {
                         kputs("[user] pcache SFS probe FAILED to load\r\n");
+                    }
+                }
+                /* DDR-1213 P2b: the vfs probe's SFS arms (I1b, I2, I5). A
+                 * second VFSTEST rooted on the SFS mount, sovereign as the
+                 * first, in smnt_pid so the destructive umount waits for it. */
+                if (probe_enabled("vfs")) {
+                    uint64_t vlen = (uint64_t)((uintptr_t)vfstest_elf_end -
+                                               (uintptr_t)vfstest_elf);
+                    struct tcb *v2 = 0;
+                    if (elf_load((void *)(uintptr_t)vfstest_elf, vlen,
+                                 "VFSTEST2", &v2) == ELF_OK && v2) {
+                        v2->is_sovereign = 1;         /* authority BEFORE the first run */
+                        v2->root_mnt = smnt;          /* SFS root before unblock */
+                        smnt_pid[7]  = v2->pid;       /* DDR-967 */
+                        sched_unblock(v2);
+                        kputs("[user] vfs SFS probe spawned (SFS-rooted)\r\n");
+                    } else {
+                        kputs("[user] vfs SFS probe FAILED to load\r\n");
                     }
                 }
                 if (probe_enabled("ftruncate")) {
