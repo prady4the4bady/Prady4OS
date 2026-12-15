@@ -435,7 +435,8 @@ as written, and settled the open details.
    plus the reported bits, and `st_uid`, `st_gid`.
 7. **Arms** W1, W2 and W5 on the SFS run (after FL13); W4 on the FAT32 run
    (after FL1F). Expected lines as §3.4, with W3 replaced by W3k above.
-8. **Mutants**: V25 (`sfs_setmode` returns 0 without writing) on W2; V26
+8. **Mutants**: V25 (`sfs_setmode` returns 0 without writing) on W2, and
+   also on W3k, whose second half reads the 0600 back after a remount; V26
    (`getattr` returns the raw field, ignoring `SFS_MODE_SET`) on W3k only:
    W1 and W2 read inodes written with `SFS_MODE_SET`; V27 (FAT32 `setmode`
    returns 0) on W4 (`r=0`).
