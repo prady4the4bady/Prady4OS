@@ -1156,9 +1156,14 @@ item 2 says a failed SFS rename changes nothing; that was not true of
   code; older than P2b).
 - Fix: `sfs_rename` saves `root_btree` and `next_free` before the first
   insert and restores both if either insert fails. That is safe because
-  the old root's blocks are never written in place. A block the failed
-  insert took from the in-memory free-run list is not returned (a bounded
-  leak until the next mount, as any allocator failure in SFS today).
+  the old root's blocks are never written in place. A block either insert
+  took from the in-memory free-run list is not returned: the restore
+  covers `root_btree` and `next_free`, not the list. When the second insert
+  fails, the first insert's blocks from the list leak too. The leak is
+  permanent once a later commit saves the shorter list; it is bounded by
+  what the two inserts of one rename take. (CodeRabbit corrected the first
+  text twice: 4908554856, it said the leak ended at the next mount;
+  4908578990, it said only the failed insert's blocks leaked.)
 - Not gated: no gate makes `pmm_alloc_page` fail inside `bt_insert`.
 
 ### P3. The name cache (dentries)
