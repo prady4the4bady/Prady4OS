@@ -353,9 +353,15 @@ exit). A thread's exit is a third path through `fd_free`, so it gets its own.
 - **FL13:** the process takes a POSIX write lock on `[0,100)`, then creates a
   thread with `SYS_THREAD_CREATE` (as `memtest.c` does). The thread's copy
   of the fd table holds the locked fd (`sched.c:2024`); it exits at once
-  with `SYS_THREAD_EXIT`, and its exit drops that copy. The parent waits for its `clear_tid` word, then forks a
-  child whose `F_SETLK` on `[0,10)` must get `-EAGAIN`.
-  Expected line `PRADYOS_VFS_FL13 child=-11 thr=0`.
+  with `SYS_THREAD_EXIT`, and its exit drops that copy.
+  - The parent waits for the thread's `clear_tid` word to become 0
+    (`thr=0`), then forks a child.
+  - The child asks `F_SETLK` on `[0,10)` every 50 ms for 2 s; every try
+    must get `-EAGAIN`. [Certain, from the code] a thread's fds are dropped
+    in `sched_free_tcb`, when it is reaped, which is after `clear_tid` is
+    written (`sched.c:3803`), so one try right after `clear_tid` could pass
+    under V24b. The 2 s of tries cover the reap.
+  - Expected line `PRADYOS_VFS_FL13 child=-11 thr=0`.
 - **Mutant V24b:** the exit loop releases POSIX locks for every thread
   (`fd_free_ex(t, i, 1)`). Target FL13 (`child=0`); FL10 stays green.
 - Vacuity: on the unfixed tree the lock call does not exist, so FL13 fails.
