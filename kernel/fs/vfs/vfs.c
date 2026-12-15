@@ -1593,7 +1593,7 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
             }
         }
     }
-    int r = m->fs->rename(m->ctx, old_path, new_path);
+    int r = m->fs->rename(m->ctx, old_path, new_path, dorph);
     /* DDR-1213 P2b.3: the rename replaced the held destination's name in one
      * commit; its inode becomes an orphan now. A failed rename changed
      * nothing. A destination closed meanwhile keeps its storage (as any SFS

@@ -106,8 +106,11 @@ struct vfs_fs_ops {
      * passes it only to a driver with `release`, which frees at the last
      * close. */
     int (*unlink) (void *ctx, const char *path, int name_only);
-    /* DDR-956: optional; NULL-safe -- vfs_rename returns -ENOSYS. */
-    int (*rename) (void *ctx, const char *old_path, const char *new_path);
+    /* DDR-956: optional; NULL-safe -- vfs_rename returns -ENOSYS.
+     * DDR-1213 P2c.3 (P5.1's argument, brought forward): dst_held is 1 when
+     * an open description holds the destination. */
+    int (*rename) (void *ctx, const char *old_path, const char *new_path,
+                   int dst_held);
     int (*readdir)(void *ctx, const char *path, int index, char *name, uint32_t *size);
     /* Optional (NULL = unsupported): atomic transactions + resource teardown. */
     int (*txn_begin) (void *ctx);

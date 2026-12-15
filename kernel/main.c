@@ -4005,8 +4005,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 vfs_unmount(smnt);
                 int jr = sfs_selftest_journal(sbd);
                 kputs("[sfs] journal ");
-                /* DDR-1213 P2a: bits 8..128 are arms I8..I10c, and P2c.1's
-                 * 256 and 512 are I12 and I12b; each prints its own line
+                /* DDR-1213 P2a: bits 8..128 are arms I8..I10c, P2c.1's
+                 * 256 and 512 are I12 and I12b, and P2c.3's 1024 is I12c;
+                 * each prints its own line
                  * inside the self-test, so this line keeps 1|2|4. */
                 kputs(jr >= 0 && (jr & 7) == 7 ? "abort/commit/replay OK\r\n" : "FAIL\r\n");
 

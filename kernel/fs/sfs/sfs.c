@@ -1407,12 +1407,13 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
  * reformat). Handles both files and dirs through the single vfs_unlink op. */
 /* DDR-762-v2: the runs an inode holds (its data extents, then its inode
  * block), read for reclaim. A read failure gives none (a leak, never a
- * corruption). Returns the count, at most 5. */
-static unsigned sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_t *rc_) {
-    unsigned nr = 0;
+ * corruption). Returns the count, at most 5. DDR-1213 P2c.3: -1 when no
+ * page could be had to read it, so an orphan's caller keeps its entry. */
+static int sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_t *rc_) {
+    int nr = 0;
     uint64_t ip = pmm_alloc_page();
     if (!ip)
-        return 0;
+        return -1;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
     uint64_t iblk = inode_block_of(c, ino, in);
     if (iblk) {
@@ -1427,6 +1428,18 @@ static unsigned sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, ui
     }
     pmm_free_page(ip);
     return nr;
+}
+
+/* DDR-1213 P2c.1: a held file goes on the orphan list, published by the
+ * commit that removes its last name. A full list keeps it in memory only
+ * (freed at its last close; a crash leaks it). */
+static void sfs_orphan_add(struct sfs_ctx *c, uint64_t ino) {
+    if (c->orphan_count < SFS_MAX_ORPHANS)
+        c->orphans[c->orphan_count++] = ino;
+    else if (!c->orphan_full_said) {
+        c->orphan_full_said = 1;
+        kputs("[sfs] orphan list full\r\n");
+    }
 }
 
 /* DDR-1213 P2b: name_only removes the name (the tombstone) and queues no
@@ -1459,7 +1472,7 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
      * insert below succeeds. Queuing first left a failed insert with the file
      * still named and its blocks on the free list. */
     uint64_t rs[5]; uint32_t rc_[5];
-    unsigned nr = name_only ? 0 : sfs_inode_runs(c, ino, rs, rc_);
+    int nr = name_only ? 0 : sfs_inode_runs(c, ino, rs, rc_);   /* -1: none */
 
     /* Overwrite the name->inode entry with a tombstone (bt_insert replaces). */
     uint64_t dir_key = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
@@ -1470,19 +1483,12 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
     s.v.dir.name_len = 0;
     if (bt_insert(c, &s))
         return -1;
-    for (unsigned i = 0; i < nr; i++)            /* DDR-1213 P2a: pending until */
+    for (int i = 0; i < nr; i++)                 /* DDR-1213 P2a: pending until */
         free_run(c, rs[i], rc_[i]);              /* the commit publishes        */
     /* DDR-1213 P2c.1: a held file goes on the orphan list, published by the
-     * same commit as the root without its name. A full list keeps it in
-     * memory only (freed at its last close; a crash leaks it). */
-    if (name_only) {
-        if (c->orphan_count < SFS_MAX_ORPHANS)
-            c->orphans[c->orphan_count++] = ino;
-        else if (!c->orphan_full_said) {
-            c->orphan_full_said = 1;
-            kputs("[sfs] orphan list full\r\n");
-        }
-    }
+     * same commit as the root without its name. */
+    if (name_only)
+        sfs_orphan_add(c, ino);
     if (sfs_commit(c) != 0)
         return -EIO;
     return 0;
@@ -1498,8 +1504,10 @@ static void sfs_release(void *ctx, struct vfs_file *f) {
     if (c->failed)
         return;
     uint64_t rs[5]; uint32_t rc_[5];
-    unsigned nr = sfs_inode_runs(c, f->cookie, rs, rc_);
-    for (unsigned i = 0; i < nr; i++)
+    int nr = sfs_inode_runs(c, f->cookie, rs, rc_);
+    if (nr < 0)
+        return;          /* DDR-1213 P2c.3: stays listed; the next mount frees it */
+    for (int i = 0; i < nr; i++)
         free_run(c, rs[i], rc_[i]);
     /* DDR-1213 P2c.1: off the list in the same commit that frees its runs. */
     for (uint32_t i = 0; i < c->orphan_count; i++)
@@ -1520,7 +1528,8 @@ static void sfs_release(void *ctx, struct vfs_file *f) {
  * inode number is REUSED, never copied -- a copy-then-unlink shape would leave
  * the file duplicated in the window between the halves, and a crash there
  * leaves stale data behind. */
-static int sfs_rename(void *ctx, const char *old_path, const char *new_path) {
+static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
+                      int dst_held) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
     if (c->failed)
         return -EIO;                            /* DDR-1213 P2a */
@@ -1545,11 +1554,15 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path) {
     /* A directory source may only move onto an absent or empty destination,
      * mirroring the emptiness rule sfs_unlink applies before removing one. */
     uint64_t dst_ino;
-    if (sfs_do_lookup(c, nparent, nname, nlen, &dst_ino) == 0 &&
-        sfs_is_dir(c, dst_ino)) {
-        char probe[256]; int cnt = 0;
-        if (sfs_dir_walk(c, c->root_btree, dst_ino, 0, &cnt, probe) == 1)
-            return -1;                   /* destination directory not empty */
+    int dst_file = 0;                    /* DDR-1213 P2c.3: a file is replaced */
+    if (sfs_do_lookup(c, nparent, nname, nlen, &dst_ino) == 0) {
+        if (sfs_is_dir(c, dst_ino)) {
+            char probe[256]; int cnt = 0;
+            if (sfs_dir_walk(c, c->root_btree, dst_ino, 0, &cnt, probe) == 1)
+                return -1;               /* destination directory not empty */
+        } else {
+            dst_file = 1;
+        }
     }
 
     struct sfs_leaf_slot s;
@@ -1580,6 +1593,11 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path) {
         c->next_free = snext;
         return -1;
     }
+
+    /* DDR-1213 P2c.3: a held destination's inode is an orphan from this
+     * commit on, so the list it publishes names it (as sfs_unlink's). */
+    if (dst_file && dst_held)
+        sfs_orphan_add(c, dst_ino);
 
     if (sfs_commit(c) != 0)              /* ONE commit covers both changes */
         return -EIO;                     /* DDR-1213 P2a */
@@ -1695,14 +1713,18 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
      * the list is emptied, and one commit publishes both. A pass cut short
      * runs again from the same published state. */
     if (c->orphan_count) {
-        uint32_t n = c->orphan_count;
+        uint32_t n = c->orphan_count, kept = 0;
         for (uint32_t i = 0; i < n; i++) {
             uint64_t rs[5]; uint32_t rc_[5];
-            unsigned nr = sfs_inode_runs(c, c->orphans[i], rs, rc_);
-            for (unsigned k = 0; k < nr; k++)
+            int nr = sfs_inode_runs(c, c->orphans[i], rs, rc_);
+            if (nr < 0) {                        /* DDR-1213 P2c.3: retried at */
+                c->orphans[kept++] = c->orphans[i];   /* the next mount        */
+                continue;
+            }
+            for (int k = 0; k < nr; k++)
                 free_run(c, rs[k], rc_[k]);
         }
-        c->orphan_count = 0;
+        c->orphan_count = kept;
         int prc = sfs_commit(c);
         kputs("[sfs] orphan pass n="); kputdec(n);
         kputs(prc == 0 ? "\r\n" : " commit failed\r\n");
@@ -2402,6 +2424,35 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
         }
         kputs(arm); kputs(" ok="); kputdec((uint64_t)ok); kputs("\r\n");
         if (ok) result |= jr ? 512 : 256;
+    }
+
+    /* (11) I12c, bit 1024 (DDR-1213 P2c.3): B12 is renamed over A12 while
+     *      A12 is held, so A12's inode is an orphan from the rename's
+     *      commit. Crash before its last close; the mount's orphan pass must
+     *      free A12's runs and keep B12's (now named A12). */
+    {
+        uint64_t a0 = 0, ai = 0, b0 = 0, bi = 0; uint32_t an = 0, bn = 0;
+        int set = 0;
+        ok = 0;
+        if (sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            set = st_put(c, "A12", 11, w, &a0, &an, &ai) == 0 && an == 16 &&
+                  st_put(c, "B12", 12, w, &b0, &bn, &bi) == 0 && bn == 16 &&
+                  sfs_rename(c, "B12", "A12", 1) == 0 &&
+                  st_disk_orphans(c, 0) == 1;
+            sfs_umount(c);                       /* no last close: the crash */
+        }
+        if (!set) {
+            kputs("[sfs] orphan rename FAIL reason=list\r\n");
+        } else if (sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            ok = st_listed(c, a0, an) && st_listed(c, ai, 1) &&
+                 !st_listed(c, b0, bn) && !st_listed(c, bi, 1) &&
+                 st_disk_orphans(c, 0) == 0;
+            sfs_umount(c);
+            kputs("[sfs] orphan rename ok="); kputdec((uint64_t)ok); kputs("\r\n");
+        }
+        if (ok) result |= 1024;
     }
 
     pmm_free_pages(wp, 4);

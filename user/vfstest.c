@@ -509,7 +509,7 @@ static void arm_i6(void) {
         if (t < 0) { bad++; continue; }
         fill(g_a, 16384, 60 + (unsigned)i);
         if (nsi(SYS_WRITE, t, (long)g_a, 16384) != 16384) bad++;
-        nsi(SYS_FSYNC, t, 0, 0);
+        if (nsi(SYS_FSYNC, t, 0, 0) != 0) bad++;   /* DDR-1213 P2c.3 */
         nsi(SYS_CLOSE, t, 0, 0);
     }
     long s = open_rw("/I6.TXT");
