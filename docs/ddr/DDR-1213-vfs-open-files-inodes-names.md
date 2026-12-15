@@ -1342,6 +1342,20 @@ code commit, three times on the fixed tree and once with V4e applied.
   pending, so the drift would be measured on an unpublished free list. The
   arm now counts it in `bad`, which the sentinel requires to be 0.
 
+#### P2c.4 (Dec 15): the second allocation on item 2's path
+
+CodeRabbit's follow-up on item 2 (4929222622) is real. [Certain, from the
+code] `sfs_inode_runs` reads the inode through `inode_block_of`, which calls
+`bt_search_root`; that function allocates its own page and returns -1 both
+when the allocation fails and when the key is absent. `inode_block_of_root`
+turns either into 0, so an allocation failure there still reads as "no
+runs" and drops the orphan, the same leak item 2 closed one call higher.
+- Fix: `bt_search_root` returns `-ENOMEM` when its page allocation fails and
+  -1 when the key is absent. Every existing caller tests `!= 0`, so each
+  keeps its behaviour. `sfs_inode_runs` does its own lookup through
+  `bt_search_root` and returns -1 on `-ENOMEM`, as for its own page.
+- Not gated, as item 2: the gate cannot make that allocation fail.
+
 ### P3. The name cache (dentries)
 
 - Per mount, a fixed-size hash of (parent ident, name) to child ident, with
