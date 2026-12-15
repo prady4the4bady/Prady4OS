@@ -10,7 +10,7 @@ Platform: QEMU on GitHub-hosted runners. Nothing here is verified on real hardwa
 - **What was read:** the log of each failed `build-and-boot` job. Each log was searched for `SURFDESTROY FAIL` and `FAIL: surface lifecycle`.
 - **Why passing runs need no search:** both lines fail their gate (`SURFDESTROY FAIL` is a forbidden pattern in every gate, and the `surface lifecycle` line is the gate's own FAIL), so a passing run cannot contain either one.
 
-## 2. `SURFDESTROY FAIL: reuse slot not reused`: seen twice
+## 2. `SURFDESTROY FAIL: reuse slot not reused`: seen twice, then a third time (§2.1)
 
 | Run | Branch, commit | Job | Gate |
 |---|---|---|---|
@@ -43,6 +43,25 @@ Either way `b != a` with no kernel fault. Two facts support this:
 - **Neither branch touches `sys_surface.c` or the clients.**
 
 The ids `a` and `b` are not printed, so the logs cannot confirm the mechanism. **The failure is unexplained, with one candidate. It is not a known kernel defect, and it is not closed.**
+
+### 2.1 (Dec 14): a third sighting, in a different gate
+
+| Run | Branch, commit | Job | Gate |
+|---|---|---|---|
+| [49208206063](https://github.com/prady4the4bady/Prady4OS/actions/runs/49208206063) | `dev/phase1` `2e47610` (the #198 merge), 2026-12-14 | shard 2 | `smoke-blk-integrity`, gate 1 of 22 |
+
+The serial output read, in order:
+
+```text
+PRADYOS_SURFACE_CLIENT_OK a=0 b=1
+PRADYOS_TITLE_OK
+PRADYOS_SURFDESTROY_CHURN_OK
+SURFDESTROY FAIL: reuse slot not reused
+```
+
+- The commit is the base branch after a docs-only merge (#198); nothing in it touches surfaces.
+- It is not `smoke-numa-steal`, but it is again a multi-CPU boot: `smoke-blk-integrity` runs with `QEMU_SMP=4` (`Makefile`, the gate's recipe). All three sightings were in gates where the surface clients can run in parallel, which fits the candidate above; it does not prove it.
+- The ids are still not printed (§4 item 1 is not done), so the mechanism stays a candidate. **Unexplained, not closed.**
 
 ## 3. `[iso-user] FAIL: surface lifecycle`: not seen again
 
