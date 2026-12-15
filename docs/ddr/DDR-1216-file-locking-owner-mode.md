@@ -135,7 +135,9 @@ the libc mapping is recorded as a follow-up.
     description before freeing it.
   - `sys_close`, `dup2` replacing an fd, and exit (each through `fd_free`)
     remove every POSIX lock the closing process holds on that file, for any
-    fd: this is the POSIX close rule, unpopular but standard.
+    fd: this is the POSIX close rule, unpopular but standard. The exit of
+    a thread made by `SYS_THREAD_CREATE` does not: those locks belong to the
+    process, which is still running (P1.1 item 3; Codex on #201, 4928868916).
   - Unmount and the inode's last put find no locks left by construction; an
     `assert`-style kernel message (`[vfs] locks left on free`) reports any.
 - **Limits:** at most 256 lock records system-wide and 32 per process.
@@ -308,3 +310,43 @@ it goes to the operator with C3.1 rather than being decided here.
   ships with owner, group and mode bits only.
 
 QEMU (TCG) only; not verified on real hardware.
+
+## P1.1 How P1 is built (design before code, Dec 15)
+
+Reading the code for P1 changed four details of §2.2 to §2.4.
+
+1. **One global table, not a list per inode.** Lock records live in a static
+   pool of 256 `struct vfs_lock` entries in `vfs.c`, each naming its inode,
+   under one spinlock `g_lk_lk`. The deadlock walk (§2.4) crosses inodes
+   anyway, and a static pool needs no `kmalloc` (no `-ENOMEM` path, and no
+   field initialiser in `struct vfs_inode`). Waiters are a second static
+   table of 64 entries. The pool is the system-wide limit of §2.4
+   (`-ENOLCK` when full); the per-process limit of 32 stays.
+2. **Waking.** A waiter fills a waiter slot and sleeps with
+   `sched_block_timeout(&g_lk_lk, &slot.done, 10)`, as `sys_nanosleep` does
+   (`sys_proc.c:311`), with `fx_lock` set to `g_lk_lk` so `sig_raise` wakes
+   it for a signal. Every removal or change sets `done` and calls
+   `sched_unblock` for every waiter. The 10-tick timeout is a backstop: the
+   waiter rechecks its signal state and its conflict at least every 100 ms.
+   `g_lk_lk` is static, which `sched_block_timeout` requires
+   (`sched_check_static_lock`). It is a leaf lock.
+3. **Threads.** The POSIX owner is the thread group id (`tgid`, what
+   `getpid` returns). Threads get a copy of the fd table at creation
+   (`sched.c:2024`). So:
+   - an explicit `close`, a `dup2` that replaces an fd, an exec close and the
+     exit of a process's main thread apply the POSIX close rule for that
+     `tgid`;
+   - the exit of a thread made by `SYS_THREAD_CREATE` (`is_thread`) drops its
+     copied fds **without** releasing the process's POSIX locks: those
+     belong to the process, which is still running.
+4. **A safety net at the inode's last put.** When `vfs_inode_put` drops the
+   last reference, every lock record still naming that inode is removed and
+   the waiters are woken. By the rules above none should remain (a lock is
+   taken through an open fd, and closing the process's last fd on the file
+   removes its POSIX locks), but a thread that locked through its own fd and
+   then exited could leave one. Removing it there keeps a lock record from
+   naming freed memory.
+
+Everything else in §2 stands: the calls and numbers of §2.3, the conflict,
+split and merge rules, `-EAGAIN`, `-EINTR`, `-EDEADLK`, the arms FL1 to FL12
+and the mutants V18 to V24.
