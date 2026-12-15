@@ -347,6 +347,21 @@ Reading the code for P1 changed four details of §2.2 to §2.4.
    then exited could leave one. Removing it there keeps a lock record from
    naming freed memory.
 
+**P1.2 (Dec 15): an arm for the thread rule.** P1.1 item 3's thread rule had
+no arm: V20 targets FL7 (an explicit close) and V23 targets FL10 (a process
+exit). A thread's exit is a third path through `fd_free`, so it gets its own.
+- **FL13:** the process takes a POSIX write lock on `[0,100)`, then creates a
+  thread with `SYS_THREAD_CREATE` (as `memtest.c` does). The thread's copy
+  of the fd table holds the locked fd (`sched.c:2024`); it exits at once
+  with `SYS_THREAD_EXIT`, and its exit drops that copy. The parent waits for its `clear_tid` word, then forks a
+  child whose `F_SETLK` on `[0,10)` must get `-EAGAIN`.
+  Expected line `PRADYOS_VFS_FL13 child=-11 thr=0`.
+- **Mutant V24b:** the exit loop releases POSIX locks for every thread
+  (`fd_free_ex(t, i, 1)`). Target FL13 (`child=0`); FL10 stays green.
+- Vacuity: on the unfixed tree the lock call does not exist, so FL13 fails.
+  On the P1 code with V24b, the thread's exit drops its copied fd under the
+  close rule and removes the process's lock, so the child gets it.
+
 Everything else in §2 stands: the calls and numbers of §2.3, the conflict,
 split and merge rules, `-EAGAIN`, `-EINTR`, `-EDEADLK`, the arms FL1 to FL12
 and the mutants V18 to V24.
