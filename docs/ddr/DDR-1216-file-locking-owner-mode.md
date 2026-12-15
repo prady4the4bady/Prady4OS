@@ -1,0 +1,310 @@
+# DDR-1216: file locking, and owner and mode stored on disk (C2.2 item 3)
+
+Status: PROPOSED, design only. Nothing here is built.
+
+Scope: C2.2 item 3 ("permissions, ACLs, file locking"), as the operator
+pre-decided it on #45 (7724035606, Dec 15):
+
+1. **File locking** (`flock`, `fcntl`) is built in C2.2. It needs no accounts.
+2. **Owner and mode fields are stored on disk now**, in DDR-1213's
+   compatible-extension style, in one on-disk change. Every file is owned by
+   uid 0 for now.
+3. **Enforcement of permissions and ACLs waits for C3.1** (accounts). Accounts
+   are not pulled forward; checklist order and V1 scope are unchanged.
+
+So this DDR builds locking and the stored fields. It enforces nothing: no
+access check reads the new mode, uid or gid. ACLs are not stored here
+(§5.3). If anything below needs a version bump, a trust root or a scope
+change, it stops and goes to the operator first; as written, nothing does.
+
+The DDR builds on DDR-1213 (VFS layer): the inode table (P2b, merged as
+`4ad7f43`, #197), the open file description (`struct vfs_ofd`, P1, #191) and
+the SFS link count in `sfs_inode.reserved0` (P5, not yet merged).
+
+## 1. What exists (on `4ad7f43`)
+
+- **No locks.** There is no `flock`, no `fcntl` and no lock state anywhere
+  in the kernel (`git grep -n "fcntl\|F_SETLK\|flock" kernel` finds none).
+- **No owner or mode.** `sys_fstat` (`kernel/syscall/sys_file.c:150-173`)
+  reports `S_IFREG | 0644` for every VFS file, `st_uid = st_gid = 0`, and
+  never asks the filesystem. There is no `chmod`, `fchmod` or `chown`.
+- **The SFS inode** (`kernel/fs/sfs/sfs.h:141-152`) is one 4 KiB block:
+  `size` 8, `flags` 4, `reserved0` 4 (P5's link count), `ctime` 8, `mtime` 8,
+  `extent_count` 2, `reserved1` 2, `reserved2` 4, `inline_extents` 96, then
+  `tag[3960]`. `reserved1` and `reserved2` are read and written by nothing.
+- **The tag region** has one writer, `sfs_set_tag` (`sfs.c:1860`). It
+  `memset`s the whole tag to zero and copies at most `len` bytes; its only
+  caller passes 24 (`sfs.c:1933`, the agent-provenance tag). `sfs_mknode`
+  (`sfs.c:829`) zeroes the whole block before the first write. So on every
+  inode this kernel has ever written, tag bytes 24..3959 are zero.
+- **The fd table** releases a description through `fd_free`
+  (`kernel/proc/fd.c:48`), which calls `vfs_ofd_put`; the last put frees it
+  (`vfs.c:1837`).
+- **errno:** `EINTR` 4, `EAGAIN` 11, `EINVAL` 22 exist. `EDEADLK` (35) and
+  `ENOLCK` (37) do not.
+
+## 2. P1: file locking
+
+### 2.1 Two lock kinds, kept apart (as Linux does)
+
+| | `flock` (BSD) | `fcntl` record locks (POSIX) |
+|---|---|---|
+| Range | whole file | byte range `[start, end)`, `end = ∞` allowed |
+| Owner | the open file description (`struct vfs_ofd`) | the process (its pid as `getpid` returns it) |
+| Shared by | `fork` and `dup` (same description) | every fd of that process on that file |
+| Released | `LOCK_UN`, or the description's last close | `F_UNLCK`, **any** close by the owner of any fd on that file (POSIX), or exit |
+
+The two never conflict with each other. Open-file-description record locks
+(`F_OFD_SETLK`) are not built (§5.2).
+
+### 2.2 Where the state lives
+
+Locks hang off the DDR-1213 P2b inode (`struct vfs_inode`), which exists
+exactly while some description has the file open. New fields:
+
+```c
+struct vfs_lock {
+    uint64_t start, end;        /* end = UINT64_MAX: to end of file  */
+    uint8_t  type;              /* VFS_LK_SH or VFS_LK_EX            */
+    uint8_t  kind;              /* VFS_LK_FLOCK or VFS_LK_POSIX      */
+    int      pid;               /* POSIX owner (0 for flock)         */
+    struct vfs_ofd *ofd;        /* flock owner (0 for POSIX)         */
+    struct vfs_lock *next;
+};
+/* in struct vfs_inode: */
+    struct vfs_lock *locks;     /* under lk_lock                      */
+    spinlock_t       lk_lock;
+    struct wq        lk_wait;   /* sleepers on this inode's locks     */
+```
+
+- `kmalloc` does not zero: the insert path that creates a `vfs_inode` sets
+  `locks = 0`, initialises `lk_lock` and `lk_wait` explicitly.
+- `lk_lock` is a leaf lock: nothing else is taken while it is held, and it is
+  never taken under `g_ino_lk` or `g_pc_lk`.
+- A file with no inode (a private handle, keyed 0) cannot be locked:
+  `-EINVAL`. Every fd opened through `sys_open` has one since P2b.
+- Only `FD_VFS` fds lock. Pipes, sockets, shared memory and the console
+  return `-EINVAL` (Linux allows `flock` on some of these; recorded in §5.2).
+
+### 2.3 Calls
+
+Two new syscalls. NSI numbers follow P5's `SYS_LINK` 132; they are checked
+against `kernel/syscall/syscall.h` when the code is written.
+
+- `SYS_FLOCK` 133: `(fd, op)`. `op` is `LOCK_SH` 1, `LOCK_EX` 2 or `LOCK_UN`
+  8, optionally `| LOCK_NB` 4. Converting a held lock (SH to EX or back) is
+  done by removing the old one and asking again, as Linux does, so a
+  conversion can lose the lock to a waiter.
+- `SYS_FCNTL` 134: `(fd, cmd, arg)`. This DDR builds only `F_GETLK` 5,
+  `F_SETLK` 6 and `F_SETLKW` 7, with `struct flock` in the x86_64 Linux
+  layout (`l_type`, `l_whence`, `l_start`, `l_len`, `l_pid`), so musl's
+  structure is used unchanged. Any other `cmd` returns `-EINVAL`; later
+  `fcntl` commands extend this syscall rather than taking a new number.
+  `l_whence` is `SEEK_SET`, `SEEK_CUR` (the description's offset) or
+  `SEEK_END` (the file's size); a negative `l_len` locks backwards, as POSIX
+  says. A range that ends before 0 or overflows returns `-EINVAL`.
+- A read lock needs the fd open for reading and a write lock needs it open
+  for writing (`-EBADF` otherwise), from the fd's access mode (DDR-1182).
+
+Whether musl's `flock()` and `fcntl()` reach these numbers is checked when the
+code is written; if they do not, the probe calls the syscalls directly and
+the libc mapping is recorded as a follow-up.
+
+### 2.4 Rules
+
+- **Conflict:** two locks conflict when they are of the same kind, belong to
+  different owners, overlap, and at least one is exclusive.
+- **POSIX set:** a new range from the same owner replaces what it overlaps:
+  same-type neighbours merge, a lock inside a larger one of another type
+  splits it into up to three pieces. Unlocking a middle part splits too.
+- **Non-blocking:** `LOCK_NB` and `F_SETLK` return `-EAGAIN` on conflict
+  (`EWOULDBLOCK` is the same value).
+- **Blocking:** `flock` without `LOCK_NB` and `F_SETLKW` sleep on `lk_wait`
+  and recheck when woken. Every removal wakes all sleepers on that inode
+  (simple; the waiter count per inode is small).
+- **Signals:** a blocked waiter woken by a signal with a handler returns
+  `-EINTR`, under DDR-1174's rules (no restart).
+- **Deadlock (`F_SETLKW` only):** before sleeping, the caller walks the chain
+  "the owner I would wait for is itself waiting for a lock held by …" across
+  all inodes. If it reaches the caller's own pid, it returns `-EDEADLK`. The
+  walk is bounded at 16 steps; at the bound it sleeps (no false `-EDEADLK`).
+  A global "pid P waits for lock L" table of 64 entries holds the edges.
+  `flock` gets no deadlock detection (Linux has none either).
+- **Release:**
+  - `vfs_ofd_put`'s last drop removes every flock lock owned by that
+    description before freeing it.
+  - `sys_close`, `dup2` replacing an fd, and exit (each through `fd_free`)
+    remove every POSIX lock the closing process holds on that file, for any
+    fd: this is the POSIX close rule, unpopular but standard.
+  - Unmount and the inode's last put find no locks left by construction; an
+    `assert`-style kernel message (`[vfs] locks left on free`) reports any.
+- **Limits:** at most 256 lock records system-wide and 32 per process.
+  Above that, `-ENOLCK`. This bounds the kernel memory a process can pin.
+- **`F_GETLK`:** returns the first conflicting lock, with `l_pid` the owner,
+  or `l_type = F_UNLCK` if none.
+
+Locks are advisory: `read` and `write` do not check them. Mandatory locking
+is not built (Linux removed it in 5.15).
+
+### 2.5 P1 gate: `smoke-vfs` arms FL1 to FL12
+
+Arms go into `user/vfstest.c`, on SFS (and FL1 also on FAT32, to show locks
+are filesystem-independent). Each arm prints one `PRADYOS_VFS_FL<n>` line;
+the Makefile's `VFS_SENT` list requires the exact expected line.
+
+| Arm | What it shows | Expected line |
+|---|---|---|
+| FL1 | parent `LOCK_EX`; a child's own open gets `-EAGAIN` for `LOCK_EX\|LOCK_NB` and `LOCK_SH\|LOCK_NB`; after the parent's `LOCK_UN` the child gets it | `FL1 ex=-11 sh=-11 after=0` |
+| FL2 | two descriptions both take `LOCK_SH`; a third's `LOCK_EX\|LOCK_NB` fails | `FL2 sh1=0 sh2=0 ex=-11` |
+| FL3 | `dup` shares the lock: `LOCK_UN` through the dup releases what the original took | `FL3 un=0 other=0` |
+| FL4 | the description's last close releases its flock lock | `FL4 other=0` |
+| FL5 | a blocked `LOCK_EX` wakes when the holder unlocks, within 2 s | `FL5 woke=1` |
+| FL6 | `F_SETLK` write `[0,100)`; a child's `[50,60)` gets `-EAGAIN`, `[100,200)` succeeds; `F_GETLK` on `[50,60)` reports the parent's pid, start 0, length 100 | `FL6 mid=-11 tail=0 gl=1` |
+| FL7 | POSIX close rule: the parent opens the file a second time and closes that fd; its lock taken through the first fd is gone | `FL7 child=0` |
+| FL8 | unlock `[40,60)` inside `[0,100)`: the child gets `[45,55)` but not `[10,20)` or `[70,80)` | `FL8 hole=0 left=-11 right=-11` |
+| FL9 | A holds r1 and waits for r2; B holds r2 and asks `F_SETLKW` for r1: B gets `-EDEADLK` | `FL9 dl=-35` |
+| FL10 | a child takes a POSIX lock and exits without unlocking; the parent then gets it | `FL10 after=0` |
+| FL11 | a blocked `F_SETLKW` returns `-EINTR` when a handled signal arrives | `FL11 r=-4` |
+| FL12 | flock and fcntl locks do not conflict: `LOCK_EX` and a POSIX write lock on the whole file both succeed from different processes | `FL12 fl=0 px=0` |
+
+Vacuity check, on the unfixed tree: every arm calls a syscall that does not
+exist, so each prints a negative `-ENOSYS`-style value and fails its line. No
+arm can pass without the code.
+
+### 2.6 P1 mutants (each must be red in CI on its own arm)
+
+| Mutant | Change | Arm that must go red |
+|---|---|---|
+| V18 | the conflict test ignores the type: shared locks conflict too | FL2 (`sh2=-11`) |
+| V19 | `vfs_ofd_put` does not drop flock locks | FL4 |
+| V20 | close does not apply the POSIX close rule | FL7 |
+| V21 | unlocking a middle part removes the whole lock (no split) | FL8 (`left=0`) |
+| V22 | no deadlock walk | FL9 (the arm's 3 s alarm fires: `dl=-4`) |
+| V23 | exit does not release POSIX locks | FL10 |
+| V24 | the waiter does not recheck on a signal | FL11 (alarm bound: `r=-99`) |
+
+Every arm that could hang (FL5, FL9, FL11) runs under a 3 s `alarm` so a
+mutant turns the arm red instead of stalling the gate.
+
+## 3. P2: owner and mode on disk
+
+### 3.1 SFS layout (compatible extension, no version bump)
+
+| Field | Where | Old image reads | Written |
+|---|---|---|---|
+| mode | `reserved1` (16 bits): bits 0..11 the permission bits (`rwxrwxrwx`, setuid, setgid, sticky); bit 15 `SFS_MODE_SET` | 0: no `SFS_MODE_SET`, so the default (0644 file, 0755 directory) | on create, with `SFS_MODE_SET`; by `fchmod` |
+| uid | the last 4 bytes of the old tag region (block offset 4092) | 0 (§1: those bytes are zero on every inode written) | 0 on create; nothing else writes it in C2.2 |
+| gid | `reserved2` (32 bits) | 0 | 0 on create |
+
+- The struct becomes `... uint16_t mode; uint32_t gid; ... uint8_t
+  tag[3956]; uint32_t uid;`, still exactly one block, with
+  `_Static_assert`s on `sizeof` (4096) and on `offsetof(uid)` (4092). The tag
+  shrinks from 3960 to 3956 bytes.
+- The tag API's maximum length drops from 3960 to 3956. Its one caller writes
+  24 bytes, so nothing changes for it; a request over the maximum returns -1,
+  as it does today.
+- Why the tag's tail and not a version bump: uid and gid each need 32 bits
+  (C3.2 plans user namespaces, which map 32-bit ids), and only 48 spare bits
+  exist outside the tag. §1 proves the tail is zero on every inode this
+  kernel wrote, so an old image reads uid 0, which is the operator's rule. The
+  host tool `tools/mkfs_sfs/mkfs_sfs.c` also zeroes every block before it
+  fills an inode (`memset(blk, 0, sizeof blk)` at lines 94, 118, 277), so
+  images it builds read uid 0 too. An image written by a tool outside this
+  tree could differ.
+- P5's link count stays in `reserved0`. This is the one on-disk change for
+  owner and mode: enforcement in C3.1 reads these fields as they are.
+
+### 3.2 Other filesystems
+
+- **FAT32** has no owner or mode. It reports uid 0, gid 0 and 0755 for a
+  directory, 0644 for a file, 0444 if the read-only attribute is set.
+  `fchmod` returns `-EPERM`.
+- **ext4** is read-only (DDR-1213). It reports the inode's own `i_mode`,
+  `i_uid` and `i_gid` (low and high halves). `fchmod` returns `-EROFS`.
+
+### 3.3 Calls
+
+- A new filesystem op `getattr(ctx, file, *mode, *uid, *gid)` and
+  `setmode(ctx, file, mode)`, at the end of `vfs_fs_ops`; a filesystem
+  without them reports the defaults and refuses `setmode` with `-EPERM`.
+- `sys_fstat` fills `st_mode` (type bits plus the stored permission bits),
+  `st_uid` and `st_gid` from `getattr`.
+- `SYS_FCHMOD` 135: `(fd, mode)`, permission bits only (`mode & 07777`).
+  It needs the fd's file capability for writing; it does not check an owner,
+  since there are no accounts yet (C3.1 adds that check). `chown` is not
+  built: with only uid 0 there is nothing to change to.
+
+### 3.4 P2 gate: `smoke-vfs` arms W1 to W5
+
+| Arm | What it shows | Expected line |
+|---|---|---|
+| W1 | a new SFS file reports `S_IFREG\|0644`, uid 0, gid 0 | `W1 mode=0100644 uid=0 gid=0` |
+| W2 | `fchmod(fd, 0600)`, close every fd (the inode leaves the table), open again: 0600, read from disk | `W2 r=0 mode=0100600` |
+| W3 | a file from the prebuilt SFS image (written with `reserved1 = 0`) reports 0644 | `W3 mode=0100644` |
+| W4 | FAT32: `fchmod` is `-EPERM` and the mode is unchanged | `W4 r=-1 mode=0100644` |
+| W5 | ext4: `fchmod` is `-EROFS` | `W5 r=-30` |
+
+Vacuity check: W1 and W3 would pass with a hard-coded 0644, so neither proves
+storage alone. W2 is the storage arm: on the unfixed tree `fchmod` does not
+exist and the reopened mode is 0644. W3 proves the old-image default only
+together with mutant V26.
+
+### 3.5 P2 mutants
+
+| Mutant | Change | Arm that must go red |
+|---|---|---|
+| V25 | `setmode` updates the in-memory inode only, never the disk block | W2 (`mode=0100644`) |
+| V26 | the reader ignores `SFS_MODE_SET` and returns the raw field | W3 (`mode=0100000`) |
+| V27 | FAT32 `setmode` reports success | W4 (`r=0`) |
+
+**Not gated:** the stored uid and gid. Both are 0 on every path in C2.2 and
+nothing can set another value, so no arm can tell a correct store from a
+hard-coded 0. The `_Static_assert`s pin the layout; C3.1's `chown` gate will
+be the first to exercise them.
+
+## 4. Order and size
+
+- P1 (locking) and P2 (owner and mode) are separate PRs, P1 first, after
+  DDR-1213 P5 merges (P2 needs P5's `reserved0` to be settled, and both add
+  syscalls after 132).
+- Each PR runs the hygiene checks, `smoke-shell`, `smoke-vfs`, `smoke-fs`
+  and `smoke-pagecache` locally, then CI, then its mutants in CI, at most 3
+  runs at a time.
+- Size: the kernel has about 167 KB of headroom in the binding `LOCKDEP=1`
+  build since DDR-1215 P1. P1 is estimated at 3 to 5 KB of `.text`, P2 at
+  under 1 KB. The CI size line is recorded in each PR.
+
+## 5. Limits and follow-ups
+
+### 5.1 Recorded limits
+
+- No permission check of any kind reads the new fields until C3.1.
+- Locks are advisory. A process that ignores them can still read and write.
+- Lock waiters are woken all at once; a busy file with many waiters causes a
+  thundering herd. Acceptable at this scale; not measured.
+
+### 5.2 Not built
+
+- `F_OFD_SETLK` and friends, lock leases (`F_SETLEASE`) and `F_GETLK64`
+  variants beyond the one 64-bit layout.
+- `flock` on pipes, sockets and shared memory (`-EINVAL` here; Linux allows
+  some of these).
+- `chown`, `fchown`, `chmod` by path (libc's `chmod` can open and `fchmod`
+  once the mapping is checked).
+
+### 5.3 ACLs
+
+The checklist names ACLs. The operator's answer puts enforcement after C3.1
+and asks for one on-disk change for owner and mode only. An ACL needs
+variable-length storage per inode (a list of entries), which the spare
+fields cannot hold. Storing ACLs would therefore need either the tag region
+or a new on-disk structure. That is a format decision beyond 7724035606, so
+it goes to the operator with C3.1 rather than being decided here.
+
+## 6. Question for the operator (does not block P1)
+
+- **ACL storage (§5.3):** decide with C3.1 whether ACLs get a new on-disk
+  structure (and whether that is the version bump to take), or whether V1
+  ships with owner, group and mode bits only.
+
+QEMU (TCG) only; not verified on real hardware.
