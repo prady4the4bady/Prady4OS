@@ -1693,7 +1693,7 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
                     sfs_freelist_load(c, j->free_list_blk);
                     c->free_list_alt = (j->free_list_blk == old_cur) ? old_alt : old_cur;
                     /* DDR-1213 P2c.1: the orphans the replayed root leaves. */
-                    orphans_copy(c->orphans, &c->orphan_count, j->orphans, j->orphan_count);
+                    /* MUTANT V4m: replay keeps the superblock list */
                 } else {
                     c->free_run_count = 0;     /* the checkpoint names no list */
                     c->free_list_blk  = 0;
