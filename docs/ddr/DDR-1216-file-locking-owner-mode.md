@@ -181,12 +181,15 @@ arm can pass without the code.
 | V19 | `vfs_ofd_put` does not drop flock locks | FL4 |
 | V20 | close does not apply the POSIX close rule | FL7 |
 | V21 | unlocking a middle part removes the whole lock (no split) | FL8 (`left=0`) |
-| V22 | no deadlock walk | FL9 (the arm's 3 s alarm fires: `dl=-4`) |
+| V22 | no deadlock walk | FL9 (the 3 s `cwait` bound fires: `dl=-99`) |
 | V23 | exit does not release POSIX locks | FL10 |
-| V24 | the waiter does not recheck on a signal | FL11 (alarm bound: `r=-99`) |
+| V24 | the waiter does not recheck on a signal | FL11 (the 3 s `cwait` bound fires: `r=-99`) |
 
-Every arm that could hang (FL5, FL9, FL11) runs under a 3 s `alarm` so a
-mutant turns the arm red instead of stalling the gate.
+Every arm that could hang (FL5, FL9, FL11, FL13) waits for its children with a
+bounded `cwait` (2 to 4 s): on timeout it sends `SIGKILL`, reaps the child and
+returns -99, so a mutant turns the arm red instead of stalling the gate. There
+is no `alarm`; an earlier draft of this table said there was (corrected
+2026-12-15, before any P1 code was pushed).
 
 ## 3. P2: owner and mode on disk
 
