@@ -1777,7 +1777,6 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     }
     /* DDR-1213 P3.1: both names' entries, before any name changes. */
     nc_drop(m, mi, old_path);
-    nc_drop(m, mi, new_path);             /* V7: not this one */
     /* DDR-1213 P2b: the source's key, and a referenced destination orphaned
      * first, exactly as an unlink of it would (name only), so the rename
      * replaces nothing an open fd still reads. */
