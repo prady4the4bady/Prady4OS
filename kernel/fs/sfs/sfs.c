@@ -1549,7 +1549,7 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
     /* DDR-1213 P5.1: a file with another name loses this one only: the
      * tombstone, then the count lowered, in one commit; nothing is freed or
      * orphaned, and 1 tells the VFS so. V11: skip this block. */
-    if (!kind && sfs_extra(c, ino) > 0) {        /* P5.3: kind from P3.7 */
+    if (0 /* MUTANT V11 */ && !kind && sfs_extra(c, ino) > 0) {        /* P5.3: kind from P3.7 */
         uint64_t sroot = c->root_btree, snext = c->next_free;
         uint64_t dkey = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
         struct sfs_leaf_slot t;
