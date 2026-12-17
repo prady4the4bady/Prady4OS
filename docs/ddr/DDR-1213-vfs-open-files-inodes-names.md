@@ -1513,6 +1513,104 @@ QEMU (TCG) only, not verified on real hardware.
   back to the parent mount). Mutants: **V9** the walk ignores the table (M1
   red); **V10** rename skips the mount check (M2 red).
 
+#### P4.1 How P4 is built (design before code, Dec 17)
+
+The names are the operator's (#45 7600369636, Q2): `/fat`, `/sfs`,
+`/ext4`, `/persist`, root `/`. This section fixes how they are bound and
+walked. It replaces a first P4 build that was lost unpushed in a container
+change on Dec 17; the arms and mutants are the same ones, plus M4 and V9c.
+
+**Who sees the prefixes.** Only a path resolved against the system root
+mount (`g_default_mnt`, the mount `vfs_set_default_mnt` set at boot). A
+process rooted elsewhere (`t->root_mnt` set by DDR-739's rooted probes or
+the AETHER root on SFS) keeps today's behaviour: `/fat/...` there is just
+a path on its own mount. Routing it would let a confined process reach
+every other volume; that is a confinement change, not a naming one, and
+is out of scope. Capabilities are unchanged: `cap_ok` checks `FS_RES_ID`,
+which does not depend on the mount, so a call allowed on one mount was
+already allowed on every mount it could name.
+
+**The table.** Four fixed entries `{name, blk index, mount id}`, the mount
+id `-1` while unbound. `vfs_mount_point(name, blk)` sets an entry's blk
+index at boot and binds it to a live mount of that device if one exists.
+`vfs_mount(blk)` binds every entry with that blk index to the mount it
+returns (the newest mount wins: the boot self-tests remount SFS several
+times). `vfs_unmount(id)` unbinds every entry naming `id`. Mount ids are
+read and written with atomic int loads and stores; a stale id is caught by
+the existing liveness check after the mount lock (DDR-954), which returns
+`-EIO`, and an unbound entry gives `-ENOENT`.
+
+Boot bindings (`kernel/main.c`): `fat` to the root mount's device (the blk
+index the first mount loop found), `sfs` to blk 2, `ext4` to blk 3,
+`persist` to the DDR-768 host SFS image (the last blk index, only when its
+block 0 carries `SFS_MAGIC`). pdrive is virtual and gets no prefix.
+
+**The walk.** `vfs_route(&mnt, &path, buf)` runs at the top of every
+path-taking entry point: `vfs_open`, `vfs_create`, `vfs_open_desc`,
+`vfs_unlink`, `vfs_rename` (both paths), `vfs_readdir`. When `mnt` is the
+system root and the first component of `path` is exactly one of the four
+names (case-sensitive, so FAT32's case folding cannot make `/SFS` a
+prefix), the rest of the path is resolved on that entry's mount:
+- `/sfs` and `/sfs/` name the child's root (`/`).
+- Within the child, `.` components are dropped and `..` removes the
+  previous component. A `..` with nothing left to remove leaves the child:
+  the walk returns to the system root, and the rest is resolved there
+  (M3).
+- With no `.` or `..` component, the child's path is a suffix of the
+  caller's (`/sfs/a/b` gives `/a/b`), so no copy is made. Otherwise the
+  rewritten path is built in a `kmalloc`'d buffer of `VFS_PATH_MAX` (256,
+  the syscalls' `PATH_MAX`) and freed before the call returns: no kernel
+  stack is added to `sys_rename`, which already spends 512 B on its two
+  paths. A failed allocation is `-ENOMEM`; an input of 256 bytes or more
+  with a dot component is `-ENAMETOOLONG`.
+- Paths on the system root that start with no prefix are passed through
+  unchanged, byte for byte: no existing path changes meaning.
+
+**Cross-mount calls.** `vfs_rename` routes both paths; if they land on
+different mounts it returns `-EXDEV` (18, new in `errno.h`) before any
+driver call or name-cache drop. P5's `link` uses the same check.
+
+**`path_busy` (`sys_file.c`).** It tests `shm_file_any(t->root_mnt)` before
+opening, so for a file reached through a prefix it would test the wrong
+mount and answer "not busy". The test moves after the open and uses the
+opened file's own mount (`tmp.mnt`), as `file_busy` already does.
+
+**Limits recorded.** `readdir("/")` does not list the four prefixes (a
+listing of the root shows the root volume only). There is no
+`mount`/`umount` system call; the table is fixed at boot. A root-volume
+directory named exactly `sfs` (or another prefix) is hidden behind the
+prefix; the FAT32 image has none.
+
+**Gate: `smoke-vfs`, four new arms.** M1 to M3 run in the FAT32-rooted run
+(the system root); M4 runs in the SFS-rooted run.
+| Arm | Claim | Expected |
+|---|---|---|
+| M1 | `/fat/HELLO.TXT` reads the same bytes as `/HELLO.TXT`; a file created as `/sfs/m1.txt` is listed by `readdir("/sfs")` and absent from `readdir("/")` | `PRADYOS_VFS_M1 ok=1 sfs=1 fat=1` |
+| M2 | `rename("/sfs/m1.txt", "/fat/M1.TXT")` is `-EXDEV`, and the source is still there | `PRADYOS_VFS_M2 r=-18 kept=1` |
+| M3 | `/sfs/../HELLO.TXT` reads the root's file; `/sfs/d3/../m1.txt` opens the SFS file | `PRADYOS_VFS_M3 ok=1 up=1 over=1` |
+| M4 | in the SFS-rooted run, `/fat/HELLO.TXT` does not open | `PRADYOS_VFS_M4 r=-2` |
+
+**Mutants**, each to be shown red in CI on its own arm.
+- **V9:** `vfs_route` never matches a prefix. Target M1 (the create
+  through `/sfs` lands nowhere: FAT32 has no `/sfs` directory).
+- **V10:** `vfs_rename` skips the cross-mount check. Target M2: the
+  rename runs on SFS with the stripped new path and returns 0.
+- **V9b:** a `..` at the child's root stays in the child. Target M3
+  (`up=0`).
+- **V9c:** routing applies on every root mount. Target M4 (the SFS-rooted
+  run opens the FAT32 file, `r=0`).
+
+**Vacuity,** each arm on the unfixed tree (this branch before the code):
+M1's `/fat/HELLO.TXT` and `/sfs/m1.txt` both fail (no such directories),
+M2's source is never created, M3's paths fail, and M4 passes trivially
+(`r=-2`). M4 is the one arm that passes before the change; it exists for
+V9c, which only the changed code can fail, and it is labelled so.
+
+**Not gated:** the `ext4` and `persist` bindings (smoke-vfs attaches no
+blk 3 and no host SFS image); `-ENOMEM` and `-ENAMETOOLONG`; the `path_busy` move (no
+arm maps a file on `/sfs` and then unlinks it); the newest-mount-wins
+rebinding across the boot self-tests' remounts.
+
 ### P5. Hard links
 
 - New syscall `SYS_LINK` (next free NSI number when it lands; 132 today,
