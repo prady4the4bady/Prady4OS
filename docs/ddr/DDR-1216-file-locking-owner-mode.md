@@ -697,3 +697,30 @@ as written, and settled the open details.
 Not gated, as §3.5 says: the stored uid and gid. Also not gated: FAT32's
 0444 for a read-only file and 0755 for a directory (no arm opens either),
 ext4's reported mode, and the snapshot defaults.
+
+## P2.2 The rebuild (design before code, Dec 17)
+
+The P2 code written Dec 15 was never pushed and was lost in the same
+container change as P1 (P1.6). It is rebuilt from §3 and P2.1 on `c22-lock`.
+Details P2.1 leaves open or states differently from the tree:
+
+- **Op names.** P5 named its link-count op `links`, not `nlink`; `getattr`
+  and `setmode` follow it at the end of `vfs_fs_ops`. `vfs_getattr` and
+  `vfs_setmode` take the mount the way `vfs_links` does (`mnt_lock_live`);
+  `vfs_links` has no generation check, so neither does this. A mount that
+  is gone reports the defaults (`getattr`) or `-EIO` (`setmode`).
+- **Number.** `SYS_FCHMOD` 135 is free on `c22-lock` (133 and 134 are P1).
+- **FAT32** reads the attribute byte through `ident_entry` (DDR-1213 P3.1)
+  at the handle's `(dirent_clus, dirent_off)`. An orphan handle (`gone`) or a
+  slot that is free, deleted or no longer this file's reports the defaults
+  (0644). `setmode` is `-EPERM` for every handle.
+- **SFS `setmode`** writes the inode block copy-on-write as `sfs_set_extra`
+  does, then commits once (`sfs_commit`; inside an open transaction the
+  commit is the transaction's). `sfs_do_create`'s `memset` is the only
+  place a fresh inode is made; every other writer reads the current block
+  first, so the mode survives writes, truncates and link-count changes.
+- **Arms.** W1, W2 and W5 on the SFS run after FL15 (P1.6 ended there), W4
+  on the FAT32 run after FL1F. W3k is bit 2048 of `sfs_selftest_journal`.
+- **`smoke-vfs` gains `ext4-image`** (P2.1 item 2). Its ext4 disk is attached
+  by `boot_test.sh` whenever `build/ext4.img` exists, so a local tree that
+  already has the image boots the same disks as CI.
