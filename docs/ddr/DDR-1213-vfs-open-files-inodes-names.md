@@ -1523,6 +1523,44 @@ QEMU (TCG) only, not verified on real hardware.
   them. They stay as arms (they name the property and print the cache
   counters), recorded here as not shown red on their own.
 
+#### P3.3 Failed reads are not names (CodeRabbit on #202, Dec 17)
+
+Four findings on `189a5ef`, each checked against the code:
+
+1. **FAT32 `ident_entry` decoded a failed read** (4957249105). `rd_data`
+   ignores the device's result and returns the shared scratch buffer, which
+   a failed virtio read leaves holding the previous sector. The whole-path
+   walk compared names, so stale bytes could not pass as the file; the ident
+   path checks only the entry's kind. Fix: `ident_entry` reads its sector
+   itself and checks the result; a failed read is `-EIO` from both
+   `fat32_lookup` and `fat32_open_ident`. `nc_step` caches only 0 and
+   `-ENOENT`, and `nc_open` turns any other `open_ident` result into a
+   failed open, so the failure is neither cached nor read as absence.
+   `dir_scan` keeps `rd_data`: it compares names, as the old walk did.
+2. **SFS cached an allocation failure as a missing name** (4957249113).
+   `bt_search` returns `-ENOMEM` without a page (DDR-1213 P2c.4);
+   `sfs_do_lookup` turned that into -1 and `sfs_lookup` into `-ENOENT`, a
+   negative entry. Fix: `sfs_do_lookup` returns `-ENOMEM` as it gets it
+   (its other callers test `!= 0` and are unchanged), and `sfs_lookup`
+   passes it on.
+3. **SFS cached a directory as a file when the type read had no page**
+   (4957249116). `sfs_is_dir` answers 0 for "not a directory", for "no
+   page" and for "inode not found". Fix: `sfs_lookup` uses a new
+   `sfs_kind`, which returns `-ENOMEM` for no page or a failed tree search
+   and 1 or 0 otherwise; `sfs_is_dir` and its other callers are unchanged.
+4. **A rename into its own subtree left a stale entry** (4957249126). The
+   pre-rename `nc_drop(new_path)` walks the destination's parent through
+   the old name and caches it again. Fix: after a successful driver rename,
+   `vfs_rename` drops both names again. The pre-rename drops stay (the
+   destination-unlink path depends on them).
+
+**Not gated.** 1 to 3 need a failed device read or an allocation failure
+at one exact lookup, which no gate can arrange today. 4 needs a directory
+renamed into its own subtree; neither `sys_rename` nor `sfs_rename` refuses
+that (POSIX says `-EINVAL`), and doing it on the gate's disk would leave a
+directory cycle there. Refusing it is a separate change, recorded as a
+follow-up. D1 to D3 and their mutants V6 to V8 are unchanged.
+
 ### P4. Mount points
 
 - A small mount-point table: a path prefix in the root mount names another
