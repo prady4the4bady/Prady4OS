@@ -2080,6 +2080,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     /* 5b: this stable FAT32 mount is the process root for the syscall layer
      * (the SFS mount is later reformatted by the destructive self-tests). */
     vfs_set_default_mnt(mnt);
+    /* DDR-1213 P4.1: the operator's mount points (#45 7600369636 Q2). A
+     * name binds to its device's newest mount as it is made below. */
+    vfs_mount_point("fat", (unsigned)blk);
+    vfs_mount_point("sfs", 2);
+    vfs_mount_point("ext4", 3);
     if (inst_root)
         install_mark_print(cap, mnt);        /* DDR-1143 arm P */
     kputs("[fs] mounted ");
@@ -2135,6 +2140,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
         if (blk_get(pi) && blk_read(pi, 0, sb0, 1) == 0) {
             memcpy(&magic, sb0, sizeof magic);
             if (magic == SFS_MAGIC) {
+                vfs_mount_point("persist", pi);   /* DDR-1213 P4.1 */
                 int pmnt = vfs_mount(pi);
                 struct vfs_file pf;
                 if (pmnt >= 0 && vfs_open(cap, pmnt, "/PERSIST.TXT", &pf) == 0) {
@@ -2187,7 +2193,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
              * down REFORMATS this volume, so it waits on these before
              * umounting. 0 = that probe was never spawned. Locals, not a
              * writable global (DDR-826). */
-            uint32_t smnt_pid[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS */
+            uint32_t smnt_pid[9] = { 0, 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS; P4.2: +vfs M */
             if (smnt >= 0) {
                 kputs("[sfs] mounted ");
                 kputs(vfs_fs_name(smnt));
@@ -3800,6 +3806,23 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] vfs SFS probe spawned (SFS-rooted)\r\n");
                     } else {
                         kputs("[user] vfs SFS probe FAILED to load\r\n");
+                    }
+                }
+                /* DDR-1213 P4.2: the mount-point arms M1 to M3. A third
+                 * VFSTEST on the system root, NOT sovereign (its pcache probe
+                 * is refused, which is how it knows to run only M1 to M3), in
+                 * smnt_pid so the destructive umount waits for its /sfs reads. */
+                if (probe_enabled("vfs")) {
+                    uint64_t vlen = (uint64_t)((uintptr_t)vfstest_elf_end -
+                                               (uintptr_t)vfstest_elf);
+                    struct tcb *v3 = 0;
+                    if (elf_load((void *)(uintptr_t)vfstest_elf, vlen,
+                                 "VFSTEST3", &v3) == ELF_OK && v3) {
+                        smnt_pid[8]  = v3->pid;       /* DDR-967 */
+                        sched_unblock(v3);
+                        kputs("[user] vfs mount-point probe spawned\r\n");
+                    } else {
+                        kputs("[user] vfs mount-point probe FAILED to load\r\n");
                     }
                 }
                 if (probe_enabled("ftruncate")) {

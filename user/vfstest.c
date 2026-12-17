@@ -35,7 +35,16 @@
  *   D2  an open of a missing name fails, a create of it succeeds, and a
  *       plain open of it then succeeds (a stale negative entry fails it).
  *   D3  b is open, so the cache holds b and b's inode survives; rename a
- *       over b; an open of b reads a's bytes. */
+ *       over b; an open of b reads a's bytes.
+ *
+ * DDR-1213 P4.1: mount points. M1 to M3 run in a third instance (VFSTEST3,
+ * P4.2) on the system root, not sovereign, which the DDR-967 wait covers;
+ * M4 runs in the SFS-rooted run.
+ *   M1  /fat/HELLO.TXT reads /HELLO.TXT's bytes; /sfs/m1.txt, created
+ *       through the prefix, is listed in /sfs and not in /.
+ *   M2  rename /sfs/m1.txt to /fat/M1.TXT is -EXDEV; the source stays.
+ *   M3  /sfs/../HELLO.TXT is the root's file; /sfs/d3/../m1.txt is SFS's.
+ *   M4  on an SFS root, /fat/HELLO.TXT does not open (no routing). */
 #include "pradyos.h"
 
 #define O_RDWR    0x2
@@ -48,6 +57,9 @@
 #define PC_NCWATCH 6           /* DDR-1213 P3.1 */
 #define PC_NCLOOK  7
 #define PC_NCHIT   8
+#ifndef SYS_GETDENTS
+#define SYS_GETDENTS 66        /* DDR-742 */
+#endif
 #define SEEK_SET  0
 #define SEEK_CUR  1
 
@@ -588,6 +600,71 @@ static void arm_d3(const char *tag) {
     say(tag, rn, " held=", h >= 0, " a=", n >= 0 && same(got, "aaaa", 4), 0, 0);
 }
 
+/* DDR-1213 P4.1. The bytes of path (up to 32), or -1 if it does not open. */
+static long grab(const char *path, char *b) {
+    long fd = nsi(SYS_OPEN, (long)path, 0, 0);
+    if (fd < 0)
+        return -1;
+    long n = nsi(SYS_READ, fd, (long)b, 32);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    return n;
+}
+
+/* 1 if dir lists name (ASCII case ignored, for FAT32's 8.3 names). */
+static int listed(const char *dir, const char *name) {
+    char nm[256];
+    for (long i = 0; i < 512; i++) {
+        long len = nsi(SYS_GETDENTS, (long)dir, i, (long)nm);
+        if (len <= 0)
+            return 0;
+        int k = 0;
+        for (; nm[k] && name[k]; k++) {
+            char a = nm[k], c = name[k];
+            if (a >= 'a' && a <= 'z') a = (char)(a - 32);
+            if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+            if (a != c) break;
+        }
+        if (!nm[k] && !name[k])
+            return 1;
+    }
+    return 0;
+}
+
+static void arm_m(void) {
+    char ref[32], b[32];
+    long n0 = grab("/HELLO.TXT", ref);
+    if (n0 <= 0)
+        fail("M1 hello ", n0);
+    long n1 = grab("/fat/HELLO.TXT", b);
+    int fat = n1 == n0 && same(b, ref, n0);
+    long c = nsi(SYS_OPEN, (long)"/sfs/m1.txt", O_RDWR | O_CREAT | O_TRUNC, 0);
+    if (c >= 0) {
+        put(c, "m1m1", 4);
+        /* P4.3: on the device before the SFS run's DISCARD can drop it */
+        if (nsi(SYS_FSYNC, c, 0, 0) != 0)
+            fail("M1 fsync ", c);
+        nsi(SYS_CLOSE, c, 0, 0);
+    }
+    int sfs = c >= 0 && listed("/sfs", "m1.txt") && !listed("/", "m1.txt");
+    say("PRADYOS_VFS_M1 ok=", fat && sfs, " sfs=", sfs, " fat=", fat, 0, 0);
+
+    long r = nsi(SYS_RENAME, (long)"/sfs/m1.txt", (long)"/fat/M1.TXT", 0);
+    long k = grab("/sfs/m1.txt", b);
+    say("PRADYOS_VFS_M2 r=", r, " kept=", k == 4 && same(b, "m1m1", 4), 0, 0, 0, 0);
+
+    long u = grab("/sfs/../HELLO.TXT", b);
+    int up = u == n0 && same(b, ref, n0);
+    long o = grab("/sfs/d3/../m1.txt", b);
+    int over = o == 4 && same(b, "m1m1", 4);
+    say("PRADYOS_VFS_M3 ok=", up && over, " up=", up, " over=", over, 0, 0);
+}
+
+static void arm_m4(void) {
+    long fd = nsi(SYS_OPEN, (long)"/fat/HELLO.TXT", 0, 0);
+    if (fd >= 0) nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_M4 r=", fd < 0 ? fd : 0, 0, 0, 0, 0, 0, 0);
+}
+
 __asm__(".globl _start\n"
         "_start:\n"
         "  and $-16, %rsp\n"
@@ -601,6 +678,11 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
         kind = probe(s, PC_FSKIND);
         nsi(SYS_CLOSE, s, 0, 0);
     }
+    if (kind == -1) {                               /* VFSTEST3 (P4.2):   */
+        arm_m();                                    /* not sovereign, so  */
+        nsi(SYS_EXIT, 0, 0, 0);                     /* the probe was      */
+        for (;;) { }                                /* refused (-EPERM)   */
+    }
     if (kind == 2) {                                /* SFS (VFSTEST2)     */
         say("PRADYOS_VFS_SFS_START", NONE, 0, 0, 0, 0, 0, 0);
         bufs();
@@ -611,6 +693,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
         arm_d1("PRADYOS_VFS_D1S ok=", "/D1D/D1.TXT", 1);
         arm_d2("PRADYOS_VFS_D2S miss=");
         arm_d3("PRADYOS_VFS_D3S rename=");
+        arm_m4();
         say("PRADYOS_VFS_SFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }

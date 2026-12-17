@@ -29,6 +29,15 @@ struct vfs_mount {
 };
 static struct vfs_mount g_mounts[VFS_MAX_MOUNTS];
 
+/* DDR-1213 P4.1: the unrouted entry points; the exported ones route first. */
+static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out);
+static int create_r(cap_t cap, int mnt, const char *path, struct vfs_file *out);
+static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
+                       struct vfs_ofd **out);
+static int unlink_r(cap_t cap, int mnt, const char *path);
+static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_path);
+static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size);
+
 /* DDR-1213 P3.1: the name cache's table and counters (its code is below,
  * before vfs_open). */
 #define NC_SLOTS 32
@@ -923,6 +932,213 @@ static int g_default_mnt = -1;          /* process root mount (5b, ADR-022) */
 void vfs_set_default_mnt(int mnt) { g_default_mnt = mnt; }
 int  vfs_default_mnt(void)        { return g_default_mnt; }
 
+/* ---- DDR-1213 P4.1: mount points -----------------------------------------
+ *
+ * Four fixed names (operator, #45 7600369636 Q2). Each is bound by blk index;
+ * vfs_mount binds it to the newest mount of that device and vfs_unmount
+ * unbinds it. Ids are read and written atomically; a stale id fails the
+ * mount-lock liveness check (DDR-954) and an unbound one gives -ENOENT. */
+struct vfs_mp { const char *name; int blk; int mnt; };
+static struct vfs_mp g_mp[4] = {
+    { "fat", -1, -1 }, { "sfs", -1, -1 }, { "ext4", -1, -1 }, { "persist", -1, -1 },
+};
+
+void vfs_mount_point(const char *name, unsigned blk) {
+    struct blk_device *bd = blk_get(blk);
+    for (int e = 0; e < 4; e++) {
+        const char *a = g_mp[e].name, *b = name;
+        while (*a && *a == *b) { a++; b++; }
+        if (*a || *b)
+            continue;
+        int id = -1;
+        for (int i = 0; i < VFS_MAX_MOUNTS; i++)
+            if (bd && g_mounts[i].used && g_mounts[i].bd == bd)
+                id = i;
+        __atomic_store_n(&g_mp[e].blk, (int)blk, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_mp[e].mnt, id, __ATOMIC_RELEASE);
+    }
+}
+
+static void mp_bind(unsigned blk, int id) {
+    for (int e = 0; e < 4; e++)
+        if (__atomic_load_n(&g_mp[e].blk, __ATOMIC_ACQUIRE) == (int)blk)
+            __atomic_store_n(&g_mp[e].mnt, id, __ATOMIC_RELEASE);
+}
+
+static void mp_unbind(int id) {
+    for (int e = 0; e < 4; e++) {
+        int want = id;                    /* the CAS rewrites it on failure */
+        (void)__atomic_compare_exchange_n(&g_mp[e].mnt, &want, -1, 0,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    }
+}
+
+/* The entry whose name is the n bytes at c, or -1. Case-sensitive. */
+static int mp_find(const char *c, int n) {
+    for (int e = 0; e < 4; e++) {
+        const char *a = g_mp[e].name;
+        int k = 0;
+        while (k < n && a[k] && a[k] == c[k]) k++;
+        if (k == n && !a[k])
+            return e;                     /* V9: return -1 here */
+    }
+    return -1;
+}
+
+/* A "." or ".." component anywhere in p. */
+static int has_dot(const char *p) {
+    while (*p) {
+        while (*p == '/') p++;
+        int k = 0;
+        while (p[k] && p[k] != '/') k++;
+        if ((k == 1 && p[0] == '.') || (k == 2 && p[0] == '.' && p[1] == '.'))
+            return 1;
+        p += k;
+    }
+    return 0;
+}
+
+/* Route a path resolved against the system root (DDR-1213 P4.1). On return
+ * *mnt and *path name the mount and the path on it. *buf is a kmalloc'd copy
+ * when the path had a dot component (the caller frees it), else 0. A path on
+ * another root, or with no prefix, is passed through unchanged. */
+static int vfs_route(int *mnt, const char **path, char **buf) {
+    *buf = 0;
+    int root = g_default_mnt;
+    if (root < 0 || *mnt != root)         /* V9c: drop the second test */
+        return 0;
+    const char *w = *path;
+    for (int hop = 0; hop < 4; hop++) {
+        if (!w || w[0] != '/')
+            break;
+        const char *c = w + 1;
+        int n = 0;
+        while (c[n] && c[n] != '/') n++;
+        int e = mp_find(c, n);
+        if (e < 0)
+            break;
+        int child = __atomic_load_n(&g_mp[e].mnt, __ATOMIC_ACQUIRE);
+        if (child < 0)
+            return -ENOENT;
+        const char *rest = c + n;
+        if (!has_dot(rest)) {
+            *mnt = child;
+            *path = rest[0] ? rest : "/";
+            return 0;
+        }
+        if (!*buf) {
+            size_t L = strlen(w);
+            if (L >= VFS_PATH_MAX)
+                return -ENAMETOOLONG;
+            *buf = kmalloc(VFS_PATH_MAX);
+            if (!*buf)
+                return -ENOMEM;
+            memcpy(*buf, w, L + 1);
+            rest = *buf + (rest - w);
+            w = *buf;
+        }
+        /* Normalise in place: every byte written was read first, and the
+         * prefix ("/" plus at least three bytes) is ahead of the output. */
+        char *b = *buf;
+        const char *sp = rest;
+        int len = 0, up = 0;
+        while (*sp) {
+            while (*sp == '/') sp++;
+            if (!*sp)
+                break;
+            int k = 0;
+            while (sp[k] && sp[k] != '/') k++;
+            if (k == 1 && sp[0] == '.') { sp += k; continue; }
+            if (k == 2 && sp[0] == '.' && sp[1] == '.') {
+                if (len > 0) {
+                    int i = len - 1;
+                    while (i > 0 && b[i] != '/') i--;
+                    len = i;
+                    sp += k;
+                    continue;
+                }
+                sp += k;                  /* V9b: continue here */
+                up = 1;
+                break;
+            }
+            b[len++] = '/';
+            for (int i = 0; i < k; i++) b[len++] = sp[i];
+            sp += k;
+        }
+        if (up) {                         /* leave the child: on the root */
+            size_t r = strlen(sp);
+            memmove(b, sp, r + 1);
+            if (!b[0]) { b[0] = '/'; b[1] = 0; }
+            w = b;
+            *mnt = root;
+            continue;                     /* the rest may name a prefix */
+        }
+        if (!len) b[len++] = '/';
+        b[len] = 0;
+        *mnt = child;
+        *path = b;
+        return 0;
+    }
+    *path = w;
+    return 0;
+}
+
+static void route_free(char *b) { if (b) kfree(b); }
+
+int vfs_open(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
+    char *b;
+    int r = vfs_route(&mnt, &path, &b);
+    if (r == 0) r = open_r(cap, mnt, path, out);
+    route_free(b);
+    return r;
+}
+
+int vfs_create(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
+    char *b;
+    int r = vfs_route(&mnt, &path, &b);
+    if (r == 0) r = create_r(cap, mnt, path, out);
+    route_free(b);
+    return r;
+}
+
+int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
+                  struct vfs_ofd **out) {
+    char *b;
+    int r = vfs_route(&mnt, &path, &b);
+    if (r == 0) r = open_desc_r(cap, mnt, path, create, out);
+    route_free(b);
+    return r;
+}
+
+int vfs_unlink(cap_t cap, int mnt, const char *path) {
+    char *b;
+    int r = vfs_route(&mnt, &path, &b);
+    if (r == 0) r = unlink_r(cap, mnt, path);
+    route_free(b);
+    return r;
+}
+
+int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
+    char *b1, *b2 = 0;
+    int m1 = mnt, m2 = mnt;
+    int r = vfs_route(&m1, &old_path, &b1);
+    if (r == 0) r = vfs_route(&m2, &new_path, &b2);
+    if (r == 0 && m1 != m2)
+        r = -EXDEV;                       /* V10: not this check */
+    if (r == 0) r = rename_r(cap, m1, old_path, new_path);
+    route_free(b1);
+    route_free(b2);
+    return r;
+}
+
+int vfs_readdir(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {
+    char *b;
+    int r = vfs_route(&mnt, &path, &b);
+    if (r == 0) r = readdir_r(cap, mnt, path, index, name, size);
+    route_free(b);
+    return r;
+}
+
 void vfs_register(const struct vfs_fs_ops *ops) {
     if (g_nfs < VFS_MAX_FS)
         g_fs[g_nfs++] = ops;
@@ -949,6 +1165,7 @@ int vfs_mount(unsigned blk_index) {
             g_nc_watch[id] = 0;
             g_mounts[id].gen++;
             g_mounts[id].used = 1;
+            mp_bind(blk_index, id);    /* DDR-1213 P4.1 */
             return id;
         }
     }
@@ -1157,7 +1374,7 @@ static int nc_open(struct vfs_mount *m, int mi, const char *path, struct vfs_fil
     return m->fs->open(m->ctx, path, out);
 }
 
-int vfs_open(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
+static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     struct vfs_mount *m = mnt_get(mnt);
     if (!m || !m->fs->open || !cap_ok(cap, CAP_FS_READ))
         return -1;
@@ -1174,7 +1391,7 @@ int vfs_open(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     return r;
 }
 
-int vfs_create(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
+static int create_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     struct vfs_mount *m = mnt_get(mnt);
     /* DDR-888: split the precondition failure from the driver's own return.
      * Both used to be a bare -1, so `[sfs] churn FAIL op=create iter=0 rc=-1`
@@ -1561,8 +1778,8 @@ static void vfs_inode_put(struct vfs_inode *ino) {
     kfree(ino);
 }
 
-int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
-                  struct vfs_ofd **out) {
+static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
+                       struct vfs_ofd **out) {
     struct vfs_mount *m = mnt_get(mnt);
     if (create) {
         if (!cap_ok(cap, CAP_FS_WRITE))
@@ -1676,7 +1893,7 @@ int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
     return 0;
 }
 
-int vfs_unlink(cap_t cap, int mnt, const char *path) {
+static int unlink_r(cap_t cap, int mnt, const char *path) {
     /* DDR-1080: THREE conditions used to collapse into one bare `-1`, and CI
      * 34053412311 shard 4 is what showed that costs a diagnosis. The DDR-984
      * instrument printed `[sfs] unlink/rmdir detail step=9 rc=-1` -- step 9 is
@@ -1753,10 +1970,9 @@ int vfs_unlink(cap_t cap, int mnt, const char *path) {
 /* DDR-956: rename, modelled exactly on vfs_unlink above -- same capability
  * gate, same mnt_lock_live() revalidation (DDR-954), unlock on every path.
  *
- * There is deliberately NO -EXDEV branch. Every syscall passes t->root_mnt
- * (sys_file.c) and no path->mount resolution exists anywhere in the tree, so a
- * caller cannot name a second mount; an EXDEV check would be unreachable. */
-int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
+ * DDR-1213 P4.1: both paths are on one mount here. vfs_rename routes each
+ * path (/fat, /sfs, ...) first and returns -EXDEV when they differ. */
+static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     /* DDR-1080: same split as vfs_unlink above. -ENOSYS was already separate
      * (DDR-956); the mount-gone and capability cases were not. */
     struct vfs_mount *m = mnt_get(mnt);
@@ -1857,7 +2073,7 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     return r;
 }
 
-int vfs_readdir(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {
+static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {
     struct vfs_mount *m = mnt_get(mnt);
     if (!m || !m->fs->readdir || !cap_ok(cap, CAP_FS_READ))
         return -1;
@@ -1907,6 +2123,7 @@ int vfs_unmount(int mnt) {
     g_nc_watch[m - g_mounts] = 0;
     m->ctx  = 0;
     m->used = 0;
+    mp_unbind(mnt);                       /* DDR-1213 P4.1 */
     m->fs   = 0;
     m->bd   = 0;
     mnt_unlock(m);
