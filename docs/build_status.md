@@ -8639,4 +8639,10 @@ QEMU (TCG) only, not verified on real hardware.
 - **Locally:** zero warnings; `kernel.bin` default 1,753,632 B. smoke-vfs PASS three times, smoke-shell PASS, smoke-fs PASS (TCG). Rebuilt Dec 17 from DDR-1213 P5.1 after the container change.
 - **P5.3:** `sfs_unlink`'s extra-names branch uses P3.7's `kind` instead of a second `sfs_is_dir`, and `sfs_link` takes the type from `sfs_kind` and returns a failed read before any change, so a read error cannot link a directory. Not gated (no block-device fault injection).
 
+## 2026-12-17 — DDR-1215 Amendment 2: probe-pack allocation retry and comma escape (#196 review)
+
+- **A2.1:** `pack_init` allocates its table page before leaving `PK_UNINIT`, so a failed allocation is retried at the next fetch and reported as `[probe] LOADFAIL <name> rc=-12` instead of `REFUSED why=pack` for the rest of the boot; a bad header gives the page back. Not gated (no PMM fault injection).
+- **A2.2:** `boot_test.sh` doubles commas in `QEMU_PROBEPACK`. Checked locally: arm P booted from `build/gatelogs/pp,c.pack` passes with the fix; the old runner stops with QEMU's `Invalid parameter 'c.pack'`. Not gated.
+- Local (QEMU, TCG): zero warnings; `kernel.bin` 1,745,368 B; `smoke-probepack` (P, PX, PX2, PA) and `smoke-shell` PASS.
+
 QEMU (TCG) only, not verified on real hardware.

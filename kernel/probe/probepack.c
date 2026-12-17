@@ -58,19 +58,25 @@ static void pack_init(void) {
         kputs("[probe] pack absent\r\n");
         return;
     }
+    if (g_size < PACK_HDR) {
+        g_state = PK_BAD;
+        return;
+    }
+    /* DDR-1215 A2.1: allocate before changing state, so a failed allocation
+     * leaves PK_UNINIT and the next fetch retries; probe_get says -ENOMEM. */
+    uint64_t pg = pmm_alloc_pages(0);
+    if (!pg)
+        return;
     g_state = PK_BAD;
-    if (g_size < PACK_HDR)
-        return;
-    g_table_pg = pmm_alloc_pages(0);
-    if (!g_table_pg)
-        return;
-    uint8_t *t = (uint8_t *)(uintptr_t)g_table_pg;
+    uint8_t *t = (uint8_t *)(uintptr_t)pg;
     fwcfg_file_read(g_sel, 0, t, PACK_HDR);
-    if (memcmp(t, "PRDYPRB1", 8) != 0 || le32(t + 8) != PACK_VERSION)
-        return;
     uint32_t n = le32(t + 12);
-    if (n == 0 || n > PACK_MAX_ENT || PACK_HDR + n * PACK_ENT > g_size)
+    if (memcmp(t, "PRDYPRB1", 8) != 0 || le32(t + 8) != PACK_VERSION ||
+        n == 0 || n > PACK_MAX_ENT || PACK_HDR + n * PACK_ENT > g_size) {
+        pmm_free_pages(pg, 0);          /* A2.1: a bad header keeps no page */
         return;
+    }
+    g_table_pg = pg;
     fwcfg_file_read(g_sel, 0, t, PACK_HDR + n * PACK_ENT);
     g_count = n;
     g_state = PK_OK;
@@ -120,6 +126,8 @@ int probe_get(const char *name, const void **img, uint64_t *len,
         line2("[probe] skip ", name, "\r\n");
         return -ENOENT;
     }
+    if (g_state == PK_UNINIT)
+        return -ENOMEM;                  /* A2.1: no table page yet; retried */
     if (g_state != PK_OK)
         return refuse(name, "pack");
 
