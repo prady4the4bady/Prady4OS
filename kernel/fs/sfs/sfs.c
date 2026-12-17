@@ -1461,14 +1461,30 @@ static int sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_
     return nr;
 }
 
+/* DDR-1213 P5.4: read ino's inode block with the device's result. Returns
+ * the block, 0 for no record, or -ENOMEM / -EIO (a failed read is neither). */
+static long sfs_inode_chk(struct sfs_ctx *c, uint64_t ino, struct sfs_inode *in) {
+    struct sfs_leaf_slot s;
+    int b = bt_search(c, SFS_KEY_INODE | ino, &s);
+    if (b == -ENOMEM || b == -EIO)
+        return b;
+    if (b != 0)
+        return 0;
+    if (rd_block_chk(c, s.v.ino.inode_block, in) != 0)
+        return -EIO;
+    return (long)s.v.ino.inode_block;
+}
+
 /* DDR-1213 P5.1: a file's extra names (links - 1) live in the inode's
- * reserved0, 0 on every inode written before P5. -1 if unreadable. */
+ * reserved0, 0 on every inode written before P5. P5.4: 0 when the inode has
+ * no record, -ENOMEM / -EIO when the count cannot be read. */
 static long sfs_extra(struct sfs_ctx *c, uint64_t ino) {
     uint64_t ip = pmm_alloc_page();
     if (!ip)
-        return -1;
+        return -ENOMEM;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    long x = inode_block_of(c, ino, in) ? (long)in->reserved0 : -1;
+    long b = sfs_inode_chk(c, ino, in);
+    long x = b > 0 ? (long)in->reserved0 : b;
     pmm_free_page(ip);
     return x;
 }
@@ -1481,7 +1497,8 @@ static int sfs_set_extra(struct sfs_ctx *c, uint64_t ino, int d) {
     if (!ip)
         return -ENOMEM;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    uint64_t oiblk = inode_block_of(c, ino, in);
+    long b = sfs_inode_chk(c, ino, in);          /* P5.4: checked read */
+    uint64_t oiblk = b > 0 ? (uint64_t)b : 0;
     long x = oiblk ? (long)in->reserved0 + d : -1;
     if (x < 0 || x > 65535) {
         pmm_free_page(ip);
@@ -1549,7 +1566,10 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
     /* DDR-1213 P5.1: a file with another name loses this one only: the
      * tombstone, then the count lowered, in one commit; nothing is freed or
      * orphaned, and 1 tells the VFS so. V11: skip this block. */
-    if (!kind && sfs_extra(c, ino) > 0) {        /* P5.3: kind from P3.7 */
+    long extra = kind ? 0 : sfs_extra(c, ino);   /* P5.3: kind from P3.7 */
+    if (extra < 0)
+        return (int)extra;                       /* P5.4: not "no other name" */
+    if (extra > 0) {
         uint64_t sroot = c->root_btree, snext = c->next_free;
         uint64_t dkey = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
         struct sfs_leaf_slot t;
@@ -1683,6 +1703,8 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
         } else {
             dst_file = 1;
             dextra = sfs_extra(c, dst_ino);
+            if (dextra < 0)
+                return (int)dextra;      /* P5.4: before any change */
         }
     }
 

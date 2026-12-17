@@ -8646,3 +8646,10 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU, TCG): zero warnings; `kernel.bin` 1,745,368 B; `smoke-probepack` (P, PX, PX2, PA) and `smoke-shell` PASS.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-17 — C2.2 P5.4: checked link-count reads (#207 review)
+
+- `sfs_extra` and `sfs_set_extra` read the inode through `sfs_inode_chk` (checked B+ tree search and `rd_block_chk`). A failed read returns `-ENOMEM`/`-EIO`; it no longer reads as "no other name" (Codex P1) or lets `sfs_set_extra` copy a stale inode (CodeRabbit Major). `sfs_unlink` and `sfs_rename` return that result before any change. Not gated (no block-device fault injection).
+- `say` in `user/vfstest.c` ends each line with ` .`, and the nine L sentinels end with it, so `r=-1` no longer matches `r=-17` (CodeRabbit Minor). Other sentinels in the runner keep the prefix exposure (recorded in DDR-1213 P5.4).
+
+QEMU (TCG) only, not verified on real hardware.
