@@ -594,6 +594,100 @@ count reaches 0 while the setter's description still names the inode.
   nothing; it does not show they fix anything. Both are labelled
   "not verified" until a gate can reach them.
 
+## P1.6 The rebuild (design before code, Dec 17)
+
+The P1 code written Dec 15 (FL1 to FL15 with P1.3 and P1.4) was never
+pushed and was lost in a container change (SESSION_HANDOFF, Dec 17). It is
+rebuilt from §2 and P1.1 to P1.5, on `c22-p5` (DDR-1213 P5's `SYS_LINK` 132
+is the number before ours). Details the earlier sections leave open:
+
+- **Numbers.** `SYS_FLOCK` 133 and `SYS_FCNTL` 134 are free on `c22-p5`
+  (`kernel/syscall/syscall.h`); `EDEADLK` 35 and `ENOLCK` 37 are free in
+  `errno.h`.
+- **FL1 on FAT32 prints its own label**, `PRADYOS_VFS_FL1F`, with the same
+  values. With one label the `VFS_SENT` pattern is met by either run, so the
+  FAT32 run could fail unseen.
+- **Where the code is.** The pool, the waiters, the deadlock walk and the
+  release paths are in `vfs.c` (P1.1 item 1); `fd_free_ex(t, fd, posix)` in
+  `fd.c` carries the close rule and clears the slot before it releases
+  anything (P1.5); `fd_free` is `fd_free_ex(.., 1)` (close, `dup2`, exec);
+  the exit drop and `sched_free_tcb` pass 0 (P1.3).
+- **Copy-on-write.** A page present at a fork is copy-on-write, and the
+  kernel's copyout into one can fail (DDR-1213 P2b.1). Every buffer the arms
+  hand to a syscall that writes it (pipe reads, `F_GETLK`, `wait4` status,
+  `clear_tid`) is written by the probe first.
+- **libc.** musl's `flock()` and `fcntl()` are not checked to reach 133 and
+  134; the probe calls the syscalls directly. Follow-up, as §2.3 allows.
+- **The probe has no writable statics.** `vfstest.elf` is one `R E` load
+  segment that also holds `.lbss` (`-mcmodel=large`), so a store to a static
+  faults (first rebuild boot: user #PF `err=7` at the store to FL13's
+  `clear_tid` word). FL13 and FL15 put the thread's `clear_tid` word in the
+  first word of its own anonymous mapping, below the stack it grows down from.
+
+Arms, sentinels and mutants are those of §2.5, §2.6, P1.2 and P1.3 (FL1 to
+FL15; V18 to V24, V24b to V24d), plus FL1F, which has no mutant of its own:
+V18 to V24 act on both runs alike.
+
+## P1.7 The safety net hid V19 (local mutant screen, Dec 17)
+
+The local screen of V19 (`vfs_ofd_put` drops no flock lock) passed
+`smoke-vfs`: FL4 printed `other=0` as on the fixed tree. Mechanism, from the
+code: FL4 closes its only descriptor, so the description's last put is also
+the inode's last put, and `lk_inode_gone` (P1.1 item 4) removes the record
+V19 left. The re-open makes a fresh inode with no records. The serial log
+of that boot was overwritten, so the `[vfs] locks left on free` line it
+should have printed is inferred, not seen.
+
+Two changes, both tightening:
+
+1. **FL4 holds the inode.** Before the locked descriptor is closed, the arm
+   opens `/FL4.TXT` a second time (its own description, no lock) and keeps
+   that open until the end. The locked description's last put is then not
+   the inode's, so only `vfs_ofd_put` can remove the record. Expected line
+   unchanged: `PRADYOS_VFS_FL4 other=0`. Under V19 the record stays:
+   `other=-11`.
+2. **`smoke-vfs` forbids `[vfs] locks left on free`.** P1.3 says nothing
+   remains on an inode at its last put on a correct tree; the safety net is
+   for a bug. With the line forbidden, any mutant whose leaked record the net
+   would clean up (V19, V20, V23, V24c, V24d) fails the gate even where its
+   own arm would not see it. V24d's target (FL15) already depends on the net
+   firing, so V24d now also fails on the line.
+
+The other mutants are screened after this change.
+
+**Correction (same day, V19 screened again on `ed12f37`).** With change 1,
+V19 failed the gate on the forbidden line, but FL4 itself still printed
+`other=0`. A flock record's owner is its description's address, and the
+re-open made after the close got a description at the freed one's address
+(`kmalloc` reuses it), so the leaked record looked like the opener's own.
+FL4 now opens its second description *before* it closes the locked one: the
+two addresses differ while both are live, and that second description holds
+the inode, so the separate `keep` open goes. Expected line unchanged.
+
+## P1.8 Local mutant screen: V24b's second arm, V24c replaced (Dec 17)
+
+Screened locally on the rebuilt P1 code (QEMU only; CI runs follow on the
+final head). Two results differ from P1.3's list:
+
+1. **V24b also turns FL15 red** (`held=0`), besides its target FL13
+   (`child=0`). Mechanism, from the code: under V24b thread W's exit applies
+   the close rule to W's copy of the descriptor, and the close rule drops
+   every POSIX record the process holds on that inode, so C's lock is gone
+   before the parent's first try. P1.3 predicted FL15 green under V24b. The
+   extra red is a second arm for the same bug, not a vacuity: FL13 still goes
+   red on its own.
+2. **V24c was not the mutant P1.3 describes.** As built, it released locks
+   from `sched_free_tcb` at the reap of *any* user thread, so a thread's reap
+   dropped its live process's records and FL13 and FL15 went red with FL14.
+   It is replaced by **V24c2**: the release runs at the reap of the process's
+   main thread only (`t->is_user && !t->is_thread`), and not at the last
+   thread's exit. Screened red on FL14 only (`got=-11`), as P1.3 predicts.
+   The CI copy is named V24c2; V24c is not run.
+
+The other mutants were red on the arms §2.6, P1.3 and P1.7 name: V18 on FL2,
+V19 on FL4 (and the forbidden line), V20 on FL7, V21 on FL8, V22 on FL9, V23
+on FL10 (with FL14 and FL15), V24 on FL11, V24d on FL15.
+
 ## P2.1 How P2 is built (design before code, Dec 15)
 
 Reading the gates before writing P2 showed two arms of §3.4 that cannot run
@@ -663,3 +757,36 @@ as written, and settled the open details.
 Not gated, as §3.5 says: the stored uid and gid. Also not gated: FAT32's
 0444 for a read-only file and 0755 for a directory (no arm opens either),
 ext4's reported mode, and the snapshot defaults.
+
+## P2.2 The rebuild (design before code, Dec 17)
+
+The P2 code written Dec 15 was never pushed and was lost in the same
+container change as P1 (P1.6). It is rebuilt from §3 and P2.1 on `c22-lock`.
+Details P2.1 leaves open or states differently from the tree:
+
+- **Op names.** P5 named its link-count op `links`, not `nlink`; `getattr`
+  and `setmode` follow it at the end of `vfs_fs_ops`. `vfs_getattr` and
+  `vfs_setmode` take the mount the way `vfs_links` does (`mnt_lock_live`);
+  `vfs_links` has no generation check, so neither does this. A mount that
+  is gone reports the defaults (`getattr`) or `-EIO` (`setmode`).
+- **Number.** `SYS_FCHMOD` 135 is free on `c22-lock` (133 and 134 are P1).
+- **FAT32** reads the attribute byte through `ident_entry` (DDR-1213 P3.1)
+  at the handle's `(dirent_clus, dirent_off)`. An orphan handle (`gone`) or a
+  slot that is free, deleted or no longer this file's reports the defaults
+  (0644). `setmode` is `-EPERM` for every handle.
+- **SFS `setmode`** writes the inode block copy-on-write as `sfs_set_extra`
+  does, then commits once (`sfs_commit`; inside an open transaction the
+  commit is the transaction's). `sfs_do_create`'s `memset` is the only
+  place a fresh inode is made; every other writer reads the current block
+  first, so the mode survives writes, truncates and link-count changes.
+- **Arms.** W1 and W2 on the SFS run after FL15 (P1.6 ended there), W4 on
+  the FAT32 run after FL1F. W3k is bit 2048 of `sfs_selftest_journal`.
+- **W5 runs in VFSTEST3, not the SFS run** (P2.1 item 2 said the SFS run).
+  `/ext4` is routed only for paths on the system root (DDR-1213 P4.1), and
+  the SFS run is rooted on SFS, so its open of `/ext4/EXT4.TXT` was
+  `-ENOENT` (first local boot: `PRADYOS_VFS_W5 r=-1002`, the probe's
+  open-failure code). VFSTEST3 is the system-rooted run that already does
+  M1 to M3 through `/sfs` and `/fat`; W5 follows `arm_m`.
+- **`smoke-vfs` gains `ext4-image`** (P2.1 item 2). Its ext4 disk is attached
+  by `boot_test.sh` whenever `build/ext4.img` exists, so a local tree that
+  already has the image boots the same disks as CI.

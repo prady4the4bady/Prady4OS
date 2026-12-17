@@ -84,6 +84,27 @@ void vfs_ofd_put(struct vfs_ofd *o);
 /* DDR-1213 P1.3: take/release the description's lock, recording it in the
  * current thread's `ofd_held`, so sched_exit can release a lock a killed
  * thread still holds (yield() ends a SIGKILLed thread mid-syscall). */
+/* DDR-1216 P1: advisory locks. flock is owned by the description, POSIX
+ * record locks by the process (tgid). Ranges are [start, end), end
+ * UINT64_MAX to end of file; types VFS_LK_SH / VFS_LK_EX, 0 to unlock. */
+#define VFS_LK_SH    1
+#define VFS_LK_EX    2
+#define VFS_LK_FLOCK 1
+#define VFS_LK_POSIX 2
+#define VFS_LOCK_SH  1
+#define VFS_LOCK_EX  2
+#define VFS_LOCK_NB  4
+#define VFS_LOCK_UN  8
+struct vfs_lock_info { int found; uint64_t start, end; uint8_t type; int pid; };
+long vfs_flock(struct vfs_ofd *o, int op);
+long vfs_posix_lock(struct vfs_ofd *o, int pid, uint64_t start, uint64_t end,
+                    uint8_t type, int block);
+long vfs_posix_getlk(struct vfs_ofd *o, int pid, uint64_t start, uint64_t end,
+                     uint8_t type, struct vfs_lock_info *out);
+/* The POSIX close rule (close, dup2, exec): pid's records on o's inode go. */
+void vfs_lock_close(int pid, struct vfs_ofd *o);
+/* P1.3: the last thread of process pid has exited. */
+void vfs_lock_exit(int pid);
 void vfs_ofd_lock(struct vfs_ofd *o);
 void vfs_ofd_unlock(struct vfs_ofd *o);
 /* Called by sched_exit for the exiting thread: release a held description
@@ -172,6 +193,17 @@ struct vfs_fs_ops {
      * reused (SFS): a name change drops only its own entry. 0 (FAT32): a
      * name change clears the mount's whole table. */
     int nc_exact;
+    /* DDR-1213 P5.1: hard links. link adds a name for old_path's file; links
+     * is its link count. unlink and rename may return 1: done, and the inode
+     * they took a name from still has another one. */
+    int (*link)(void *ctx, const char *old_path, const char *new_path);
+    int (*links)(void *ctx, const struct vfs_file *f);
+    /* DDR-1216 P2: owner and mode. getattr: 0 and the permission bits
+     * (& 07777), uid and gid; -1 lets the VFS report the defaults. setmode:
+     * 0 or a negative errno. NULL: the defaults, and setmode is -EPERM. */
+    int (*getattr)(void *ctx, const struct vfs_file *f, uint32_t *mode,
+                   uint32_t *uid, uint32_t *gid);
+    int (*setmode)(void *ctx, const struct vfs_file *f, uint32_t mode);
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);
@@ -190,6 +222,13 @@ int  vfs_default_mnt(void);
  * device; paths on the system root under /<name> resolve on its newest mount. */
 #define VFS_PATH_MAX 256
 void vfs_mount_point(const char *name, unsigned blk);
+/* DDR-1213 P5.1: SYS_LINK, and fstat's st_nlink (1 without a links op). */
+int  vfs_link(cap_t cap, int mnt, const char *old_path, const char *new_path);
+int  vfs_links(const struct vfs_file *f);
+/* DDR-1216 P2: fstat's mode, uid and gid (defaults 0644, 0, 0), and
+ * SYS_FCHMOD (CAP_FS_WRITE in the fd's capability). */
+void vfs_getattr(const struct vfs_file *f, uint32_t *mode, uint32_t *uid, uint32_t *gid);
+int  vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode);
 int  vfs_unmount(int mnt);             /* release a mount (frees FS resources)   */
 /* DDR-866: set a file's length. Requires CAP_FS_WRITE — truncate destroys
  * data exactly as a write does, so it is gated as a write, not as metadata. */

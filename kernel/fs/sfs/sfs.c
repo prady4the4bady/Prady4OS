@@ -872,6 +872,7 @@ static int sfs_do_create(struct sfs_ctx *c, uint64_t parent,
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
     memset(in, 0, SFS_BLOCK_SIZE);
     if (is_dir) in->flags = SFS_INO_DIR;        /* DDR-738: directory inode */
+    in->mode = (uint16_t)(SFS_MODE_SET | (is_dir ? 0755 : 0644));   /* DDR-1216 P2 */
     wr_block(c, iblk, in);
     pmm_free_page(ip);
 
@@ -1461,6 +1462,46 @@ static int sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_
     return nr;
 }
 
+/* DDR-1213 P5.1: a file's extra names (links - 1) live in the inode's
+ * reserved0, 0 on every inode written before P5. -1 if unreadable. */
+static long sfs_extra(struct sfs_ctx *c, uint64_t ino) {
+    uint64_t ip = pmm_alloc_page();
+    if (!ip)
+        return -1;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    long x = inode_block_of(c, ino, in) ? (long)in->reserved0 : -1;
+    pmm_free_page(ip);
+    return x;
+}
+
+/* Move ino's extra-name count by d, copy-on-write, and queue the old inode
+ * block. Called last among a transaction's tree changes, so a failure here
+ * has queued nothing. No commit. */
+static int sfs_set_extra(struct sfs_ctx *c, uint64_t ino, int d) {
+    uint64_t ip = pmm_alloc_page();
+    if (!ip)
+        return -ENOMEM;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    uint64_t oiblk = inode_block_of(c, ino, in);
+    long x = oiblk ? (long)in->reserved0 + d : -1;
+    if (x < 0 || x > 65535) {
+        pmm_free_page(ip);
+        return x > 65535 ? -EMLINK : -EIO;
+    }
+    in->reserved0 = (uint32_t)x;
+    uint64_t niblk = alloc_block(c);
+    wr_block(c, niblk, in);
+    pmm_free_page(ip);
+    struct sfs_leaf_slot s;
+    memset(&s, 0, sizeof s);
+    s.key = SFS_KEY_INODE | ino;
+    s.v.ino.inode_block = niblk;
+    if (bt_insert(c, &s))
+        return -EIO;
+    free_run(c, oiblk, 1);                      /* pending until the commit */
+    return 0;
+}
+
 /* DDR-1213 P2c.1: a held file goes on the orphan list, published by the
  * commit that removes its last name. A full list keeps it in memory only
  * (freed at its last close; a crash leaks it). */
@@ -1506,6 +1547,25 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
      * DDR-1213 P2a: the runs are READ here but queued only after the tombstone
      * insert below succeeds. Queuing first left a failed insert with the file
      * still named and its blocks on the free list. */
+    /* DDR-1213 P5.1: a file with another name loses this one only: the
+     * tombstone, then the count lowered, in one commit; nothing is freed or
+     * orphaned, and 1 tells the VFS so. V11: skip this block. */
+    if (!kind && sfs_extra(c, ino) > 0) {        /* P5.3: kind from P3.7 */
+        uint64_t sroot = c->root_btree, snext = c->next_free;
+        uint64_t dkey = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
+        struct sfs_leaf_slot t;
+        memset(&t, 0, sizeof t);
+        t.key = dkey;                            /* tombstone */
+        if (bt_insert(c, &t) || sfs_set_extra(c, ino, -1)) {
+            c->root_btree = sroot;
+            c->next_free = snext;
+            return -1;
+        }
+        if (sfs_commit(c) != 0)
+            return -EIO;
+        return 1;
+    }
+
     uint64_t rs[5]; uint32_t rc_[5];
     int nr = name_only ? 0 : sfs_inode_runs(c, ino, rs, rc_);   /* -1: none */
 
@@ -1606,10 +1666,14 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
      * mirroring the emptiness rule sfs_unlink applies before removing one. */
     uint64_t dst_ino;
     int dst_file = 0;                    /* DDR-1213 P2c.3: a file is replaced */
+    long dextra = 0;                     /* DDR-1213 P5.1: its other names */
     int dl = sfs_do_lookup(c, nparent, nname, nlen, &dst_ino);
     if (dl == -EIO || dl == -ENOMEM)
         return dl;                       /* P3.5: not "absent" */
     if (dl == 0) {
+        if (dst_ino == ino)
+            return 0;                    /* P5.1: one file, two names: POSIX
+                                          * no-op (V17: not this test) */
         int dk = sfs_kind(c, dst_ino);   /* DDR-1213 P3.7 */
         if (dk < 0)
             return dk;
@@ -1619,6 +1683,7 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
                 return -1;               /* destination directory not empty */
         } else {
             dst_file = 1;
+            dextra = sfs_extra(c, dst_ino);
         }
     }
 
@@ -1651,14 +1716,148 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
         return -1;
     }
 
-    /* DDR-1213 P2c.3: a held destination's inode is an orphan from this
-     * commit on, so the list it publishes names it (as sfs_unlink's). */
-    if (dst_file && dst_held)
+    /* DDR-1213 P5.1: a replaced file with another name loses this one only
+     * (V16: skip). One with no other name: held, it is an orphan from this
+     * commit on (P2c.3); not held, its runs are freed by this commit. */
+    int kept = 0;
+    if (dst_file && dextra > 0) {
+        if (sfs_set_extra(c, dst_ino, -1)) {
+            c->root_btree = sroot;
+            c->next_free = snext;
+            return -1;
+        }
+        kept = 1;
+    } else if (dst_file && dst_held) {
         sfs_orphan_add(c, dst_ino);
+    } else if (dst_file) {
+        uint64_t rs[5]; uint32_t rc_[5];
+        int nr = sfs_inode_runs(c, dst_ino, rs, rc_);
+        for (int i = 0; i < nr; i++)
+            free_run(c, rs[i], rc_[i]);
+    }
 
     if (sfs_commit(c) != 0)              /* ONE commit covers both changes */
         return -EIO;                     /* DDR-1213 P2a */
+    return kept;
+}
+
+/* DDR-1213 P5.1: a second name for a file. The new name is inserted, then
+ * the count raised (which queues the old inode block last), in one commit; a
+ * failure restores the tree as sfs_rename does (P2b.5). */
+static int sfs_link(void *ctx, const char *old_path, const char *new_path) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    uint64_t oparent, nparent, ino;
+    const char *oname, *nname;
+    int olen, nlen;
+    if (sfs_walk(c, old_path, 0, &oparent, &oname, &olen) != 0 ||
+        sfs_do_lookup(c, oparent, oname, olen, &ino) != 0)
+        return -ENOENT;
+    int k = sfs_kind(c, ino);                    /* DDR-1213 P5.3 */
+    if (k < 0)
+        return k;
+    if (k)
+        return -EPERM;
+    if (sfs_walk(c, new_path, 0, &nparent, &nname, &nlen) != 0)
+        return -ENOENT;
+    if (nlen <= 0 || nlen > 255)
+        return -ENAMETOOLONG;
+    uint64_t nkey = (nparent << 32) | (uint64_t)sfs_name_hash32(nname, nlen);
+    struct sfs_leaf_slot s;
+    int pb = bt_search(c, nkey, &s);
+    if (pb == -EIO || pb == -ENOMEM)
+        return pb;                       /* DDR-1213 P3.5: not "absent" */
+    if (pb == 0 && s.v.dir.inode_num != 0)
+        return -EEXIST;                  /* a live entry (or hash twin) */
+    uint64_t sroot = c->root_btree, snext = c->next_free;
+    memset(&s, 0, sizeof s);
+    s.key = nkey;
+    s.v.dir.inode_num = ino;
+    s.v.dir.name_len = (uint8_t)nlen;
+    for (int i = 0; i < nlen; i++) s.v.dir.name[i] = nname[i];
+    int r = bt_insert(c, &s) ? -EIO : sfs_set_extra(c, ino, 1);   /* V12: 0 */
+    if (r) {
+        c->root_btree = sroot;
+        c->next_free = snext;
+        return r;
+    }
+    if (sfs_commit(c) != 0)
+        return -EIO;
     return 0;
+}
+
+static int sfs_links(void *ctx, const struct vfs_file *f) {
+    long x = sfs_extra((struct sfs_ctx *)ctx, f->cookie);
+    return x >= 0 ? (int)x + 1 : 1;
+}
+
+/* DDR-1216 P2.1 item 4: the stored permission bits, or the default (0644,
+ * 0755 for a directory) for an inode written before SFS_MODE_SET existed.
+ * A snapshot handle reports the defaults. 0, or -1 if the inode is gone. */
+static int sfs_attr(struct sfs_ctx *c, uint64_t ino, uint32_t *mode,
+                    uint32_t *uid, uint32_t *gid) {
+    uint64_t ip = pmm_alloc_page();
+    if (!ip)
+        return -1;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    int r = -1;
+    if (inode_block_of(c, ino, in)) {
+        if (in->mode & SFS_MODE_SET)                     /* V26: in->mode always */
+            *mode = in->mode & 07777;
+        else
+            *mode = (in->flags & SFS_INO_DIR) ? 0755 : 0644;
+        *uid = in->uid;
+        *gid = in->gid;
+        r = 0;
+    }
+    pmm_free_page(ip);
+    return r;
+}
+
+static int sfs_getattr(void *ctx, const struct vfs_file *f, uint32_t *mode,
+                       uint32_t *uid, uint32_t *gid) {
+    if (f->dirent_clus != 0)
+        return -1;                       /* a snapshot: the caller's defaults */
+    return sfs_attr((struct sfs_ctx *)ctx, f->cookie, mode, uid, gid);
+}
+
+/* Rewrite ino's inode block copy-on-write with `mode` as stored, and queue
+ * the old block once the new one is in the tree. No commit. */
+static int sfs_put_mode(struct sfs_ctx *c, uint64_t ino, uint16_t mode) {
+    uint64_t ip = pmm_alloc_page();
+    if (!ip)
+        return -ENOMEM;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    uint64_t oiblk = inode_block_of(c, ino, in);
+    if (!oiblk) {
+        pmm_free_page(ip);
+        return -EIO;
+    }
+    in->mode = mode;
+    uint64_t niblk = alloc_block(c);
+    wr_block(c, niblk, in);
+    pmm_free_page(ip);
+    struct sfs_leaf_slot s;
+    memset(&s, 0, sizeof s);
+    s.key = SFS_KEY_INODE | ino;
+    s.v.ino.inode_block = niblk;
+    if (bt_insert(c, &s))
+        return -EIO;
+    free_run(c, oiblk, 1);                      /* pending until the commit */
+    return 0;
+}
+
+static int sfs_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    if (f->dirent_clus != 0)
+        return -EROFS;                           /* a snapshot */
+    int r = sfs_put_mode(c, f->cookie, (uint16_t)(SFS_MODE_SET | (mode & 07777)));
+    if (r)                                       /* V25: return 0 before this */
+        return r;
+    return sfs_commit(c) != 0 ? -EIO : 0;
 }
 
 /* ---- mount / format / register ------------------------------------------- */
@@ -1892,6 +2091,7 @@ int sfs_format(struct blk_device *bd) {
     memset(b, 0, SFS_BLOCK_SIZE);
     struct sfs_inode *rin = (struct sfs_inode *)b;
     rin->flags = SFS_I_DIR;
+    rin->mode = (uint16_t)(SFS_MODE_SET | 0755);   /* DDR-1216 P2 */
     wr_block_bd(bd, 2, b);
 
     /* block 3: journal — zeroed (no pending transaction) */
@@ -2512,6 +2712,47 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
         if (ok) result |= 1024;
     }
 
+    /* (12) W3k, bit 2048 (DDR-1216 P2.1 item 1): an inode written before P2
+     *      holds mode 0 and uid 0. It must report 0644, uid 0, gid 0; then
+     *      setmode(0600) and a remount must report 0600, stored with
+     *      SFS_MODE_SET. */
+    {
+        uint64_t a0 = 0, ai = 0, ino12 = 0; uint32_t an = 0;
+        uint32_t m1 = 1, u1 = 1, g1 = 1, m2 = 1, u2 = 1, g2 = 1;
+        int set = 0;
+        ok = 0;
+        if (sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            set = st_put(c, "W3K", 13, w, &a0, &an, &ai) == 0 &&
+                  sfs_do_lookup(c, SFS_ROOT_INODE, "W3K", 3, &ino12) == 0 &&
+                  sfs_put_mode(c, ino12, 0) == 0 && sfs_commit(c) == 0 &&
+                  sfs_attr(c, ino12, &m1, &u1, &g1) == 0;
+            struct vfs_file f12;
+            memset(&f12, 0, sizeof f12);
+            f12.cookie = ino12;
+            set = set && sfs_setmode(c, &f12, 0600) == 0;
+            sfs_umount(c);
+        }
+        if (set && sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            uint64_t ip = pmm_alloc_page();
+            int stored = 0;
+            if (ip) {
+                struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+                stored = inode_block_of(c, ino12, in) &&
+                         in->mode == (SFS_MODE_SET | 0600);
+                pmm_free_page(ip);
+            }
+            ok = m1 == 0644 && u1 == 0 && g1 == 0 &&
+                 sfs_attr(c, ino12, &m2, &u2, &g2) == 0 &&
+                 m2 == 0600 && u2 == 0 && g2 == 0 && stored;
+            sfs_umount(c);
+        }
+        kputs("[sfs] oldmode ok="); kputdec((uint64_t)ok);
+        kputs(" m1="); kputdec(m1); kputs(" m2="); kputdec(m2); kputs("\r\n");
+        if (ok) result |= 2048;
+    }
+
     pmm_free_pages(wp, 4);
     pmm_free_pages(rp, 4);
     return result;
@@ -2608,6 +2849,10 @@ static const struct vfs_fs_ops sfs_ops = {
     .unlink     = sfs_unlink,
     .rename     = sfs_rename,        /* DDR-956 */
     .rename_keeps_dst = 1,           /* DDR-1213 P2b.3: one commit */
+    .link       = sfs_link,              /* DDR-1213 P5.1 */
+    .links      = sfs_links,
+    .getattr    = sfs_getattr,           /* DDR-1216 P2 */
+    .setmode    = sfs_setmode,
     .readdir    = sfs_readdir,
     .txn_begin  = sfs_txn_begin,
     .txn_commit = sfs_txn_commit,

@@ -10,6 +10,7 @@
 #include "pmm.h"
 #include "kheap.h"
 #include "string.h"
+#include "errno.h"     /* DDR-1216 P2: -EROFS */
 
 #define EXT4_MAGIC          0xEF53u
 #define EXT4_ROOT_INO       2u
@@ -301,6 +302,31 @@ static uint64_t ext4_ident(void *ctx, const struct vfs_file *f) {
     return (uint64_t)f->cookie | ((uint64_t)f->dirent_clus << 32);
 }
 
+/* DDR-1216 §3.2: ext4's own i_mode, i_uid and i_gid (low halves at 0, 2
+ * and 24; high halves at 120 and 122). Read-only: setmode is -EROFS. */
+static int ext4_getattr(void *ctx, const struct vfs_file *f, uint32_t *mode,
+                        uint32_t *uid, uint32_t *gid) {
+    struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    uint64_t inp = pmm_alloc_page();
+    if (!inp)
+        return -1;
+    uint8_t *inode = (uint8_t *)(uintptr_t)inp;
+    int r = -1;
+    if (e4_read_inode(c, (uint32_t)f->cookie, inode) == 0) {
+        *mode = rd16(inode, 0) & 07777;
+        *uid = rd16(inode, 2) | ((uint32_t)rd16(inode, 120) << 16);
+        *gid = rd16(inode, 24) | ((uint32_t)rd16(inode, 122) << 16);
+        r = 0;
+    }
+    pmm_free_page(inp);
+    return r;
+}
+
+static int ext4_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
+    (void)ctx; (void)f; (void)mode;
+    return -EROFS;
+}
+
 static const struct vfs_fs_ops ext4_ops = {
     .name    = "ext4",
     .mount   = ext4_mount,
@@ -310,6 +336,8 @@ static const struct vfs_fs_ops ext4_ops = {
     .umount  = ext4_umount,
     /* create/write/unlink/txn = NULL: read-only */
     .ident = ext4_ident,     /* DDR-1178 A4.2 */
+    .getattr = ext4_getattr, /* DDR-1216 P2 */
+    .setmode = ext4_setmode,
 };
 
 void ext4_register(void) {

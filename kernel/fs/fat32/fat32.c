@@ -997,6 +997,36 @@ static int fat32_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
     return 0;
 }
 
+/* DDR-1216 §3.2: FAT32 has no owner or mode. A directory reports 0755, a
+ * read-only file 0444, any other file 0644; uid and gid are 0. An orphan,
+ * or an entry that is free, deleted or no longer this handle's chain, gets
+ * the VFS defaults (-1). */
+static int fat32_getattr(void *ctx, const struct vfs_file *f, uint32_t *mode,
+                         uint32_t *uid, uint32_t *gid) {
+    struct fat32_ctx *c = (struct fat32_ctx *)ctx;
+    if (f->gone)
+        return -1;
+    int err;
+    uint8_t *de = ident_entry(c, ((uint64_t)f->dirent_clus << 16) | f->dirent_off,
+                              &err);
+    if (err)
+        return err;              /* P3.3: a failed read reports the defaults */
+    if (!de || de[0] == 0x00 || de[0] == 0xE5)
+        return -1;
+    uint32_t fc = ((uint32_t)rd16(de, 20) << 16) | rd16(de, 26);
+    if (fc != f->cookie)
+        return -1;
+    *mode = (de[11] & ATTR_DIRECTORY) ? 0755 : (de[11] & 0x01) ? 0444 : 0644;
+    *uid = 0;
+    *gid = 0;
+    return 0;
+}
+
+static int fat32_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
+    (void)ctx; (void)f; (void)mode;
+    return -EPERM;                               /* V27: return 0 */
+}
+
 static const struct vfs_fs_ops fat32_ops = {
     .name    = "fat32",
     .mount   = fat32_mount,
@@ -1019,6 +1049,8 @@ static const struct vfs_fs_ops fat32_ops = {
     .free_units      = fat32_free_units,
     .lookup          = fat32_lookup,             /* DDR-1213 P3.1 */
     .open_ident      = fat32_open_ident,
+    .getattr         = fat32_getattr,            /* DDR-1216 P2 */
+    .setmode         = fat32_setmode,
 };
 
 void fat32_register(void) {

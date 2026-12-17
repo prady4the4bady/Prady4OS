@@ -72,6 +72,7 @@ struct fd_entry *fd_get(struct tcb *t, int fd);
 
 /* Release an fd, dropping its reference on an FD_VFS description. */
 void fd_free(struct tcb *t, int fd);
+void fd_free_ex(struct tcb *t, int fd, int posix);   /* DDR-1216 P1.3 */
 
 /* fork: copy every fd entry from `src` to `dst`. An FD_VFS entry takes a
  * reference on the same open file description (DDR-1213 P1), so parent and

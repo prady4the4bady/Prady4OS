@@ -4026,7 +4026,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * gate that wedges. A pid of 0 is a probe that was never
                  * spawned (probe_enabled) and is skipped. */
                 {
-                    uint64_t dl = g_ticks + 400;
+                    uint64_t dl = g_ticks + 2000;   /* DDR-1216 P1.4: 20 s */
                     /* DDR-1016: bound derived from the array, not restated.
                      * Widening smnt_pid and leaving a literal 3 here would drop
                      * the new probe out of the wait silently -- the exact drift
@@ -4044,7 +4044,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 int jr = sfs_selftest_journal(sbd);
                 kputs("[sfs] journal ");
                 /* DDR-1213 P2a: bits 8..128 are arms I8..I10c, P2c.1's
-                 * 256 and 512 are I12 and I12b, and P2c.3's 1024 is I12c;
+                 * 256 and 512 are I12 and I12b, P2c.3's 1024 is I12c, and
+                 * DDR-1216 P2's 2048 is W3k;
                  * each prints its own line
                  * inside the self-test, so this line keeps 1|2|4. */
                 kputs(jr >= 0 && (jr & 7) == 7 ? "abort/commit/replay OK\r\n" : "FAIL\r\n");

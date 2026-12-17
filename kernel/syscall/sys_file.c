@@ -161,8 +161,12 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
             st.st_dev = (uint64_t)e->ofd->file->mnt + 1;
             st.st_ino = id + 1;
         }
-        st.st_mode    = S_IFREG | 0644;
-        st.st_nlink   = 1;
+        uint32_t md, uid, gid;                 /* DDR-1216 P2 */
+        vfs_getattr(e->ofd->file, &md, &uid, &gid);
+        st.st_mode    = S_IFREG | md;
+        st.st_uid     = uid;
+        st.st_gid     = gid;
+        st.st_nlink   = (uint64_t)vfs_links(e->ofd->file);   /* DDR-1213 P5.1 */
         st.st_blksize = 4096;
         st.st_blocks  = (int64_t)((e->ofd->file->size + 511) / 512);
     } else if (e->kind == FD_SHM) {
@@ -175,6 +179,23 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
     if (copyout((void __user *)(uintptr_t)ustat, &st, sizeof st) < 0)
         return -EFAULT;
     return 0;
+}
+
+/* DDR-1216 P2.1 item 6: fchmod(fd, mode), permission bits only. No owner
+ * check (no accounts before C3.1); the fd's capability must allow writing.
+ * Refused under a rollback log (DDR-1171), which does not record a mode. */
+static long sys_fchmod(long fd, long mode, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct fd_entry *e = fd_get(current_thread, (int)fd);
+    if (!e || e->kind != FD_VFS || !e->ofd)
+        return -EBADF;
+    if (current_thread->rb_log)
+        return -EPERM;
+    struct vfs_ofd *o = e->ofd;
+    vfs_ofd_lock(o);
+    int r = vfs_setmode(e->cap, o->file, (uint32_t)mode & 07777);
+    vfs_ofd_unlock(o);
+    return r;
 }
 
 /* DDR-866 (item 20): ftruncate(fd, len).
@@ -299,7 +320,129 @@ static long sys_rename(long uold, long unew, long a3, long a4, long a5, long a6)
     return (r < -1) ? r : -ENOENT;
 }
 
+/* DDR-1213 P5.1: link(old, new) within the caller's root (the VFS routes
+ * mount prefixes and refuses a cross-mount link with -EXDEV). A rollback task
+ * may not add a name it cannot undo, as for rename. Every result passes
+ * through: -EPERM is -1 here, and sfs_link returns -ENOENT itself. */
+static long sys_link(long uold, long unew, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (t->rb_log)
+        return -EPERM;
+    if (t->root_mnt < 0)
+        return -ENOENT;
+    char oldp[PATH_MAX], newp[PATH_MAX];
+    if (copyinstr(oldp, (const void __user *)(uintptr_t)uold, sizeof oldp, 0) < 0)
+        return -EFAULT;
+    if (copyinstr(newp, (const void __user *)(uintptr_t)unew, sizeof newp, 0) < 0)
+        return -EFAULT;
+    return vfs_link(t->fs_cap, t->root_mnt, oldp, newp);
+}
+
+/* ---- DDR-1216 P1: flock and fcntl record locks ---------------------- */
+struct k_flock {                       /* x86_64 Linux layout (musl's)     */
+    int16_t l_type, l_whence;
+    int64_t l_start, l_len;
+    int32_t l_pid;
+};
+#define K_F_GETLK  5
+#define K_F_SETLK  6
+#define K_F_SETLKW 7
+#define K_F_RDLCK  0
+#define K_F_WRLCK  1
+#define K_F_UNLCK  2
+
+static struct fd_entry *lk_fd(long fd) {
+    struct fd_entry *e = fd_get(current_thread, (int)fd);
+    return e && e->kind == FD_VFS && e->ofd ? e : 0;
+}
+
+static long sys_flock(long fd, long op, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct fd_entry *any = fd_get(current_thread, (int)fd);
+    if (!any)
+        return -EBADF;
+    struct fd_entry *e = lk_fd(fd);
+    if (!e)
+        return -EINVAL;                /* §2.2: only FD_VFS fds lock       */
+    return vfs_flock(e->ofd, (int)op);
+}
+
+static long sys_fcntl(long fd, long cmd, long arg, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    struct fd_entry *any = fd_get(current_thread, (int)fd);
+    if (!any)
+        return -EBADF;
+    if (cmd != K_F_GETLK && cmd != K_F_SETLK && cmd != K_F_SETLKW)
+        return -EINVAL;
+    struct fd_entry *e = lk_fd(fd);
+    if (!e)
+        return -EINVAL;
+    struct k_flock f;
+    if (copyin(&f, (const void __user *)(uintptr_t)arg, sizeof f) < 0)
+        return -EFAULT;
+    uint8_t type = f.l_type == K_F_RDLCK ? VFS_LK_SH : f.l_type == K_F_WRLCK ? VFS_LK_EX
+                 : f.l_type == K_F_UNLCK ? 0 : 0xff;
+    if (type == 0xff)
+        return -EINVAL;
+    if (cmd != K_F_GETLK) {            /* §2.3: the fd's access mode       */
+        if (type == VFS_LK_SH && !fd_can_read(e))  return -EBADF;
+        if (type == VFS_LK_EX && !fd_can_write(e)) return -EBADF;
+    }
+    int64_t base;
+    if (f.l_whence == 0)       base = 0;
+    else if (f.l_whence == 1)  base = (int64_t)e->ofd->off;
+    else if (f.l_whence == 2)  base = (int64_t)e->ofd->file->size;
+    else                       return -EINVAL;
+    int64_t s = base + f.l_start;
+    if ((f.l_start > 0 && s < base) || (f.l_start < 0 && s > base) || s < 0)
+        return -EINVAL;
+    uint64_t start, end;
+    if (f.l_len > 0) {
+        int64_t en = s + f.l_len;
+        if (en < s)
+            return -EINVAL;            /* overflow */
+        start = (uint64_t)s;
+        end = (uint64_t)en;
+    } else if (f.l_len == 0) {
+        start = (uint64_t)s;
+        end = UINT64_MAX;              /* to end of file */
+    } else {
+        int64_t st = s + f.l_len;      /* POSIX: backwards */
+        if (st < 0)
+            return -EINVAL;
+        start = (uint64_t)st;
+        end = (uint64_t)s;
+    }
+    int pid = (int)current_thread->tgid;
+    if (cmd == K_F_GETLK) {
+        if (!type)
+            return -EINVAL;
+        struct vfs_lock_info li;
+        long r = vfs_posix_getlk(e->ofd, pid, start, end, type, &li);
+        if (r)
+            return r;
+        if (li.found) {
+            f.l_type = li.type == VFS_LK_EX ? K_F_WRLCK : K_F_RDLCK;
+            f.l_whence = 0;
+            f.l_start = (int64_t)li.start;
+            f.l_len = li.end == UINT64_MAX ? 0 : (int64_t)(li.end - li.start);
+            f.l_pid = li.pid;
+        } else {
+            f.l_type = K_F_UNLCK;
+        }
+        if (copyout((void __user *)(uintptr_t)arg, &f, sizeof f) < 0)
+            return -EFAULT;
+        return 0;
+    }
+    return vfs_posix_lock(e->ofd, pid, start, end, type, cmd == K_F_SETLKW);
+}
+
 void sys_file_register(void) {
+    syscall_register(SYS_FLOCK, sys_flock);         /* DDR-1216 P1 */
+    syscall_register(SYS_FCNTL, sys_fcntl);
+    syscall_register(SYS_FCHMOD, sys_fchmod);       /* DDR-1216 P2 */
+    syscall_register(SYS_LINK, sys_link);           /* DDR-1213 P5.1 */
     syscall_register(SYS_OPEN,  sys_open);
     syscall_register(SYS_CLOSE, sys_close);
     syscall_register(SYS_FSTAT, sys_fstat);

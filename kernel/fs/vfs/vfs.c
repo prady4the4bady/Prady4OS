@@ -10,6 +10,8 @@
 #include "kheap.h"      /* DDR-1213 P1: kmalloc/kfree of struct vfs_ofd */
 #include "spinlock.h"
 #include "textcache.h"  /* DDR-1189 A6: shared text */
+#include "signal.h"     /* DDR-1216 P1: a lock wait ends on a signal */
+#include "console.h"    /* DDR-1216 P1.1: [vfs] locks left on free */
 
 static const struct vfs_fs_ops *g_fs[VFS_MAX_FS];
 static unsigned                 g_nfs;
@@ -38,6 +40,7 @@ static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
 static int unlink_r(cap_t cap, int mnt, const char *path);
 static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_path);
 static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size);
+static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path);
 
 /* DDR-1213 P3.1: the name cache's table and counters (its code is below,
  * before vfs_open). */
@@ -1146,6 +1149,20 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     return r;
 }
 
+/* DDR-1213 P5.1: both names on one mount, or -EXDEV, as rename. */
+int vfs_link(cap_t cap, int mnt, const char *old_path, const char *new_path) {
+    char *b1, *b2 = 0;
+    int m1 = mnt, m2 = mnt;
+    int r = vfs_route(&m1, &old_path, &b1);
+    if (r == 0) r = vfs_route(&m2, &new_path, &b2);
+    if (r == 0 && m1 != m2)
+        r = -EXDEV;
+    if (r == 0) r = link_r(cap, m1, old_path, new_path);
+    route_free(b1);
+    route_free(b2);
+    return r;
+}
+
 int vfs_readdir(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {
     char *b;
     int r = vfs_route(&mnt, &path, &b);
@@ -1777,6 +1794,8 @@ static void ino_orphan(struct vfs_mount *m, struct vfs_inode *ino) {
  * an orphan's also drops its cached pages (its storage is about to go) and
  * calls the driver's release, under the mount lock, only if the mount is
  * still the one the inode was made on. */
+static void lk_inode_gone(struct vfs_inode *ino);   /* DDR-1216 P1.1 */
+
 static void vfs_inode_put(struct vfs_inode *ino) {
     uint64_t fl = spin_lock_irqsave(&g_ino_lk);
     int last = --ino->refs == 0;
@@ -1788,6 +1807,7 @@ static void vfs_inode_put(struct vfs_inode *ino) {
     spin_unlock_irqrestore(&g_ino_lk, fl);
     if (!last)
         return;
+    lk_inode_gone(ino);                   /* DDR-1216 P1.1 item 4: a net */
     if (orphan && m && mnt_lock_live(m)) {
         if (m->gen == ino->mgen) {
             if (g_pc)
@@ -1971,6 +1991,10 @@ static int unlink_r(cap_t cap, int mnt, const char *path) {
     int keep = held && m->fs->release;
     nc_drop(m, (int)(m - g_mounts), path);   /* DDR-1213 P3.1 */
     int r = m->fs->unlink(m->ctx, path, keep);
+    if (r == 1) {                         /* DDR-1213 P5.1: a name remains, */
+        mnt_unlock(m);                    /* so the inode stays as it is    */
+        return 0;                         /* V15: fall through as for 0     */
+    }
     if (r == 0 && ucached) {
         int orphaned = 0;
         uint64_t fl = spin_lock_irqsave(&g_ino_lk);
@@ -2063,6 +2087,12 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
         }
     }
     int r = m->fs->rename(m->ctx, old_path, new_path, dorph);
+    /* DDR-1213 P5.1: 1 is success with the replaced inode still named
+     * elsewhere: it is not orphaned. */
+    if (r == 1) {
+        r = 0;
+        dorph = 0;
+    }
     if (r == 0) {                         /* DDR-1213 P3.3: the pre-rename */
         nc_drop(m, mi, old_path);         /* walk of new_path may have     */
         nc_drop(m, mi, new_path);         /* cached old_path's parts again */
@@ -2099,6 +2129,64 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
     }
     if (r == 0)                           /* DDR-1189 A6.3 (D9e) */
         tc_drop_mount(mi);
+    mnt_unlock(m);
+    return r;
+}
+
+/* DDR-1213 P5.1: a second name for a file. Without a link op: -EPERM on a
+ * filesystem that can create files (FAT32, pdrive; operator Q3), -EROFS on
+ * one that cannot (ext4). The new name's cache entry is dropped first, so a
+ * cached miss cannot hide the new name (L5). */
+static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path) {
+    struct vfs_mount *m = mnt_get(mnt);
+    if (!m)
+        return -ENODEV;
+    if (!cap_ok(cap, CAP_FS_WRITE))
+        return -EPERM;
+    if (!m->fs->link)
+        return m->fs->create ? -EPERM : -EROFS;
+    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    nc_drop(m, (int)(m - g_mounts), new_path);   /* V14: not here */
+    int r = m->fs->link(m->ctx, old_path, new_path);
+    mnt_unlock(m);
+    return r;
+}
+
+int vfs_links(const struct vfs_file *f) {
+    struct vfs_mount *m = mnt_get(f->mnt);
+    if (!m || !m->fs->links)
+        return 1;
+    if (!mnt_lock_live(m)) return 1;
+    int n = m->fs->links(m->ctx, f);
+    mnt_unlock(m);
+    return n > 0 ? n : 1;
+}
+
+void vfs_getattr(const struct vfs_file *f, uint32_t *mode, uint32_t *uid, uint32_t *gid) {
+    *mode = 0644;
+    *uid = 0;
+    *gid = 0;
+    struct vfs_mount *m = mnt_get(f->mnt);
+    if (!m || !m->fs->getattr)
+        return;
+    if (!mnt_lock_live(m)) return;
+    uint32_t md = 0, u = 0, g = 0;
+    if (m->fs->getattr(m->ctx, f, &md, &u, &g) == 0) {
+        *mode = md & 07777;
+        *uid = u;
+        *gid = g;
+    }
+    mnt_unlock(m);
+}
+
+int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
+    struct vfs_mount *m = mnt_get(f->mnt);
+    if (!m || !cap_ok(cap, CAP_FS_WRITE))
+        return -EPERM;
+    if (!m->fs->setmode)
+        return -EPERM;
+    if (!mnt_lock_live(m)) return -EIO;
+    int r = m->fs->setmode(m->ctx, f, mode & 07777);
     mnt_unlock(m);
     return r;
 }
@@ -2328,6 +2416,360 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
 /* DDR-1213 P1: open file descriptions; P2b: vfs_open_desc makes them, bound
  * to their inode. A zeroed struct kmutex is an unlocked one. */
 
+/* ---- DDR-1216 P1 (P1.1, P1.3, P1.5): advisory file locks ----------------
+ *
+ * flock (owner: the description) and POSIX record locks (owner: the process,
+ * its tgid) on the P2b inode, kept apart: the two kinds never conflict. One
+ * static pool of VFS_LK_MAX records and one of VFS_LK_WAITERS waiters, under
+ * g_lk_lk, a leaf lock (nothing is taken under it; no inode reference is
+ * taken or put under it, P1.5). Ranges are [start, end), end UINT64_MAX for
+ * "to end of file". Advisory: read and write do not look at them. */
+#define VFS_LK_MAX      256
+#define VFS_LK_PER_PROC 32
+#define VFS_LK_WAITERS  64
+#define VFS_LK_DLSTEPS  16
+
+struct vfs_lock {
+    struct vfs_inode *ino;               /* 0: free slot                   */
+    uint64_t start, end;
+    uint8_t  type;                       /* VFS_LK_SH / VFS_LK_EX          */
+    uint8_t  kind;                       /* VFS_LK_FLOCK / VFS_LK_POSIX    */
+    int      pid;                        /* POSIX owner (tgid)             */
+    struct vfs_ofd *ofd;                 /* flock owner                    */
+};
+struct vfs_lkw {                         /* one sleeper and what it wants  */
+    struct tcb *t;                       /* 0: free slot                   */
+    volatile int done;
+    struct vfs_inode *ino;
+    uint64_t start, end;
+    uint8_t  type, kind;
+    int      pid;
+    struct vfs_ofd *ofd;
+};
+static struct vfs_lock g_lk[VFS_LK_MAX];
+static struct vfs_lkw  g_lkw[VFS_LK_WAITERS];
+static spinlock_t g_lk_lk = SPINLOCK_INIT;
+
+/* g_lk_lk held. Does record l block (kind, owner, [s, e), type) on ino? */
+static int lk_conflicts(const struct vfs_lock *l, struct vfs_inode *ino,
+                        uint8_t kind, int pid, const struct vfs_ofd *ofd,
+                        uint64_t s, uint64_t e, uint8_t type) {
+    if (l->ino != ino || l->kind != kind)
+        return 0;
+    if (kind == VFS_LK_POSIX ? l->pid == pid : l->ofd == ofd)
+        return 0;                        /* one owner never blocks itself  */
+    if (l->end <= s || e <= l->start)
+        return 0;
+    return l->type == VFS_LK_EX || type == VFS_LK_EX;   /* V18: return 1  */
+}
+
+static struct vfs_lock *lk_find_conflict(struct vfs_inode *ino, uint8_t kind,
+                                         int pid, const struct vfs_ofd *ofd,
+                                         uint64_t s, uint64_t e, uint8_t type) {
+    for (int i = 0; i < VFS_LK_MAX; i++)
+        if (lk_conflicts(&g_lk[i], ino, kind, pid, ofd, s, e, type))
+            return &g_lk[i];
+    return 0;
+}
+
+/* g_lk_lk held. Every sleeper rechecks (§2.4: every removal wakes all). */
+static void lk_wake_all(void) {
+    for (int i = 0; i < VFS_LK_WAITERS; i++)
+        if (g_lkw[i].t && !g_lkw[i].done) {
+            g_lkw[i].done = 1;
+            sched_unblock(g_lkw[i].t);
+        }
+}
+
+/* g_lk_lk held. Would the POSIX owner `pid`, waiting for record `c`, close a
+ * cycle back to itself? Follows "the owner I would wait for is waiting for a
+ * lock held by ..." at most VFS_LK_DLSTEPS steps; at the bound it says no
+ * (it sleeps; no false -EDEADLK). */
+static int lk_deadlock(int pid, const struct vfs_lock *c) {
+    int owner = c->pid;
+    for (int step = 0; step < VFS_LK_DLSTEPS; step++) {
+        if (owner == pid)
+            return 1;
+        const struct vfs_lkw *w = 0;
+        for (int i = 0; i < VFS_LK_WAITERS; i++)
+            if (g_lkw[i].t && g_lkw[i].kind == VFS_LK_POSIX && g_lkw[i].pid == owner) {
+                w = &g_lkw[i];
+                break;
+            }
+        if (!w)
+            return 0;
+        const struct vfs_lock *n = lk_find_conflict(w->ino, VFS_LK_POSIX, w->pid,
+                                                    0, w->start, w->end, w->type);
+        if (!n)
+            return 0;
+        owner = n->pid;
+    }
+    return 0;
+}
+
+static int lk_count(int pid, struct vfs_inode *ino) {   /* POSIX, g_lk_lk held */
+    int n = 0;
+    for (int i = 0; i < VFS_LK_MAX; i++)
+        if (g_lk[i].ino && g_lk[i].kind == VFS_LK_POSIX && g_lk[i].pid == pid &&
+            (!ino || g_lk[i].ino == ino))
+            n++;
+    return n;
+}
+
+/* g_lk_lk held, no conflict. Apply a POSIX set or unlock (type 0) of
+ * [s, e) for `pid` on `ino`: what the range overlaps is replaced, pieces
+ * outside it stay, same-type neighbours merge. Built in a local list and
+ * committed only when it fits (-ENOLCK otherwise, nothing changed). */
+struct lk_piece { uint64_t start, end; uint8_t type; };
+static int lk_posix_apply(int pid, struct vfs_inode *ino, uint64_t s, uint64_t e,
+                          uint8_t type) {
+    struct lk_piece p[VFS_LK_PER_PROC + 3];
+    int np = 0, old = 0;
+    for (int i = 0; i < VFS_LK_MAX; i++) {
+        struct vfs_lock *l = &g_lk[i];
+        if (!l->ino || l->ino != ino || l->kind != VFS_LK_POSIX || l->pid != pid)
+            continue;
+        old++;
+        if (l->end <= s || e <= l->start) {               /* untouched      */
+            p[np++] = (struct lk_piece){ l->start, l->end, l->type };
+            continue;
+        }
+        /* V21: an unlock keeps no pieces (continue here when type == 0). */
+        if (l->start < s)                                 /* left piece     */
+            p[np++] = (struct lk_piece){ l->start, s, l->type };
+        if (l->end > e)                                   /* right piece    */
+            p[np++] = (struct lk_piece){ e, l->end, l->type };
+    }
+    if (type)
+        p[np++] = (struct lk_piece){ s, e, type };
+    /* Merge same-type pieces that touch or overlap. */
+    for (int changed = 1; changed; ) {
+        changed = 0;
+        for (int a = 0; a < np && !changed; a++)
+            for (int b = 0; b < np; b++) {
+                if (a == b || p[a].type != p[b].type)
+                    continue;
+                if (p[a].end < p[b].start || p[b].end < p[a].start)
+                    continue;
+                if (p[b].start < p[a].start) p[a].start = p[b].start;
+                if (p[b].end > p[a].end)     p[a].end = p[b].end;
+                p[b] = p[--np];
+                changed = 1;
+                break;
+            }
+    }
+    int others = lk_count(pid, 0) - old;
+    if (others + np > VFS_LK_PER_PROC)
+        return -ENOLCK;
+    int freeslots = 0;
+    for (int i = 0; i < VFS_LK_MAX; i++)
+        if (!g_lk[i].ino)
+            freeslots++;
+    if (np > freeslots + old)
+        return -ENOLCK;
+    for (int i = 0; i < VFS_LK_MAX; i++) {
+        struct vfs_lock *l = &g_lk[i];
+        if (l->ino == ino && l->kind == VFS_LK_POSIX && l->pid == pid)
+            l->ino = 0;
+    }
+    for (int i = 0, k = 0; k < np && i < VFS_LK_MAX; i++) {
+        if (g_lk[i].ino)
+            continue;
+        g_lk[i] = (struct vfs_lock){ ino, p[k].start, p[k].end, p[k].type,
+                                     VFS_LK_POSIX, pid, 0 };
+        k++;
+    }
+    lk_wake_all();                       /* a shrink or unlock may unblock */
+    return 0;
+}
+
+/* Set a lock, or (POSIX type 0 / flock unlock) remove one. `block`: sleep on
+ * conflict (flock without LOCK_NB, F_SETLKW). For POSIX, *d is the change in
+ * this process's records on ino (P1.5). */
+static long lk_set(uint8_t kind, struct vfs_inode *ino, struct vfs_ofd *ofd, int pid,
+                   uint64_t s, uint64_t e, uint8_t type, int block, int *d) {
+    struct tcb *t = current_thread;
+    struct vfs_lkw *w = 0;
+    long r;
+    uint64_t fl = spin_lock_irqsave(&g_lk_lk);
+    int before = kind == VFS_LK_POSIX ? lk_count(pid, ino) : 0;
+    if (kind == VFS_LK_FLOCK) {
+        /* A conversion removes the old lock first, as Linux does. */
+        for (int i = 0; i < VFS_LK_MAX; i++)
+            if (g_lk[i].ino == ino && g_lk[i].kind == VFS_LK_FLOCK && g_lk[i].ofd == ofd) {
+                g_lk[i].ino = 0;
+                lk_wake_all();
+            }
+    }
+    __atomic_store_n(&t->fx_lock, &g_lk_lk, __ATOMIC_SEQ_CST);
+    for (;;) {
+        struct vfs_lock *c = type ? lk_find_conflict(ino, kind, pid, ofd, s, e, type) : 0;
+        if (!c) {
+            if (kind == VFS_LK_POSIX) {
+                r = lk_posix_apply(pid, ino, s, e, type);
+            } else if (!type) {
+                r = 0;                   /* LOCK_UN: removed above         */
+            } else {
+                r = -ENOLCK;
+                for (int i = 0; i < VFS_LK_MAX; i++)
+                    if (!g_lk[i].ino) {
+                        g_lk[i] = (struct vfs_lock){ ino, 0, UINT64_MAX, type,
+                                                     VFS_LK_FLOCK, 0, ofd };
+                        r = 0;
+                        break;
+                    }
+            }
+            break;
+        }
+        if (!block) { r = -EAGAIN; break; }
+        if (kind == VFS_LK_POSIX && lk_deadlock(pid, c)) { r = -EDEADLK; break; }   /* V22: 0 */
+        if (signal_interruptible(t) || signal_kill_pending(t) ||
+            signal_fatal_pending(t)) { r = -EINTR; break; }      /* V24: skip */
+        if (!w) {
+            for (int i = 0; i < VFS_LK_WAITERS; i++)
+                if (!g_lkw[i].t) { w = &g_lkw[i]; break; }
+            if (!w) { r = -ENOLCK; break; }
+            *w = (struct vfs_lkw){ t, 0, ino, s, e, type, kind, pid, ofd };
+        }
+        w->done = 0;
+        /* P1.1 item 2: 10 ticks is a backstop; a removal or a signal
+         * (futex_kick through fx_lock) ends the sleep sooner. */
+        sched_block_timeout(&g_lk_lk, &w->done, 10);
+    }
+    if (w)
+        w->t = 0;
+    __atomic_store_n(&t->fx_lock, (spinlock_t *)0, __ATOMIC_SEQ_CST);
+    if (d)
+        *d = kind == VFS_LK_POSIX ? lk_count(pid, ino) - before : 0;
+    spin_unlock_irqrestore(&g_lk_lk, fl);
+    return r;
+}
+
+static void ino_get_n(struct vfs_inode *ino, int n) {
+    uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+    ino->refs += n;
+    spin_unlock_irqrestore(&g_ino_lk, fl);
+}
+
+static struct vfs_inode *lk_ino(struct vfs_ofd *o) {
+    return o && o->ino && o->ino->f.keyed ? o->ino : 0;
+}
+
+long vfs_flock(struct vfs_ofd *o, int op) {
+    struct vfs_inode *ino = lk_ino(o);
+    if (!ino)
+        return -EINVAL;
+    int nb = (op & VFS_LOCK_NB) != 0;
+    op &= ~VFS_LOCK_NB;
+    uint8_t type = op == VFS_LOCK_SH ? VFS_LK_SH : op == VFS_LOCK_EX ? VFS_LK_EX
+                 : op == VFS_LOCK_UN ? 0 : 0xff;
+    if (type == 0xff)
+        return -EINVAL;
+    return lk_set(VFS_LK_FLOCK, ino, o, 0, 0, UINT64_MAX, type, !nb, 0);
+}
+
+long vfs_posix_lock(struct vfs_ofd *o, int pid, uint64_t s, uint64_t e,
+                    uint8_t type, int block) {
+    struct vfs_inode *ino = lk_ino(o);
+    if (!ino)
+        return -EINVAL;
+    /* P1.5: take 2 references before the lock (the most one call can add),
+     * give back 2 - d after it. The caller holds the description, so it
+     * holds the inode. V24d: no references at all. */
+    ino_get_n(ino, 2);
+    int d = 0;
+    long r = lk_set(VFS_LK_POSIX, ino, 0, pid, s, e, type, block, &d);
+    for (int i = 0; i < 2 - d; i++)
+        vfs_inode_put(ino);
+    return r;
+}
+
+long vfs_posix_getlk(struct vfs_ofd *o, int pid, uint64_t s, uint64_t e,
+                     uint8_t type, struct vfs_lock_info *out) {
+    struct vfs_inode *ino = lk_ino(o);
+    if (!ino)
+        return -EINVAL;
+    uint64_t fl = spin_lock_irqsave(&g_lk_lk);
+    struct vfs_lock *c = lk_find_conflict(ino, VFS_LK_POSIX, pid, 0, s, e, type);
+    out->found = c != 0;
+    if (c) {
+        out->start = c->start;
+        out->end = c->end;
+        out->type = c->type;
+        out->pid = c->pid;
+    }
+    spin_unlock_irqrestore(&g_lk_lk, fl);
+    return 0;
+}
+
+/* Remove what matches; return how many POSIX records went, filling inos[]
+ * (up to max) with their inodes. g_lk_lk taken here. */
+static int lk_remove(int kind, int pid, struct vfs_inode *ino,
+                     const struct vfs_ofd *ofd, struct vfs_inode **inos, int max) {
+    int n = 0;
+    uint64_t fl = spin_lock_irqsave(&g_lk_lk);
+    for (int i = 0; i < VFS_LK_MAX; i++) {
+        struct vfs_lock *l = &g_lk[i];
+        if (!l->ino || l->kind != kind)
+            continue;
+        if (ino && l->ino != ino)
+            continue;
+        if (kind == VFS_LK_POSIX ? l->pid != pid : l->ofd != ofd)
+            continue;
+        if (kind == VFS_LK_POSIX) {
+            if (n >= max)
+                continue;                /* the caller loops for the rest */
+            if (inos)
+                inos[n] = l->ino;
+            n++;
+        }
+        l->ino = 0;
+    }
+    lk_wake_all();
+    spin_unlock_irqrestore(&g_lk_lk, fl);
+    return n;
+}
+
+/* The POSIX close rule: any close by `pid` of an fd on ino ends all its
+ * record locks there. Called before the description's own put. */
+void vfs_lock_close(int pid, struct vfs_ofd *o) {
+    struct vfs_inode *ino = lk_ino(o);
+    if (!ino || !pid)
+        return;
+    int n = lk_remove(VFS_LK_POSIX, pid, ino, 0, 0, VFS_LK_MAX);
+    for (int i = 0; i < n; i++)
+        vfs_inode_put(ino);
+}
+
+/* P1.3: the process `pid` has ended; its records go, then their inodes'
+ * references (a put may be an orphan's last). */
+void vfs_lock_exit(int pid) {
+    struct vfs_inode *inos[VFS_LK_PER_PROC];
+    int n;
+    do {
+        n = lk_remove(VFS_LK_POSIX, pid, 0, 0, inos, VFS_LK_PER_PROC);
+        for (int i = 0; i < n; i++)
+            vfs_inode_put(inos[i]);
+    } while (n == VFS_LK_PER_PROC);
+}
+
+/* P1.1 item 4: the inode's last put. Nothing should remain (P1.3); a record
+ * that does would name freed memory, so it goes, loudly. */
+static void lk_inode_gone(struct vfs_inode *ino) {
+    int left = 0;
+    uint64_t fl = spin_lock_irqsave(&g_lk_lk);
+    for (int i = 0; i < VFS_LK_MAX; i++)
+        if (g_lk[i].ino == ino) {
+            g_lk[i].ino = 0;
+            left++;
+        }
+    if (left)
+        lk_wake_all();
+    spin_unlock_irqrestore(&g_lk_lk, fl);
+    if (left)
+        kputs("[vfs] locks left on free\r\n");
+}
+
 void vfs_ofd_get(struct vfs_ofd *o) {
     __atomic_add_fetch(&o->refs, 1, __ATOMIC_RELAXED);
 }
@@ -2335,6 +2777,7 @@ void vfs_ofd_get(struct vfs_ofd *o) {
 void vfs_ofd_put(struct vfs_ofd *o) {
     if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) == 0) {
         struct vfs_inode *ino = o->ino;
+        lk_remove(VFS_LK_FLOCK, 0, ino, o, 0, 0);   /* DDR-1216: V19 skip */
         kfree(o);
         if (ino)
             vfs_inode_put(ino);           /* DDR-1213 P2b */
