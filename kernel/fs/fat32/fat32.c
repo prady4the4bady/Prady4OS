@@ -597,7 +597,10 @@ static int fat32_create(void *ctx, const char *path, struct vfs_file *out) {
     if (!dir)
         return -1;
     struct dirent_info ex;
-    if (dir_scan(c, dir, leaf, leaf_len, 0, 0, &ex) == 0)
+    int er = dir_scan(c, dir, leaf, leaf_len, 0, 0, &ex);
+    if (er == -EIO)
+        return -EIO;                             /* P3.5: not "absent" */
+    if (er == 0)
         return -1;                               /* already exists */
 
     uint32_t slot_clus; uint16_t slot_off;
@@ -813,7 +816,10 @@ static int fat32_rename(void *ctx, const char *old_path, const char *new_path,
      * comp_key folds to one 8.3 key. Compared by entry location, not by path
      * string, because the strings differ while the record does not. */
     struct dirent_info nd;
-    int have_dst = (dir_scan(c, ndir, nleaf, nlen, 0, 0, &nd) == 0);
+    int dr = dir_scan(c, ndir, nleaf, nlen, 0, 0, &nd);
+    if (dr == -EIO)
+        return -EIO;                             /* P3.5: not "absent" */
+    int have_dst = (dr == 0);
     if (have_dst) {
         if (nd.ent_clus == od.ent_clus && nd.ent_off == od.ent_off)
             return 0;                            /* POSIX no-op */

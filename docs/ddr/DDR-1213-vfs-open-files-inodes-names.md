@@ -1629,7 +1629,7 @@ Two findings on `2bce02f`, both checked against the code.
    the destination and writes another. P3.4 made this path; before it the
    scan went on through stale bytes, which was wrong in other ways. Fix: both
    return `-EIO` on a `dir_scan` result of `-EIO` before changing anything.
-   The other callers (`resolve_dir`, `fat32_open`, readdir, unlink, the
+   The other callers (`walk_dir`, `resolve_parent`, `fat32_open`, readdir, unlink, the
    rename source) change nothing when a name is missing, so they stay as
    they are.
 2. **SFS lookup reads are unchecked too** (4957999741). `rd_block` drops the
