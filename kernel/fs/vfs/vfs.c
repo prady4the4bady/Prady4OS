@@ -2115,7 +2115,7 @@ static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path
     if (!m->fs->link)
         return m->fs->create ? -EPERM : -EROFS;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
-    nc_drop(m, (int)(m - g_mounts), new_path);   /* V14: not here */
+    /* MUTANT V14: no nc_drop */
     int r = m->fs->link(m->ctx, old_path, new_path);
     mnt_unlock(m);
     return r;
