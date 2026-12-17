@@ -2211,6 +2211,44 @@ P3.5 said `sfs_link` would follow the rule when P5 is brought up to date:
 V11's edit moves with the line it disables (`if (0 && !kind && ...)`), and
 its target stays L2. **Not gated** (no block-device fault injection).
 
+#### P5.4 An unreadable link count is neither zero nor a count (Codex and CodeRabbit on #207, Dec 17)
+
+Two findings on `1b1d45a` name one mechanism:
+
+- `sfs_extra` returns -1 when it cannot read the count. `sfs_unlink` tests
+  `sfs_extra(c, ino) > 0`, so -1 reads as "no other name": the unlink frees
+  the inode's runs while another name still points at them (Codex, P1).
+  `sfs_rename` takes `dextra` the same way for a replaced destination.
+- Both helpers read the inode through `inode_block_of`, whose `rd_block`
+  ignores the device's result. A failed read leaves the page as it was
+  allocated (not zeroed), so `sfs_set_extra` can write a stale size, stale
+  extents and a stale `reserved0` into the new inode block and then free
+  the valid one (CodeRabbit, Major).
+
+Fix, following P3.5 (a failed read is neither a name nor its absence):
+
+- `sfs_extra` searches the inode key and reads the block with
+  `rd_block_chk`. It returns `-ENOMEM` or `-EIO` on failure, 0 when the
+  inode has no record (no extra names, as `sfs_kind` reads a missing
+  record), else `reserved0`.
+- `sfs_set_extra` reads the same way and returns `-EIO` on a failed read
+  or a missing record, before it allocates or writes anything.
+- `sfs_unlink` takes the count once, before any change, and returns its
+  negative result. `sfs_rename` returns a negative `dextra` before step 1.
+- `sfs_links` (fstat) keeps reporting 1 when the count cannot be read: it
+  changes nothing on disk.
+
+Sentinels (CodeRabbit, Minor): the runner matches each extra sentinel as a
+fixed substring, so `PRADYOS_VFS_L4 r=-1` also matches `r=-17`. `say` in
+`user/vfstest.c` now ends every line with ` .`, and the nine L sentinels
+end with it, so each P5 arm matches its whole last value. The other
+sentinels in the runner keep the prefix exposure; that is a runner-wide
+change outside P5 and is recorded here as a limit.
+
+V11 to V17 are unchanged: each mutant's value fails the shorter sentinel,
+so it fails the longer one too. The read-failure paths are **not gated**
+(no block-device fault injection), as for P3.5.
+
 ## 3. Costs and limits
 
 - Size: P1 to P5 add code to `kernel.bin`. With #186's 1,900,544 B gate

@@ -8655,4 +8655,17 @@ QEMU (TCG) only, not verified on real hardware.
 - **Not gated:** the stored uid and gid (nothing can set a value other than 0 before C3.1); FAT32's 0444 and 0755; ext4's reported mode; the snapshot defaults.
 - **Locally:** zero warnings (kernel and the host `mkfs.sfs`, `sfs_readback`); `kernel.bin` default 1,778,208 B. smoke-vfs (W1 `mode=0100644 uid=0 gid=0`, W2 `r=0 mode=0100600`, W4 `r=-1 mode=0100644`, W5 `r=-30`), smoke-fs, smoke-fs-sfs-rw, smoke-fs-liveness (`[sfs] oldmode ok=1`), smoke-shell, smoke-pagecache, smoke-fs-ext4 PASS (TCG).
 
+## 2026-12-17 — DDR-1215 Amendment 2: probe-pack allocation retry and comma escape (#196 review)
+
+- **A2.1:** `pack_init` allocates its table page before leaving `PK_UNINIT`, so a failed allocation is retried at the next fetch and reported as `[probe] LOADFAIL <name> rc=-12` instead of `REFUSED why=pack` for the rest of the boot; a bad header gives the page back. Not gated (no PMM fault injection).
+- **A2.2:** `boot_test.sh` doubles commas in `QEMU_PROBEPACK`. Checked locally: arm P booted from `build/gatelogs/pp,c.pack` passes with the fix; the old runner stops with QEMU's `Invalid parameter 'c.pack'`. Not gated.
+- Local (QEMU, TCG): zero warnings; `kernel.bin` 1,745,368 B; `smoke-probepack` (P, PX, PX2, PA) and `smoke-shell` PASS.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-17 — C2.2 P5.4: checked link-count reads (#207 review)
+
+- `sfs_extra` and `sfs_set_extra` read the inode through `sfs_inode_chk` (checked B+ tree search and `rd_block_chk`). A failed read returns `-ENOMEM`/`-EIO`; it no longer reads as "no other name" (Codex P1) or lets `sfs_set_extra` copy a stale inode (CodeRabbit Major). `sfs_unlink` and `sfs_rename` return that result before any change. Not gated (no block-device fault injection).
+- `say` in `user/vfstest.c` ends each line with ` .`, and the nine L sentinels end with it, so `r=-1` no longer matches `r=-17` (CodeRabbit Minor). Other sentinels in the runner keep the prefix exposure (recorded in DDR-1213 P5.4).
+
 QEMU (TCG) only, not verified on real hardware.

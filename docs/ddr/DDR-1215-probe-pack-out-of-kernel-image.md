@@ -400,3 +400,43 @@ actually turns red.
   pins (8 × 48 B) and the spawn helper. [Likely] under 4 KiB in total.
 - CI on the P1 head prints the real sizes for the default and `LOCKDEP=1`
   builds. They go in the PR and in CLAUDE.md's size line after merge.
+
+## Amendment 2 (before code): two fail-closed defects from #196's review
+
+CodeRabbit raised both on #196 as Minor. Both fail closed today; neither lets
+an unpinned image run. They are fixed here so the pack does not keep them.
+
+### A2.1 A failed table-page allocation sticks for the whole boot
+
+- **Mechanism (`kernel/probe/probepack.c`, `pack_init`):** the state becomes
+  `PK_BAD` before `pmm_alloc_pages(0)`. When that allocation fails,
+  `pack_init` returns with the state still `PK_BAD`, and every later
+  `probe_get` refuses with `why=pack` without trying again. A transient
+  shortage at the first fetch therefore refuses every probe for the rest of
+  the boot, and the line names the wrong cause (a bad header).
+- **Fix:** the allocation happens before the state changes. If it fails, the
+  state stays `PK_UNINIT` and `probe_get` returns `-ENOMEM`; the next fetch
+  tries again. Only a header that was read and found bad sets `PK_BAD`.
+  `probe_spawn` (`kernel/main.c`) already prints `[probe] LOADFAIL <name>
+  rc=-12` for any result other than `-ENOENT` and `-EACCES`, so the failure
+  is named on one line with its real cause and no new line is added.
+- **Also fixed on the same path:** the three header checks that set `PK_BAD`
+  after the allocation kept the page. They now give it back. One page per
+  boot, at most; recorded so the code matches the text.
+- A gate that selected the probe still requires its own success sentinel,
+  and the `smoke-probepack` arms forbid `[probe] LOADFAIL`, so a probe lost to
+  `-ENOMEM` turns its gate red rather than passing silently.
+- **Not gated:** there is no PMM fault injection to make the one-page
+  allocation fail at the first fetch. The fix is read from the code.
+
+### A2.2 A pack path with a comma breaks the QEMU command line
+
+- **Mechanism (`tools/qemu_runner/boot_test.sh`):** QEMU splits a `-fw_cfg`
+  option at each single comma, so `file=<path>` ends at the first comma in
+  the path, and the rest becomes an unknown option. QEMU then refuses to
+  start. `QEMU_PROBES` beside it already doubles its commas (the QEMU escape);
+  `QEMU_PROBEPACK` did not.
+- **Fix:** the runner doubles the commas in the path the same way. The
+  existence check still tests the path as given.
+- **Not gated:** every gate passes a fixed path under `build/` with no comma.
+  An arm for it would add a boot to every CI run for a path no gate uses.
