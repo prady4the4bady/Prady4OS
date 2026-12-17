@@ -142,7 +142,7 @@ extents, is **not gated** (about a million appends; out of reach under TCG).
 
 | Arm | What | Sentinel |
 |---|---|---|
-| X3 | a file of 12 extents (8 overflow); unlink; every overflow record is a tombstone and 13 runs were queued | `[sfs] xext X3 tomb=8 runs=13 .` |
+| X3 | a file of 12 extents (8 overflow); unlink; every overflow record is a tombstone and 13 runs were queued (a context counter of queued `free_run` calls; B+ copy-on-write frees no nodes, so the count is exact) | `[sfs] xext X3 tomb=8 runs=13 n=12 .` |
 | X4 | the same 12-extent file, unmount, mount, read back byte-exact; `xext_count` and the feature bit survive | `[sfs] xext X4 rd=1 cnt=8 feat=1 .` |
 | X5 | truncate the 12-extent file to 6000 B: size, content, and all old runs queued | `[sfs] xext X5 size=6000 ok=1 runs=13 .` |
 
@@ -157,7 +157,7 @@ are missing.
 | V30 | the overflow record is not inserted (count still bumps) | X1 (`ok=0`), X4 |
 | V31 | the read ignores overflow extents | X1 (`rd=16384`) |
 | V32 | the binary search takes the extent before the right one | X2 |
-| V33 | freeing skips the overflow records | X3 (`tomb=0 runs=5`) |
+| V33 | unlink skips the overflow records | X3 (`tomb=0 runs=5`) |
 | V34 | the inode CoW drops `xext_count` | X4 (`cnt=0`) |
 | V35 | truncate frees inline runs only | X5 (`runs=5`) |
 
