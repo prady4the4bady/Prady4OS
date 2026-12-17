@@ -1507,7 +1507,7 @@ QEMU (TCG) only, not verified on real hardware.
 - **V8** (`e->used = 0`): red in CI run 49963451024, only in `smoke-vfs`
   (shard 4), on its arms: `PRADYOS_VFS_D1 ok=0 bad=0 looks=100 hits=0` and
   `PRADYOS_VFS_D1S ok=0 bad=0 looks=100 hits=0`.
-- **V7** (rename drops no cache entry): red in CI run 49966891756, only in
+- **V7** (rename drops the old name's entry, not the new name's): red in CI run 49966891756, only in
   `smoke-vfs` (shard 4), on its arm: `PRADYOS_VFS_D3S rename=0 held=1 a=0`.
   D3 on FAT32 stays `a=1`: its drop clears the whole FAT32 table (P3.1).
 - **V6** (create drops no cache entry): red in CI run 49966889211, but not on
