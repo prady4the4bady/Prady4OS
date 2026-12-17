@@ -44,7 +44,10 @@
  *       through the prefix, is listed in /sfs and not in /.
  *   M2  rename /sfs/m1.txt to /fat/M1.TXT is -EXDEV; the source stays.
  *   M3  /sfs/../HELLO.TXT is the root's file; /sfs/d3/../m1.txt is SFS's.
- *   M4  on an SFS root, /fat/HELLO.TXT does not open (no routing). */
+ *   M4  on an SFS root, /fat/HELLO.TXT does not open (no routing).
+ *
+ * DDR-1213 P5.1: hard links. L4 runs on FAT32 (-EPERM); L1 to L3 and L5 to
+ * L9 on SFS. n is st_nlink from fstat. */
 #include "pradyos.h"
 
 #define O_RDWR    0x2
@@ -57,6 +60,12 @@
 #define PC_NCWATCH 6           /* DDR-1213 P3.1 */
 #define PC_NCLOOK  7
 #define PC_NCHIT   8
+#ifndef SEEK_END
+#define SEEK_END 2
+#endif
+#ifndef SYS_LINK
+#define SYS_LINK 132            /* DDR-1213 P5.1 */
+#endif
 #ifndef SYS_GETDENTS
 #define SYS_GETDENTS 66        /* DDR-742 */
 #endif
@@ -665,6 +674,135 @@ static void arm_m4(void) {
     say("PRADYOS_VFS_M4 r=", fd < 0 ? fd : 0, 0, 0, 0, 0, 0, 0);
 }
 
+/* ---- DDR-1213 P5.1: hard links ------------------------------------------ */
+static long nlink_of(const char *path) {
+    long fd = nsi(SYS_OPEN, (long)path, 0, 0);
+    if (fd < 0)
+        return fd;
+    long st[18];
+    long r = nsi(SYS_FSTAT, fd, (long)st, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    return r == 0 ? st[2] : -1;                      /* st_nlink at +16 */
+}
+
+static long lnk(const char *a, const char *b) {
+    return nsi(SYS_LINK, (long)a, (long)b, 0);
+}
+
+/* SFS takes at most 16 KiB per write and four extents per file, so a file
+ * of up to 48 KiB goes in 16 KiB pieces. */
+static void mk(const char *path, const char *b, long n) {
+    long fd = open_new(path);
+    for (long o = 0; o < n; o += 16384)
+        put(fd, b + o, n - o < 16384 ? n - o : 16384);
+    nsi(SYS_FSYNC, fd, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
+
+/* DDR-1213 P5.2: the last name of a 16 KiB file (4 data blocks) going
+ * frees 3 blocks net on the fixed tree (measured); a delete that frees no
+ * data gives 0 or less (the commit's own metadata). */
+#define L_FREED 2
+
+/* The SFS free count through any fd on the mount. */
+static long free_now(void) {
+    long fd = open_new("/LFREE");
+    long f = probe(fd, PC_FREE);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    return f;
+}
+
+static void arm_l1_l3(void) {
+    mk("/L1A", "abcdefgh", 8);
+    long k = lnk("/L1A", "/L1B");
+    long na = nlink_of("/L1A"), nb = nlink_of("/L1B");
+    long w = nsi(SYS_OPEN, (long)"/L1A", O_RDWR, 0);
+    if (w >= 0) {
+        nsi(SYS_LSEEK, w, 0, SEEK_END);              /* SFS appends only */
+        put(w, "WXYZ", 4);
+        nsi(SYS_FSYNC, w, 0, 0);
+        nsi(SYS_CLOSE, w, 0, 0);
+    }
+    char b[32];
+    long n = grab("/L1B", b);
+    say("PRADYOS_VFS_L1 link=", k, " na=", na, " nb=", nb, " same=", n == 12 && same(b + 8, "WXYZ", 4));
+
+    long u = nsi(SYS_UNLINK, (long)"/L1A", 0, 0);
+    n = grab("/L1B", b);
+    say("PRADYOS_VFS_L2 unlink=", u, " rd=", n == 12 && same(b, "abcdefghWXYZ", 12),
+        " n=", nlink_of("/L1B"), 0, 0);
+
+    fill(g_a, 16384, 7);
+    mk("/L3A", g_a, 16384);
+    lnk("/L3A", "/L3B");
+    nsi(SYS_UNLINK, (long)"/L3A", 0, 0);
+    long f0 = free_now();
+    long u2 = nsi(SYS_UNLINK, (long)"/L3B", 0, 0);
+    long f1 = free_now();
+    say("PRADYOS_VFS_L3 unlink=", u2, " freed=", f1 - f0 >= L_FREED, 0, 0, 0, 0);
+}
+
+static void arm_l4(void) {
+    say("PRADYOS_VFS_L4 r=", lnk("/HELLO.TXT", "/L4.TXT"), 0, 0, 0, 0, 0, 0);
+}
+
+static void arm_l5_l9(void) {
+    char b[32];
+    nsi(SYS_UNLINK, (long)"/L5B", 0, 0);
+    long a = nsi(SYS_OPEN, (long)"/L5B", 0, 0);      /* a cached miss */
+    if (a >= 0) nsi(SYS_CLOSE, a, 0, 0);
+    mk("/L5A", "l5l5", 4);
+    long k = lnk("/L5A", "/L5B");
+    long o = nsi(SYS_OPEN, (long)"/L5B", 0, 0);
+    if (o >= 0) nsi(SYS_CLOSE, o, 0, 0);
+    say("PRADYOS_VFS_L5 miss=", a < 0, " link=", k, " open=", o >= 0, 0, 0);
+
+    mk("/L6A", "12345678", 8);
+    lnk("/L6A", "/L6B");
+    long t = nsi(SYS_OPEN, (long)"/L6A", O_RDWR | O_TRUNC, 0);
+    if (t >= 0) nsi(SYS_CLOSE, t, 0, 0);
+    long fb = nsi(SYS_OPEN, (long)"/L6B", 0, 0);
+    long sz = fb >= 0 ? st_size(fb) : -1;
+    if (fb >= 0) nsi(SYS_CLOSE, fb, 0, 0);
+    say("PRADYOS_VFS_L6 size=", sz, " n=", nlink_of("/L6B"), 0, 0, 0, 0);
+
+    mk("/L7A", "aaaa", 4);
+    lnk("/L7A", "/L7B");
+    long f1 = nsi(SYS_OPEN, (long)"/L7B", O_RDWR, 0);
+    nsi(SYS_UNLINK, (long)"/L7A", 0, 0);
+    long f2 = nsi(SYS_OPEN, (long)"/L7B", O_RDWR, 0);
+    int got = 0;
+    if (f1 >= 0 && f2 >= 0) {
+        nsi(SYS_LSEEK, f2, 0, SEEK_END);             /* SFS appends only */
+        put(f2, "QQQQ", 4);
+        nsi(SYS_LSEEK, f1, 4, SEEK_SET);
+        got = nsi(SYS_READ, f1, (long)b, 4) == 4 && same(b, "QQQQ", 4);
+    }
+    if (f1 >= 0) nsi(SYS_CLOSE, f1, 0, 0);
+    if (f2 >= 0) nsi(SYS_CLOSE, f2, 0, 0);
+    say("PRADYOS_VFS_L7 got=", got, 0, 0, 0, 0, 0, 0);
+
+    mk("/L8A", "aaaa", 4);
+    fill(g_a, 16384, 9);
+    mk("/L8B", g_a, 16384);
+    lnk("/L8B", "/L8C");
+    nsi(SYS_RENAME, (long)"/L8A", (long)"/L8B", 0);
+    long n8 = nlink_of("/L8C");
+    long g0 = free_now();
+    nsi(SYS_UNLINK, (long)"/L8C", 0, 0);
+    long g1 = free_now();
+    say("PRADYOS_VFS_L8 n=", n8, " freed=", g1 - g0 >= L_FREED, 0, 0, 0, 0);
+
+    mk("/L9A", "nine", 4);
+    lnk("/L9A", "/L9B");
+    long r = nsi(SYS_RENAME, (long)"/L9A", (long)"/L9B", 0);
+    long oa = nsi(SYS_OPEN, (long)"/L9A", 0, 0);
+    long ob = nsi(SYS_OPEN, (long)"/L9B", 0, 0);
+    if (oa >= 0) nsi(SYS_CLOSE, oa, 0, 0);
+    if (ob >= 0) nsi(SYS_CLOSE, ob, 0, 0);
+    say("PRADYOS_VFS_L9 rename=", r, " a=", oa >= 0, " b=", ob >= 0, " n=", nlink_of("/L9B"));
+}
+
 __asm__(".globl _start\n"
         "_start:\n"
         "  and $-16, %rsp\n"
@@ -694,6 +832,8 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
         arm_d2("PRADYOS_VFS_D2S miss=");
         arm_d3("PRADYOS_VFS_D3S rename=");
         arm_m4();
+        arm_l1_l3();
+        arm_l5_l9();
         say("PRADYOS_VFS_SFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }
@@ -720,6 +860,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
     arm_d1("PRADYOS_VFS_D1 ok=", "/DOCS/NOTE.TXT", 0);
     arm_d2("PRADYOS_VFS_D2 miss=");
     arm_d3("PRADYOS_VFS_D3 rename=");
+    arm_l4();
     say("PRADYOS_VFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
     nsi(SYS_EXIT, 0, 0, 0);
     for (;;) { }

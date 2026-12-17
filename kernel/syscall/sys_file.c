@@ -162,7 +162,7 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
             st.st_ino = id + 1;
         }
         st.st_mode    = S_IFREG | 0644;
-        st.st_nlink   = 1;
+        st.st_nlink   = (uint64_t)vfs_links(e->ofd->file);   /* DDR-1213 P5.1 */
         st.st_blksize = 4096;
         st.st_blocks  = (int64_t)((e->ofd->file->size + 511) / 512);
     } else if (e->kind == FD_SHM) {
@@ -299,7 +299,27 @@ static long sys_rename(long uold, long unew, long a3, long a4, long a5, long a6)
     return (r < -1) ? r : -ENOENT;
 }
 
+/* DDR-1213 P5.1: link(old, new) within the caller's root (the VFS routes
+ * mount prefixes and refuses a cross-mount link with -EXDEV). A rollback task
+ * may not add a name it cannot undo, as for rename. Every result passes
+ * through: -EPERM is -1 here, and sfs_link returns -ENOENT itself. */
+static long sys_link(long uold, long unew, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (t->rb_log)
+        return -EPERM;
+    if (t->root_mnt < 0)
+        return -ENOENT;
+    char oldp[PATH_MAX], newp[PATH_MAX];
+    if (copyinstr(oldp, (const void __user *)(uintptr_t)uold, sizeof oldp, 0) < 0)
+        return -EFAULT;
+    if (copyinstr(newp, (const void __user *)(uintptr_t)unew, sizeof newp, 0) < 0)
+        return -EFAULT;
+    return vfs_link(t->fs_cap, t->root_mnt, oldp, newp);
+}
+
 void sys_file_register(void) {
+    syscall_register(SYS_LINK, sys_link);           /* DDR-1213 P5.1 */
     syscall_register(SYS_OPEN,  sys_open);
     syscall_register(SYS_CLOSE, sys_close);
     syscall_register(SYS_FSTAT, sys_fstat);

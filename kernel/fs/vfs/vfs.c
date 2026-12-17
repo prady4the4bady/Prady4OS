@@ -37,6 +37,7 @@ static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
 static int unlink_r(cap_t cap, int mnt, const char *path);
 static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_path);
 static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size);
+static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path);
 
 /* DDR-1213 P3.1: the name cache's table and counters (its code is below,
  * before vfs_open). */
@@ -1131,6 +1132,20 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     return r;
 }
 
+/* DDR-1213 P5.1: both names on one mount, or -EXDEV, as rename. */
+int vfs_link(cap_t cap, int mnt, const char *old_path, const char *new_path) {
+    char *b1, *b2 = 0;
+    int m1 = mnt, m2 = mnt;
+    int r = vfs_route(&m1, &old_path, &b1);
+    if (r == 0) r = vfs_route(&m2, &new_path, &b2);
+    if (r == 0 && m1 != m2)
+        r = -EXDEV;
+    if (r == 0) r = link_r(cap, m1, old_path, new_path);
+    route_free(b1);
+    route_free(b2);
+    return r;
+}
+
 int vfs_readdir(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {
     char *b;
     int r = vfs_route(&mnt, &path, &b);
@@ -1949,6 +1964,10 @@ static int unlink_r(cap_t cap, int mnt, const char *path) {
     int keep = held && m->fs->release;
     nc_drop(m, (int)(m - g_mounts), path);   /* DDR-1213 P3.1 */
     int r = m->fs->unlink(m->ctx, path, keep);
+    if (r == 1) {                         /* DDR-1213 P5.1: a name remains, */
+        mnt_unlock(m);                    /* so the inode stays as it is    */
+        return 0;                         /* V15: fall through as for 0     */
+    }
     if (r == 0 && ucached) {
         int orphaned = 0;
         uint64_t fl = spin_lock_irqsave(&g_ino_lk);
@@ -2039,6 +2058,12 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
         }
     }
     int r = m->fs->rename(m->ctx, old_path, new_path, dorph);
+    /* DDR-1213 P5.1: 1 is success with the replaced inode still named
+     * elsewhere: it is not orphaned. */
+    if (r == 1) {
+        r = 0;
+        dorph = 0;
+    }
     /* DDR-1213 P2b.3: the rename replaced the held destination's name in one
      * commit; its inode becomes an orphan now. A failed rename changed
      * nothing. A destination closed meanwhile keeps its storage (as any SFS
@@ -2071,6 +2096,35 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
     }
     mnt_unlock(m);
     return r;
+}
+
+/* DDR-1213 P5.1: a second name for a file. Without a link op: -EPERM on a
+ * filesystem that can create files (FAT32, pdrive; operator Q3), -EROFS on
+ * one that cannot (ext4). The new name's cache entry is dropped first, so a
+ * cached miss cannot hide the new name (L5). */
+static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path) {
+    struct vfs_mount *m = mnt_get(mnt);
+    if (!m)
+        return -ENODEV;
+    if (!cap_ok(cap, CAP_FS_WRITE))
+        return -EPERM;
+    if (!m->fs->link)
+        return m->fs->create ? -EPERM : -EROFS;
+    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    nc_drop(m, (int)(m - g_mounts), new_path);   /* V14: not here */
+    int r = m->fs->link(m->ctx, old_path, new_path);
+    mnt_unlock(m);
+    return r;
+}
+
+int vfs_links(const struct vfs_file *f) {
+    struct vfs_mount *m = mnt_get(f->mnt);
+    if (!m || !m->fs->links)
+        return 1;
+    if (!mnt_lock_live(m)) return 1;
+    int n = m->fs->links(m->ctx, f);
+    mnt_unlock(m);
+    return n > 0 ? n : 1;
 }
 
 static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {

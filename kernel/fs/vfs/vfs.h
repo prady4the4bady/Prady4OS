@@ -172,6 +172,11 @@ struct vfs_fs_ops {
      * reused (SFS): a name change drops only its own entry. 0 (FAT32): a
      * name change clears the mount's whole table. */
     int nc_exact;
+    /* DDR-1213 P5.1: hard links. link adds a name for old_path's file; links
+     * is its link count. unlink and rename may return 1: done, and the inode
+     * they took a name from still has another one. */
+    int (*link)(void *ctx, const char *old_path, const char *new_path);
+    int (*links)(void *ctx, const struct vfs_file *f);
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);
@@ -190,6 +195,9 @@ int  vfs_default_mnt(void);
  * device; paths on the system root under /<name> resolve on its newest mount. */
 #define VFS_PATH_MAX 256
 void vfs_mount_point(const char *name, unsigned blk);
+/* DDR-1213 P5.1: SYS_LINK, and fstat's st_nlink (1 without a links op). */
+int  vfs_link(cap_t cap, int mnt, const char *old_path, const char *new_path);
+int  vfs_links(const struct vfs_file *f);
 int  vfs_unmount(int mnt);             /* release a mount (frees FS resources)   */
 /* DDR-866: set a file's length. Requires CAP_FS_WRITE — truncate destroys
  * data exactly as a write does, so it is gated as a write, not as metadata. */
