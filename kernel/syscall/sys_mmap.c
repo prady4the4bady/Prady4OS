@@ -609,7 +609,8 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
                 return -EIO;
             }
         }
-        if (vmm_map_in(t->cr3, base + i * PAGE_SIZE, (uint64_t)(uintptr_t)frame, pflags) != 0) {
+        if (vmm_map_in(t->cr3, base + i * PAGE_SIZE, (uint64_t)(uintptr_t)frame,
+                       pflags | (from_tc ? PTE_SW_SHMEM : 0)) != 0) {   /* D9c */
             ptnode_free(frame);
             unmap_range(t->cr3, base, i);
             return -ENOMEM;
