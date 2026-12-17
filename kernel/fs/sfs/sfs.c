@@ -1629,7 +1629,7 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
     int dst_file = 0;                    /* DDR-1213 P2c.3: a file is replaced */
     long dextra = 0;                     /* DDR-1213 P5.1: its other names */
     if (sfs_do_lookup(c, nparent, nname, nlen, &dst_ino) == 0) {
-        if (dst_ino == ino)
+        if (0 /* MUTANT V17 */ && dst_ino == ino)
             return 0;                    /* P5.1: one file, two names: POSIX
                                           * no-op (V17: not this test) */
         if (sfs_is_dir(c, dst_ino)) {
