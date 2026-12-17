@@ -1058,8 +1058,7 @@ static int vfs_route(int *mnt, const char **path, char **buf) {
                     continue;
                 }
                 sp += k;                  /* V9b: continue here */
-                up = 1;
-                break;
+                continue;
             }
             b[len++] = '/';
             for (int i = 0; i < k; i++) b[len++] = sp[i];
