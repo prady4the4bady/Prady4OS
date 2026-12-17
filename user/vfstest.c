@@ -27,7 +27,15 @@
  *   FAT32: I1 I2 I3 I4 I4b I7 I11 I13 I14     SFS: I1b I2 I5
  * Before each read that must come from the device, every clean cached page of
  * the mount is dropped (DISCARD), so a cache hit cannot hide a freed or
- * reused block. The probe is sovereign for those probe ops only. */
+ * reused block. The probe is sovereign for those probe ops only.
+ *
+ * DDR-1213 P3.1: the name cache, on both mounts (D1S, D2S, D3S on SFS):
+ *   D1  open a file once, watch it (NCWATCH), then 100 open/read/close
+ *       cycles: ok is hits + lookups == 100 with at most 5 lookups.
+ *   D2  an open of a missing name fails, a create of it succeeds, and a
+ *       plain open of it then succeeds (a stale negative entry fails it).
+ *   D3  b is open, so the cache holds b and b's inode survives; rename a
+ *       over b; an open of b reads a's bytes. */
 #include "pradyos.h"
 
 #define O_RDWR    0x2
@@ -37,6 +45,9 @@
 #define PC_DIRTY   2
 #define PC_FSKIND  4
 #define PC_FREE    5
+#define PC_NCWATCH 6           /* DDR-1213 P3.1 */
+#define PC_NCLOOK  7
+#define PC_NCHIT   8
 #define SEEK_SET  0
 #define SEEK_CUR  1
 
@@ -520,6 +531,63 @@ static void arm_i6(void) {
         " drift=", d, 0, 0);
 }
 
+/* ---- DDR-1213 P3.1: the name cache ---------------------------------- */
+
+static void arm_d1(const char *tag, const char *path, int make) {
+    if (make) {
+        long m = open_new(path);
+        put(m, "d1d1", 4);
+        nsi(SYS_CLOSE, m, 0, 0);
+    }
+    long fd = nsi(SYS_OPEN, (long)path, 0, 0);
+    if (fd < 0)
+        fail("D1 open ", fd);
+    char ref[8], b[8];
+    long n0 = nsi(SYS_READ, fd, (long)ref, 8);
+    long bad = probe(fd, PC_NCWATCH) != 0 || n0 <= 0;
+    for (int i = 0; i < 100; i++) {
+        long t = nsi(SYS_OPEN, (long)path, 0, 0);
+        if (t < 0) { bad++; continue; }
+        long n = nsi(SYS_READ, t, (long)b, 8);
+        if (n != n0 || !same(b, ref, n)) bad++;
+        nsi(SYS_CLOSE, t, 0, 0);
+    }
+    long looks = probe(fd, PC_NCLOOK), hits = probe(fd, PC_NCHIT);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say(tag, looks + hits == 100 && looks >= 0 && looks <= 5, " bad=", bad,
+        " looks=", looks, " hits=", hits);
+}
+
+static void arm_d2(const char *tag) {
+    nsi(SYS_UNLINK, (long)"/D2.TXT", 0, 0);
+    long a = nsi(SYS_OPEN, (long)"/D2.TXT", O_RDWR, 0);
+    if (a >= 0) nsi(SYS_CLOSE, a, 0, 0);
+    long c = nsi(SYS_OPEN, (long)"/D2.TXT", O_RDWR | O_CREAT, 0);
+    if (c >= 0) nsi(SYS_CLOSE, c, 0, 0);
+    long b = nsi(SYS_OPEN, (long)"/D2.TXT", O_RDWR, 0);
+    if (b >= 0) nsi(SYS_CLOSE, b, 0, 0);
+    say(tag, a < 0, " made=", c >= 0, " open=", b >= 0, 0, 0);
+}
+
+static void arm_d3(const char *tag) {
+    long a = open_new("/D3A.TXT");
+    put(a, "aaaa", 4);
+    nsi(SYS_CLOSE, a, 0, 0);
+    long b = open_new("/D3B.TXT");
+    put(b, "bbbb", 4);
+    nsi(SYS_CLOSE, b, 0, 0);
+    long h = nsi(SYS_OPEN, (long)"/D3B.TXT", O_RDWR, 0);   /* fills b's entry */
+    long rn = nsi(SYS_RENAME, (long)"/D3A.TXT", (long)"/D3B.TXT", 0);
+    long n = nsi(SYS_OPEN, (long)"/D3B.TXT", O_RDWR, 0);
+    char got[4] = { 0, 0, 0, 0 };
+    if (n >= 0) {
+        nsi(SYS_READ, n, (long)got, 4);
+        nsi(SYS_CLOSE, n, 0, 0);
+    }
+    if (h >= 0) nsi(SYS_CLOSE, h, 0, 0);
+    say(tag, rn, " held=", h >= 0, " a=", n >= 0 && same(got, "aaaa", 4), 0, 0);
+}
+
 __asm__(".globl _start\n"
         "_start:\n"
         "  and $-16, %rsp\n"
@@ -540,6 +608,9 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
         arm_i2("PRADYOS_VFS_I2S");
         arm_trunc("PRADYOS_VFS_I5");
         arm_i6();
+        arm_d1("PRADYOS_VFS_D1S ok=", "/D1D/D1.TXT", 1);
+        arm_d2("PRADYOS_VFS_D2S miss=");
+        arm_d3("PRADYOS_VFS_D3S rename=");
         say("PRADYOS_VFS_SFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }
@@ -563,6 +634,9 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
     arm_i11();
     arm_i13();
     arm_i14();
+    arm_d1("PRADYOS_VFS_D1 ok=", "/DOCS/NOTE.TXT", 0);
+    arm_d2("PRADYOS_VFS_D2 miss=");
+    arm_d3("PRADYOS_VFS_D3 rename=");
     say("PRADYOS_VFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
     nsi(SYS_EXIT, 0, 0, 0);
     for (;;) { }

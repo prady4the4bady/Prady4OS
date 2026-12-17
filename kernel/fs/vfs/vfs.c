@@ -29,6 +29,37 @@ struct vfs_mount {
 };
 static struct vfs_mount g_mounts[VFS_MAX_MOUNTS];
 
+/* DDR-1213 P3.1: the name cache's table and counters (its code is below,
+ * before vfs_open). */
+#define NC_SLOTS 32
+#define NC_NAME  40
+
+struct nc_ent {
+    uint64_t dir;
+    uint64_t child;
+    uint8_t  used;
+    uint8_t  neg;
+    uint8_t  is_dir;
+    uint8_t  len;
+    char     name[NC_NAME];
+};
+static struct nc_ent g_nc[VFS_MAX_MOUNTS][NC_SLOTS];
+/* The gate's counters (VFS_PC_NCWATCH): the watched ident (0: none), the
+ * lookups that answered it, and the hits that answered it as a final
+ * component. Changed under the mount lock; the probe reads them unlocked. */
+static uint64_t g_nc_watch[VFS_MAX_MOUNTS];
+static long     g_nc_looks[VFS_MAX_MOUNTS];
+static long     g_nc_hits[VFS_MAX_MOUNTS];
+
+static int nc_on(const struct vfs_mount *m) {
+    return m->fs->lookup && m->fs->open_ident;
+}
+
+static void nc_clear(int mi) {
+    memset(g_nc[mi], 0, sizeof g_nc[mi]);
+}
+
+
 /* DDR-SMP-3c-locks-3: serialize the FS driver's in-memory metadata (SFS
  * journal/B-tree, FAT cursor) across CPUs. A sleep-mutex, NOT a spinlock — the
  * FS op it guards descends into blk submit() which sched_block()s, and a
@@ -914,6 +945,8 @@ int vfs_mount(unsigned blk_index) {
             g_mounts[id].ctx  = ctx;
             g_mounts[id].inodes = 0;   /* DDR-1213 P2b */
             g_mounts[id].okey = 0;
+            nc_clear(id);              /* DDR-1213 P3.1 */
+            g_nc_watch[id] = 0;
             g_mounts[id].gen++;
             g_mounts[id].used = 1;
             return id;
@@ -954,6 +987,8 @@ int vfs_mount_virtual(const char *fsname) {
         g_mounts[id].ctx  = ctx;
         g_mounts[id].inodes = 0;       /* DDR-1213 P2b */
         g_mounts[id].okey = 0;
+        nc_clear(id);                  /* DDR-1213 P3.1 */
+        g_nc_watch[id] = 0;
         g_mounts[id].gen++;
         g_mounts[id].used = 1;
         return id;
@@ -976,13 +1011,159 @@ static int cap_ok(cap_t cap, uint32_t right) {
     return cap_authorize(current_thread->caps, cap, RES_FILE, FS_RES_ID, right);
 }
 
+/* ---- DDR-1213 P3.1: the name cache ---------------------------------------
+ *
+ * Per mount, NC_SLOTS direct-mapped entries of (parent ident, name) to (child
+ * ident, is-directory), or a negative entry for a name that does not exist.
+ * The root directory is parent 0. Read and written only with the mount lock
+ * held. A mount is cached only when its driver has lookup and open_ident. */
+static struct nc_ent *nc_slot(int mi, uint64_t dir, const char *name, int len) {
+    uint32_t h = (uint32_t)dir * 2654435761u ^ (uint32_t)(dir >> 32);
+    for (int i = 0; i < len; i++)
+        h = (h ^ (uint8_t)name[i]) * 16777619u;
+    return &g_nc[mi][h % NC_SLOTS];
+}
+
+static int nc_match(const struct nc_ent *e, uint64_t dir, const char *name, int len) {
+    if (!e->used || e->dir != dir || e->len != len)
+        return 0;
+    for (int i = 0; i < len; i++)
+        if (e->name[i] != name[i])
+            return 0;
+    return 1;
+}
+
+/* A component the cache takes: not empty, not "." or "..", at most NC_NAME. */
+static int nc_comp_ok(const char *p, int len) {
+    if (len <= 0 || len > NC_NAME)
+        return 0;
+    return !(p[0] == '.' && (len == 1 || (len == 2 && p[1] == '.')));
+}
+
+/* One component through the table. 0 with *child and *is_dir; -ENOENT for a
+ * name that does not exist (cached); 1 for a lookup that failed otherwise
+ * (not cached). */
+static int nc_step(struct vfs_mount *m, int mi, uint64_t dir, const char *name,
+                   int len, int final, uint64_t *child, int *is_dir) {
+    struct nc_ent *e = nc_slot(mi, dir, name, len);
+    if (nc_match(e, dir, name, len)) {
+        if (e->neg)
+            return -ENOENT;
+        *child = e->child;
+        *is_dir = e->is_dir;
+        if (final && g_nc_watch[mi] && e->child == g_nc_watch[mi])
+            g_nc_hits[mi]++;
+        return 0;
+    }
+    *child = 0;
+    *is_dir = 0;
+    int r = m->fs->lookup(m->ctx, dir, name, len, child, is_dir);
+    if (r == 0 && g_nc_watch[mi] && *child == g_nc_watch[mi])
+        g_nc_looks[mi]++;
+    if (r != 0 && r != -ENOENT)
+        return 1;
+    e->used = 1;                          /* V8 fills nothing */
+    e->neg = r != 0;
+    e->dir = dir;
+    e->child = r ? 0 : *child;
+    e->is_dir = (uint8_t)(r ? 0 : *is_dir != 0);
+    e->len = (uint8_t)len;
+    memcpy(e->name, name, (size_t)len);
+    return r;
+}
+
+/* Walk `path` through the table. parent_only: stop before the final
+ * component, giving its directory (*out) and the component (*last, *last_len).
+ * Otherwise the final component must be a file: 0 with its ident in *out.
+ * 1: the path is not cacheable or a lookup failed (use the driver's walk);
+ * any other value: the path names no file. */
+static int nc_walk(struct vfs_mount *m, int mi, const char *path, int parent_only,
+                   uint64_t *out, const char **last, int *last_len) {
+    uint64_t cur = 0;
+    const char *p = path;
+    while (*p == '/')
+        p++;
+    if (!*p)
+        return 1;
+    for (;;) {
+        int len = 0;
+        while (p[len] && p[len] != '/')
+            len++;
+        if (!nc_comp_ok(p, len))
+            return 1;
+        const char *next = p + len;
+        while (*next == '/')
+            next++;
+        int final = *next == 0;
+        if (final && parent_only) {
+            *out = cur;
+            *last = p;
+            *last_len = len;
+            return 0;
+        }
+        uint64_t child;
+        int is_dir;
+        int r = nc_step(m, mi, cur, p, len, final, &child, &is_dir);
+        if (r)
+            return r;
+        if (final) {
+            if (is_dir)
+                return -EISDIR;
+            *out = child;
+            return 0;
+        }
+        if (!is_dir)
+            return -ENOTDIR;
+        cur = child;
+        p = next;
+    }
+}
+
+/* Before a driver op that adds, removes or replaces the name `path`, mount
+ * lock held: drop its entry (nc_exact), or the mount's whole table. */
+static void nc_drop(struct vfs_mount *m, int mi, const char *path) {
+    if (!nc_on(m))
+        return;
+    uint64_t dir;
+    const char *last;
+    int len;
+    if (!m->fs->nc_exact || nc_walk(m, mi, path, 1, &dir, &last, &len) != 0) {
+        nc_clear(mi);
+        return;
+    }
+    struct nc_ent *e = nc_slot(mi, dir, last, len);
+    if (nc_match(e, dir, last, len))
+        e->used = 0;
+}
+
+/* fs->open through the table, mount lock held. A stale entry (open_ident
+ * answers -ENOENT) clears the table and falls back to the driver's walk. */
+static int nc_open(struct vfs_mount *m, int mi, const char *path, struct vfs_file *out) {
+    if (nc_on(m)) {
+        uint64_t id;
+        int r = nc_walk(m, mi, path, 0, &id, 0, 0);
+        if (r == 0) {
+            r = m->fs->open_ident(m->ctx, id, out);
+            if (r == 0)
+                return 0;
+            if (r != -ENOENT)
+                return -1;
+            nc_clear(mi);
+            memset(out, 0, sizeof *out);
+        } else if (r != 1) {
+            return -1;
+        }
+    }
+    return m->fs->open(m->ctx, path, out);
+}
+
 int vfs_open(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     struct vfs_mount *m = mnt_get(mnt);
     if (!m || !m->fs->open || !cap_ok(cap, CAP_FS_READ))
         return -1;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     memset(out, 0, sizeof *out);          /* DDR-1213 P2b: keyed 0 */
-    int r = m->fs->open(m->ctx, path, out);
+    int r = nc_open(m, (int)(m - g_mounts), path, out);   /* DDR-1213 P3.1 */
     if (r == 0 && pc_ab_on(m)) {          /* DDR-1190 A3.17: the logical size */
         struct pc_ab *ab = pc_ab_get((int)(m - g_mounts), fkey(m, out));
         if (ab && ab->base + ab->len > out->size)
@@ -1008,6 +1189,7 @@ int vfs_create(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
         return -EINVAL;                /* mount problem: bad id, or no create op */
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     memset(out, 0, sizeof *out);          /* DDR-1213 P2b: keyed 0 */
+    nc_drop(m, (int)(m - g_mounts), path);   /* DDR-1213 P3.1 (V6: not here) */
     int r = m->fs->create(m->ctx, path, out);
     mnt_unlock(m);
     if (r == 0) out->mnt = mnt;
@@ -1407,7 +1589,50 @@ int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
     }
     struct vfs_file vf;
     memset(&vf, 0, sizeof vf);
-    int r = create ? m->fs->create(m->ctx, path, &vf) : m->fs->open(m->ctx, path, &vf);
+    int mi = (int)(m - g_mounts);
+    int r;
+    if (create) {
+        nc_drop(m, mi, path);             /* DDR-1213 P3.1 (V6: not here) */
+        r = m->fs->create(m->ctx, path, &vf);
+    } else if (!nc_on(m)) {
+        r = m->fs->open(m->ctx, path, &vf);
+    } else {
+        /* DDR-1213 P3.1: a hit on a file whose inode is open takes that
+         * inode and calls no driver op; otherwise open_ident builds the
+         * handle (nc_open's fallback included). */
+        uint64_t id;
+        int w = nc_walk(m, mi, path, 0, &id, 0, 0);
+        struct vfs_inode *held = 0;
+        if (w == 0 && m->fs->ident) {
+            uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+            held = ino_find(m, id);
+            if (held)
+                held->refs++;
+            spin_unlock_irqrestore(&g_ino_lk, fl);
+        }
+        if (held) {
+            mnt_unlock(m);
+            kfree(fresh);
+            o->file = &held->f;
+            o->ino  = held;
+            o->off  = 0;
+            o->refs = 1;
+            *out = o;
+            return 0;
+        }
+        if (w == 0) {
+            r = m->fs->open_ident(m->ctx, id, &vf);
+            if (r == -ENOENT) {
+                nc_clear(mi);
+                memset(&vf, 0, sizeof vf);
+                r = m->fs->open(m->ctx, path, &vf);
+            } else if (r != 0) {
+                r = -1;
+            }
+        } else {
+            r = w == 1 ? m->fs->open(m->ctx, path, &vf) : -1;
+        }
+    }
     if (r != 0) {
         mnt_unlock(m);
         kfree(o);
@@ -1505,6 +1730,7 @@ int vfs_unlink(cap_t cap, int mnt, const char *path) {
         return -EBUSY;
     }
     int keep = held && m->fs->release;
+    nc_drop(m, (int)(m - g_mounts), path);   /* DDR-1213 P3.1 */
     int r = m->fs->unlink(m->ctx, path, keep);
     if (r == 0 && ucached) {
         int orphaned = 0;
@@ -1549,6 +1775,9 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
         if (w) { mnt_unlock(m); return w; }
         pc_drop(mi, 0, 0);
     }
+    /* DDR-1213 P3.1: both names' entries, before any name changes. */
+    nc_drop(m, mi, old_path);
+    nc_drop(m, mi, new_path);             /* V7: not this one */
     /* DDR-1213 P2b: the source's key, and a referenced destination orphaned
      * first, exactly as an unlink of it would (name only), so the rename
      * replaces nothing an open fd still reads. */
@@ -1674,6 +1903,8 @@ int vfs_unmount(int mnt) {
     }
     if (m->fs && m->fs->umount)
         m->fs->umount(m->ctx);
+    nc_clear((int)(m - g_mounts));        /* DDR-1213 P3.1 */
+    g_nc_watch[m - g_mounts] = 0;
     m->ctx  = 0;
     m->used = 0;
     m->fs   = 0;
@@ -1727,6 +1958,7 @@ int vfs_txn_abort(cap_t cap, int mnt) {
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     if (g_pc) pc_drop((int)(m - g_mounts), 0, 0);   /* A3.2; A3.17: buffers too */
     int r = m->fs->txn_abort(m->ctx);
+    nc_clear((int)(m - g_mounts));        /* DDR-1213 P3.1: may undo a create */
     m->txn = 0;
     mnt_unlock(m);
     return r;
@@ -1811,6 +2043,20 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
         const char *n = m->fs->name;
         return n && name_eq(n, "fat32") ? 1 : n && name_eq(n, "sfs") ? 2 : 0;
     }
+    if (op == VFS_PC_NCWATCH) {                              /* P3.1 */
+        if (!nc_on(m) || !m->fs->ident)
+            return -ENOSYS;
+        if (!mnt_lock_live(m)) return -EIO;
+        g_nc_watch[f->mnt] = fkey(m, f);
+        g_nc_looks[f->mnt] = 0;
+        g_nc_hits[f->mnt] = 0;
+        mnt_unlock(m);
+        return 0;
+    }
+    if (op == VFS_PC_NCLOOK)
+        return __atomic_load_n(&g_nc_looks[f->mnt], __ATOMIC_RELAXED);
+    if (op == VFS_PC_NCHIT)
+        return __atomic_load_n(&g_nc_hits[f->mnt], __ATOMIC_RELAXED);
     if (op == VFS_PC_FREE) {
         if (!m->fs->free_units)
             return -ENOSYS;

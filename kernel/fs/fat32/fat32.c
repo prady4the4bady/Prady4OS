@@ -901,6 +901,55 @@ static int fat32_cur_size(void *ctx, const struct vfs_file *f, uint64_t *size) {
     return 0;
 }
 
+/* DDR-1213 P3.1: the directory entry an ident names (its cluster and byte
+ * offset, as fat32_ident packs them), or 0 if the place is not in the data
+ * area. The pointer is into rd_data's buffer: read it before the next read. */
+static uint8_t *ident_entry(struct fat32_ctx *c, uint64_t ident) {
+    uint32_t clus = (uint32_t)(ident >> 16);
+    uint32_t off = (uint32_t)(ident & 0xFFFF);
+    if (!valid_chain(clus) || off >= (uint32_t)c->spc * 512 || (off & 31))
+        return 0;
+    return rd_data(c, clus_first_sector(c, clus) + off / 512) + off % 512;
+}
+
+/* DDR-1213 P3.1: one component in directory `dir` (0: the root; otherwise
+ * the ident of the directory's own entry). */
+static int fat32_lookup(void *ctx, uint64_t dir, const char *name, int len,
+                        uint64_t *child, int *is_dir) {
+    struct fat32_ctx *c = (struct fat32_ctx *)ctx;
+    uint32_t clus = c->root_clus;
+    if (dir) {
+        uint8_t *de = ident_entry(c, dir);
+        if (!de || de[0] == 0x00 || de[0] == 0xE5 || !(de[11] & ATTR_DIRECTORY))
+            return -ENOENT;
+        uint32_t first = ((uint32_t)rd16(de, 20) << 16) | rd16(de, 26);
+        clus = first ? first : c->root_clus;
+    }
+    struct dirent_info di;
+    if (dir_scan(c, clus, name, len, 0, 0, &di) != 0)
+        return -ENOENT;
+    *child = ((uint64_t)di.ent_clus << 16) | di.ent_off;
+    *is_dir = (di.attr & ATTR_DIRECTORY) != 0;
+    return 0;
+}
+
+/* DDR-1213 P3.1: the handle from the entry the ident names. A free or
+ * deleted slot is -ENOENT. */
+static int fat32_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
+    struct fat32_ctx *c = (struct fat32_ctx *)ctx;
+    uint8_t *de = ident_entry(c, ident);
+    if (!de || de[0] == 0x00 || de[0] == 0xE5 ||
+        (de[11] & ATTR_LFN) == ATTR_LFN || (de[11] & ATTR_VOLUME_ID))
+        return -ENOENT;
+    if (de[11] & ATTR_DIRECTORY)
+        return -EISDIR;
+    out->cookie      = ((uint32_t)rd16(de, 20) << 16) | rd16(de, 26);
+    out->size        = rd32(de, 28);
+    out->dirent_clus = (uint32_t)(ident >> 16);
+    out->dirent_off  = (uint16_t)(ident & 0xFFFF);
+    return 0;
+}
+
 static const struct vfs_fs_ops fat32_ops = {
     .name    = "fat32",
     .mount   = fat32_mount,
@@ -921,6 +970,8 @@ static const struct vfs_fs_ops fat32_ops = {
     .truncate        = fat32_truncate,           /* DDR-1213 P2b: length 0 */
     .release         = fat32_release,
     .free_units      = fat32_free_units,
+    .lookup          = fat32_lookup,             /* DDR-1213 P3.1 */
+    .open_ident      = fat32_open_ident,
 };
 
 void fat32_register(void) {

@@ -2490,6 +2490,42 @@ static uint64_t sfs_ident(void *ctx, const struct vfs_file *f) {
     return (uint64_t)f->cookie | ((uint64_t)f->dirent_clus << 32);
 }
 
+/* DDR-1213 P3.1: one component in directory `dir` (0: the root). The child's
+ * ident is its inode number as sfs_ident gives it (the 32-bit cookie). */
+static int sfs_lookup(void *ctx, uint64_t dir, const char *name, int len,
+                      uint64_t *child, int *is_dir) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    uint64_t ino;
+    if (sfs_do_lookup(c, dir ? dir : SFS_ROOT_INODE, name, len, &ino) != 0)
+        return -ENOENT;
+    *child = (uint32_t)ino;
+    *is_dir = sfs_is_dir(c, ino);
+    return 0;
+}
+
+/* DDR-1213 P3.1: the handle from the inode number alone, as sfs_open ends. */
+static int sfs_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    uint64_t ino = ident;
+    struct sfs_leaf_slot s;
+    if (ino == 0 || bt_search(c, SFS_KEY_INODE | ino, &s) != 0)
+        return -ENOENT;
+    uint64_t ip = pmm_alloc_page();
+    if (!ip)
+        return -ENOMEM;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    rd_block(c, s.v.ino.inode_block, in);
+    int dir = (in->flags & SFS_INO_DIR) != 0;
+    out->size = in->size;
+    out->cookie = (uint32_t)ino;
+    out->dirent_clus = 0;
+    out->dirent_off = 0;
+    pmm_free_page(ip);
+    return dir ? -EISDIR : 0;
+}
+
 static const struct vfs_fs_ops sfs_ops = {
     .name       = "sfs",
     .mount      = sfs_mount,
@@ -2510,6 +2546,9 @@ static const struct vfs_fs_ops sfs_ops = {
     .release    = sfs_release,           /* DDR-1213 P2b */
     .free_units = sfs_free_units,        /* DDR-1213 P2c.1 */
     .defer_reserve = sfs_defer_reserve,  /* DDR-1190 A3.17 */
+    .lookup     = sfs_lookup,            /* DDR-1213 P3.1 */
+    .open_ident = sfs_open_ident,
+    .nc_exact   = 1,
 };
 
 void sfs_register(void) {
