@@ -191,6 +191,12 @@ static void rd_block(struct sfs_ctx *c, uint64_t blk, void *buf) {
     sfs_bd_guard(c->bd, blk, "read-ctx", __builtin_return_address(0));
     rd_block_bd(c->bd, blk, buf);
 }
+/* DDR-1213 P3.5: the lookup chain's read, with the device's result (0 on
+ * success). A failed read leaves buf as it was. */
+static int rd_block_chk(struct sfs_ctx *c, uint64_t blk, void *buf) {
+    sfs_bd_guard(c->bd, blk, "read-ctx", __builtin_return_address(0));
+    return c->bd->read(c->bd, blk * SFS_SECTORS_PER_BLOCK, buf, SFS_SECTORS_PER_BLOCK);
+}
 /* DDR-1213 P2a: returns the device's result (0 on success). The publication
  * path (free list, journal, superblock) acts on it; data and B+tree writes
  * still do not, as before. */
@@ -789,7 +795,10 @@ static int bt_search_root(struct sfs_ctx *c, uint64_t root, uint64_t key,
     struct sfs_node *n = (struct sfs_node *)(uintptr_t)np;
     uint64_t blk = root;
     for (;;) {
-        rd_block(c, blk, n);
+        if (rd_block_chk(c, blk, n) != 0) {
+            pmm_free_page(np);
+            return -EIO;                        /* DDR-1213 P3.5 */
+        }
         if (n->flags & SFS_NODE_LEAF) {
             for (int i = 0; i < n->nkeys; i++) {
                 if (n->u.leaf[i].key == key) {
@@ -827,8 +836,8 @@ static int sfs_do_lookup(struct sfs_ctx *c, uint64_t parent,
     uint64_t key = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
     struct sfs_leaf_slot s;
     int b = bt_search(c, key, &s);
-    if (b != 0)
-        return b == -ENOMEM ? -ENOMEM : -1;    /* DDR-1213 P3.3 */
+    if (b != 0)                                /* DDR-1213 P3.3, P3.5 */
+        return (b == -ENOMEM || b == -EIO) ? b : -1;
     if (s.v.dir.inode_num == 0)                /* DDR-741: tombstone = not found */
         return -1;
     if (s.v.dir.name_len != len)               /* hash-collision guard */
@@ -848,7 +857,10 @@ static int sfs_do_create(struct sfs_ctx *c, uint64_t parent,
         return -1;
     uint64_t dir_key = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
     struct sfs_leaf_slot probe;
-    if (bt_search(c, dir_key, &probe) == 0 && probe.v.dir.inode_num != 0)
+    int pb = bt_search(c, dir_key, &probe);
+    if (pb == -EIO || pb == -ENOMEM)
+        return pb;                              /* P3.5: not "absent" */
+    if (pb == 0 && probe.v.dir.inode_num != 0)
         return -1;                              /* a LIVE entry exists (DDR-741:
                                                  * a tombstone slot is reusable) */
 
@@ -1568,8 +1580,8 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
     {
         struct sfs_leaf_slot k;
         int b = bt_search(c, nkey, &k);
-        if (b == -ENOMEM)
-            return -ENOMEM;
+        if (b == -ENOMEM || b == -EIO)
+            return b;                                       /* P3.5 */
         if (b == 0 && k.v.dir.inode_num != 0) {            /* V7c: skip this */
             int same = k.v.dir.name_len == nlen;
             for (int i = 0; same && i < nlen; i++)
@@ -1585,7 +1597,10 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
      * mirroring the emptiness rule sfs_unlink applies before removing one. */
     uint64_t dst_ino;
     int dst_file = 0;                    /* DDR-1213 P2c.3: a file is replaced */
-    if (sfs_do_lookup(c, nparent, nname, nlen, &dst_ino) == 0) {
+    int dl = sfs_do_lookup(c, nparent, nname, nlen, &dst_ino);
+    if (dl == -EIO || dl == -ENOMEM)
+        return dl;                       /* P3.5: not "absent" */
+    if (dl == 0) {
         if (sfs_is_dir(c, dst_ino)) {
             char probe[256]; int cnt = 0;
             if (sfs_dir_walk(c, c->root_btree, dst_ino, 0, &cnt, probe) == 1)
@@ -2514,15 +2529,18 @@ static int sfs_kind(struct sfs_ctx *c, uint64_t ino) {
         return 1;
     struct sfs_leaf_slot s;
     int b = bt_search(c, SFS_KEY_INODE | ino, &s);
-    if (b == -ENOMEM)
-        return -ENOMEM;
+    if (b == -ENOMEM || b == -EIO)
+        return b;                                   /* P3.5 */
     if (b != 0)
         return 0;
     uint64_t ip = pmm_alloc_page();
     if (!ip)
         return -ENOMEM;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    rd_block(c, s.v.ino.inode_block, in);
+    if (rd_block_chk(c, s.v.ino.inode_block, in) != 0) {
+        pmm_free_page(ip);
+        return -EIO;                                /* P3.5: not a type */
+    }
     int d = (in->flags & SFS_INO_DIR) != 0;
     pmm_free_page(ip);
     return d;
@@ -2538,7 +2556,7 @@ static int sfs_lookup(void *ctx, uint64_t dir, const char *name, int len,
     uint64_t ino;
     int r = sfs_do_lookup(c, dir ? dir : SFS_ROOT_INODE, name, len, &ino);
     if (r != 0)
-        return r == -ENOMEM ? -ENOMEM : -ENOENT;   /* P3.3: only absence caches */
+        return (r == -ENOMEM || r == -EIO) ? r : -ENOENT;   /* P3.3, P3.5 */
     int k = sfs_kind(c, ino);
     if (k < 0)
         return k;
