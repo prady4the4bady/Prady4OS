@@ -2039,6 +2039,10 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
         }
     }
     int r = m->fs->rename(m->ctx, old_path, new_path, dorph);
+    if (r == 0) {                         /* DDR-1213 P3.3: the pre-rename */
+        nc_drop(m, mi, old_path);         /* walk of new_path may have     */
+        nc_drop(m, mi, new_path);         /* cached old_path's parts again */
+    }
     /* DDR-1213 P2b.3: the rename replaced the held destination's name in one
      * commit; its inode becomes an orphan now. A failed rename changed
      * nothing. A destination closed meanwhile keeps its storage (as any SFS
