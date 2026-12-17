@@ -1570,7 +1570,7 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
         int b = bt_search(c, nkey, &k);
         if (b == -ENOMEM)
             return -ENOMEM;
-        if (b == 0 && k.v.dir.inode_num != 0) {            /* V7c: skip this */
+        if (0 && b == 0 && k.v.dir.inode_num != 0) {       /* MUTANT V7c */
             int same = k.v.dir.name_len == nlen;
             for (int i = 0; same && i < nlen; i++)
                 same = k.v.dir.name[i] == nname[i];
