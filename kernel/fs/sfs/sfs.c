@@ -1424,7 +1424,8 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
  * block), read for reclaim. A read failure gives none (a leak, never a
  * corruption). Returns the count, at most 5. DDR-1213 P2c.3: -1 when no
  * page could be had to read it, so an orphan's caller keeps its entry;
- * P2c.4: also when the inode lookup could not get its page. */
+ * P2c.4: also when the inode lookup could not get its page; P3.6: and when
+ * the lookup or the inode read fails. */
 static int sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_t *rc_) {
     int nr = 0;
     uint64_t ip = pmm_alloc_page();
@@ -1433,13 +1434,16 @@ static int sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
     struct sfs_leaf_slot s;
     int lr = bt_search_root(c, c->root_btree, SFS_KEY_INODE | ino, &s);
-    if (lr == -ENOMEM) {
+    if (lr == -ENOMEM || lr == -EIO) {         /* DDR-1213 P3.6: keep orphans */
         pmm_free_page(ip);
         return -1;
     }
     uint64_t iblk = 0;
     if (lr == 0) {
-        rd_block(c, s.v.ino.inode_block, in);
+        if (rd_block_chk(c, s.v.ino.inode_block, in) != 0) {
+            pmm_free_page(ip);
+            return -1;                          /* P3.6: no stale extents */
+        }
         iblk = s.v.ino.inode_block;
     }
     if (iblk) {
