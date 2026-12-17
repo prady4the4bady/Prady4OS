@@ -1611,6 +1611,41 @@ blk 3 and no host SFS image); `-ENOMEM` and `-ENAMETOOLONG`; the `path_busy` mov
 arm maps a file on `/sfs` and then unlinks it); the newest-mount-wins
 rebinding across the boot self-tests' remounts.
 
+#### P4.2 The M arms outlived the SFS volume (local smoke-vfs, Dec 17)
+
+**Failing artefact.** The first local `smoke-vfs` boot of the P4 code
+(`build/gatelogs/p4-smoke-vfs.log`) printed `PRADYOS_VFS_M1 ok=1 sfs=1
+fat=1` before `PRADYOS_VFS_SFS_START`, then `PRADYOS_VFS_M2 r=-18 kept=0`
+and `PRADYOS_VFS_M3 ok=0 up=1 over=0` only after `PRADYOS_VFS_SFS_DONE`.
+`r=-18` and `up=1` are right; `kept=0` and `over=0` say `/sfs/m1.txt` was
+gone.
+
+**Mechanism.** The FAT32-rooted run's M2 and M3 need the SFS mount lock.
+The SFS-rooted run takes that lock for every call of its arms, and
+`mnt_lock` is a yield loop with no fairness, so the FAT32 run waited until
+the SFS run ended. The SFS run is the last pid the DDR-967 wait knows
+about; the wait ended with it and the destructive self-tests unmounted and
+reformatted the volume before M2 and M3 read it. P4.1 claimed M1 to M3 ran
+"while the SFS volume is surely mounted". That was wrong: being first in
+the run is not being first to the lock.
+
+**Change.**
+- M1 to M3 move to a third instance, `VFSTEST3`, spawned beside
+  `VFSTEST2` and rooted at the system root. It is not sovereign: its first
+  `SYS_PCACHE_PROBE` returns `-EPERM`, which is how `vfs_main` knows to run
+  only the M arms. Its pid goes in `smnt_pid` (now 9 slots), so the
+  destructive self-tests wait for it.
+- The DDR-967 bound rises from 400 to 2000 ticks. That is DDR-1216 P1.4's
+  change, for the same reason (the SFS run plus the waits it covers no
+  longer fit in 4 s), landed here because the M run now waits behind the
+  whole SFS run. DDR-1216 P1.4's evidence plan applies here: the expiry
+  line must be absent from `smoke-vfs` in CI.
+- No arm, sentinel or mutant changes.
+
+**Vacuity unchanged.** On the tree before P4 the third instance's M1 to M3
+fail as P4.1 says. The expiry line stays the signature if a later arm
+pushes the SFS run past 20 s.
+
 ### P5. Hard links
 
 - New syscall `SYS_LINK` (next free NSI number when it lands; 132 today,
