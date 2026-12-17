@@ -1501,6 +1501,28 @@ with correct dropping reaches it); the `.`/`..` and long-name bypass; the
 
 QEMU (TCG) only, not verified on real hardware.
 
+
+#### P3.2 Mutant evidence: V6 is caught before D2 (CI and local, Dec 17)
+
+- **V8** (`e->used = 0`): red in CI run 49963451024, only in `smoke-vfs`
+  (shard 4), on its arms: `PRADYOS_VFS_D1 ok=0 bad=0 looks=100 hits=0` and
+  `PRADYOS_VFS_D1S ok=0 bad=0 looks=100 hits=0`.
+- **V7** (rename drops no cache entry): red in CI run 49966891756, only in
+  `smoke-vfs` (shard 4), on its arm: `PRADYOS_VFS_D3S rename=0 held=1 a=0`.
+  D3 on FAT32 stays `a=1`: its drop clears the whole FAT32 table (P3.1).
+- **V6** (create drops no cache entry): red in CI run 49966889211, but not on
+  D2/D2S. Every shard and `smoke-lockdep` stopped at the first gate with
+  `BIGWRITE FAIL: reopen`: a file just created is hidden by the negative
+  entry its earlier lookup left. Each shard stops at its first failing gate,
+  so `smoke-vfs` did not run. Locally (`build/gatelogs/scr-V6.log`) the vfs
+  probe itself stopped right after I1B with `VFSTEST FAIL: reopen -2` in both
+  runs, before any D arm.
+- **What that shows.** The property V6 breaks (a create removes the
+  negative entry) is gated, red in CI, by BIGWRITE and by the vfs probe's own
+  reopen. D2 and D2S were never the arm that saw it: no boot under V6 reaches
+  them. They stay as arms (they name the property and print the cache
+  counters), recorded here as not shown red on their own.
+
 ### P4. Mount points
 
 - A small mount-point table: a path prefix in the root mount names another
