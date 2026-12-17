@@ -859,6 +859,7 @@ static int sfs_do_create(struct sfs_ctx *c, uint64_t parent,
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
     memset(in, 0, SFS_BLOCK_SIZE);
     if (is_dir) in->flags = SFS_INO_DIR;        /* DDR-738: directory inode */
+    in->mode = (uint16_t)(SFS_MODE_SET | (is_dir ? 0755 : 0644));   /* DDR-1216 P2 */
     wr_block(c, iblk, in);
     pmm_free_page(ip);
 
@@ -1741,6 +1742,74 @@ static int sfs_links(void *ctx, const struct vfs_file *f) {
     return x >= 0 ? (int)x + 1 : 1;
 }
 
+/* DDR-1216 P2.1 item 4: the stored permission bits, or the default (0644,
+ * 0755 for a directory) for an inode written before SFS_MODE_SET existed.
+ * A snapshot handle reports the defaults. 0, or -1 if the inode is gone. */
+static int sfs_attr(struct sfs_ctx *c, uint64_t ino, uint32_t *mode,
+                    uint32_t *uid, uint32_t *gid) {
+    uint64_t ip = pmm_alloc_page();
+    if (!ip)
+        return -1;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    int r = -1;
+    if (inode_block_of(c, ino, in)) {
+        if (in->mode & SFS_MODE_SET)                     /* V26: in->mode always */
+            *mode = in->mode & 07777;
+        else
+            *mode = (in->flags & SFS_INO_DIR) ? 0755 : 0644;
+        *uid = in->uid;
+        *gid = in->gid;
+        r = 0;
+    }
+    pmm_free_page(ip);
+    return r;
+}
+
+static int sfs_getattr(void *ctx, const struct vfs_file *f, uint32_t *mode,
+                       uint32_t *uid, uint32_t *gid) {
+    if (f->dirent_clus != 0)
+        return -1;                       /* a snapshot: the caller's defaults */
+    return sfs_attr((struct sfs_ctx *)ctx, f->cookie, mode, uid, gid);
+}
+
+/* Rewrite ino's inode block copy-on-write with `mode` as stored, and queue
+ * the old block once the new one is in the tree. No commit. */
+static int sfs_put_mode(struct sfs_ctx *c, uint64_t ino, uint16_t mode) {
+    uint64_t ip = pmm_alloc_page();
+    if (!ip)
+        return -ENOMEM;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    uint64_t oiblk = inode_block_of(c, ino, in);
+    if (!oiblk) {
+        pmm_free_page(ip);
+        return -EIO;
+    }
+    in->mode = mode;
+    uint64_t niblk = alloc_block(c);
+    wr_block(c, niblk, in);
+    pmm_free_page(ip);
+    struct sfs_leaf_slot s;
+    memset(&s, 0, sizeof s);
+    s.key = SFS_KEY_INODE | ino;
+    s.v.ino.inode_block = niblk;
+    if (bt_insert(c, &s))
+        return -EIO;
+    free_run(c, oiblk, 1);                      /* pending until the commit */
+    return 0;
+}
+
+static int sfs_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    if (f->dirent_clus != 0)
+        return -EROFS;                           /* a snapshot */
+    int r = sfs_put_mode(c, f->cookie, (uint16_t)(SFS_MODE_SET | (mode & 07777)));
+    if (r)                                       /* V25: return 0 before this */
+        return r;
+    return sfs_commit(c) != 0 ? -EIO : 0;
+}
+
 /* ---- mount / format / register ------------------------------------------- */
 
 static int sfs_mount(struct blk_device *bd, void **ctx) {
@@ -1972,6 +2041,7 @@ int sfs_format(struct blk_device *bd) {
     memset(b, 0, SFS_BLOCK_SIZE);
     struct sfs_inode *rin = (struct sfs_inode *)b;
     rin->flags = SFS_I_DIR;
+    rin->mode = (uint16_t)(SFS_MODE_SET | 0755);   /* DDR-1216 P2 */
     wr_block_bd(bd, 2, b);
 
     /* block 3: journal — zeroed (no pending transaction) */
@@ -2592,6 +2662,47 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
         if (ok) result |= 1024;
     }
 
+    /* (12) W3k, bit 2048 (DDR-1216 P2.1 item 1): an inode written before P2
+     *      holds mode 0 and uid 0. It must report 0644, uid 0, gid 0; then
+     *      setmode(0600) and a remount must report 0600, stored with
+     *      SFS_MODE_SET. */
+    {
+        uint64_t a0 = 0, ai = 0, ino12 = 0; uint32_t an = 0;
+        uint32_t m1 = 1, u1 = 1, g1 = 1, m2 = 1, u2 = 1, g2 = 1;
+        int set = 0;
+        ok = 0;
+        if (sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            set = st_put(c, "W3K", 13, w, &a0, &an, &ai) == 0 &&
+                  sfs_do_lookup(c, SFS_ROOT_INODE, "W3K", 3, &ino12) == 0 &&
+                  sfs_put_mode(c, ino12, 0) == 0 && sfs_commit(c) == 0 &&
+                  sfs_attr(c, ino12, &m1, &u1, &g1) == 0;
+            struct vfs_file f12;
+            memset(&f12, 0, sizeof f12);
+            f12.cookie = ino12;
+            set = set && sfs_setmode(c, &f12, 0600) == 0;
+            sfs_umount(c);
+        }
+        if (set && sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            uint64_t ip = pmm_alloc_page();
+            int stored = 0;
+            if (ip) {
+                struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+                stored = inode_block_of(c, ino12, in) &&
+                         in->mode == (SFS_MODE_SET | 0600);
+                pmm_free_page(ip);
+            }
+            ok = m1 == 0644 && u1 == 0 && g1 == 0 &&
+                 sfs_attr(c, ino12, &m2, &u2, &g2) == 0 &&
+                 m2 == 0600 && u2 == 0 && g2 == 0 && stored;
+            sfs_umount(c);
+        }
+        kputs("[sfs] oldmode ok="); kputdec((uint64_t)ok);
+        kputs(" m1="); kputdec(m1); kputs(" m2="); kputdec(m2); kputs("\r\n");
+        if (ok) result |= 2048;
+    }
+
     pmm_free_pages(wp, 4);
     pmm_free_pages(rp, 4);
     return result;
@@ -2662,6 +2773,8 @@ static const struct vfs_fs_ops sfs_ops = {
     .rename_keeps_dst = 1,           /* DDR-1213 P2b.3: one commit */
     .link       = sfs_link,              /* DDR-1213 P5.1 */
     .links      = sfs_links,
+    .getattr    = sfs_getattr,           /* DDR-1216 P2 */
+    .setmode    = sfs_setmode,
     .readdir    = sfs_readdir,
     .txn_begin  = sfs_txn_begin,
     .txn_commit = sfs_txn_commit,

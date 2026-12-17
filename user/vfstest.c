@@ -1281,6 +1281,67 @@ static void fl15(void) {
     say("PRADYOS_VFS_FL15 held=", held, " after=", after, 0, 0, 0, 0);
 }
 
+/* ---- DDR-1216 P2: owner and mode ---------------------------------------- */
+/* The mode as a number whose decimal digits are its octal digits, so say()
+ * prints 0100644 as "0" then 100644. */
+static long octd(unsigned m) {
+    long r = 0, p = 1;
+    do { r += (long)(m % 8) * p; p *= 10; m /= 8; } while (m);
+    return r;
+}
+
+/* fstat's st_mode, st_uid and st_gid (offsets 24, 28, 32). */
+static void attr(long fd, unsigned *mode, unsigned *uid, unsigned *gid) {
+    long st[18];
+    for (int i = 0; i < 18; i++)
+        st[i] = -1;                      /* written first: copy-on-write */
+    long r = nsi(SYS_FSTAT, fd, (long)st, 0);
+    if (r != 0)
+        fail("W fstat ", r);
+    const unsigned *w = (const unsigned *)st;
+    *mode = w[6];
+    *uid = w[7];
+    *gid = w[8];
+}
+
+static void arm_w1(void) {
+    unsigned m, u, g;
+    long fd = open_new("/W1.TXT");
+    attr(fd, &m, &u, &g);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_W1 mode=0", octd(m), " uid=", u, " gid=", g, 0, 0);
+}
+
+static void arm_w2(void) {
+    unsigned m, u, g;
+    long fd = open_new("/W2.TXT");
+    long r = nsi(SYS_FCHMOD, fd, 0600, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);            /* the only fd: the inode leaves */
+    fd = nsi(SYS_OPEN, (long)"/W2.TXT", 0, 0);
+    if (fd < 0)
+        fail("W2 reopen ", fd);
+    attr(fd, &m, &u, &g);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_W2 r=", r, " mode=0", octd(m), 0, 0, 0, 0);
+}
+
+static void arm_w4(void) {
+    unsigned m, u, g;
+    long fd = open_new("/W4.TXT");
+    long r = nsi(SYS_FCHMOD, fd, 0600, 0);
+    attr(fd, &m, &u, &g);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_W4 r=", r, " mode=0", octd(m), 0, 0, 0, 0);
+}
+
+static void arm_w5(void) {
+    long fd = nsi(SYS_OPEN, (long)"/ext4/EXT4.TXT", 0, 0);
+    long r = fd < 0 ? fd - 1000 : nsi(SYS_FCHMOD, fd, 0600, 0);
+    if (fd >= 0)
+        nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_W5 r=", r, 0, 0, 0, 0, 0, 0);
+}
+
 static void arm_fl(void) {
     fl1("/FL1.TXT", "PRADYOS_VFS_FL1 ex=");
     fl2_4();
@@ -1310,6 +1371,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
     }
     if (kind == -1) {                               /* VFSTEST3 (P4.2):   */
         arm_m();                                    /* not sovereign, so  */
+        arm_w5();                                   /* DDR-1216 P2.2      */
         nsi(SYS_EXIT, 0, 0, 0);                     /* the probe was      */
         for (;;) { }                                /* refused (-EPERM)   */
     }
@@ -1327,6 +1389,8 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
         arm_l1_l3();
         arm_l5_l9();
         arm_fl();                                   /* DDR-1216 P1 */
+        arm_w1();                                   /* DDR-1216 P2 */
+        arm_w2();
         say("PRADYOS_VFS_SFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }
@@ -1355,6 +1419,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
     arm_d3("PRADYOS_VFS_D3 rename=");
     arm_l4();
     fl1("/FL1.TXT", "PRADYOS_VFS_FL1F ex=");       /* DDR-1216 P1: FAT32 */
+    arm_w4();                                       /* DDR-1216 P2 */
     say("PRADYOS_VFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
     nsi(SYS_EXIT, 0, 0, 0);
     for (;;) { }

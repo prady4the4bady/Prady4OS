@@ -2132,6 +2132,35 @@ int vfs_links(const struct vfs_file *f) {
     return n > 0 ? n : 1;
 }
 
+void vfs_getattr(const struct vfs_file *f, uint32_t *mode, uint32_t *uid, uint32_t *gid) {
+    *mode = 0644;
+    *uid = 0;
+    *gid = 0;
+    struct vfs_mount *m = mnt_get(f->mnt);
+    if (!m || !m->fs->getattr)
+        return;
+    if (!mnt_lock_live(m)) return;
+    uint32_t md = 0, u = 0, g = 0;
+    if (m->fs->getattr(m->ctx, f, &md, &u, &g) == 0) {
+        *mode = md & 07777;
+        *uid = u;
+        *gid = g;
+    }
+    mnt_unlock(m);
+}
+
+int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
+    struct vfs_mount *m = mnt_get(f->mnt);
+    if (!m || !cap_ok(cap, CAP_FS_WRITE))
+        return -EPERM;
+    if (!m->fs->setmode)
+        return -EPERM;
+    if (!mnt_lock_live(m)) return -EIO;
+    int r = m->fs->setmode(m->ctx, f, mode & 07777);
+    mnt_unlock(m);
+    return r;
+}
+
 static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {
     struct vfs_mount *m = mnt_get(mnt);
     if (!m || !m->fs->readdir || !cap_ok(cap, CAP_FS_READ))

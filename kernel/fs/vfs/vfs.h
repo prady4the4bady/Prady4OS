@@ -198,6 +198,12 @@ struct vfs_fs_ops {
      * they took a name from still has another one. */
     int (*link)(void *ctx, const char *old_path, const char *new_path);
     int (*links)(void *ctx, const struct vfs_file *f);
+    /* DDR-1216 P2: owner and mode. getattr: 0 and the permission bits
+     * (& 07777), uid and gid; -1 lets the VFS report the defaults. setmode:
+     * 0 or a negative errno. NULL: the defaults, and setmode is -EPERM. */
+    int (*getattr)(void *ctx, const struct vfs_file *f, uint32_t *mode,
+                   uint32_t *uid, uint32_t *gid);
+    int (*setmode)(void *ctx, const struct vfs_file *f, uint32_t mode);
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);
@@ -219,6 +225,10 @@ void vfs_mount_point(const char *name, unsigned blk);
 /* DDR-1213 P5.1: SYS_LINK, and fstat's st_nlink (1 without a links op). */
 int  vfs_link(cap_t cap, int mnt, const char *old_path, const char *new_path);
 int  vfs_links(const struct vfs_file *f);
+/* DDR-1216 P2: fstat's mode, uid and gid (defaults 0644, 0, 0), and
+ * SYS_FCHMOD (CAP_FS_WRITE in the fd's capability). */
+void vfs_getattr(const struct vfs_file *f, uint32_t *mode, uint32_t *uid, uint32_t *gid);
+int  vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode);
 int  vfs_unmount(int mnt);             /* release a mount (frees FS resources)   */
 /* DDR-866: set a file's length. Requires CAP_FS_WRITE — truncate destroys
  * data exactly as a write does, so it is gated as a write, not as metadata. */

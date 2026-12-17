@@ -34,6 +34,7 @@ struct blk_device;                     /* kernel/drivers/blk/blk.h */
 /* Inode flags (sfs_inode.flags; distinct from the per-extent flags above and the
  * sfs_node type flags). DDR-738: mark a directory inode. */
 #define SFS_INO_DIR (1u << 0)          /* inode is a directory (holds DIR entries) */
+#define SFS_MODE_SET (1u << 15)        /* DDR-1216 §3.1: mode holds stored bits */
 
 #define SFS_ROOT_INODE 1ull            /* inode number of the root directory     */
 #define SFS_MAX_SNAPSHOTS 16u          /* retained snapshot roots in the superblock */
@@ -145,11 +146,14 @@ struct sfs_inode {
     uint64_t ctime;
     uint64_t mtime;
     uint16_t extent_count;
-    uint16_t reserved1;
-    uint32_t reserved2;
+    uint16_t mode;                     /* DDR-1216 §3.1: 07777 bits | SFS_MODE_SET */
+    uint32_t gid;                      /* DDR-1216 §3.1: 0 until C3.1 */
     struct sfs_extent_ref inline_extents[4];            /* 96 bytes */
-    uint8_t  tag[SFS_BLOCK_SIZE - (8+4+4+8+8+2+2+4+96)]; /* ~3960 B metadata tag */
+    uint8_t  tag[SFS_BLOCK_SIZE - (8+4+4+8+8+2+2+4+96) - 4]; /* 3956 B metadata tag */
+    uint32_t uid;                      /* DDR-1216 §3.1: the old tag's last 4 bytes */
 };                                     /* exactly SFS_BLOCK_SIZE */
+_Static_assert(sizeof(struct sfs_inode) == SFS_BLOCK_SIZE, "sfs_inode is one block");
+_Static_assert(__builtin_offsetof(struct sfs_inode, uid) == 4092, "uid at the old tag's tail");
 
 /* Hash a name component to 32 bits (FNV-1a). */
 static inline uint32_t sfs_name_hash32(const char *s, int len) {

@@ -8637,4 +8637,13 @@ QEMU (TCG) only, not verified on real hardware.
 - Arms (`smoke-vfs`): FL1F (FAT32 run) and FL1 to FL15 (SFS run).
 - **Locally:** zero warnings; `kernel.bin` default 1,774,112 B (`LOCKDEP=1` not built locally; CI checks it). smoke-vfs, smoke-shell, smoke-fs, smoke-pagecache PASS (TCG); no DDR-967 expiry. Rebuilt Dec 17 from DDR-1216 after the container change.
 
+## 2026-12-17 — C2.2 owner and mode on disk (DDR-1216 §3, P2.1, P2.2)
+
+- SFS: `sfs_inode.reserved1` is `mode` (permission bits, `SFS_MODE_SET` = bit 15), `reserved2` is `gid`, and the old tag's last 4 bytes are `uid` (the tag is 3956 bytes; `_Static_assert`s pin the size and `offsetof(uid)` 4092). No version bump: an inode written before this reads 0644 (0755 for a directory), uid 0, gid 0. New files, directories and the format's root store `SFS_MODE_SET | 0644` or `0755`, uid 0, gid 0.
+- Ops `getattr` and `setmode` (`vfs_getattr`, `vfs_setmode`). SFS `setmode` rewrites the inode block copy-on-write and commits once; a snapshot handle reports the defaults and refuses with `-EROFS`. FAT32 reports 0755 (directory), 0444 (read-only attribute) or 0644, and refuses with `-EPERM`. ext4 reports its own `i_mode`, `i_uid`, `i_gid` and refuses with `-EROFS`.
+- `SYS_FCHMOD` 135 (`fd, mode & 07777`): `-EBADF` for a non-VFS fd, `-EPERM` without `CAP_FS_WRITE` in the fd's capability or under a rollback log (DDR-1171). `fstat` fills `st_mode`, `st_uid`, `st_gid`. No permission is enforced (C3.1).
+- Arms: W1, W2 (`smoke-vfs`, SFS run), W5 (system-rooted VFSTEST3, through `/ext4`, so `smoke-vfs` builds `ext4-image`), W4 (FAT32 run), W3k `[sfs] oldmode ok=1` (`sfs_selftest_journal` bit 2048; `smoke-fs`, `smoke-fs-sfs-rw`, `smoke-fs-liveness`).
+- **Not gated:** the stored uid and gid (nothing can set a value other than 0 before C3.1); FAT32's 0444 and 0755; ext4's reported mode; the snapshot defaults.
+- **Locally:** zero warnings (kernel and the host `mkfs.sfs`, `sfs_readback`); `kernel.bin` default 1,778,208 B. smoke-vfs (W1 `mode=0100644 uid=0 gid=0`, W2 `r=0 mode=0100600`, W4 `r=-1 mode=0100644`, W5 `r=-30`), smoke-fs, smoke-fs-sfs-rw, smoke-fs-liveness (`[sfs] oldmode ok=1`), smoke-shell, smoke-pagecache, smoke-fs-ext4 PASS (TCG).
+
 QEMU (TCG) only, not verified on real hardware.

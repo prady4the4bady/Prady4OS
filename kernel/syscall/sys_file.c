@@ -161,7 +161,11 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
             st.st_dev = (uint64_t)e->ofd->file->mnt + 1;
             st.st_ino = id + 1;
         }
-        st.st_mode    = S_IFREG | 0644;
+        uint32_t md, uid, gid;                 /* DDR-1216 P2 */
+        vfs_getattr(e->ofd->file, &md, &uid, &gid);
+        st.st_mode    = S_IFREG | md;
+        st.st_uid     = uid;
+        st.st_gid     = gid;
         st.st_nlink   = (uint64_t)vfs_links(e->ofd->file);   /* DDR-1213 P5.1 */
         st.st_blksize = 4096;
         st.st_blocks  = (int64_t)((e->ofd->file->size + 511) / 512);
@@ -175,6 +179,23 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
     if (copyout((void __user *)(uintptr_t)ustat, &st, sizeof st) < 0)
         return -EFAULT;
     return 0;
+}
+
+/* DDR-1216 P2.1 item 6: fchmod(fd, mode), permission bits only. No owner
+ * check (no accounts before C3.1); the fd's capability must allow writing.
+ * Refused under a rollback log (DDR-1171), which does not record a mode. */
+static long sys_fchmod(long fd, long mode, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct fd_entry *e = fd_get(current_thread, (int)fd);
+    if (!e || e->kind != FD_VFS || !e->ofd)
+        return -EBADF;
+    if (current_thread->rb_log)
+        return -EPERM;
+    struct vfs_ofd *o = e->ofd;
+    vfs_ofd_lock(o);
+    int r = vfs_setmode(e->cap, o->file, (uint32_t)mode & 07777);
+    vfs_ofd_unlock(o);
+    return r;
 }
 
 /* DDR-866 (item 20): ftruncate(fd, len).
@@ -420,6 +441,7 @@ static long sys_fcntl(long fd, long cmd, long arg, long a4, long a5, long a6) {
 void sys_file_register(void) {
     syscall_register(SYS_FLOCK, sys_flock);         /* DDR-1216 P1 */
     syscall_register(SYS_FCNTL, sys_fcntl);
+    syscall_register(SYS_FCHMOD, sys_fchmod);       /* DDR-1216 P2 */
     syscall_register(SYS_LINK, sys_link);           /* DDR-1213 P5.1 */
     syscall_register(SYS_OPEN,  sys_open);
     syscall_register(SYS_CLOSE, sys_close);
