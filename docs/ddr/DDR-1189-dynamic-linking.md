@@ -1160,9 +1160,14 @@ is what today's private copy gives them too.
   a new file's code.
 - **A fill racing an invalidation.** A global sequence number is raised by
   every drop. A fill records it before its first read, and publishes the entry
-  only if it is unchanged. Otherwise the filling mapper keeps its frames as a
-  private copy and the entry is never published. Today's page-by-page fill can
-  read a file mid-write in the same way.
+  only if it is unchanged. Otherwise the fill's frames are freed, the entry is
+  never published, and the mapping falls back to today's per-process copy
+  (A6.2). A mapper also takes its pages from one entry only: each entry carries
+  a generation, and a page whose entry was dropped mid-mapping is copied from
+  the file, as today. Today's page-by-page fill can read a file mid-write in
+  the same way.
+- **Size.** An entry records the file size it was filled at. A mapper whose
+  open file reports another size does not use the entry and copies, as today.
 - **Memory pressure.** `swap_frame_alloc` already calls `vfs_pcache_shrink`
   below the low watermark (DDR-1190 A3.6). It then drops the least recently
   used text-cache entry as well. That frees only frames no process maps.
