@@ -146,6 +146,10 @@ extents, is **not gated** (about a million appends; out of reach under TCG).
 | X4 | the same 12-extent file, unmount, mount, read back byte-exact; `xext_count` and the feature bit survive | `[sfs] xext X4 rd=1 cnt=8 feat=1 .` |
 | X5 | truncate the 12-extent file to 6000 B: size, content, and all old runs queued | `[sfs] xext X5 size=6000 ok=1 runs=13 .` |
 
+A mutant first drafted for V32 (`fpos < want` for `<=`) is vacuous: it can
+only start the walk one extent early, and the walk skips an extent that
+does not overlap. Replaced before any run.
+
 Vacuity, checked before writing them: on the unfixed tree the fifth write
 returns `-27`, so B, X1 and X2 fail; the self-test does not exist, so X3 to X5
 are missing.
@@ -156,7 +160,7 @@ are missing.
 |---|---|---|
 | V30 | the overflow record is not inserted (count still bumps) | X1 (`ok=0`), X4 |
 | V31 | the read ignores overflow extents | X1 (`rd=16384`) |
-| V32 | the binary search takes the extent before the right one | X2 |
+| V32 | the search looks for the byte 20 past the one wanted, so a read starting 10 B before a boundary lands one extent late (X1's reads start on boundaries and stay right) | X2 (`ok=0`) |
 | V33 | unlink skips the overflow records | X3 (`tomb=0 runs=5`) |
 | V34 | the inode CoW drops `xext_count` | X4 (`cnt=0`) |
 | V35 | truncate frees inline runs only | X5 (`runs=5`) |
