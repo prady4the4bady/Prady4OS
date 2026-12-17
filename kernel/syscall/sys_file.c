@@ -368,11 +368,16 @@ static long sys_fcntl(long fd, long cmd, long arg, long a4, long a5, long a6) {
         if (type == VFS_LK_SH && !fd_can_read(e))  return -EBADF;
         if (type == VFS_LK_EX && !fd_can_write(e)) return -EBADF;
     }
-    int64_t base;
-    if (f.l_whence == 0)       base = 0;
-    else if (f.l_whence == 1)  base = (int64_t)e->ofd->off;
-    else if (f.l_whence == 2)  base = (int64_t)e->ofd->file->size;
-    else                       return -EINVAL;
+    if (f.l_whence != 0 && f.l_whence != 1 && f.l_whence != 2)
+        return -EINVAL;
+    /* P1.9.1: the shared offset and the size are read under the description
+     * lock, as sys_lseek does; it is dropped before any lock wait. */
+    struct vfs_ofd *o = e->ofd;
+    vfs_ofd_lock(o);
+    int64_t base = f.l_whence == 0 ? 0
+                 : f.l_whence == 1 ? (int64_t)o->off
+                 :                   (int64_t)o->file->size;
+    vfs_ofd_unlock(o);
     int64_t s = base + f.l_start;
     if ((f.l_start > 0 && s < base) || (f.l_start < 0 && s > base) || s < 0)
         return -EINVAL;

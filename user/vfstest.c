@@ -1338,6 +1338,67 @@ static void fl15(void) {
     say("PRADYOS_VFS_FL15 held=", held, " after=", after, 0, 0, 0, 0);
 }
 
+/* FL16 (P1.9.2): H holds [0,10), B [10,20), A [20,30). A asks for [0,20)
+ * and sleeps; B asks for [20,30) and must get -EDEADLK, although the first
+ * record blocking A may be H's (H waits for nothing). `bfirst` swaps which of
+ * H and B locks first, so one run puts H's record first in table order. */
+static long fl16_child(const char *path, long s, long l, long ws, long wl,
+                       int ready, int go) {
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        char b = 'x';
+        long f = fl_open(path);
+        plk(f, F_SETLK, F_WRLCK, s, l);
+        pwr(ready, &b, 1);
+        prd(go, &b, 1);
+        long r = wl ? plk(f, F_SETLKW, F_WRLCK, ws, wl) : 0;
+        nsi(SYS_EXIT, r, 0, 0);
+        for (;;) { }
+    }
+    return pid;
+}
+
+static long fl16_run(const char *path, int bfirst) {
+    long pf = fl_open(path);
+    nsi(SYS_CLOSE, pf, 0, 0);
+    int rd[2], gh[2], gb[2], ga[2];
+    mkpipe(rd); mkpipe(gh); mkpipe(gb); mkpipe(ga);
+    char b = 'x';
+    long ph, pb;
+    if (bfirst) {
+        pb = fl16_child(path, 10, 10, 20, 10, rd[1], gb[0]);
+        prd(rd[0], &b, 1);
+        ph = fl16_child(path, 0, 10, 0, 0, rd[1], gh[0]);
+        prd(rd[0], &b, 1);
+    } else {
+        ph = fl16_child(path, 0, 10, 0, 0, rd[1], gh[0]);
+        prd(rd[0], &b, 1);
+        pb = fl16_child(path, 10, 10, 20, 10, rd[1], gb[0]);
+        prd(rd[0], &b, 1);
+    }
+    long pa = fl16_child(path, 20, 10, 0, 20, rd[1], ga[0]);
+    prd(rd[0], &b, 1);
+    b = 'g';
+    pwr(ga[1], &b, 1);                              /* A asks and sleeps */
+    nap(500);
+    pwr(gb[1], &b, 1);                              /* B closes the cycle */
+    long dl = cwait(pb, 3000);
+    pwr(gh[1], &b, 1);                              /* H lets go */
+    cwait(ph, 3000);
+    cwait(pa, 3000);
+    nsi(SYS_CLOSE, rd[0], 0, 0); nsi(SYS_CLOSE, rd[1], 0, 0);
+    nsi(SYS_CLOSE, gh[0], 0, 0); nsi(SYS_CLOSE, gh[1], 0, 0);
+    nsi(SYS_CLOSE, gb[0], 0, 0); nsi(SYS_CLOSE, gb[1], 0, 0);
+    nsi(SYS_CLOSE, ga[0], 0, 0); nsi(SYS_CLOSE, ga[1], 0, 0);
+    return dl;
+}
+
+static void fl16(void) {
+    long d1 = fl16_run("/FL16A.TXT", 0);
+    long d2 = fl16_run("/FL16B.TXT", 1);
+    say("PRADYOS_VFS_FL16 dl1=", d1, " dl2=", d2, 0, 0, 0, 0);
+}
+
 static void arm_fl(void) {
     fl1("/FL1.TXT", "PRADYOS_VFS_FL1 ex=");
     fl2_4();
@@ -1350,6 +1411,7 @@ static void arm_fl(void) {
     fl13();
     fl14();
     fl15();
+    fl16();
 }
 
 __asm__(".globl _start\n"
