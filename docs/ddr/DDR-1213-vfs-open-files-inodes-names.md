@@ -1781,8 +1781,10 @@ files (FAT32, pdrive; operator Q3) and `-EROFS` (30, new) when it cannot
 
 **Syscall.** `SYS_LINK` 132 (`kernel/syscall/syscall.h`: 131 is the highest
 defined; `MAX_SYSCALLS` 192). `(old, new) -> 0 | -errno`. A rollback task
-(`t->rb_log`) gets `-EPERM`, as for rename. Errors pass through except a
-bare -1, which becomes `-ENOENT`.
+(`t->rb_log`) gets `-EPERM`, as for rename. Every result passes through
+unchanged: `-EPERM` is -1 in this kernel (`errno.h`), so the usual mapping
+of a bare -1 to `-ENOENT` would turn L4's `-EPERM` into `-ENOENT`. Instead
+`sfs_link` returns `-ENOENT` itself for a missing source or parent.
 
 **Gate: `smoke-vfs` arms.** L4 runs in the FAT32-rooted run, the rest in the
 SFS-rooted run. `n` is `st_nlink` from `fstat`.
