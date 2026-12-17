@@ -286,26 +286,34 @@ the cost is measured, not guessed.
 
 ### 3.4 Save (one per commit, in `sfs_publish`, where `sfs_freelist_save` is)
 
-1. `N = free_run_count + pending_run_count` is an upper bound on the runs
-   this commit publishes. Coalescing and the allocations in step 2 can only
+1. **The previous tree's blocks join `pending_runs` first.** No root and no
+   new tree uses them, so the new tree records them as free. Until the
+   superblock write they stay in `pending_runs`, where nothing allocates
+   from, so the published tree is never overwritten before it is replaced.
+   They are added without `free_run`'s snapshot guard: a snapshot names a
+   B+ tree root, never a free-tree block, so freeing one cannot touch a
+   snapshot. (Through `free_run`, every commit with a snapshot present would
+   leak the old tree's blocks.) The mount keeps the published tree's block
+   numbers in memory (`tree_blks`, collected by the load and replaced at each
+   publish). If the load rejected the tree (§3.6), the list is empty and
+   those blocks leak.
+2. `N = free_run_count + pending_run_count` is an upper bound on the runs
+   this commit publishes. Coalescing and the allocations in step 3 can only
    lower it (taking a block from the front of a run keeps the count; taking
    a whole run lowers it by one).
-2. From `N`, compute the leaf count `L = max(1, ceil(N / 254))` and the index
+3. From `N`, compute the leaf count `L = max(1, ceil(N / 254))` and the index
    blocks per level up to one root. Allocate that many single blocks with
    `alloc_block`, which takes only from `free_runs`, never from
    `pending_runs`. So no new tree block is a block the published root (or
    the published tree) still uses.
-3. Merge `free_runs` and `pending_runs` (both sorted) into one coalesced
-   sequence, and write it into the leaves in order, then the index levels.
-   Unused allocated blocks (because `N` was an upper bound) go back into
-   `free_runs` before the merge, so they are recorded as free.
-4. Write every new block, then (as today) the journal record and the
-   superblock name the new root. The previous tree's blocks go to
-   `pending_runs` with the same rule as any freed block: reusable only after
-   the superblock write. The mount keeps the published tree's block numbers
-   in memory (`tree_blks`, collected by the load and replaced at each
-   publish) for this. If the load rejected the tree (§3.6), the list is
-   empty and those blocks leak.
+4. Merge `free_runs` and `pending_runs` (sorted) into one coalesced sequence
+   and write it into the leaves in order, then the index levels. When the
+   merged count needs fewer blocks than step 3 allocated, the extra blocks
+   are not written; they stay with this tree in `tree_blks` and are freed
+   with it at the next commit. (Returning them to `free_runs` instead could
+   add runs after the count was fixed.)
+5. Write every new block, then (as today) the journal record and the
+   superblock name the new root.
 
 A failed write sets `c->failed` and returns `-EIO`, as today. The new blocks
 were taken from `free_runs`; `sfs_publish_failed` already drops pending runs
