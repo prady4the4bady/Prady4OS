@@ -1719,7 +1719,7 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
      * (V16: skip). One with no other name: held, it is an orphan from this
      * commit on (P2c.3); not held, its runs are freed by this commit. */
     int kept = 0;
-    if (dst_file && dextra > 0) {
+    if (0 /* MUTANT V16 */ && dst_file && dextra > 0) {
         if (sfs_set_extra(c, dst_ino, -1)) {
             c->root_btree = sroot;
             c->next_free = snext;
