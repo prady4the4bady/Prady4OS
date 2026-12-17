@@ -2080,6 +2080,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     /* 5b: this stable FAT32 mount is the process root for the syscall layer
      * (the SFS mount is later reformatted by the destructive self-tests). */
     vfs_set_default_mnt(mnt);
+    /* DDR-1213 P4.1: the operator's mount points (#45 7600369636 Q2). A
+     * name binds to its device's newest mount as it is made below. */
+    vfs_mount_point("fat", (unsigned)blk);
+    vfs_mount_point("sfs", 2);
+    vfs_mount_point("ext4", 3);
     if (inst_root)
         install_mark_print(cap, mnt);        /* DDR-1143 arm P */
     kputs("[fs] mounted ");
@@ -2135,6 +2140,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
         if (blk_get(pi) && blk_read(pi, 0, sb0, 1) == 0) {
             memcpy(&magic, sb0, sizeof magic);
             if (magic == SFS_MAGIC) {
+                vfs_mount_point("persist", pi);   /* DDR-1213 P4.1 */
                 int pmnt = vfs_mount(pi);
                 struct vfs_file pf;
                 if (pmnt >= 0 && vfs_open(cap, pmnt, "/PERSIST.TXT", &pf) == 0) {
@@ -2187,7 +2193,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
              * down REFORMATS this volume, so it waits on these before
              * umounting. 0 = that probe was never spawned. Locals, not a
              * writable global (DDR-826). */
-            uint32_t smnt_pid[8] = { 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS */
+            uint32_t smnt_pid[10] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS; P4.2: +vfs M; DDR-1213 P4.5: +VFSTEST4 */
             if (smnt >= 0) {
                 kputs("[sfs] mounted ");
                 kputs(vfs_fs_name(smnt));
@@ -3800,6 +3806,38 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] vfs SFS probe spawned (SFS-rooted)\r\n");
                     } else {
                         kputs("[user] vfs SFS probe FAILED to load\r\n");
+                    }
+                }
+                /* DDR-1213 P4.2, P4.5: the mount-point arms. VFSTEST3 is on
+                 * the system root and sovereign (routing is for sovereign
+                 * callers until C3.1), argv[1] "M": M1 to M3C, in smnt_pid so
+                 * the destructive umount waits for its /sfs reads. VFSTEST4 is
+                 * not sovereign, argv[1] "N": M5, in smnt_pid too, as a mutant that
+                 * routes it reaches /sfs. */
+                if (probe_enabled("vfs")) {
+                    uint64_t vlen = (uint64_t)((uintptr_t)vfstest_elf_end -
+                                               (uintptr_t)vfstest_elf);
+                    static const char mblob[] = "VFSTEST\0M";
+                    static const char nblob[] = "VFSTEST\0N";
+                    struct exec_args ma = { mblob, sizeof mblob, 2, 0 };
+                    struct exec_args na = { nblob, sizeof nblob, 2, 0 };
+                    struct tcb *v3 = 0, *v4 = 0;
+                    if (elf_load_args((void *)(uintptr_t)vfstest_elf, vlen,
+                                      "VFSTEST3", &ma, &v3) == ELF_OK && v3) {
+                        v3->is_sovereign = 1;         /* authority BEFORE the first run */
+                        smnt_pid[8]  = v3->pid;       /* DDR-967 */
+                        sched_unblock(v3);
+                        kputs("[user] vfs mount-point probe spawned\r\n");
+                    } else {
+                        kputs("[user] vfs mount-point probe FAILED to load\r\n");
+                    }
+                    if (elf_load_args((void *)(uintptr_t)vfstest_elf, vlen,
+                                      "VFSTEST4", &na, &v4) == ELF_OK && v4) {
+                        smnt_pid[9]  = v4->pid;       /* DDR-967: it may reach /sfs */
+                        sched_unblock(v4);
+                        kputs("[user] vfs unrouted probe spawned\r\n");
+                    } else {
+                        kputs("[user] vfs unrouted probe FAILED to load\r\n");
                     }
                 }
                 if (probe_enabled("ftruncate")) {

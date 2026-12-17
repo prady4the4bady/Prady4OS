@@ -37,8 +37,8 @@ static int file_busy(const struct vfs_file *f) {
 }
 
 static int path_busy(struct tcb *t, const char *path) {
-    if (!shm_file_any(t->root_mnt))
-        return 0;
+    /* DDR-1213 P4.1: a path may resolve on another mount (/sfs/...), so the
+     * test is file_busy's, on the opened file's own mount, not the root's. */
     struct vfs_file tmp;
     if (vfs_open(t->fs_cap, t->root_mnt, path, &tmp) != 0)
         return 0;                              /* absent: nothing maps it */
@@ -269,8 +269,9 @@ static long sys_unlink(long upath, long a2, long a3, long a4, long a5, long a6) 
 
 /* DDR-956: rename(old, new) within the caller's root mount.
  *
- * Modelled on sys_unlink directly above: same t->root_mnt (there is no
- * path->mount resolution in this kernel), same copyinstr of every user pointer,
+ * Modelled on sys_unlink directly above: same t->root_mnt (DDR-1213 P4.1:
+ * the VFS routes /fat, /sfs, /ext4 and /persist on the system root, and a
+ * rename across two mounts is -EXDEV), same copyinstr of every user pointer,
  * same capability handed to the VFS. Two PATH_MAX buffers is 512 bytes of
  * syscall stack, matching what sys_exec already spends.
  *

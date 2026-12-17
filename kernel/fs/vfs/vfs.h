@@ -186,6 +186,10 @@ int  vfs_mount_virtual(const char *fsname);
  * syscall-layer paths (sys_open, ...) resolve against this mount (5b, ADR-022). */
 void vfs_set_default_mnt(int mnt);
 int  vfs_default_mnt(void);
+/* DDR-1213 P4.1: bind a fixed prefix ("fat", "sfs", "ext4", "persist") to a
+ * device; paths on the system root under /<name> resolve on its newest mount. */
+#define VFS_PATH_MAX 256
+void vfs_mount_point(const char *name, unsigned blk);
 int  vfs_unmount(int mnt);             /* release a mount (frees FS resources)   */
 /* DDR-866: set a file's length. Requires CAP_FS_WRITE — truncate destroys
  * data exactly as a write does, so it is gated as a write, not as metadata. */
