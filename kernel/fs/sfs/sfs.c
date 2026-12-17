@@ -1562,6 +1562,22 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
 
     uint64_t okey = (oparent << 32) | (uint64_t)sfs_name_hash32(oname, olen);
     uint64_t nkey = (nparent << 32) | (uint64_t)sfs_name_hash32(nname, nlen);
+    /* DDR-1213 P3.3 item 5: a live record at the destination's key with a
+     * different spelling is another file's only name; replacing it would
+     * orphan that file. Refuse, as sfs_do_create does. */
+    {
+        struct sfs_leaf_slot k;
+        int b = bt_search(c, nkey, &k);
+        if (b == -ENOMEM)
+            return -ENOMEM;
+        if (b == 0 && k.v.dir.inode_num != 0) {            /* V7c: skip this */
+            int same = k.v.dir.name_len == nlen;
+            for (int i = 0; same && i < nlen; i++)
+                same = k.v.dir.name[i] == nname[i];
+            if (!same)
+                return -EEXIST;
+        }
+    }
     if (okey == nkey)
         return 0;                        /* same entry: POSIX no-op */
 
