@@ -3828,7 +3828,7 @@ static void sched_exit_common(int status, int group) {
     }
     if (current_thread->is_user && last) {
         { void vfs_lock_exit(int pid);             /* vfs.c, DDR-1216 P1.3 */
-          vfs_lock_exit((int)current_thread->tgid); }   /* V23: skip */
+          (void)vfs_lock_exit; }   /* MUTANT V23 */
         /* DDR-1171: a REJECTED rollback task undoes its filesystem effects here,
          * in its own context (its cap + root mount) and at the one point it can
          * no longer write, so the replay cannot race its own writes. */
