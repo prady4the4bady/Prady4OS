@@ -2064,6 +2064,22 @@ same volume, a 3-block signal has one block of margin; if CI shows `freed=0`
 on the fixed tree, the file grows by a second extent (as I6 writes, one
 16 KiB write per extent), not the bound loosened.
 
+#### P5.3 P5 follows P3.7 (Dec 17)
+
+P3.7 (on #202) moved `sfs_unlink`'s and `sfs_rename`'s type checks to
+`sfs_kind`. P5 adds two more `sfs_is_dir` calls on name-changing paths, and
+P3.5 said `sfs_link` would follow the rule when P5 is brought up to date:
+
+- `sfs_unlink`'s extra-names branch tests `!sfs_is_dir(c, ino)` after P3.7
+  has already taken the type into `kind`. It uses `!kind`: one checked read,
+  and the branch cannot disagree with the emptiness check above it.
+- `sfs_link` refuses a directory with `sfs_is_dir`, so a failed inode read
+  reads as "a file" and would link a directory. It uses `sfs_kind` and
+  returns a negative result before any change.
+
+V11's edit moves with the line it disables (`if (0 && !kind && ...)`), and
+its target stays L2. **Not gated** (no block-device fault injection).
+
 ## 3. Costs and limits
 
 - Size: P1 to P5 add code to `kernel.bin`. With #186's 1,900,544 B gate
