@@ -2558,7 +2558,7 @@ static long lk_set(uint8_t kind, struct vfs_inode *ino, struct vfs_ofd *ofd, int
             break;
         }
         if (!block) { r = -EAGAIN; break; }
-        if (kind == VFS_LK_POSIX && lk_deadlock(pid, c)) { r = -EDEADLK; break; }   /* V22: 0 */
+        if (kind == VFS_LK_POSIX && 0 && lk_deadlock(pid, c)) { r = -EDEADLK; break; }   /* MUTANT V22 */
         if (signal_interruptible(t) || signal_kill_pending(t) ||
             signal_fatal_pending(t)) { r = -EINTR; break; }      /* V24: skip */
         if (!w) {
