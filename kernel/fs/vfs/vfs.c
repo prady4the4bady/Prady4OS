@@ -2458,7 +2458,7 @@ static void lk_dl_blockers(int *n, struct vfs_inode *ino, int pid,
     for (int i = 0; i < VFS_LK_MAX; i++)
         if (lk_conflicts(&g_lk[i], ino, VFS_LK_POSIX, pid, 0, s, e, type)) {
             lk_dl_push(n, g_lk[i].pid);
-            /* V24e: break (only the first blocking record, the old walk) */
+            break;   /* MUTANT V24e: only the first blocking record */
         }
 }
 
