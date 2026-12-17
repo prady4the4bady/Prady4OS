@@ -628,6 +628,33 @@ Arms, sentinels and mutants are those of §2.5, §2.6, P1.2 and P1.3 (FL1 to
 FL15; V18 to V24, V24b to V24d), plus FL1F, which has no mutant of its own:
 V18 to V24 act on both runs alike.
 
+## P1.7 The safety net hid V19 (local mutant screen, Dec 17)
+
+The local screen of V19 (`vfs_ofd_put` drops no flock lock) passed
+`smoke-vfs`: FL4 printed `other=0` as on the fixed tree. Mechanism, from the
+code: FL4 closes its only descriptor, so the description's last put is also
+the inode's last put, and `lk_inode_gone` (P1.1 item 4) removes the record
+V19 left. The re-open makes a fresh inode with no records. The serial log
+of that boot was overwritten, so the `[vfs] locks left on free` line it
+should have printed is inferred, not seen.
+
+Two changes, both tightening:
+
+1. **FL4 holds the inode.** Before the locked descriptor is closed, the arm
+   opens `/FL4.TXT` a second time (its own description, no lock) and keeps
+   that open until the end. The locked description's last put is then not
+   the inode's, so only `vfs_ofd_put` can remove the record. Expected line
+   unchanged: `PRADYOS_VFS_FL4 other=0`. Under V19 the record stays:
+   `other=-11`.
+2. **`smoke-vfs` forbids `[vfs] locks left on free`.** P1.3 says nothing
+   remains on an inode at its last put on a correct tree; the safety net is
+   for a bug. With the line forbidden, any mutant whose leaked record the net
+   would clean up (V19, V20, V23, V24c, V24d) fails the gate even where its
+   own arm would not see it. V24d's target (FL15) already depends on the net
+   firing, so V24d now also fails on the line.
+
+The other mutants are screened after this change.
+
 ## P2.1 How P2 is built (design before code, Dec 15)
 
 Reading the gates before writing P2 showed two arms of §3.4 that cannot run
