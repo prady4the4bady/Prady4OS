@@ -1005,7 +1005,7 @@ static int has_dot(const char *p) {
 static int vfs_route(int *mnt, const char **path, char **buf) {
     *buf = 0;
     int root = g_default_mnt;
-    if (root < 0 || *mnt != root)         /* V9c: drop the second test */
+    if (root < 0)                         /* V9c: drop the second test */
         return 0;
     const char *w = *path;
     for (int hop = 0; hop < 4; hop++) {
