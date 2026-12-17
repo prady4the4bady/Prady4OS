@@ -8631,4 +8631,10 @@ QEMU (TCG) only, not verified on real hardware.
 - **P3.6 (CodeRabbit 4958186361 on #202):** `sfs_inode_runs` returns -1 when its inode search gives `-EIO` or its inode-block read fails (`rd_block_chk`), so `sfs_release` and the mount orphan pass keep the orphan for the next mount instead of dropping it, and no stale bytes are freed as extents. **Not gated** (no block-device fault injection). QEMU (TCG) only, not verified on real hardware.
 - **P3.7 (CodeRabbit 4958849927 on #202):** `sfs_unlink` and `sfs_rename` take the type of the name they remove or replace from `sfs_kind`, not `sfs_is_dir`, and return a failed search or inode read before any tombstone or name change, so a read error no longer lets a non-empty directory be removed or replaced. The FAT32 finding (4958849917) is the limit P2b records; not changed. Not gated (no block-device fault injection).
 
+## 2026-12-17 — DDR-1215 Amendment 2: probe-pack allocation retry and comma escape (#196 review)
+
+- **A2.1:** `pack_init` allocates its table page before leaving `PK_UNINIT`, so a failed allocation is retried at the next fetch and reported as `[probe] LOADFAIL <name> rc=-12` instead of `REFUSED why=pack` for the rest of the boot; a bad header gives the page back. Not gated (no PMM fault injection).
+- **A2.2:** `boot_test.sh` doubles commas in `QEMU_PROBEPACK`. Checked locally: arm P booted from `build/gatelogs/pp,c.pack` passes with the fix; the old runner stops with QEMU's `Invalid parameter 'c.pack'`. Not gated.
+- Local (QEMU, TCG): zero warnings; `kernel.bin` 1,745,368 B; `smoke-probepack` (P, PX, PX2, PA) and `smoke-shell` PASS.
+
 QEMU (TCG) only, not verified on real hardware.

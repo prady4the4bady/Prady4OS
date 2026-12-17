@@ -653,7 +653,8 @@ fi
 QEMU_PROBEPACK="${QEMU_PROBEPACK:-build/probes.pack}"
 if [ "$QEMU_PROBEPACK" != "none" ]; then
     if [ -f "$QEMU_PROBEPACK" ]; then
-        FWCFG+=(-fw_cfg "name=opt/org.pradyos/probepack,file=$QEMU_PROBEPACK")
+        # DDR-1215 A2.2: QEMU splits options at single commas; double them.
+        FWCFG+=(-fw_cfg "name=opt/org.pradyos/probepack,file=${QEMU_PROBEPACK//,/,,}")
     elif [ "$QEMU_PROBEPACK" != "build/probes.pack" ]; then
         echo "[smoke] FAIL — QEMU_PROBEPACK=$QEMU_PROBEPACK does not exist."
         exit 1
