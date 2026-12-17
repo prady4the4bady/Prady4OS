@@ -8682,3 +8682,27 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU only, not verified on real hardware): zero warnings,
   `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL16
   `dl1=-35 dl2=-35`); smoke-shell PASS.
+
+## 2026-12-17 — DDR-1217 P1: SFS files past four extents (C2.3)
+
+- Extents past the fourth go to B+ tree overflow records
+  (`SFS_KEY_EXTENT|(ino<<20)|(4+i)`, value `{ref, fpos}`); the inode keeps
+  `extent_count` as the inline count (at most 4) and a new `xext_count` at
+  offset 4088 (the tag shrinks from 3956 to 3952 B). Feature bit
+  `SFS_FEAT_XEXT`; no version bump. Reads binary-search `fpos`; unlink,
+  release, rename-over, orphan reclaim and truncate tombstone the records and
+  queue their runs.
+- Gates: `smoke-vfs-bigwrite` arm B re-pointed to `ext5=4096`, new arms X1
+  (`n=64 rd=262144 ok=1`) and X2 (`ok=3`); `smoke-fs-sfs-rw` self-test arms X3
+  (`tomb=8 runs=13 n=12`), X4 (`rd=1 cnt=8 feat=1`), X5 (`size=6000 ok=1
+  runs=13`). Mutants V30 to V35.
+- DDR-1217 §2.8: the BIGWRITE probe is spawned after the free-space GC check.
+  With X1 running inside the GC window the check read `grew=491` (threshold
+  170, unchanged); moved, it reads `grew=92`.
+- Local (QEMU, TCG): zero warnings; `kernel.bin` 1,790,528 B, `LOCKDEP=1`
+  1,811,008 B (89,536 B under the 1,900,544 B gate). On this build smoke-vfs
+  (`grew=92`), smoke-pagecache, smoke-vfs-bigwrite, smoke-fs-sfs-rw,
+  smoke-mkfs-sfs and smoke-shell PASS; smoke-fs passed on the build before the
+  §2.8 move.
+
+QEMU (TCG) only, not verified on real hardware.
