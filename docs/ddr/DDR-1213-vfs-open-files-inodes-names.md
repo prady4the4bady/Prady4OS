@@ -1617,6 +1617,51 @@ Fix:
 which no gate can arrange today (there is no block-device fault
 injection). D1 to D4S and mutants V6 to V8 and V7c are unchanged.
 
+#### P3.5 A failed read is neither a name nor its absence (CodeRabbit on #202, Dec 17)
+
+Two findings on `2bce02f`, both checked against the code.
+
+1. **P3.4 let a failed scan through as "absent" in FAT32's mutations**
+   (4957999734). `fat32_create` tests `dir_scan(...) == 0` for "already
+   exists" and `fat32_rename` sets `have_dst` the same way. Since P3.4 a
+   failed directory read is `-EIO`, which both read as "no such name": create
+   then writes a second live entry with that name, and rename skips removing
+   the destination and writes another. P3.4 made this path; before it the
+   scan went on through stale bytes, which was wrong in other ways. Fix: both
+   return `-EIO` on a `dir_scan` result of `-EIO` before changing anything.
+   The other callers (`resolve_dir`, `fat32_open`, readdir, unlink, the
+   rename source) change nothing when a name is missing, so they stay as
+   they are.
+2. **SFS lookup reads are unchecked too** (4957999741). `rd_block` drops the
+   device's result, so a failed B-tree node read or inode read leaves the page
+   as `pmm_alloc_page` gave it (KASAN poison has `SFS_INO_DIR` set). The
+   lookup chain can then report a wrong hit, a wrong miss or a wrong type, and
+   `nc_step` keeps it. Fix:
+   - `rd_block_chk` returns the device's result. `bt_search_root` reads its
+     nodes with it and returns `-EIO` on a failed read (after freeing its
+     page), as it already returns `-ENOMEM`.
+   - `sfs_do_lookup` and `sfs_lookup` pass `-EIO` on as they pass `-ENOMEM`.
+     `sfs_kind` returns `-EIO` for a failed tree search or a failed inode
+     read. `nc_step` caches neither.
+   - The two SFS callers that write when a name is absent abort instead:
+     `sfs_do_create` returns the error when its probe search gives `-EIO`
+     or `-ENOMEM` (before this, `-ENOMEM` also counted as "absent"), and
+     `sfs_rename` does the same for its destination-key check and its
+     destination lookup.
+   - Every other `bt_search` caller already treats nonzero as "not there" and
+     writes nothing on it (`sfs_open`, `sfs_open_ident`,
+     `inode_block_of_root`, `sfs_open_version`). `sfs_inode_runs` reports no
+   runs, so a reclaim on a failed read leaks blocks instead of freeing them.
+   - Unchanged and recorded with the P3.3 follow-up: `bt_insert`, `bt_delete`
+     and the data and inode reads outside the lookup chain still use
+     unchecked `rd_block`. P3 does not cache their results.
+
+P5's `sfs_link` makes the same "is the destination absent" test; it follows
+this rule when P5 is brought up to date.
+
+**Not gated.** Both need a failed device read at one exact place, and there is
+no block-device fault injection. D1 to D4S and their mutants are unchanged.
+
 ### P4. Mount points
 
 - A small mount-point table: a path prefix in the root mount names another
