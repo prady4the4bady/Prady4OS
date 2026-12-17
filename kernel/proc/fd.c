@@ -71,7 +71,7 @@ void fd_free_ex(struct tcb *t, int fd, int posix) {
         shm_unhold(x.mnt);            /* DDR-1178 A3.2: this entry's hold */
     } else if (x.kind == FD_VFS && x.ofd) {
         if (posix)
-            vfs_lock_close((int)t->tgid, x.ofd);   /* DDR-1216 P1: V20 skip */
+            /* MUTANT V20: no close rule */
         vfs_ofd_put(x.ofd);           /* DDR-1213 P1: the last drop frees it */
     }
 }
