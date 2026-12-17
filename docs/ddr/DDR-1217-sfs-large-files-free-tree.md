@@ -165,6 +165,36 @@ are missing.
 | V34 | the inode CoW drops `xext_count` | X4 (`cnt=0`) |
 | V35 | truncate frees inline runs only | X5 (`runs=5`) |
 
+### 2.8 The free-space GC check and the BIGWRITE probe (Dec 17)
+
+The first local run of P1 turned `smoke-vfs` and `smoke-shell` red on
+`[sfs] free-space GC FAIL` (`grew=491`, threshold 170), while
+`smoke-pagecache` on the same build passed (`grew=92`).
+
+**Mechanism.** The GC check (`kernel/main.c`, DDR-762-v2) measures the SFS
+volume's high-water mark (`next_free_block`) across ten create/write/fsync/
+unlink cycles on `root_smnt`. It assumes nothing else allocates on that
+volume during the window. The BIGWRITE probe is spawned on the same volume
+about 130 lines earlier and runs concurrently. Before P1 it wrote a few
+extents. X1 now writes 64 extents and inserts 60 overflow records, each a
+B+ copy-on-write commit that never frees its old nodes. In the failing boot
+the probe's arm B printed before the GC result and X1 after it
+(`build/gatelogs/vfs.log.fail-15626`, lines 568, 571, 587), so X1 ran inside
+the window. In the passing `smoke-pagecache` boot the GC result printed
+before BIGWRITE started. The overlap is a scheduling race, which also
+explains the spread on the unchanged tree (`grew=92` and `grew=126` on
+`cd1f447`, local).
+
+**Fix.** Spawn BIGWRITE after the GC check and the persisted free-list check,
+in the same scope, so nothing of the probe's runs in the measurement window.
+The threshold (170), the cycle count and every sentinel stay as they are.
+The probe's own arms do not depend on when it starts.
+
+**Gated by:** the existing GC check itself. With the spawn back in its old
+place the check is red on this tree (measured above); moved, it must be
+green in `smoke-vfs`, `smoke-shell` and `smoke-pagecache`. No new mutant:
+the change removes a confound and adds no behaviour.
+
 ## 3. P2: the on-disk free tree (outline; its own amendment before code)
 
 What P2 must deliver:
