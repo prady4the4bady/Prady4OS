@@ -144,8 +144,10 @@ the libc mapping is recorded as a follow-up.
     `assert`-style kernel message (`[vfs] locks left on free`) reports any.
 - **Limits:** at most 256 lock records system-wide and 32 POSIX records per
   process. Above that, `-ENOLCK`. This bounds the kernel memory a process can
-  pin. (P1.10.3: flock records are one per open description, so a process
-  holds at most `FD_MAX` (64) of them.)
+  pin. (P1.10.3: flock records are one per open description. `FD_MAX` (64)
+  bounds each thread's descriptor table, not the process: `SYS_THREAD_CREATE`
+  copies the table, so a process can hold more than 64 flock records, and only
+  the 256-record pool bounds the total.)
 - **`F_GETLK`:** returns the first conflicting lock, with `l_pid` the owner,
   or `l_type = F_UNLCK` if none.
 
@@ -292,9 +294,12 @@ be the first to exercise them.
 - Lock waiters are woken all at once; a busy file with many waiters causes a
   thundering herd. Acceptable at this scale; not measured.
 - Unmount does not retire lock records on a detached inode; they end at that
-  inode's last put (P1.10.4).
-- A process can hold up to `FD_MAX` (64) flock records, one per descriptor;
-  only POSIX records count against the 32 (P1.10.3).
+  inode's last put. Until then, holders of that detached inode can still take
+  new locks on it and waiters on it can still be granted, because the lock
+  table keys on the in-memory inode, not on mount liveness (P1.10.4).
+- Flock records are not counted per process: `FD_MAX` (64) bounds one
+  thread's descriptor table, threads copy it, and only the 256-record pool
+  bounds the total. Only POSIX records count against the 32 (P1.10.3).
 
 ### 5.2 Not built
 
@@ -809,14 +814,18 @@ description; no arm forces the order).
 32-record limit is counted on POSIX records, which have an owning process.
 A flock record belongs to a description, which can be shared across
 processes, so it has no single owner to count against. The limit is narrowed
-in §2 to POSIX records; a process holds at most one flock record per
-descriptor (`FD_MAX` = 64), and the 256-record pool bounds the total.
+in §2 to POSIX records. There is at most one flock record per open
+description; `FD_MAX` (64) bounds each thread's descriptor table, not the
+process (threads copy the table), so only the 256-record pool bounds the total.
+(Wording corrected after CodeRabbit 4968406683 on #209.)
 
 **P1.10.4 (minor, recorded): unmount does not retire lock records.** A record
 is keyed by the in-memory inode. After an unmount, records on a detached
 inode conflict only with other holders of that same detached inode, never
 with a file reopened after a remount (a new inode). They end at that inode's
-last put. Retiring locks at unmount is a follow-up, recorded in §5.
+last put. Until then, new grants and waiter wake-ups on the detached inode
+still proceed among its holders. Retiring locks at unmount is a follow-up,
+recorded in §5.
 
 **P1.10.5 (trivial, unchanged): a pending signal and a granted lock.** If the
 conflict clears before a woken waiter rechecks, the lock is granted and the
