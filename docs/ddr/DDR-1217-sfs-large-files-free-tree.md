@@ -160,7 +160,7 @@ are missing.
 |---|---|---|
 | V30 | the overflow record is not inserted (count still bumps) | X1 (`ok=0`), X4 |
 | V31 | the read ignores overflow extents | X1 (`rd=16384`) |
-| V32 | the search looks for the byte 20 past the one wanted, so a read starting 10 B before a boundary lands one extent late (X1's reads start on boundaries and stay right) | X2 (`ok=0`) |
+| V32 | the search looks for the byte 20 past the one wanted, so a read starting 10 B before a boundary lands one extent late | X6 (`ok=0`; §2.9: X2 cannot see it) |
 | V33 | unlink skips the overflow records | X3 (`tomb=0 runs=5`) |
 | V34 | the inode CoW drops `xext_count` | X4 (`cnt=0`) |
 | V35 | truncate frees inline runs only | X5 (`runs=5`) |
@@ -194,6 +194,35 @@ The probe's own arms do not depend on when it starts.
 place the check is red on this tree (measured above); moved, it must be
 green in `smoke-vfs`, `smoke-shell` and `smoke-pagecache`. No new mutant:
 the change removes a confound and adds no behaviour.
+
+### 2.9 V32 was vacuous: user reads reach SFS page-aligned (Dec 17)
+
+The local mutant screen ran V32 (`want + 20`) on `smoke-vfs-bigwrite`: every
+arm green (`X1 n=64 rd=262144 ok=1`, `X2 ok=3`,
+`build/gatelogs/scr-V32-smoke-vfs-bigwrite.serial` in the mutant tree).
+**Mechanism:** a ring-3 read reaches `sfs_read` through the page cache
+(DDR-1213 P2c), which reads whole 4 KiB pages. X1 and X2 write 4 KiB extents,
+so every `sfs_read` starts exactly on an extent start, and `want + 20` stays
+inside the right extent. X2's unaligned reads test the page cache, not the
+overflow search. §2.7's claim for V32 was wrong.
+
+**New self-test arm X6** (in `sfs_selftest_xext`, after X4's read-back, on
+the same 12-extent file of 3000 B extents, read directly with `sfs_read`,
+no page cache): three reads of 20 B, each starting 10 B before the start of
+overflow extent 5, 7 and 11, compared with the written bytes. Sentinel
+`[sfs] xext X6 ok=3 .` The self-test's bitmask gains 8; `main.c` reports
+`overflow extents OK` only on 15.
+
+**V32 (retargeted):** unchanged code (`want + 20`), target X6 (`ok=0`): the
+search lands on the extent after the boundary and the read returns 10 B.
+X1 and X2 stay green under it (above).
+
+**Vacuity of X6:** on the tree before P1 the self-test does not exist, so the
+line is missing. Under V31 (overflow ignored) X6 reads nothing past the
+inline part, so it is red too; V32 is the only mutant red on X6 alone.
+
+X2 stays as a user-level check of reads that straddle an overflow boundary
+through the page cache; it has no mutant of its own.
 
 ## 3. P2: the on-disk free tree (outline; its own amendment before code)
 
