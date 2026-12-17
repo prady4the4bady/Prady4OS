@@ -142,8 +142,10 @@ the libc mapping is recorded as a follow-up.
     process, which is still running (P1.1 item 3; Codex on #201, 4928868916).
   - Unmount and the inode's last put find no locks left by construction; an
     `assert`-style kernel message (`[vfs] locks left on free`) reports any.
-- **Limits:** at most 256 lock records system-wide and 32 per process.
-  Above that, `-ENOLCK`. This bounds the kernel memory a process can pin.
+- **Limits:** at most 256 lock records system-wide and 32 POSIX records per
+  process. Above that, `-ENOLCK`. This bounds the kernel memory a process can
+  pin. (P1.10.3: flock records are one per open description, so a process
+  holds at most `FD_MAX` (64) of them.)
 - **`F_GETLK`:** returns the first conflicting lock, with `l_pid` the owner,
   or `l_type = F_UNLCK` if none.
 
@@ -289,6 +291,10 @@ be the first to exercise them.
 - Locks are advisory. A process that ignores them can still read and write.
 - Lock waiters are woken all at once; a busy file with many waiters causes a
   thundering herd. Acceptable at this scale; not measured.
+- Unmount does not retire lock records on a detached inode; they end at that
+  inode's last put (P1.10.4).
+- A process can hold up to `FD_MAX` (64) flock records, one per descriptor;
+  only POSIX records count against the 32 (P1.10.3).
 
 ### 5.2 Not built
 
@@ -758,6 +764,69 @@ in the code; both are fixed here, before the P1 merge.
   V18 to V24d are rebuilt on the new head under new branch names
   (`mut/lk8-*`), hunks unchanged, plus V24e. The `mut/lk7-*` runs on
   `1cf9ad8` do not count for the merge.
+
+## P1.10 CodeRabbit on #209: the reference count across a sleep (Dec 17)
+
+CodeRabbit reviewed `b495443` (review 6398144502): one major finding, three
+minor, one trivial. Each was checked against the code.
+
+**P1.10.1 (major, fixed): `d` counted another thread's changes.** `lk_set`
+counted the process's POSIX records on the inode on entry and again on
+return, and `vfs_posix_lock` gave back `2 - d` references. `F_SETLKW` drops
+`g_lk_lk` while it sleeps. If another thread of the same process closes a
+descriptor of the same file meanwhile, the close rule removes the process's
+records on that inode and puts their references itself. On return the
+difference then counts those removals as this call's. Path: P holds `[0,10)`
+through fd 1; thread A sleeps in `F_SETLKW` on `[20,30)` behind a child's
+lock; thread B closes fd 2 of the same file (the record and its reference
+go); the child unlocks; A's grant adds one record, `d = 1 - 1 = 0`, and A
+puts both references. The new record has none, and P's close of fd 1 later
+makes the inode's last put while P's own description still points at it.
+The other direction (another thread adds records during the sleep) leaks.
+
+Fix: count immediately before `lk_posix_apply` and immediately after it,
+under the same hold of `g_lk_lk`, and set `d` only from that pair. Every path
+that applies nothing (`-EAGAIN`, `-EDEADLK`, `-EINTR`, waiter `-ENOLCK`)
+leaves `d = 0`.
+
+**Not gated.** The wrong count frees the inode one put early. This kernel
+cannot observe that deterministically: KASAN here poisons freed pages, not
+`kmalloc` objects, and the freed inode's memory is handed straight back to the
+next allocation of that size, so a fresh open can even get the same address.
+The fix is correct by construction: both counts sit in one critical section
+with the apply between them.
+
+**P1.10.2 (minor, fixed): a flock conversion could leave two modes.** A
+flock request removes its description's old record before it may sleep.
+Another sharer of the same description (a forked child, another thread) can
+install a record during the sleep; the conflict check skips the description's
+own records, so the resumed request granted and left both. Fix: the grant
+removes any flock record of the same description on that inode first, so a
+successful call leaves exactly one. Not gated (a race between sharers of one
+description; no arm forces the order).
+
+**P1.10.3 (minor, scope narrowed): flock and the per-process limit.** The
+32-record limit is counted on POSIX records, which have an owning process.
+A flock record belongs to a description, which can be shared across
+processes, so it has no single owner to count against. The limit is narrowed
+in §2 to POSIX records; a process holds at most one flock record per
+descriptor (`FD_MAX` = 64), and the 256-record pool bounds the total.
+
+**P1.10.4 (minor, recorded): unmount does not retire lock records.** A record
+is keyed by the in-memory inode. After an unmount, records on a detached
+inode conflict only with other holders of that same detached inode, never
+with a file reopened after a remount (a new inode). They end at that inode's
+last put. Retiring locks at unmount is a follow-up, recorded in §5.
+
+**P1.10.5 (trivial, unchanged): a pending signal and a granted lock.** If the
+conflict clears before a woken waiter rechecks, the lock is granted and the
+call returns 0; the signal is delivered on return. POSIX allows a blocked
+`F_SETLKW` that acquires the lock to succeed; `-EINTR` is promised only when
+the wait is abandoned. Behaviour unchanged.
+
+**Mutants.** P1.10.1 changes the lines V24d targets, so the whole set is
+rebuilt on the new head under new branch names (`mut/lk9-*`); the hunks stay
+the same. No new mutant: neither fix is gated.
 
 ## P2.1 How P2 is built (design before code, Dec 15)
 
