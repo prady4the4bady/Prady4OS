@@ -1585,6 +1585,38 @@ that (POSIX says `-EINVAL`), and doing it on the gate's disk would leave a
 directory cycle there. Refusing it is a separate change, recorded as a
 follow-up. D1 to D3 and their mutants V6 to V8 are unchanged.
 
+#### P3.4 The lookup's own directory scan reads through the cache (CodeRabbit on #202, Dec 17)
+
+P3.3 item 1 kept `rd_data` in `dir_scan` because `dir_scan` compares names.
+That reasoning holds for the whole-path walk and fails for the cache
+(CodeRabbit 4957656278, on `8942eb3`). `fat32_lookup` calls `dir_scan`
+itself. `rd_data` and `rd_fat` ignore the device's result, and a failed
+virtio read leaves the shared buffer holding the previous sector
+(`kernel/drivers/blk/virtio_blk.c`). So a failed directory-sector read can
+make the scan hit a same-named entry in another directory, or miss, and a
+failed FAT read can end or redirect the chain. Before P3 such a result
+misled one open. `nc_step` now stores it as a positive or negative entry,
+and it keeps answering after the device recovers, until the entry is
+evicted or dropped.
+
+Fix:
+
+- `dir_scan` reads its directory sectors and its next-cluster FAT entries
+  with checked reads, and returns `-EIO` when either read fails. It still
+  returns 0 on a hit and -1 at the end of the directory.
+- `fat32_lookup` returns that `-EIO`. `nc_step` caches only 0 and
+  `-ENOENT`, so nothing is stored and the next lookup reads again.
+- Every other `dir_scan` caller tests `!= 0` or `== 0` and is unchanged:
+  `-EIO` reads as "not found" there, as before. A stale buffer could give
+  them any answer before; now they get "not found". `rd_data`, `rd_fat` and
+  `fat_next` stay unchecked for the other readers (file data, allocation),
+  which P3 does not cache. Checking them all is the follow-up this record
+  already names.
+
+**Not gated.** It needs a failed device read during one directory scan,
+which no gate can arrange today (there is no block-device fault
+injection). D1 to D4S and mutants V6 to V8 and V7c are unchanged.
+
 ### P4. Mount points
 
 - A small mount-point table: a path prefix in the root mount names another
