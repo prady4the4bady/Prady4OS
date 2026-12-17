@@ -521,6 +521,79 @@ lock PR's head in CI, and the gate must pass there. Not gated: no gate fails
 if the wait expires again; a later arm that pushes the run past 20 s would
 show up as this same `FL open -2` signature, and this section names it.
 
+## P1.5 Exit runs once; a record's reference comes first (CodeRabbit on #201, Dec 17)
+
+Two findings on P1.3 (review 6383823395 on `047a9c0`). Both hold against
+the code on `de3e30b`.
+
+**1. The exit drop can run twice (4956190277).** `yield()` honours a
+pending SIGKILL for a user thread by calling `sched_exit(-1)`
+(`kernel/proc/sched.c`, the DDR-1090 block). Nothing marks a thread as
+already exiting, so a yield inside `sched_exit_common` starts a second
+exit on top of the first. P1.3's fd drop reaches `mnt_lock`, which spins
+on `yield()`; a sibling's group exit raises SIGKILL on every thread
+(`sig_raise(t, SIGKILL, ...)` in `sched_exit_common`), so an exiting
+thread can have it pending. The nested exit then walks the fd table
+again. `fd_free` clears the slot only after `vfs_ofd_put`, so the
+description being put is put a second time: one extra put on a
+description shared through `fd_clone` can free it under another
+process. The outer frame never resumes, so its put is also lost.
+P1.3 claimed "no mount lock is held there"; that is true and beside the
+point: the hazard is the wait, not a held lock. The same re-entry exists
+today for any yield on the exit path (`aether_rb_replay` does vfs work);
+P1.3 would add many more.
+
+**Change.** A thread enters exit once.
+- New `struct tcb` field `exiting` (`uint8_t`), set to 1 at the start of
+  `sched_exit_common`, right after the PID 1 check, before any work that
+  can yield. `kmalloc` does not zero: `sched_create_state` sets it to 0.
+- `yield()` honours SIGKILL only when `!current_thread->exiting`. An
+  exiting thread already does what SIGKILL asks; every wait on the exit
+  path now finishes, and the exit runs to its end in one frame.
+- As a second guard, the exit drop clears each fd slot before it puts
+  the description (take the pointer, store NULL, then put), so even a
+  path not covered above can never see a slot twice.
+- A wait on `mnt_lock` during exit is now not cut short by a kill. It is
+  bounded by the holder, exactly as `close` is; the DDR-994 stall report
+  still names it if it is not.
+
+**2. A record must hold its reference before anyone can see it
+(4956190283).** P1.3 has `F_SETLK`/`F_SETLKW` take the inode references
+for new records after `g_lk_lk` is released. Between the insert and that
+take, another thread of the same process can close a different
+description of the same inode: the close rule removes the new record
+and drops one reference for it, then that description's put drops its
+own. With two references to start with (the two descriptions), the
+count reaches 0 while the setter's description still names the inode.
+
+**Change.** Take first, give back after.
+- Before taking `g_lk_lk`, the setter takes 2 references on the inode.
+  It may: it holds the description, so it holds the inode. 2 is the most
+  one call can add: a lock of a different type in the middle of one
+  record leaves three records where there was one.
+- Under `g_lk_lk`, in the same critical section as the insert, it counts
+  the process's records on that inode before and after (`d = after -
+  before`, from -32 to 2).
+- After releasing `g_lk_lk` it puts `2 - d` references. Every record it
+  published was covered before it was visible, and every record it
+  removed had its own reference; a concurrent close can only remove
+  records whose references already exist. `g_lk_lk` stays a leaf; no
+  reference is taken or put under it.
+- The close rule and the exit release are unchanged: they count what
+  they remove under the lock and put that many after.
+
+**Gates.** Neither change is gated, and both are recorded so here.
+- Finding 1 needs a SIGKILL to arrive while the exiting thread waits on
+  `mnt_lock` with another holder in place. No smoke arm can place that
+  wait. A mutant that ignores `exiting` in `yield()` would pass every
+  arm; it is not run, because a mutant no gate can see proves nothing.
+- Finding 2 needs a close on one CPU between two instructions of an
+  `F_SETLK` on another. Same reason, same label.
+- The existing arms must stay green on the changed code (FL1 to FL15,
+  and every gate on the full CI run), which shows the changes break
+  nothing; it does not show they fix anything. Both are labelled
+  "not verified" until a gate can reach them.
+
 ## P2.1 How P2 is built (design before code, Dec 15)
 
 Reading the gates before writing P2 showed two arms of §3.4 that cannot run
