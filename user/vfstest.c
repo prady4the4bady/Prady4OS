@@ -672,6 +672,26 @@ static void arm_m4(void) {
     long fd = nsi(SYS_OPEN, (long)"/fat/HELLO.TXT", 0, 0);
     if (fd >= 0) nsi(SYS_CLOSE, fd, 0, 0);
     say("PRADYOS_VFS_M4 r=", fd < 0 ? fd : 0, 0, 0, 0, 0, 0, 0);
+/* DDR-1213 P3.3 item 5: HAM0P9 and HA1C4B share one FNV-1a hash
+ * (0xbf6187b4), so they share an SFS directory key. A rename onto HA1C4B
+ * must not replace HAM0P9's record. */
+static void arm_d4s(void) {
+    long k = open_new("/HAM0P9");
+    put(k, "keep", 4);
+    nsi(SYS_CLOSE, k, 0, 0);
+    long x = open_new("/D4X.TXT");
+    put(x, "xxxx", 4);
+    nsi(SYS_CLOSE, x, 0, 0);
+    long h = nsi(SYS_OPEN, (long)"/HAM0P9", 0, 0);       /* fills its entry */
+    if (h >= 0) nsi(SYS_CLOSE, h, 0, 0);
+    long rn = nsi(SYS_RENAME, (long)"/D4X.TXT", (long)"/HA1C4B", 0);
+    long n = nsi(SYS_OPEN, (long)"/HAM0P9", 0, 0);
+    char got[4] = { 0, 0, 0, 0 };
+    if (n >= 0) {
+        nsi(SYS_READ, n, (long)got, 4);
+        nsi(SYS_CLOSE, n, 0, 0);
+    }
+    say("PRADYOS_VFS_D4S r=", rn, " keep=", n >= 0 && same(got, "keep", 4), 0, 0, 0, 0);
 }
 
 /* ---- DDR-1213 P5.1: hard links ------------------------------------------ */
@@ -1324,6 +1344,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
         arm_d2("PRADYOS_VFS_D2S miss=");
         arm_d3("PRADYOS_VFS_D3S rename=");
         arm_m4();
+        arm_d4s();                                  /* P3.3 item 5 */
         arm_l1_l3();
         arm_l5_l9();
         arm_fl();                                   /* DDR-1216 P1 */

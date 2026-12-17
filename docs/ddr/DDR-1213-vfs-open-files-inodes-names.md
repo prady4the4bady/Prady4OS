@@ -1501,6 +1501,90 @@ with correct dropping reaches it); the `.`/`..` and long-name bypass; the
 
 QEMU (TCG) only, not verified on real hardware.
 
+
+#### P3.2 Mutant evidence: V6 is caught before D2 (CI and local, Dec 17)
+
+- **V8** (`e->used = 0`): red in CI run 49963451024, only in `smoke-vfs`
+  (shard 4), on its arms: `PRADYOS_VFS_D1 ok=0 bad=0 looks=100 hits=0` and
+  `PRADYOS_VFS_D1S ok=0 bad=0 looks=100 hits=0`.
+- **V7** (rename drops the old name's entry, not the new name's): red in CI run 49966891756, only in
+  `smoke-vfs` (shard 4), on its arm: `PRADYOS_VFS_D3S rename=0 held=1 a=0`.
+  D3 on FAT32 stays `a=1`: its drop clears the whole FAT32 table (P3.1).
+- **V6** (create drops no cache entry): red in CI run 49966889211, but not on
+  D2/D2S. Every shard and `smoke-lockdep` stopped at the first gate with
+  `BIGWRITE FAIL: reopen`: a file just created is hidden by the negative
+  entry its earlier lookup left. Each shard stops at its first failing gate,
+  so `smoke-vfs` did not run. Locally (`build/gatelogs/scr-V6.log`) the vfs
+  probe itself stopped right after I1B with `VFSTEST FAIL: reopen -2` in both
+  runs, before any D arm.
+- **What that shows.** The property V6 breaks (a create removes the
+  negative entry) is gated, red in CI, by BIGWRITE and by the vfs probe's own
+  reopen. D2 and D2S were never the arm that saw it: no boot under V6 reaches
+  them. They stay as arms (they name the property and print the cache
+  counters), recorded here as not shown red on their own.
+
+#### P3.3 Failed reads are not names (CodeRabbit on #202, Dec 17)
+
+Four findings on `189a5ef`, each checked against the code:
+
+1. **FAT32 `ident_entry` decoded a failed read** (4957249105). `rd_data`
+   ignores the device's result and returns the shared scratch buffer, which
+   a failed virtio read leaves holding the previous sector. The whole-path
+   walk compared names, so stale bytes could not pass as the file; the ident
+   path checks only the entry's kind. Fix: `ident_entry` reads its sector
+   itself and checks the result; a failed read is `-EIO` from both
+   `fat32_lookup` and `fat32_open_ident`. `nc_step` caches only 0 and
+   `-ENOENT`, and `nc_open` turns any other `open_ident` result into a
+   failed open, so the failure is neither cached nor read as absence.
+   `dir_scan` keeps `rd_data`: it compares names, as the old walk did.
+2. **SFS cached an allocation failure as a missing name** (4957249113).
+   `bt_search` returns `-ENOMEM` without a page (DDR-1213 P2c.4);
+   `sfs_do_lookup` turned that into -1 and `sfs_lookup` into `-ENOENT`, a
+   negative entry. Fix: `sfs_do_lookup` returns `-ENOMEM` as it gets it
+   (its other callers test `!= 0` and are unchanged), and `sfs_lookup`
+   passes it on.
+3. **SFS cached a directory as a file when the type read had no page**
+   (4957249116). `sfs_is_dir` answers 0 for "not a directory", for "no
+   page" and for "inode not found". Fix: `sfs_lookup` uses a new
+   `sfs_kind`, which returns `-ENOMEM` for no page or a failed tree search
+   and 1 or 0 otherwise; `sfs_is_dir` and its other callers are unchanged.
+4. **A rename into its own subtree left a stale entry** (4957249126). The
+   pre-rename `nc_drop(new_path)` walks the destination's parent through
+   the old name and caches it again. Fix: after a successful driver rename,
+   `vfs_rename` drops both names again. The pre-rename drops stay (the
+   destination-unlink path depends on them).
+
+5. **An SFS rename could displace another name** (CodeRabbit's review
+   summary on `189a5ef`, architecture note 2). A directory record's key is
+   the parent and the name's 32-bit FNV-1a hash. When the destination's key
+   holds a live record with a different spelling, `sfs_do_lookup` of the
+   destination fails its name check, the destination counts as absent, and
+   `bt_insert` overwrites the other name's record: that file loses its only
+   name and its inode is never freed (the bug predates P3). With the cache,
+   the displaced name still opens from its entry, because the drops are by
+   spelling. And `okey == nkey` with two different spellings returned 0
+   without renaming anything. Fix: `sfs_rename` refuses with `-EEXIST`
+   whenever the destination key holds a live record whose spelling differs
+   (as `sfs_do_create` already refuses on any live record at the key), and
+   `okey == nkey` is the no-op only when the spellings match. FNV-1a
+   collisions are cheap to find: `HAM0P9` and `HA1C4B` both hash to
+   `0xbf6187b4`.
+   - **Arm D4S** (`smoke-vfs`, SFS run, after D3S): create `/HAM0P9`
+     holding `keep`, create `/D4X.TXT`, open and close `/HAM0P9` (its entry
+     is cached), rename `/D4X.TXT` to `/HA1C4B`, then open `/HAM0P9` and read
+     it. Expected `PRADYOS_VFS_D4S r=-17 keep=1`. Vacuity: on `5bc5dbc` the
+     rename returns 0 (the record is overwritten), so `r=0`.
+   - **Mutant V7c:** `sfs_rename` skips the spelling check. Target D4S
+     (`r=0`). D1 to D3S do not rename onto a colliding key, so they stay
+     green.
+
+**Not gated.** 1 to 3 need a failed device read or an allocation failure
+at one exact lookup, which no gate can arrange today. 4 needs a directory
+renamed into its own subtree; neither `sys_rename` nor `sfs_rename` refuses
+that (POSIX says `-EINVAL`), and doing it on the gate's disk would leave a
+directory cycle there. Refusing it is a separate change, recorded as a
+follow-up. D1 to D3 and their mutants V6 to V8 are unchanged.
+
 ### P4. Mount points
 
 - A small mount-point table: a path prefix in the root mount names another
