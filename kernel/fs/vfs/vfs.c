@@ -1077,7 +1077,6 @@ static int vfs_route(int *mnt, const char **path, char **buf) {
             for (;;) {                    /* P4.4: / is its own parent */
                 while (*sp == '/') sp++;
                 if (sp[0] == '.' && (!sp[1] || sp[1] == '/')) { sp += 1; continue; }
-                if (sp[0] == '.' && sp[1] == '.' && (!sp[2] || sp[2] == '/')) { sp += 2; continue; }  /* V9d: delete */
                 break;
             }
             size_t r = strlen(sp);        /* sp is past the prefix: b+1 <= sp */
