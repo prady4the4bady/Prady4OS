@@ -224,29 +224,196 @@ inline part, so it is red too; V32 is the only mutant red on X6 alone.
 X2 stays as a user-level check of reads that straddle an overflow boundary
 through the page cache; it has no mutant of its own.
 
-## 3. P2: the on-disk free tree (outline; its own amendment before code)
+## 3. P2: the on-disk free tree (amendment, Dec 17; design before code)
 
-What P2 must deliver:
+P2 is coded after P1 merges, on P1's head, as its own PR.
 
-- Free space that is **never leaked** by a full list: no 254-run on-disk cap,
-  no 256-run in-memory cap. Runs coalesce with their neighbours. Allocation
-  can split a run (first-fit by size), not only take an exact fit.
-- The free records commit with the same root as the metadata, so a crash
-  never pairs a root with the wrong free set (the problem DDR-1213 P2a solved
-  with two list blocks).
+### 3.1 What P2 delivers
 
-The hard part, to settle in the P2 amendment: changing the free tree
-allocates tree nodes, which changes the free tree. The candidates are:
+- **No full-list leak.** Today a run is dropped when `pending_runs[256]` or
+  `free_runs[256]` is full (`free_run`, `sfs_pending_publish`), and the save
+  writes at most 254 runs (`sfs_freelist_save`). P2 removes all three caps.
+- **Coalescing.** Adjacent free runs merge into one.
+- **Allocation can split a run.** Best fit: the smallest free run that holds
+  the request, ties to the lowest start, split from its front.
+- **Crash safety is kept as it is.** The free records commit with the same
+  superblock (or journal record) as the root, so a crash never pairs a root
+  with the wrong free set (DDR-1213 P2a).
 
-1. Free records in the main B+ tree under the fourth key type
-   (`0xC000… | start`). One root covers everything. Node allocation inside a
-   commit is served from an in-memory batch, and the tree takes the batch's
-   inserts and removals once, at commit, from the high-water mark.
-2. A separate free tree named by `free_extent_tree`, written copy-on-write
-   and published in the same superblock write.
+### 3.2 Choosing between the two candidates
 
-Snapshots (C2.3 item 3) will need shared-block accounting. P2 keeps today's
-rule (no freeing while a snapshot exists) and records it.
+The outline named two candidates. Both are rejected in favour of a third:
+
+1. **Free records in the main B+ tree** under `0xC000… | start`. Rejected:
+   the B+ tree has no delete (§1). Every allocation removes or shrinks a
+   free record, so each one would leave a tombstone, and the tree never
+   shrinks. A busy volume's tree would grow without bound.
+2. **A separate copy-on-write B+ tree updated in place per change.**
+   Rejected for P2: allocating its nodes changes the free set it records, so
+   every update needs a fixed point (nodes for the nodes). Correct versions
+   exist, but the code is large for a 16 MiB test volume.
+3. **Chosen: a free tree rebuilt whole at each commit, bottom-up.** The save
+   already writes the whole list each commit; P2 keeps that and lets the
+   list span several blocks under index blocks. Building bottom-up from a
+   sorted list has no fixed-point problem, because the tree's own blocks are
+   allocated **before** the list is serialised, from a count that is an
+   upper bound (§3.4).
+
+The cost of 3 is O(free runs) blocks written per commit. At 254 runs or
+fewer it is one block, the same as today. The gate prints the leaf count, so
+the cost is measured, not guessed.
+
+### 3.3 On-disk shape
+
+- **Leaf block** = today's `struct sfs_freelist_disk`, unchanged: magic
+  `SFS_FREELIST_MAGIC` (`'SFFL'`), `count` (at most 254), runs sorted by
+  `start` and coalesced. A volume with 254 runs or fewer has a one-leaf
+  tree, byte-for-byte today's format.
+- **Index block** (new), magic `SFS_FREEIDX_MAGIC` (`'SFFI'`), `count`
+  (at most 254), `level` (1 = children are leaves), and entries
+  `{ uint64_t first_start; uint64_t child; }` sorted by `first_start`.
+- **Root:** `sb->free_extent_tree` and `journal.free_list_blk` name the root
+  block, leaf or index, as they name the one block today.
+- **`sb->free_list_alt` is written as 0.** The two-slot alternation is
+  replaced: each commit's tree blocks are freshly allocated (§3.4), and the
+  previous tree's blocks are freed through `pending_runs`.
+- **Height** is at most 4 (254^4 runs is far above the `total_blocks / 2`
+  runs any volume can have). Load refuses a deeper tree.
+- **Feature bit `SFS_FEAT_FTREE` (1u << 4)** is set by the first commit that
+  writes an index block, and never cleared. Like XEXT (§2.1), it records the
+  volume's shape; this kernel does not need it to read the volume. **No
+  version bump:** `SFS_VERSION` stays 2.
+
+### 3.4 Save (one per commit, in `sfs_publish`, where `sfs_freelist_save` is)
+
+1. `N = free_run_count + pending_run_count` is an upper bound on the runs
+   this commit publishes. Coalescing and the allocations in step 2 can only
+   lower it (taking a block from the front of a run keeps the count; taking
+   a whole run lowers it by one).
+2. From `N`, compute the leaf count `L = max(1, ceil(N / 254))` and the index
+   blocks per level up to one root. Allocate that many single blocks with
+   `alloc_block`, which takes only from `free_runs`, never from
+   `pending_runs`. So no new tree block is a block the published root (or
+   the published tree) still uses.
+3. Merge `free_runs` and `pending_runs` (both sorted) into one coalesced
+   sequence, and write it into the leaves in order, then the index levels.
+   Unused allocated blocks (because `N` was an upper bound) go back into
+   `free_runs` before the merge, so they are recorded as free.
+4. Write every new block, then (as today) the journal record and the
+   superblock name the new root. The previous tree's blocks go to
+   `pending_runs` with the same rule as any freed block: reusable only after
+   the superblock write. The mount keeps the published tree's block numbers
+   in memory (`tree_blks`, collected by the load and replaced at each
+   publish) for this. If the load rejected the tree (§3.6), the list is
+   empty and those blocks leak.
+
+A failed write sets `c->failed` and returns `-EIO`, as today. The new blocks
+were taken from `free_runs`; `sfs_publish_failed` already drops pending runs
+and restores the published state, so the failed tree's blocks leak (a leak,
+never a reuse).
+
+### 3.5 In memory
+
+- `free_runs` and `pending_runs` become growable arrays (`kmalloc`, doubled
+  and copied when full; **`kmalloc` does not zero**, so counts and capacities
+  are set explicitly in `sfs_mount`). `free_runs` is kept sorted by `start`
+  and coalesced; `pending_runs` is sorted at publish.
+- If growing fails, the run is dropped (a leak, never a reuse) and
+  `runs_leaked` counts it. The gate checks it is 0.
+- `sfs_pending_publish` merges the pending runs into `free_runs` with
+  coalescing.
+- `alloc_run(n)` is best fit (§3.1). DDR-762-v2 chose exact fit so single-
+  block requests would not nibble a freed extent run. Best fit keeps that:
+  an exact match is still the smallest run that fits, and a one-block request
+  takes the smallest run, not a large one. The existing free-space GC check
+  (`grew` at most 170, DDR-1213) is the regression gate for this.
+- The snapshot rule is unchanged: `free_run` frees nothing while a snapshot
+  exists. Snapshots (C2.3 item 3) will need shared-block accounting; that is
+  their design, not P2's.
+
+### 3.6 Load (mount and journal replay)
+
+- Read the root. `'SFFL'`: load it as one leaf, as today. `'SFFI'`: descend,
+  at most 4 levels.
+- **Reject the whole tree** (load nothing; the free space leaks, bounded and
+  safe) on: a bad magic below the root, a count above 254, a level that does
+  not decrease by one, a child at 0 or at or above `next_free`, runs not
+  strictly increasing or overlapping, a run past `next_free`, or an
+  `first_start` that does not match its child's first run. Today's load
+  skips a bad run and keeps the rest; P2 rejects the tree instead, because a
+  multi-block tree with one bad block has no trustworthy rest.
+- An old single-block list with a nonzero `sb->free_list_alt` (written by an
+  older kernel) loads as a leaf. Its alternate block leaks once: P2 does not
+  guess whether that block is in use.
+
+### 3.7 Rollback (DDR-1171)
+
+- A volume with 254 free runs or fewer has a one-leaf tree in today's format,
+  and `free_list_alt` 0. An older kernel loads it and allocates its own
+  alternate block.
+- A volume with more runs has an index root. An older kernel rejects it on
+  the magic (`sfs_freelist_load` checks `'SFFL'`), so it loads no free list:
+  the space leaks on that kernel, and it never hands out a block that is in
+  use.
+
+### 3.8 P2 gate: `sfs_selftest_ftree` (smoke-fs-sfs-rw, after xext)
+
+On the scratch volume, through the real publish path (`alloc_run`,
+`free_run`, `sfs_commit`, unmount and mount):
+
+- **F1, more than 254 runs survive a remount.** Allocate 600 single blocks
+  in a row, commit, free every other one, commit, unmount, mount. Sentinel
+  `[sfs] ftree F1 runs=<n> reload=<n> leaves=<l> .`; passes when
+  `runs >= 300`, `reload == runs` and `leaves >= 2`.
+- **F2, coalescing.** Free the other 300, commit twice (so the freed runs
+  are published and merged). Sentinel `[sfs] ftree F2 before=<a> after=<b> .`;
+  passes when `a >= 290` and `b <= 8`. (`a` is below 300 when later commits
+  take their tree blocks from the one-block holes, which best fit prefers;
+  each such block can split the merged region, hence 8, not 1.)
+- **F3, split.** On a fresh mount with one free run of 8 blocks at `s`,
+  `alloc_run(1)` returns `s`, the remaining run is `(s+1, 7)`, and
+  `next_free` does not move. Sentinel `[sfs] ftree F3 ok=1 .`.
+- **F4, best fit.** Free runs of 16 blocks (lower start) and 1 block exist;
+  `alloc_run(1)` takes the 1-block run. Sentinel `[sfs] ftree F4 ok=1 .`.
+- **F5, crash after save.** With more than 254 runs published, save a new
+  tree with `SFS_CRASH_AFTER_SAVE` after freeing more blocks (so its contents
+  differ from the published tree), unmount without the superblock, mount:
+  the published tree loads whole (`reload` equals the published count).
+  Sentinel `[sfs] ftree F5 pub=<n> reload=<n> .`.
+- **F6, the small tree stays in today's format.** After F2, the root block's
+  first word is `'SFFL'` and `sb->free_list_alt` is 0. Sentinel
+  `[sfs] ftree F6 ok=1 .`.
+- `runs_leaked == 0` at the end, printed on F6's line.
+- `main.c` prints `[sfs] ftree free tree OK` only when all six bits are set.
+  The existing GC check (`grew` at most 170) must stay green.
+
+### 3.9 P2 mutants (each must be red in CI on its own arm)
+
+| Mutant | Change | Expected red |
+|---|---|---|
+| V40 | `sfs_pending_publish` drops runs above 254 (the old cap) | F1 (`reload` or `runs` short) |
+| V41 | no coalescing in `sfs_pending_publish` | F2 |
+| V42 | `alloc_run` exact fit only (today's rule) | F3 |
+| V43 | `alloc_run` first fit (lowest start) | F4 |
+| V44 | save writes the new tree over the published root block | F5 |
+| V45 | save always writes an index root | F6 |
+
+Vacuity, checked against today's code (P1 head) before writing the arms:
+
+- F1, F2 and F3 fail on today's code: `free_runs[256]` and the 254-run save
+  cap `runs`; nothing coalesces; exact fit bumps `next_free` for a one-block
+  request against an 8-block run.
+- F4, F5 and F6 pass on today's code. They are not proofs of new behaviour;
+  they guard properties P2 could break (best fit must not become first fit;
+  the published tree must survive a crash; a small tree must stay in today's
+  format). F4 puts the 16-block run at the lower start, so first fit is
+  visibly wrong. Their mutants V43, V44 and V45 show each can go red.
+
+### 3.10 Not gated
+
+- The rollback behaviour of §3.7 (no older kernel boots in CI against an
+  index-root volume). Recorded, not verified.
+- The cost of large trees beyond the 16 MiB test volume.
 
 ## 4. Limits and follow-ups
 
@@ -268,3 +435,9 @@ is a guess. The default build on the DDR-1216 P1 head (`b495443`) is
 1,782,336 B locally, 118,208 B under the 1,900,544 B gate (local, not
 verified in CI). The binding `LOCKDEP=1` size is not measured on that head;
 P1 measures both on its own head.
+
+P1 on `757d081` (local, not verified in CI): default 1,790,528 B; `LOCKDEP=1`
+1,811,008 B, 89,536 B under the gate. P2 replaces two fixed 256-entry arrays
+in `struct sfs_ctx` with pointers (which shrinks the context, not
+`kernel.bin`) and adds the tree save, load and one self-test; it measures
+both builds on its own head.
