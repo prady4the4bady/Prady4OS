@@ -98,6 +98,8 @@ static void say(const char *t0, long v0, const char *t1, long v1,
         if (v < 0) buf[n++] = '-';
         while (nd) buf[n++] = d[--nd];
     }
+    buf[n++] = ' ';                 /* DDR-1213 P5.4: the last value ends */
+    buf[n++] = '.';
     buf[n++] = '\n';
     nsi(SYS_WRITE, 1, (long)buf, n);
 }
