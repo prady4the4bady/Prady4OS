@@ -1189,7 +1189,6 @@ int vfs_create(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
         return -EINVAL;                /* mount problem: bad id, or no create op */
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     memset(out, 0, sizeof *out);          /* DDR-1213 P2b: keyed 0 */
-    nc_drop(m, (int)(m - g_mounts), path);   /* DDR-1213 P3.1 (V6: not here) */
     int r = m->fs->create(m->ctx, path, out);
     mnt_unlock(m);
     if (r == 0) out->mnt = mnt;
@@ -1592,7 +1591,6 @@ int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
     int mi = (int)(m - g_mounts);
     int r;
     if (create) {
-        nc_drop(m, mi, path);             /* DDR-1213 P3.1 (V6: not here) */
         r = m->fs->create(m->ctx, path, &vf);
     } else if (!nc_on(m)) {
         r = m->fs->open(m->ctx, path, &vf);
