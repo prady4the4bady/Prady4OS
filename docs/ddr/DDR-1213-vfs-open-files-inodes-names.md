@@ -1554,6 +1554,30 @@ Four findings on `189a5ef`, each checked against the code:
    `vfs_rename` drops both names again. The pre-rename drops stay (the
    destination-unlink path depends on them).
 
+5. **An SFS rename could displace another name** (CodeRabbit's review
+   summary on `189a5ef`, architecture note 2). A directory record's key is
+   the parent and the name's 32-bit FNV-1a hash. When the destination's key
+   holds a live record with a different spelling, `sfs_do_lookup` of the
+   destination fails its name check, the destination counts as absent, and
+   `bt_insert` overwrites the other name's record: that file loses its only
+   name and its inode is never freed (the bug predates P3). With the cache,
+   the displaced name still opens from its entry, because the drops are by
+   spelling. And `okey == nkey` with two different spellings returned 0
+   without renaming anything. Fix: `sfs_rename` refuses with `-EEXIST`
+   whenever the destination key holds a live record whose spelling differs
+   (as `sfs_do_create` already refuses on any live record at the key), and
+   `okey == nkey` is the no-op only when the spellings match. FNV-1a
+   collisions are cheap to find: `HAM0P9` and `HA1C4B` both hash to
+   `0xbf6187b4`.
+   - **Arm D4S** (`smoke-vfs`, SFS run, after D3S): create `/HAM0P9`
+     holding `keep`, create `/D4X.TXT`, open and close `/HAM0P9` (its entry
+     is cached), rename `/D4X.TXT` to `/HA1C4B`, then open `/HAM0P9` and read
+     it. Expected `PRADYOS_VFS_D4S r=-17 keep=1`. Vacuity: on `5bc5dbc` the
+     rename returns 0 (the record is overwritten), so `r=0`.
+   - **Mutant V7c:** `sfs_rename` skips the spelling check. Target D4S
+     (`r=0`). D1 to D3S do not rename onto a colliding key, so they stay
+     green.
+
 **Not gated.** 1 to 3 need a failed device read or an allocation failure
 at one exact lookup, which no gate can arrange today. 4 needs a directory
 renamed into its own subtree; neither `sys_rename` nor `sfs_rename` refuses
