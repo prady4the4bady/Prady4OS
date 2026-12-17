@@ -2567,8 +2567,8 @@ static long lk_set(uint8_t kind, struct vfs_inode *ino, struct vfs_ofd *ofd, int
     struct tcb *t = current_thread;
     struct vfs_lkw *w = 0;
     long r;
+    int dd = 0;                          /* P1.10.1: this call's own records */
     uint64_t fl = spin_lock_irqsave(&g_lk_lk);
-    int before = kind == VFS_LK_POSIX ? lk_count(pid, ino) : 0;
     if (kind == VFS_LK_FLOCK) {
         /* A conversion removes the old lock first, as Linux does. */
         for (int i = 0; i < VFS_LK_MAX; i++)
@@ -2582,10 +2582,22 @@ static long lk_set(uint8_t kind, struct vfs_inode *ino, struct vfs_ofd *ofd, int
         struct vfs_lock *c = type ? lk_find_conflict(ino, kind, pid, ofd, s, e, type) : 0;
         if (!c) {
             if (kind == VFS_LK_POSIX) {
+                /* P1.10.1: count around the apply, in this hold of g_lk_lk;
+                 * a close by another thread while this call slept is its own. */
+                int before = lk_count(pid, ino);
                 r = lk_posix_apply(pid, ino, s, e, type);
+                dd = lk_count(pid, ino) - before;
             } else if (!type) {
                 r = 0;                   /* LOCK_UN: removed above         */
             } else {
+                /* P1.10.2: a sharer of this description may have set a lock
+                 * while this call slept; a grant leaves exactly one. */
+                for (int i = 0; i < VFS_LK_MAX; i++)
+                    if (g_lk[i].ino == ino && g_lk[i].kind == VFS_LK_FLOCK &&
+                        g_lk[i].ofd == ofd) {
+                        g_lk[i].ino = 0;
+                        lk_wake_all();
+                    }
                 r = -ENOLCK;
                 for (int i = 0; i < VFS_LK_MAX; i++)
                     if (!g_lk[i].ino) {
@@ -2616,7 +2628,7 @@ static long lk_set(uint8_t kind, struct vfs_inode *ino, struct vfs_ofd *ofd, int
         w->t = 0;
     __atomic_store_n(&t->fx_lock, (spinlock_t *)0, __ATOMIC_SEQ_CST);
     if (d)
-        *d = kind == VFS_LK_POSIX ? lk_count(pid, ino) - before : 0;
+        *d = dd;
     spin_unlock_irqrestore(&g_lk_lk, fl);
     return r;
 }

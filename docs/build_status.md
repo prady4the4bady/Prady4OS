@@ -8673,3 +8673,19 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU only, not verified on real hardware): zero warnings,
   `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL16
   `dl1=-35 dl2=-35`); smoke-shell PASS.
+
+## 2026-12-17 — DDR-1216 P1.10: reference count across a sleep (#209 review)
+
+- `lk_set` counts the process's POSIX records on the inode immediately
+  before and after `lk_posix_apply`, in one hold of `g_lk_lk`; `d` is that
+  difference, and 0 on every path that applies nothing. A close by another
+  thread while `F_SETLKW` slept no longer counts as this call's change
+  (CodeRabbit major). Not gated: the early free it caused is not observable
+  deterministically here (P1.10.1).
+- A flock grant removes the description's own flock records on the inode
+  first, so a successful call leaves one mode (P1.10.2; not gated).
+- The 32-record limit is stated as POSIX-only; unmount and the
+  signal-versus-grant order are recorded (P1.10.3 to P1.10.5).
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL15
+  `held=-11 after=0`, FL16 `dl1=-35 dl2=-35`); smoke-shell PASS.
