@@ -980,7 +980,7 @@ static int mp_find(const char *c, int n) {
         int k = 0;
         while (k < n && a[k] && a[k] == c[k]) k++;
         if (k == n && !a[k])
-            return e;                     /* V9: return -1 here */
+            return -1;                    /* V9: return -1 here */
     }
     return -1;
 }
