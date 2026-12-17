@@ -1123,7 +1123,7 @@ int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     int m1 = mnt, m2 = mnt;
     int r = vfs_route(&m1, &old_path, &b1);
     if (r == 0) r = vfs_route(&m2, &new_path, &b2);
-    if (r == 0 && m1 != m2)
+    if (0)
         r = -EXDEV;                       /* V10: not this check */
     if (r == 0) r = rename_r(cap, m1, old_path, new_path);
     route_free(b1);
