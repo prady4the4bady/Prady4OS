@@ -1646,6 +1646,38 @@ the run is not being first to the lock.
 fail as P4.1 says. The expiry line stays the signature if a later arm
 pushes the SFS run past 20 s.
 
+#### P4.3 P4.2 named the wrong mechanism (local smoke-vfs, Dec 17)
+
+**Artefacts.** The second local boot, with P4.2's VFSTEST3 in `smnt_pid`,
+failed the same way (`M2 r=-18 kept=0`, `M3 ok=0 up=1 over=0`), and M2 and
+M3 printed **before** the first `[sfs] umount` line: the volume was still
+mounted. A third boot, with a diagnostic print after M2, passed
+(`k=4 sz=4`). In the passing boot the whole M run came after
+`PRADYOS_VFS_SFS_DONE`; in both failing boots M1 ran while the SFS-rooted
+run was still running its arms.
+
+**Mechanism.** M1 writes 4 bytes to `/sfs/m1.txt`. On SFS an append waits in
+the page cache's append buffer (C2.1 P2, A3.17). The SFS-rooted run is
+sovereign, and its `rd0()` calls `SYS_PCACHE_PROBE`'s `DISCARD` on its
+mount, which is `pc_drop(mnt, 0, 0)`: every cached page **and** every
+append buffer of the mount is dropped unwritten. It is the same mount
+`/sfs` names, so an M1 that runs between two of those discards loses its
+bytes, and M2's and M3's reads find an empty file. P4.2's account (the
+volume reformatted under the run) was a guess from the print order; this
+one is from the passing and failing boots side by side.
+
+**Change.**
+- M1 calls `fsync` on `/sfs/m1.txt` after its write, so the bytes are on
+  the device before anything else can discard the mount's cache. That is
+  the fix.
+- VFSTEST3 stays as P4.2 built it: it reads `/sfs` and the destructive
+  self-tests reformat that volume, so it belongs in `smnt_pid` either way.
+- P4.2's raise of the DDR-967 bound to 2000 ticks is **withdrawn**: no P4
+  boot shows the expiry line, so there is no artefact for it here. It stays
+  DDR-1216 P1.4's change, landing with the lock code.
+- The harness hazard is recorded: any probe that writes on a mount a
+  sovereign probe discards must `fsync` before it relies on the bytes.
+
 ### P5. Hard links
 
 - New syscall `SYS_LINK` (next free NSI number when it lands; 132 today,
