@@ -1978,7 +1978,9 @@ static int unlink_r(cap_t cap, int mnt, const char *path) {
     int keep = held && m->fs->release;
     nc_drop(m, (int)(m - g_mounts), path);   /* DDR-1213 P3.1 */
     int r = m->fs->unlink(m->ctx, path, keep);
-    if (r == 1) {                         /* DDR-1213 P5.1: a name remains, */
+    if (r == 1)
+        r = 0;                            /* MUTANT V15 */
+    if (0) {
         mnt_unlock(m);                    /* so the inode stays as it is    */
         return 0;                         /* V15: fall through as for 0     */
     }
