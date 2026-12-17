@@ -279,7 +279,7 @@ KERNEL_CS   := kernel/main.c kernel/console.c kernel/idt.c kernel/irq.c \
                kernel/drivers/fwcfg/fwcfg.c kernel/probe/probepack.c \
                kernel/crypto/sha256.c kernel/crypto/acc.c kernel/crypto/x25519.c kernel/crypto/fe25519.c kernel/crypto/hkdf.c kernel/crypto/aead.c kernel/crypto/ed25519.c kernel/crypto/sha512.c kernel/crypto/aslr.c \
                kernel/drivers/rng/virtio_rng.c \
-               kernel/fs/vfs/vfs.c kernel/fs/fat32/fat32.c kernel/fs/sfs/sfs.c kernel/fs/pdrive/pdrive.c kernel/arch/x86_64/pstate.c \
+               kernel/fs/vfs/vfs.c kernel/fs/vfs/textcache.c kernel/fs/fat32/fat32.c kernel/fs/sfs/sfs.c kernel/fs/pdrive/pdrive.c kernel/arch/x86_64/pstate.c \
                kernel/fs/sfs/lz4.c kernel/fs/ext4/ext4.c kernel/exec/elf.c kernel/string.c \
                kernel/arch/x86_64/cpu_mitigations.c kernel/vdso/vdso_page.c \
                kernel/aether/aether.c kernel/aether/aether_queue.c kernel/aether/aether_audit.c kernel/aether/aether_mem.c kernel/syscall/sys_aether.c kernel/syscall/sys_socket.c kernel/syscall/sys_acc.c kernel/syscall/sys_fb.c kernel/syscall/sys_surface.c \
@@ -294,7 +294,7 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/ipc.o build/shm.o \
                build/bcast.o build/syscall.o build/sys_io.o build/sys_file.o build/sys_proc.o build/sys_mmap.o build/sys_exec.o build/sys_fork.o build/sys_thread.o build/sys_wait.o build/sys_io_uring.o build/acpi.o build/pcie.o \
                build/virtio_ring.o build/virtio.o build/virtio_pci.o build/blk.o \
-               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
+               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
                build/ext4.o build/elf.o build/user_image.o build/string.o build/fast_memcpy.o build/uaccess_copy.o build/fast_memset.o build/ipc_copy.o build/cpu_mitigations.o build/vdso_page.o build/metric_page.o \
                build/aether.o build/aether_queue.o build/aether_audit.o build/aether_mem.o build/sys_aether.o build/sys_socket.o build/sys_fb.o build/sys_input.o build/ps2kbd.o build/virtio_input.o build/sys_surface.o \
                build/lwip_port.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/lock_stat.o build/keccak.o
@@ -495,22 +495,25 @@ MUSL_SO_CF    := --target=x86_64-elf -ffreestanding -fPIC -fno-asynchronous-unwi
   -Ibuild/musl-so/tree/arch/x86_64 -Ibuild/musl-so/tree/arch/generic -Ibuild/musl-so/tree/include
 MUSL_SO_CRT1  := build/musl-so/lib/Scrt1.o build/musl-so/lib/crti.o
 MUSL_SO_CRTN  := build/musl-so/lib/crtn.o
-P3B_ELFS      := build/p3b/libtest.so build/p3b/libtrel.so build/p3b/dynmain.elf build/p3b/dyntrel.elf
+P3B_ELFS      := build/p3b/libtest.so build/p3b/libtrel.so build/p3b/dynmain.elf build/p3b/dyntrel.elf build/p3b/dynshare.elf
 $(MUSL_SO): tools/build_musl_so.sh $(MUSL_OVL)/syscall_overrides.h $(MUSL_OVL)/syscall_overrides_so.h $(MUSL_OVL)/__set_thread_area.s $(MUSL_DIR)/Makefile
 	bash tools/build_musl_so.sh
 musl-so: $(MUSL_SO)
-$(P3B_ELFS) &: $(MUSL_SO) user/libtest.c user/libtrel.c user/dynmain.c user/dyntrel.c Makefile
+$(P3B_ELFS) &: $(MUSL_SO) user/libtest.c user/libtrel.c user/dynmain.c user/dyntrel.c user/dynshare.c Makefile
 	@mkdir -p build/p3b
 	clang $(MUSL_SO_CF) -c user/libtest.c -o build/p3b/libtest.o
 	clang $(MUSL_SO_CF) -c user/libtrel.c -o build/p3b/libtrel.o
 	clang $(MUSL_SO_CF) -c user/dynmain.c -o build/p3b/dynmain.o
 	clang $(MUSL_SO_CF) -c user/dyntrel.c -o build/p3b/dyntrel.o
+	clang $(MUSL_SO_CF) -c user/dynshare.c -o build/p3b/dynshare.o
 	$(LD) -shared -soname libtest.so -z text -z noexecstack -o build/p3b/libtest.so build/p3b/libtest.o
 	$(LD) -shared -soname libtrel.so -z notext -z noexecstack -o build/p3b/libtrel.so build/p3b/libtrel.o
 	$(LD) -pie --dynamic-linker=/lib/ld-musl-x86_64.so.1 -z text -z noexecstack -o build/p3b/dynmain.elf \
 	  $(MUSL_SO_CRT1) build/p3b/dynmain.o -Lbuild/musl-so/lib -lc build/p3b/libtest.so $(MUSL_SO_CRTN)
 	$(LD) -pie --dynamic-linker=/lib/ld-musl-x86_64.so.1 -z text -z noexecstack -o build/p3b/dyntrel.elf \
 	  $(MUSL_SO_CRT1) build/p3b/dyntrel.o -Lbuild/musl-so/lib -lc build/p3b/libtrel.so $(MUSL_SO_CRTN)
+	$(LD) -pie --dynamic-linker=/lib/ld-musl-x86_64.so.1 -z text -z noexecstack -o build/p3b/dynshare.elf \
+	  $(MUSL_SO_CRT1) build/p3b/dynshare.o -Lbuild/musl-so/lib -lc $(MUSL_SO_CRTN)
 	@readelf -dW build/p3b/libtrel.so | grep -q TEXTREL || { echo "p3b: libtrel.so has no DT_TEXTREL (arm G would be vacuous)"; rm -f $(P3B_ELFS); exit 1; }
 	@readelf -dW build/p3b/libtest.so | grep -q TEXTREL && { echo "p3b: libtest.so has DT_TEXTREL"; rm -f $(P3B_ELFS); exit 1; } || true
 	@readelf -rW build/p3b/dynmain.elf | grep -q 'R_X86_64_GLOB_DAT.* lib_var' || { echo "p3b: dynmain reads lib_var without a GLOB_DAT (arm E would be vacuous)"; rm -f $(P3B_ELFS); exit 1; }
@@ -936,6 +939,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(KCFLAGS) -c kernel/drivers/rng/virtio_rng.c     -o build/virtio_rng.o
 	$(CC) $(KCFLAGS) -c kernel/crypto/aslr.c               -o build/aslr.o
 	$(CC) $(KCFLAGS) -c kernel/fs/vfs/vfs.c                  -o build/vfs.o
+	$(CC) $(KCFLAGS) -c kernel/fs/vfs/textcache.c            -o build/textcache.o
 	$(CC) $(KCFLAGS) -c kernel/fs/fat32/fat32.c             -o build/fat32.o
 	$(CC) $(KCFLAGS) -c kernel/fs/sfs/sfs.c                 -o build/sfs.o
 	$(CC) $(KCFLAGS) -c kernel/fs/sfs/lz4.c                 -o build/lz4.o
@@ -1108,6 +1112,7 @@ fat-image: $(KERNEL_BIN) $(P3B_ELFS)
 	mcopy -i $(FAT_IMG) build/p3b/libtest.so ::/LIB/libtest.so
 	mcopy -i $(FAT_IMG) build/p3b/libtrel.so ::/LIB/libtrel.so
 	mcopy -i $(FAT_IMG) build/p3b/dynmain.elf ::/DYNMAIN.ELF
+	mcopy -i $(FAT_IMG) build/p3b/dynshare.elf ::/DYNSHARE.ELF
 	mcopy -i $(FAT_IMG) build/p3b/dyntrel.elf ::/DYNTREL.ELF
 	mcopy -i $(FAT_IMG) $(USER_SLOW_ELF) ::/SLOWTEST.ELF
 	# DDR-761: the AETHER boot policy moved OFF the FAT boot volume — the daemon now
@@ -4862,7 +4867,7 @@ smoke-execve-argv: $(IMG) fat-image sfs-image
 smoke-dynlink: $(IMG) fat-image sfs-image
 	@rm -f build/dynlink.log
 	@SERIAL_LOG=build/dynlink.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=dynlink QEMU_RNG=1 \
-	EXTRA_SENTINEL="$$(printf '[aslr] source=rng\nPRADYOS_DYN_DONE n=4\nPRADYOS_DYN_R interp rc=-8\nPRADYOS_DYN_R textrel rc=-8\nPRADYOS_DYN_D0 base_ok=\nPRADYOS_DYN_D0M base=\nPRADYOS_DYN_R interp2 rc=-8\nPRADYOS_DYN_PIE_DONE n=4\nPRADYOS_DYN_F wx=\nPRADYOS_DYN_M pre=\nPRADYOS_DYN_W f7x1=')" \
+	EXTRA_SENTINEL="$$(printf '[aslr] source=rng\nPRADYOS_DYN_DONE n=4\nPRADYOS_DYN_R interp rc=-8\nPRADYOS_DYN_R textrel rc=-8\nPRADYOS_DYN_D0 base_ok=\nPRADYOS_DYN_D0M base=\nPRADYOS_DYN_R interp2 rc=-8\nPRADYOS_DYN_PIE_DONE n=4\nPRADYOS_DYN_F wx=\nPRADYOS_DYN_M pre=\nPRADYOS_DYN_W f7x1=\nPRADYOS_DYN_HR rc=')" \
 	FORBIDDEN_SENTINEL="$$(printf 'DYNTEST FAIL\nPRADYOS_DYN_X')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@L=build/dynlink.log ; rc=0 ; \
@@ -4942,7 +4947,14 @@ smoke-dynlink: $(IMG) fat-image sfs-image
 	  [ "$$(wv m8r)" = -13 ] || { echo "[dynlink] FAIL: arm M8r, X after a whole-area replacement from a read-write fd: $$(wv m8r) (want -13)"; rc=1; } ; \
 	  [ "$$(wv m8w)" = -13 ] || { echo "[dynlink] FAIL: arm M8w, X after a whole-area writable replacement: $$(wv m8w) (want -13)"; rc=1; } ; \
 	  [ "$$(wv m8n)" = -13 ] || { echo "[dynlink] FAIL: arm M8n, X after a whole-area replacement without MAP_PRIVATE: $$(wv m8n) (want -13)"; rc=1; } ; \
-	  [ $$rc = 0 ] && echo "[dynlink] PASS — arms A, B, C1-C5, D0a-D0c, D0r, D, E, G, F0-F7, F8a-F8c, F9, M0-M8, M8p, M8r, M8w and M8n" ; exit $$rc
+	  grep -a 'PRADYOS_DYN_H[1-5R] ' $$L ; \
+	  [ "$$(grep -ac '^PRADYOS_DYN_HR rc=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H (DDR-1189 A6.4), /DYNSHARE.ELF did not run to exit 0"; rc=1; } ; \
+	  [ "$$(grep -ac '^PRADYOS_DYN_H1 shared=208 of=208$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H1, two read-only private mappings of libc.so do not map the same frame on every page (want shared=208 of=208)"; rc=1; } ; \
+	  [ "$$(grep -ac '^PRADYOS_DYN_H2 same=1$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H2, the interpreter page the kernel mapped at AT_BASE is not the mapping's frame for file page 0 (want same=1)"; rc=1; } ; \
+	  [ "$$(grep -ac '^PRADYOS_DYN_H3 before=1 after=0 other=ok mp=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H3, mprotect adding write to a shared text page did not give it its own frame, or the other mapping saw the write (want before=1 after=0 other=ok mp=0)"; rc=1; } ; \
+	  [ "$$(grep -ac '^PRADYOS_DYN_H4 before=1 new=ok old=ok after=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H4, write(2) did not drop the file's text-cache entry (want before=1 new=ok old=ok after=0)"; rc=1; } ; \
+	  [ "$$(grep -ac '^PRADYOS_DYN_H5 before=1 id=same new=ok rn=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H5, a rename onto a cached file did not drop the mount's text-cache entries (want before=1 id=same new=ok rn=0)"; rc=1; } ; \
+	  [ $$rc = 0 ] && echo "[dynlink] PASS — arms A, B, C1-C5, D0a-D0c, D0r, D, E, G, F0-F7, F8a-F8c, F9, M0-M8, M8p, M8r, M8w, M8n and H1-H5" ; exit $$rc
 
 smoke-mprotect: $(IMG) fat-image sfs-image
 	@rm -f build/mprotect.log

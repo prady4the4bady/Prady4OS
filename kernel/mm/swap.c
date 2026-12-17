@@ -40,6 +40,8 @@
 #include "uaccess.h"
 #include "blk.h"
 #include "vfs.h"           /* DDR-1190 A3.6: vfs_pcache_shrink */
+#include "textcache.h"     /* DDR-1189 A6.3: tc_shrink */
+#include "fwcfg.h"         /* DDR-1189 A6.4: probe_enabled */
 
 #define SW_PRESENT  0x1ull
 #define SW_ACCESSED 0x20ull                      /* SDM Vol. 3A §4.8, bit 5 */
@@ -595,8 +597,10 @@ static int below_floor(void) {
 
 void *swap_frame_alloc(struct mm *own) {
     uint64_t fr = pmm_free_page_count();
-    if (fr < SWAP_WMARK_LOW)                     /* DDR-1190 A3.6: clean cache first */
+    if (fr < SWAP_WMARK_LOW) {                   /* DDR-1190 A3.6: clean cache first */
         (void)vfs_pcache_shrink(SWAP_WMARK_HIGH - fr);
+        tc_shrink();                             /* DDR-1189 A6.3: the LRU text entry */
+    }
     swap_wmark(own);
     if (below_floor() && !swap_reclaim(own))
         return 0;
@@ -1027,6 +1031,21 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
         r = vmm_huge_state(t->mm->cr3, va);
         mm_unlock(t);
         return r;
+    case SWAP_PROBE_SAMEFRAME: {                 /* DDR-1189 A6.4: own mm, read-only */
+        if (!probe_enabled("dynlink"))
+            return -EPERM;                       /* not on an installed system */
+        uint64_t vb = (uint64_t)a_len & ~0xFFFull;
+        if (va < USER_PIE_BASE || va >= VMM_MMAP_TOP || vb < USER_PIE_BASE || vb >= VMM_MMAP_TOP)
+            return -EINVAL;                      /* user text and mmap space only */
+        mm_lock(t);
+        uint64_t *p1 = sw_leaf(t->mm->cr3, va), *p2 = sw_leaf(t->mm->cr3, vb);
+        if (!p1 || !p2 || !(*p1 & SW_PRESENT) || !(*p2 & SW_PRESENT))
+            r = -EFAULT;
+        else
+            r = (*p1 & SW_ADDR) == (*p2 & SW_ADDR);
+        mm_unlock(t);
+        return r;
+    }
     default:
         return -EINVAL;
     }
