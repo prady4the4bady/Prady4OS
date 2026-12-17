@@ -664,6 +664,30 @@ FL4 now opens its second description *before* it closes the locked one: the
 two addresses differ while both are live, and that second description holds
 the inode, so the separate `keep` open goes. Expected line unchanged.
 
+## P1.8 Local mutant screen: V24b's second arm, V24c replaced (Dec 17)
+
+Screened locally on the rebuilt P1 code (QEMU only; CI runs follow on the
+final head). Two results differ from P1.3's list:
+
+1. **V24b also turns FL15 red** (`held=0`), besides its target FL13
+   (`child=0`). Mechanism, from the code: under V24b thread W's exit applies
+   the close rule to W's copy of the descriptor, and the close rule drops
+   every POSIX record the process holds on that inode, so C's lock is gone
+   before the parent's first try. P1.3 predicted FL15 green under V24b. The
+   extra red is a second arm for the same bug, not a vacuity: FL13 still goes
+   red on its own.
+2. **V24c was not the mutant P1.3 describes.** As built, it released locks
+   from `sched_free_tcb` at the reap of *any* user thread, so a thread's reap
+   dropped its live process's records and FL13 and FL15 went red with FL14.
+   It is replaced by **V24c2**: the release runs at the reap of the process's
+   main thread only (`t->is_user && !t->is_thread`), and not at the last
+   thread's exit. Screened red on FL14 only (`got=-11`), as P1.3 predicts.
+   The CI copy is named V24c2; V24c is not run.
+
+The other mutants were red on the arms §2.6, P1.3 and P1.7 name: V18 on FL2,
+V19 on FL4 (and the forbidden line), V20 on FL7, V21 on FL8, V22 on FL9, V23
+on FL10 (with FL14 and FL15), V24 on FL11, V24d on FL15.
+
 ## P2.1 How P2 is built (design before code, Dec 15)
 
 Reading the gates before writing P2 showed two arms of §3.4 that cannot run
