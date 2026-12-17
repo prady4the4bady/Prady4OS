@@ -44,6 +44,7 @@
  *       through the prefix, is listed in /sfs and not in /.
  *   M2  rename /sfs/m1.txt to /fat/M1.TXT is -EXDEV; the source stays.
  *   M3  /sfs/../HELLO.TXT is the root's file; /sfs/d3/../m1.txt is SFS's.
+ *   M3B /sfs/../../HELLO.TXT is the root's file too (P4.4).
  *   M4  on an SFS root, /fat/HELLO.TXT does not open (no routing). */
 #include "pradyos.h"
 
@@ -657,6 +658,9 @@ static void arm_m(void) {
     long o = grab("/sfs/d3/../m1.txt", b);
     int over = o == 4 && same(b, "m1m1", 4);
     say("PRADYOS_VFS_M3 ok=", up && over, " up=", up, " over=", over, 0, 0);
+
+    long u2 = grab("/sfs/../../HELLO.TXT", b);   /* M3B, DDR-1213 P4.4 */
+    say("PRADYOS_VFS_M3B up2=", u2 == n0 && same(b, ref, n0), 0, 0, 0, 0, 0, 0);
 }
 
 static void arm_m4(void) {

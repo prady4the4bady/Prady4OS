@@ -1066,9 +1066,15 @@ static int vfs_route(int *mnt, const char **path, char **buf) {
             sp += k;
         }
         if (up) {                         /* leave the child: on the root */
-            size_t r = strlen(sp);
-            memmove(b, sp, r + 1);
-            if (!b[0]) { b[0] = '/'; b[1] = 0; }
+            for (;;) {                    /* P4.4: / is its own parent */
+                while (*sp == '/') sp++;
+                if (sp[0] == '.' && (!sp[1] || sp[1] == '/')) { sp += 1; continue; }
+                if (sp[0] == '.' && sp[1] == '.' && (!sp[2] || sp[2] == '/')) { sp += 2; continue; }  /* V9d: delete */
+                break;
+            }
+            size_t r = strlen(sp);        /* sp is past the prefix: b+1 <= sp */
+            memmove(b + 1, sp, r + 1);
+            b[0] = '/';
             w = b;
             *mnt = root;
             continue;                     /* the rest may name a prefix */
