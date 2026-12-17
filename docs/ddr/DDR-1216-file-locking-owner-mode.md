@@ -655,6 +655,15 @@ Two changes, both tightening:
 
 The other mutants are screened after this change.
 
+**Correction (same day, V19 screened again on `ed12f37`).** With change 1,
+V19 failed the gate on the forbidden line, but FL4 itself still printed
+`other=0`. A flock record's owner is its description's address, and the
+re-open made after the close got a description at the freed one's address
+(`kmalloc` reuses it), so the leaked record looked like the opener's own.
+FL4 now opens its second description *before* it closes the locked one: the
+two addresses differ while both are live, and that second description holds
+the inode, so the separate `keep` open goes. Expected line unchanged.
+
 ## P2.1 How P2 is built (design before code, Dec 15)
 
 Reading the gates before writing P2 showed two arms of §3.4 that cannot run
