@@ -1707,7 +1707,7 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
     for (int i = 0; i < nr; i++)                 /* DDR-1213 P2a: pending until */
         free_run(c, rs[i], rc_[i]);              /* the commit publishes        */
     if (nr > 0)
-        (void)sfs_xext_free(c, ino, nx);         /* DDR-1217 P1; V33: skip */
+        (void)nx;                                /* DDR-1217 P1; V33: skip */
     /* DDR-1213 P2c.1: a held file goes on the orphan list, published by the
      * same commit as the root without its name. */
     if (name_only)
