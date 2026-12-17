@@ -68,6 +68,13 @@ static uint32_t sfs_crc32(const void *data, uint32_t len) {
     return ~crc;
 }
 
+/* DDR-1217 P2: one free run, in memory. */
+struct sfs_run {
+    uint64_t start;
+    uint32_t count;
+    uint32_t pad;
+};
+
 struct sfs_ctx {
     struct blk_device *bd;
     uint64_t total_blocks;
@@ -84,23 +91,29 @@ struct sfs_ctx {
     uint64_t saved_next_inode;
     uint32_t snapshot_count;
     struct sfs_snap snapshots[SFS_MAX_SNAPSHOTS];
-    /* DDR-762-v2: in-memory free-EXTENT-RUN list (within-a-boot reclamation). SFS
-     * extents need CONTIGUOUS blocks, so reclamation tracks free RUNS
-     * ([start,count]), not individual blocks. A run enters only when
-     * snapshot_count==0 (no snapshot can reference it), so reused blocks are never
-     * snapshot-referenced. Overflow leaks (bounded). First-fit + split; exact-size
-     * reuse is fragmentation-free for uniform files. */
-    struct { uint64_t start; uint32_t count; } free_runs[256];
+    /* DDR-762-v2 / DDR-1217 P2 §3.5: the free runs, sorted by start and
+     * coalesced, in a growable array (no cap; a failed grow drops the run
+     * and counts it in runs_leaked). A run enters only through
+     * sfs_pending_publish, after the superblock that frees it is on disk. */
+    struct sfs_run *free_runs;
     uint32_t free_run_count;
-    uint64_t free_list_blk;            /* DDR-889: on-disk free list block */
-    /* DDR-1213 P2a: the other free-list block. The next save writes it, so
-     * the block the published superblock names is never overwritten. */
-    uint64_t free_list_alt;
+    uint32_t free_run_cap;
+    uint64_t free_list_blk;            /* DDR-889 / P2: root of the free tree */
     /* DDR-1213 P2a: runs freed since the last published commit. They join
      * free_runs only once a superblock naming a root without them is on
-     * disk; until then the published root may still use them. */
-    struct { uint64_t start; uint32_t count; } pending_runs[256];
+     * disk; until then the published root may still use them. Growable
+     * (DDR-1217 P2). */
+    struct sfs_run *pending_runs;
     uint32_t pending_run_count;
+    uint32_t pending_run_cap;
+    /* DDR-1217 P2 §3.4: the blocks of the published free tree (freed at the
+     * next save), and the runs dropped because an array could not grow. */
+    uint64_t *tree_blks;
+    uint32_t tree_blk_count;
+    uint32_t tree_blk_cap;
+    uint64_t runs_leaked;
+    uint32_t ft_leaves;                /* leaves the last save or load used */
+    uint64_t ft_runs;                  /* runs the last save wrote */
     /* DDR-1213 P2a: a publication step failed. Set once, cleared only by a
      * new mount: every later change on this mount returns -EIO. */
     int      failed;
@@ -207,60 +220,137 @@ static int wr_block(struct sfs_ctx *c, uint64_t blk, const void *buf) {
     return wr_block_bd(c->bd, blk, buf);
 }
 
-/* DDR-762-v2: reclaim a CONTIGUOUS run [start,count) for reuse — ONLY when no
- * snapshot exists (a snapshot could reference it) and the list has room; else it
- * leaks (bounded) rather than risk a snapshot referencing reused blocks. No
- * coalescing (correctness doesn't need it; exact-size reuse is fragmentation-free). */
-/* DDR-1213 P2a: the run goes to pending_runs, never straight to free_runs.
+/* DDR-1217 P2 §3.5: grow a run array to hold `need`; 0, or -1 (unchanged). */
+static int runs_grow(struct sfs_run **a, uint32_t *cap, uint32_t need) {
+    if (need <= *cap)
+        return 0;
+    uint32_t nc = *cap ? *cap : 64;
+    while (nc < need) {
+        if (nc > 0x7FFFFFFFu)
+            return -1;
+        nc *= 2;
+    }
+    struct sfs_run *n = (struct sfs_run *)kmalloc((size_t)nc * sizeof *n);
+    if (!n)
+        return -1;
+    if (*a) {
+        memcpy(n, *a, (size_t)*cap * sizeof *n);
+        kfree(*a);
+    }
+    *a = n;
+    *cap = nc;
+    return 0;
+}
+
+/* DDR-1217 P2 §3.5: insert [s, s+n) into the sorted free runs, merging with
+ * the run before and after when they touch. The caller guarantees it
+ * overlaps no free run. 0, or -1 when the array could not grow (the caller
+ * counts the leak). A merge that would overflow a 32-bit count is skipped. */
+static int free_insert(struct sfs_ctx *c, uint64_t s, uint32_t n) {
+    struct sfs_run *r = c->free_runs;
+    uint32_t lo = 0, hi = c->free_run_count;
+    while (lo < hi) {
+        uint32_t m = lo + (hi - lo) / 2;
+        if (r[m].start < s) lo = m + 1; else hi = m;
+    }
+    int prev = lo > 0 && r[lo - 1].start + r[lo - 1].count == s &&
+               (uint64_t)r[lo - 1].count + n <= 0xFFFFFFFFu;
+    int next = lo < c->free_run_count && s + n == r[lo].start &&
+               (uint64_t)n + r[lo].count <= 0xFFFFFFFFu;
+    if (prev && next && (uint64_t)r[lo - 1].count + n + r[lo].count <= 0xFFFFFFFFu) {
+        r[lo - 1].count += n + r[lo].count;
+        memmove(&r[lo], &r[lo + 1], (size_t)(c->free_run_count - lo - 1) * sizeof *r);
+        c->free_run_count--;
+        return 0;
+    }
+    if (prev) {
+        r[lo - 1].count += n;
+        return 0;
+    }
+    if (next) {
+        r[lo].start = s;
+        r[lo].count += n;
+        return 0;
+    }
+    if (runs_grow(&c->free_runs, &c->free_run_cap, c->free_run_count + 1) != 0)
+        return -1;
+    r = c->free_runs;
+    memmove(&r[lo + 1], &r[lo], (size_t)(c->free_run_count - lo) * sizeof *r);
+    r[lo].start = s;
+    r[lo].count = n;
+    r[lo].pad = 0;
+    c->free_run_count++;
+    return 0;
+}
+
+/* DDR-1213 P2a / DDR-1217 P2: queue [s, s+n) as freed by the commit being
+ * built. 0, or -1 (dropped and counted: a leak, never a reuse). */
+static int pending_add(struct sfs_ctx *c, uint64_t s, uint32_t n) {
+    if (runs_grow(&c->pending_runs, &c->pending_run_cap, c->pending_run_count + 1) != 0) {
+        c->runs_leaked++;
+        return -1;
+    }
+    c->pending_runs[c->pending_run_count].start = s;
+    c->pending_runs[c->pending_run_count].count = n;
+    c->pending_runs[c->pending_run_count].pad = 0;
+    c->pending_run_count++;
+    return 0;
+}
+
+/* DDR-762-v2: reclaim a CONTIGUOUS run [start,count) for reuse, ONLY when no
+ * snapshot exists (a snapshot could reference it).
+ * DDR-1213 P2a: the run goes to pending_runs, never straight to free_runs.
  * Until a superblock naming a root without it is on disk, the published root
  * (or, in a transaction, the root an abort restores) may still use it, so
- * handing it to alloc_run now would let a later write overwrite live data. */
+ * handing it to alloc_run now would let a later write overwrite live data.
+ * DDR-1217 P2: no cap; a failed grow leaks the run (counted). */
 static void free_run(struct sfs_ctx *c, uint64_t start, uint32_t count) {
     if (count == 0 || start == 0 || c->snapshot_count != 0)
         return;
-    if (c->pending_run_count < (uint32_t)(sizeof c->pending_runs / sizeof c->pending_runs[0])) {
-        c->pending_runs[c->pending_run_count].start = start;
-        c->pending_runs[c->pending_run_count].count = count;
-        c->pending_run_count++;
+    if (pending_add(c, start, count) == 0)
         c->runs_queued++;                      /* DDR-1217 P1: the self-test's count */
-    }
 }
 
-/* DDR-1213 P2a: called only after the superblock write succeeded. A full
- * free_runs leaks the rest (bounded), the policy free_run always had. */
+/* DDR-1213 P2a: called only after the superblock write succeeded.
+ * DDR-1217 P2: each pending run merges into the sorted free runs. */
 static void sfs_pending_publish(struct sfs_ctx *c) {
-    for (uint32_t i = 0; i < c->pending_run_count; i++) {
-        if (c->free_run_count >= (uint32_t)(sizeof c->free_runs / sizeof c->free_runs[0]))
-            break;
-        c->free_runs[c->free_run_count].start = c->pending_runs[i].start;
-        c->free_runs[c->free_run_count].count = c->pending_runs[i].count;
-        c->free_run_count++;
-    }
+    for (uint32_t i = 0; i < c->pending_run_count; i++)
+        if (free_insert(c, c->pending_runs[i].start, c->pending_runs[i].count) != 0)
+            c->runs_leaked++;
     c->pending_run_count = 0;
 }
 
-/* Allocate `n` CONTIGUOUS blocks: first-fit a reclaimed run (splitting it), else
- * bump the high water. The returned start begins a run of exactly `n` blocks. */
+/* Allocate `n` CONTIGUOUS blocks. DDR-1217 P2 §3.5: best fit -- the smallest
+ * free run that holds `n` (ties: the lowest start, as the runs are sorted),
+ * split from its front; else bump the high water. An exact match is always
+ * the best fit, and a one-block request takes the smallest run, so a freed
+ * extent run is not nibbled while a smaller run exists (the reason DDR-762-v2
+ * chose exact fit). */
 static uint64_t alloc_run(struct sfs_ctx *c, uint32_t n) {
-    /* EXACT-fit, never split. Splitting a larger run for a smaller request lets
-     * single-block (inode/B+tree) allocations nibble a freed extent run before
-     * the next extent write can reuse it whole — reuse then fails and next_free
-     * bumps anyway. Exact-fit keeps a freed 16-block extent run intact for the
-     * next 16-block write (uniform files reuse perfectly); a non-matching size
-     * simply bumps (bounded leak) rather than fragment. */
+    uint32_t best = 0xFFFFFFFFu;
     for (uint32_t i = 0; i < c->free_run_count; i++) {
-        if (c->free_runs[i].count == n) {
-            uint64_t start = c->free_runs[i].start;
-            c->free_runs[i] = c->free_runs[--c->free_run_count];   /* swap-remove */
-            return start;
+        if (c->free_runs[i].count < n)
+            continue;
+        if (best == 0xFFFFFFFFu || c->free_runs[i].count < c->free_runs[best].count)
+            best = i;
+    }
+    if (best != 0xFFFFFFFFu) {
+        struct sfs_run *r = &c->free_runs[best];
+        uint64_t start = r->start;
+        if (r->count == n) {
+            memmove(r, r + 1, (size_t)(c->free_run_count - best - 1) * sizeof *r);
+            c->free_run_count--;
+        } else {
+            r->start += n;
+            r->count -= n;
         }
+        return start;
     }
     uint64_t start = c->next_free;
     c->next_free += n;
     return start;
 }
 
-/* Single-block allocator (inode blocks, B+tree nodes) — a run of 1. */
 static uint64_t alloc_block(struct sfs_ctx *c) {
     return alloc_run(c, 1);
 }
@@ -293,10 +383,10 @@ static int sfs_barrier(struct sfs_ctx *c) {
 
 /* Write the superblock from the current in-memory state (the commit point),
  * bumping the generation. DDR-1213 P2a: it no longer saves the free list. It
- * publishes the names the one save of this commit left in c->free_list_blk
- * and c->free_list_alt; a second save here would write the other block and
- * swap the names back, so the superblock would name the old list while the
- * journal names the new one. Returns 0, or -EIO with c->failed set. */
+ * publishes the root the one save of this commit left in c->free_list_blk
+ * (DDR-1217 P2: the free tree's root); a second save here would build
+ * another tree, so the superblock would name a different tree from the
+ * journal. Returns 0, or -EIO with c->failed set. */
 static int sfs_write_super(struct sfs_ctx *c) {
     uint64_t page = pmm_alloc_page();
     if (!page) {
@@ -321,7 +411,7 @@ static int sfs_write_super(struct sfs_ctx *c) {
     /* DDR-889: the list was saved BEFORE this write (sfs_publish); the
      * superblock is the commit point, so it records where the list went. */
     sb->free_extent_tree = c->free_list_blk;
-    sb->free_list_alt    = c->free_list_alt;     /* DDR-1213 P2a */
+    sb->free_list_alt    = 0;     /* DDR-1217 P2: no alternate block (§3.3) */
     orphans_copy(sb->orphans, &sb->orphan_count,  /* DDR-1213 P2c.1 */
                  c->orphans, c->orphan_count);
     sb->snapshot_count   = c->snapshot_count;
@@ -371,94 +461,299 @@ static int sfs_write_super(struct sfs_ctx *c) {
  * consumes no block.
  */
 
+/* DDR-1217 P2: the free list became a free TREE, rebuilt whole at each
+ * commit (DDR-1217 §3). A leaf is the one-block list above, unchanged; when
+ * the runs do not fit one leaf, index blocks name the leaves. A tree with 254
+ * runs or fewer is a single leaf, byte-for-byte the format before P2, so an
+ * older kernel still reads it (§3.7). The two-block alternation of P2a is
+ * gone: each save writes freshly allocated blocks, and the previous tree's
+ * blocks are freed through pending_runs (§3.4). */
+#define SFS_FT_PER     254
+#define SFS_FT_LEVELS  4
+
 struct sfs_freelist_disk {
     uint32_t magic;
     uint32_t count;
     uint64_t reserved;
-    struct { uint64_t start; uint32_t count; uint32_t pad; } runs[254];
+    struct { uint64_t start; uint32_t count; uint32_t pad; } runs[SFS_FT_PER];
 };
 _Static_assert(sizeof(struct sfs_freelist_disk) <= SFS_BLOCK_SIZE,
                "the free list must fit one block");
 
-/* Returns 0, or -EIO with c->failed set; on failure nothing is renamed, so
- * the in-memory names still match the published superblock. */
+struct sfs_freeidx_disk {
+    uint32_t magic;                    /* SFS_FREEIDX_MAGIC                      */
+    uint32_t count;                    /* entries in use, 1..254                 */
+    uint32_t level;                    /* 1: children are leaves                 */
+    uint32_t reserved;
+    struct { uint64_t first_start; uint64_t child; } ent[SFS_FT_PER];
+};
+_Static_assert(sizeof(struct sfs_freeidx_disk) <= SFS_BLOCK_SIZE,
+               "a free-tree index must fit one block");
+
+/* Grow the tree-block array to `need`; 0, or -1 (unchanged). */
+static int tree_blks_grow(struct sfs_ctx *c, uint32_t need) {
+    if (need <= c->tree_blk_cap)
+        return 0;
+    uint32_t nc = c->tree_blk_cap ? c->tree_blk_cap : 16;
+    while (nc < need)
+        nc *= 2;
+    uint64_t *n = (uint64_t *)kmalloc((size_t)nc * sizeof *n);
+    if (!n)
+        return -1;
+    if (c->tree_blks) {
+        memcpy(n, c->tree_blks, (size_t)c->tree_blk_count * sizeof *n);
+        kfree(c->tree_blks);
+    }
+    c->tree_blks = n;
+    c->tree_blk_cap = nc;
+    return 0;
+}
+
+/* The merged, coalesced run stream the save writes: free_runs and the sorted
+ * pending_runs, two sorted inputs that never overlap. */
+struct ft_merge {
+    struct sfs_ctx *c;
+    uint32_t i, j;
+    uint64_t s;                        /* the run being built (n == 0: none) */
+    uint64_t n;
+};
+static int ft_next(struct ft_merge *m, uint64_t *s, uint32_t *n) {
+    struct sfs_ctx *c = m->c;
+    for (;;) {
+        uint64_t rs; uint32_t rn;
+        if (m->i < c->free_run_count &&
+            (m->j >= c->pending_run_count ||
+             c->free_runs[m->i].start < c->pending_runs[m->j].start)) {
+            rs = c->free_runs[m->i].start; rn = c->free_runs[m->i].count; m->i++;
+        } else if (m->j < c->pending_run_count) {
+            rs = c->pending_runs[m->j].start; rn = c->pending_runs[m->j].count; m->j++;
+        } else {
+            if (!m->n)
+                return 0;
+            *s = m->s; *n = (uint32_t)m->n; m->n = 0;
+            return 1;
+        }
+        if (m->n && m->s + m->n == rs && m->n + rn <= 0xFFFFFFFFu) {
+            m->n += rn;                /* touches the run being built: merge */
+            continue;
+        }
+        int have = m->n != 0;
+        uint64_t os = m->s, on = m->n;
+        m->s = rs; m->n = rn;
+        if (have) {
+            *s = os; *n = (uint32_t)on;
+            return 1;
+        }
+    }
+}
+
+/* Returns 0, or -EIO with c->failed set; on failure nothing is published.
+ * DDR-1217 P2 §3.4, in its order. */
 static int sfs_freelist_save(struct sfs_ctx *c) {
-    /* A snapshot may reference any block, so free_run() already refuses to
-     * reclaim while one exists. Persisting an empty list in that state is
-     * correct and keeps the on-disk root valid.
-     *
-     * Both blocks are allocated here, once, and BEFORE the list is built:
-     * alloc_block takes only from free_runs, never from pending_runs, so it
-     * cannot take a block the published root still uses. */
-    if (!c->free_list_blk)
-        c->free_list_blk = alloc_block(c);
-    if (!c->free_list_alt)
-        c->free_list_alt = alloc_block(c);
-    if (!c->free_list_blk || !c->free_list_alt) {
+    /* 1. The previous tree's blocks are free once this commit publishes, and
+     * no root or new tree uses them, so the new tree records them as free.
+     * Not through free_run: a snapshot names a B+ tree root, never a free-
+     * tree block, so the snapshot guard does not apply to them. */
+    for (uint32_t k = 0; k < c->tree_blk_count; k++)
+        (void)pending_add(c, c->tree_blks[k], 1);
+    c->tree_blk_count = 0;
+    /* pending_runs sorted by start (insertion sort: one commit's frees). */
+    for (uint32_t a = 1; a < c->pending_run_count; a++) {
+        struct sfs_run x = c->pending_runs[a];
+        uint32_t b = a;
+        while (b > 0 && c->pending_runs[b - 1].start > x.start) {
+            c->pending_runs[b] = c->pending_runs[b - 1];
+            b--;
+        }
+        c->pending_runs[b] = x;
+    }
+    /* 2. An upper bound on the runs published. 3. Blocks for that many
+     * leaves and the index levels above them, from free_runs only. */
+    uint64_t N = (uint64_t)c->free_run_count + c->pending_run_count;
+    uint64_t lv[SFS_FT_LEVELS];
+    uint32_t h = 0, total;
+    lv[0] = N ? (N + SFS_FT_PER - 1) / SFS_FT_PER : 1;
+    total = (uint32_t)lv[0];
+    while (lv[h] > 1) {
+        if (h + 1 >= SFS_FT_LEVELS) {
+            c->failed = 1;
+            return -EIO;
+        }
+        lv[h + 1] = (lv[h] + SFS_FT_PER - 1) / SFS_FT_PER;
+        h++;
+        total += (uint32_t)lv[h];
+    }
+    if (tree_blks_grow(c, total) != 0) {
         c->failed = 1;
         return -EIO;
     }
+    for (uint32_t k = 0; k < total; k++)
+        c->tree_blks[c->tree_blk_count++] = alloc_block(c);
     uint64_t page = pmm_alloc_page();
-    if (!page) {
+    uint64_t *firsts = (uint64_t *)kmalloc((size_t)lv[0] * sizeof(uint64_t));
+    if (!page || !firsts) {
+        if (page) pmm_free_page(page);
+        if (firsts) kfree(firsts);
         c->failed = 1;
         return -EIO;
     }
+    /* 4. The merged, coalesced runs into the leaves, in order. */
     struct sfs_freelist_disk *fl = (struct sfs_freelist_disk *)(uintptr_t)page;
-    memset(fl, 0, SFS_BLOCK_SIZE);
-    fl->magic = SFS_FREELIST_MAGIC;
-    /* The list this commit publishes: what is free now, plus the runs freed
-     * since the last commit (the new root no longer uses them). The in-memory
-     * lists are left as they are; the pending runs join free_runs only after
-     * the superblock write succeeds (sfs_pending_publish). */
-    uint32_t n = 0;
-    for (uint32_t i = 0; i < c->free_run_count && n < 254; i++, n++) {
-        fl->runs[n].start = c->free_runs[i].start;
-        fl->runs[n].count = c->free_runs[i].count;
+    struct ft_merge m = { c, 0, 0, 0, 0 };
+    c->ft_runs = 0;
+    uint32_t leaves = 0;
+    int rc = 0, more;
+    uint64_t rs = 0; uint32_t rn = 0;
+    more = ft_next(&m, &rs, &rn);
+    do {
+        memset(fl, 0, SFS_BLOCK_SIZE);
+        fl->magic = SFS_FREELIST_MAGIC;
+        while (more && fl->count < SFS_FT_PER) {
+            fl->runs[fl->count].start = rs;
+            fl->runs[fl->count].count = rn;
+            fl->count++;
+            more = ft_next(&m, &rs, &rn);
+        }
+        firsts[leaves] = fl->count ? fl->runs[0].start : 0;
+        c->ft_runs += fl->count;
+        rc |= wr_block(c, c->tree_blks[leaves], fl);
+        leaves++;
+    } while (more && leaves < lv[0]);
+    if (more)
+        rc = -1;                       /* the bound was wrong: never publish */
+    /* The index levels, bottom-up, over the nodes actually written. */
+    uint32_t below = leaves, base = 0, next = leaves, level = 0;
+    while (rc == 0 && below > 1) {
+        struct sfs_freeidx_disk *ix = (struct sfs_freeidx_disk *)(uintptr_t)page;
+        uint32_t made = 0;
+        level++;
+        for (uint32_t k = 0; k < below; k += SFS_FT_PER) {
+            memset(ix, 0, SFS_BLOCK_SIZE);
+            ix->magic = SFS_FREEIDX_MAGIC;
+            ix->level = level;
+            for (uint32_t e = k; e < below && e < k + SFS_FT_PER; e++) {
+                ix->ent[ix->count].first_start = firsts[e];
+                ix->ent[ix->count].child = c->tree_blks[base + e];
+                ix->count++;
+            }
+            firsts[made] = ix->ent[0].first_start;
+            rc |= wr_block(c, c->tree_blks[next + made], ix);
+            made++;
+        }
+        base = next;
+        next += made;
+        below = made;
     }
-    for (uint32_t i = 0; i < c->pending_run_count && n < 254; i++, n++) {
-        fl->runs[n].start = c->pending_runs[i].start;
-        fl->runs[n].count = c->pending_runs[i].count;
-    }
-    fl->count = n;                              /* the block's own bound: 254 */
-    int rc = wr_block(c, c->free_list_alt, fl); /* never the published block */
     pmm_free_page(page);
+    kfree(firsts);
     if (rc != 0) {
         c->failed = 1;
         return -EIO;
     }
-    uint64_t t = c->free_list_blk;              /* publish-to-be: swap names */
-    c->free_list_blk = c->free_list_alt;
-    c->free_list_alt = t;
+    /* 5. The root is the last node written; the journal and the superblock
+     * name it. A tree with an index root marks the volume's shape. */
+    c->free_list_blk = c->tree_blks[next - 1];
+    if (level)
+        c->features |= SFS_FEAT_FTREE;
+    c->ft_leaves = leaves;
     return 0;
+}
+
+/* DDR-1217 P2 §3.6: load one index node (and, below it, its subtree) at
+ * `blk`, which must be at `level` and start at `first`. Runs must be strictly
+ * increasing across the whole tree (*end: the end of the last run loaded).
+ * 0, or -1: the caller rejects the whole tree. */
+static int ft_load_index(struct sfs_ctx *c, uint64_t blk, uint32_t level,
+                         uint64_t first, uint64_t *end) {
+    uint64_t page = pmm_alloc_page();
+    if (!page)
+        return -1;
+    int bad = 0;
+    rd_block(c, blk, (void *)(uintptr_t)page);
+    if (level == 0) {
+        struct sfs_freelist_disk *fl = (struct sfs_freelist_disk *)(uintptr_t)page;
+        bad = fl->magic != SFS_FREELIST_MAGIC || fl->count == 0 ||
+              fl->count > SFS_FT_PER || fl->runs[0].start != first;
+        c->ft_leaves++;
+        for (uint32_t i = 0; !bad && i < fl->count; i++) {
+            uint64_t s = fl->runs[i].start, n = fl->runs[i].count;
+            bad = s == 0 || n == 0 || s < *end || s + n > c->next_free ||
+                  free_insert(c, s, (uint32_t)n) != 0;
+            *end = s + n;
+        }
+    } else {
+        struct sfs_freeidx_disk *ix = (struct sfs_freeidx_disk *)(uintptr_t)page;
+        bad = ix->magic != SFS_FREEIDX_MAGIC || ix->level != level ||
+              ix->count == 0 || ix->count > SFS_FT_PER ||
+              ix->ent[0].first_start != first;
+        for (uint32_t e = 0; !bad && e < ix->count; e++) {
+            uint64_t ch = ix->ent[e].child;
+            bad = ch == 0 || ch >= c->next_free ||
+                  (e > 0 && ix->ent[e].first_start <= ix->ent[e - 1].first_start) ||
+                  tree_blks_grow(c, c->tree_blk_count + 1) != 0;
+            if (!bad) {
+                c->tree_blks[c->tree_blk_count++] = ch;
+                bad = ft_load_index(c, ch, level - 1, ix->ent[e].first_start, end) != 0;
+            }
+        }
+    }
+    pmm_free_page(page);
+    return bad ? -1 : 0;
 }
 
 static void sfs_freelist_load(struct sfs_ctx *c, uint64_t blk) {
     c->free_list_blk  = blk;
     c->free_run_count = 0;
-    if (!blk)
+    c->tree_blk_count = 0;
+    c->ft_leaves      = 0;
+    if (!blk || blk >= c->next_free)
         return;
     uint64_t page = pmm_alloc_page();
     if (!page)
         return;
-    struct sfs_freelist_disk *fl = (struct sfs_freelist_disk *)(uintptr_t)page;
-    rd_block(c, blk, fl);
-    /* REJECT a list that does not identify itself. Loading whatever bytes are
-     * at that block would hand the allocator arbitrary "free" runs and then
-     * write real data over live blocks — silent cross-file corruption. An
-     * unrecognised list is dropped: blocks leak, which is bounded and safe. */
-    if (fl->magic == SFS_FREELIST_MAGIC && fl->count <= 254) {
-        for (uint32_t i = 0; i < fl->count; i++) {
-            /* Each run must lie inside the volume and below the high water, or
-             * it is not a block this filesystem ever allocated. */
-            if (fl->runs[i].start == 0 || fl->runs[i].count == 0)
-                continue;
-            if (fl->runs[i].start + fl->runs[i].count > c->next_free)
-                continue;
-            c->free_runs[c->free_run_count].start = fl->runs[i].start;
-            c->free_runs[c->free_run_count].count = fl->runs[i].count;
-            c->free_run_count++;
+    rd_block(c, blk, (void *)(uintptr_t)page);
+    uint32_t magic = *(uint32_t *)(uintptr_t)page;
+    if (magic == SFS_FREELIST_MAGIC) {
+        /* A one-leaf tree, or a list an older kernel wrote (unsorted). As
+         * before P2, a bad run is skipped and the rest kept; a run that
+         * overlaps one already loaded is skipped too. An older kernel's
+         * alternate block is not reclaimed (DDR-1217 §3.6). */
+        struct sfs_freelist_disk *fl = (struct sfs_freelist_disk *)(uintptr_t)page;
+        if (fl->count <= SFS_FT_PER) {
+            for (uint32_t i = 0; i < fl->count; i++) {
+                uint64_t s = fl->runs[i].start, n = fl->runs[i].count;
+                if (s == 0 || n == 0 || s + n > c->next_free)
+                    continue;
+                int ov = 0;
+                for (uint32_t k = 0; k < c->free_run_count && !ov; k++)
+                    ov = s < c->free_runs[k].start + c->free_runs[k].count &&
+                         c->free_runs[k].start < s + n;
+                if (!ov && free_insert(c, s, (uint32_t)n) != 0)
+                    c->runs_leaked++;
+            }
+            if (tree_blks_grow(c, 1) == 0)
+                c->tree_blks[c->tree_blk_count++] = blk;
+            c->ft_leaves = 1;
+        }
+    } else if (magic == SFS_FREEIDX_MAGIC) {
+        /* REJECT a multi-block tree with any bad block: its other blocks
+         * have no trustworthy rest. Rejected, its space leaks (bounded and
+         * safe); nothing is handed out that may be in use. */
+        uint32_t level = ((struct sfs_freeidx_disk *)(uintptr_t)page)->level;
+        uint64_t first = ((struct sfs_freeidx_disk *)(uintptr_t)page)->ent[0].first_start;
+        uint64_t end = 0;
+        int ok = level >= 1 && level < SFS_FT_LEVELS && tree_blks_grow(c, 1) == 0;
+        if (ok) {
+            c->tree_blks[c->tree_blk_count++] = blk;
+            ok = ft_load_index(c, blk, level, first, &end) == 0;
+        }
+        if (!ok) {
+            c->free_run_count = 0;
+            c->tree_blk_count = 0;
+            kputs("[sfs] free tree rejected: its free space leaks\r\n");
         }
     }
+    /* Anything else is not a list this filesystem wrote: dropped (a leak). */
     pmm_free_page(page);
 }
 
@@ -610,6 +905,12 @@ static void sfs_umount(void *ctx) {
     kputs(" caller="); kputhex(kaslr_unslide((uint64_t)(uintptr_t)__builtin_return_address(0)));
     kputs(" live="); kputdec((uint64_t)__atomic_sub_fetch(&g_sfs_live, 1, __ATOMIC_SEQ_CST));
     kputs("\r\n");
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;     /* DDR-1217 P2 */
+    if (c) {
+        kfree(c->free_runs);
+        kfree(c->pending_runs);
+        kfree(c->tree_blks);
+    }
     kfree(ctx);
 }
 
@@ -2022,16 +2323,22 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
     c->free_run_count = 0;              /* DDR-762-v2: kmalloc doesn't zero */
     c->free_list_blk  = 0;
     c->pending_run_count = 0;           /* DDR-1213 P2a */
+    c->free_runs = 0;                   /* DDR-1217 P2: growable arrays */
+    c->free_run_cap = 0;
+    c->pending_runs = 0;
+    c->pending_run_cap = 0;
+    c->tree_blks = 0;
+    c->tree_blk_count = 0;
+    c->tree_blk_cap = 0;
+    c->runs_leaked = 0;
+    c->ft_leaves = 0;
+    c->ft_runs = 0;
     c->failed = 0;
     c->orphan_full_said = 0;            /* DDR-1213 P2c.1 */
     c->saved_orphan_count = 0;
     orphans_copy(c->orphans, &c->orphan_count, sb->orphans, sb->orphan_count);
-    /* An image from before P2 reads 0 here; the first save allocates it. A
-     * value outside the allocated range is not a block this filesystem gave
-     * out, so it is dropped (the next save allocates a fresh one). */
-    c->free_list_alt = sb->free_list_alt;
-    if (c->free_list_alt >= c->next_free || c->free_list_alt == sb->free_extent_tree)
-        c->free_list_alt = 0;
+    /* DDR-1217 P2: sb->free_list_alt is no longer read. An older kernel's
+     * alternate block leaks once (§3.6). */
     sfs_freelist_load(c, sb->free_extent_tree);   /* DDR-889 (item 31) */
     c->snapshot_count = sb->snapshot_count;
     if (c->snapshot_count > SFS_MAX_SNAPSHOTS)
@@ -2066,14 +2373,15 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
                 c->next_inode = j->next_inode;
                 c->generation = j->txn_id - 1;
                 if (ext_ok) {
-                    uint64_t old_cur = c->free_list_blk, old_alt = c->free_list_alt;
+                    /* DDR-1217 P2: the record's tree lists the superblock's
+                     * older tree blocks as free (§3.4 step 1). */
                     sfs_freelist_load(c, j->free_list_blk);
-                    c->free_list_alt = (j->free_list_blk == old_cur) ? old_alt : old_cur;
                     /* DDR-1213 P2c.1: the orphans the replayed root leaves. */
                     orphans_copy(c->orphans, &c->orphan_count, j->orphans, j->orphan_count);
                 } else {
                     c->free_run_count = 0;     /* the checkpoint names no list */
                     c->free_list_blk  = 0;
+                    c->tree_blk_count = 0;     /* DDR-1217 P2: they leak too */
                     c->orphan_count   = 0;     /* DDR-1213 P2c.1: they leak */
                     kputs("[sfs] journal record has no valid free-list area: replayed with no free list\r\n");
                 }
@@ -2525,6 +2833,120 @@ int sfs_selftest_xext(struct blk_device *bd) {
     pmm_free_pages(wp, 4);
     pmm_free_pages(rp, 4);
     pmm_free_page(ip);
+    sfs_umount(c);
+    return result;
+}
+
+/* DDR-1217 P2 §3.8: the free tree. One line per arm; returns a bitmask
+ * (63: F1..F6), or -1 when the volume cannot be set up. */
+static void ft_line(const char *arm, const char *a, uint64_t va, const char *b,
+                    uint64_t vb, const char *d, uint64_t vd) {
+    kline k; kline_init(&k);
+    kline_s(&k, "[sfs] ftree "); kline_s(&k, arm);
+    if (a) { kline_s(&k, a); kline_d(&k, va); }
+    if (b) { kline_s(&k, b); kline_d(&k, vb); }
+    if (d) { kline_s(&k, d); kline_d(&k, vd); }
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
+int sfs_selftest_ftree(struct blk_device *bd) {
+    void *ctx;
+    int result = 0;
+    if (sfs_format(bd) != 0 || sfs_mount(bd, &ctx) != 0)
+        return -1;
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    enum { FT_NB = 600, FT_HOLES = FT_NB / 2 };
+
+    /* F1: 600 blocks in a row, every other one freed: more than 254 runs
+     * survive an unmount and a mount. */
+    uint64_t b0 = alloc_run(c, FT_NB);
+    uint64_t runs = 0, reload = 0, leaves = 0;
+    int f1set = sfs_commit(c) == 0;
+    for (uint32_t k = 0; f1set && k < FT_HOLES; k++)
+        free_run(c, b0 + 2 * k, 1);
+    if (f1set && sfs_commit(c) == 0) {
+        runs = c->ft_runs;
+        sfs_umount(c);
+        if (sfs_mount(bd, &ctx) != 0)
+            return -1;
+        c = (struct sfs_ctx *)ctx;
+        reload = c->free_run_count;
+        leaves = c->ft_leaves;
+    }
+    ft_line("F1", " runs=", runs, " reload=", reload, " leaves=", leaves);
+    if (runs >= FT_HOLES && reload == runs && leaves >= 2)
+        result |= 1;
+
+    /* F5: with that tree published, free more blocks (so the next tree
+     * differs), save it, and stop before the superblock: the published tree
+     * loads whole. */
+    uint64_t pub = reload, r5 = 0;
+    for (uint32_t k = 0; k < 10; k++)
+        free_run(c, b0 + 2 * k + 1, 1);
+    int crashed = sfs_publish(c, 0, SFS_CRASH_AFTER_SAVE) == 0;
+    sfs_umount(c);
+    if (sfs_mount(bd, &ctx) != 0)
+        return -1;
+    c = (struct sfs_ctx *)ctx;
+    r5 = c->free_run_count;
+    ft_line("F5", " pub=", pub, " reload=", r5, crashed ? 0 : " save=", 0);
+    if (crashed && pub > SFS_FT_PER && r5 == pub)
+        result |= 16;
+
+    /* F2: free the other 300; two commits publish and merge them. */
+    uint64_t before = c->free_run_count, after = ~0ull;
+    for (uint32_t k = 0; k < FT_HOLES; k++)
+        free_run(c, b0 + 2 * k + 1, 1);
+    if (sfs_commit(c) == 0 && sfs_commit(c) == 0)
+        after = c->free_run_count;
+    ft_line("F2", " before=", before, " after=", after, 0, 0);
+    if (before >= 290 && after <= 8)
+        result |= 2;
+
+    /* F6: the small tree is in the format before P2, with no alternate. */
+    uint64_t sp = pmm_alloc_page(), f6 = 0;
+    if (sp) {
+        struct sfs_superblock *sb = (struct sfs_superblock *)(uintptr_t)sp;
+        rd_block(c, 0, sb);
+        uint64_t root = sb->free_extent_tree, alt = sb->free_list_alt;
+        if (root && root < c->next_free) {
+            rd_block(c, root, (void *)(uintptr_t)sp);
+            f6 = *(uint32_t *)(uintptr_t)sp == SFS_FREELIST_MAGIC && alt == 0;
+        }
+        pmm_free_page(sp);
+    }
+    ft_line("F6", " ok=", f6 && c->runs_leaked == 0, " leaked=", c->runs_leaked, 0, 0);
+    if (f6 && c->runs_leaked == 0)
+        result |= 32;
+
+    /* F3 and F4 set the in-memory free runs by hand (the mount is dropped
+     * afterwards without a commit). F3: a one-block request splits an
+     * 8-block run from its front, and the high water does not move. */
+    c->free_run_count = 0;
+    c->pending_run_count = 0;
+    uint64_t s = alloc_run(c, 8), f3 = 0;
+    if (free_insert(c, s, 8) == 0) {
+        uint64_t nf = c->next_free, got = alloc_run(c, 1);
+        f3 = got == s && c->next_free == nf && c->free_run_count == 1 &&
+             c->free_runs[0].start == s + 1 && c->free_runs[0].count == 7;
+    }
+    ft_line("F3", " ok=", f3, 0, 0, 0, 0);
+    if (f3)
+        result |= 4;
+
+    /* F4: best fit. A 16-block run at the lower start and a 1-block run: a
+     * one-block request takes the 1-block run. */
+    c->free_run_count = 0;
+    uint64_t s16 = alloc_run(c, 16), gap = alloc_run(c, 1), s1 = alloc_run(c, 1), f4 = 0;
+    (void)gap;
+    if (free_insert(c, s16, 16) == 0 && free_insert(c, s1, 1) == 0)
+        f4 = alloc_run(c, 1) == s1 && c->free_run_count == 1 &&
+             c->free_runs[0].start == s16;
+    ft_line("F4", " ok=", f4, 0, 0, 0, 0);
+    if (f4)
+        result |= 8;
+
     sfs_umount(c);
     return result;
 }

@@ -17,6 +17,7 @@ struct blk_device;                     /* kernel/drivers/blk/blk.h */
 #define SFS_BLOCK_SIZE 4096u
 #define SFS_SECTORS_PER_BLOCK (SFS_BLOCK_SIZE / 512u)   /* 8 sectors/block      */
 #define SFS_FREELIST_MAGIC 0x4C465346u  /* 'SFFL': first word of a free-list block */
+#define SFS_FREEIDX_MAGIC  0x49465346u  /* 'SFFI': a free-tree index block (DDR-1217 P2) */
 
 /* B+tree key-type flags (top bits of the uint64 key). */
 #define SFS_KEY_TYPE_MASK 0xC000000000000000ull
@@ -44,6 +45,7 @@ struct blk_device;                     /* kernel/drivers/blk/blk.h */
 #define SFS_FEAT_TXN_LOG    (1u << 1)
 #define SFS_FEAT_LZ4        (1u << 2)
 #define SFS_FEAT_XEXT       (1u << 3)   /* DDR-1217 P1: overflow extent records */
+#define SFS_FEAT_FTREE      (1u << 4)   /* DDR-1217 P2: a free tree with an index root */
 
 /* A retained snapshot: an immutable B+ tree root captured at a generation. */
 struct sfs_snap {
@@ -211,6 +213,7 @@ int  sfs_selftest_snapshot(struct blk_device *bd);
 int  sfs_selftest_lz4(struct blk_device *bd);
 /* DDR-1217 P1: overflow extents, arms X3 X4 X5 (destructive). 7 = all held. */
 int  sfs_selftest_xext(struct blk_device *bd);
+int  sfs_selftest_ftree(struct blk_device *bd);   /* DDR-1217 P2 */
 
 /* DDR-762-v2: read the committed superblock's high-water block (next_free_block)
  * straight off the device — lets a self-test observe block reuse (free-space GC)

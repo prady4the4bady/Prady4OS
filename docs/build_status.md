@@ -8707,4 +8707,23 @@ QEMU (TCG) only, not verified on real hardware.
   smoke-shell PASS on the §2.8 build, smoke-fs on the build before it;
   smoke-fs-sfs-rw (X6 `ok=3`) and smoke-shell PASS with X6.
 
+## DDR-1217 P2: the on-disk free tree (WORK IN PROGRESS, blocked; not a PR)
+
+- Free runs are growable, sorted and coalesced; `alloc_run` is best fit,
+  split from the front; the free list is a tree rebuilt at each commit
+  (leaves in the old one-block format, `'SFFI'` index blocks above them).
+  Self-test `sfs_selftest_ftree`, arms F1 to F6.
+- Local (QEMU, TCG), not verified in CI: zero warnings; `kernel.bin`
+  1,798,720 B. F1 `runs=301 reload=301 leaves=2`, F2 `before=301 after=2`,
+  F3, F4, F6 `ok=1 leaked=0`, F5 `pub=301 reload=301`; `free tree OK`;
+  the free-space GC check `grew=92`; journal `abort/commit/replay OK`.
+- **Blocked (DDR-1217 §3.10):** smoke-fs-sfs-rw is red on the existing arms
+  I10, I10b and I10c (`cowlist replay/commit/nomagic FAIL reason=setup`).
+  Their setup asserts exact-fit placement, and coalescing changes it.
+  Measured: D at 8..15 (inode 16), C's inode 19 and data 20..35; at B's
+  write the free runs were 12+1, 14+3, 19+17, so B (16 blocks) took 19, not
+  C's 20, and D's 8-block run had been split by one-block allocations.
+  Changing those assertions is a gate change on the operator's stop list;
+  the question is on #45.
+
 QEMU (TCG) only, not verified on real hardware.

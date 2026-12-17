@@ -4068,6 +4068,12 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 kputs("[sfs] xext ");
                 kputs(xr == 15 ? "overflow extents OK\r\n" : "FAIL\r\n");
 
+                /* DDR-1217 P2: the free tree (destructive); F1..F6 print
+                 * their own lines inside the self-test. */
+                int fr = sfs_selftest_ftree(sbd);
+                kputs("[sfs] ftree ");
+                kputs(fr == 63 ? "free tree OK\r\n" : "FAIL\r\n");
+
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
                  * CLEAN, remount, provision /etc/aether/config, and root a probe
