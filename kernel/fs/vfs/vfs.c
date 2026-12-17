@@ -1012,8 +1012,6 @@ static int vfs_route(int *mnt, const char **path, char **buf) {
     int root = g_default_mnt;
     if (root < 0 || *mnt != root)         /* V9c: drop the second test */
         return 0;
-    if (!current_thread || !current_thread->is_sovereign)
-        return 0;                         /* P4.5 until C3.1; V9g: delete */
     const char *w = *path;
     for (;;) {                            /* P4.5; V9e: for (int hop = 0; hop < 4; hop++) */
         if (!w || w[0] != '/')
