@@ -63,8 +63,10 @@ touch `struct sfs_inode` (§2.1).
   the slot's 264-byte union), where `fpos` is the file offset of its first
   byte. The unused `ext { start; count; }` union member goes.
 - **Bounds.** At most `SFS_MAX_XEXT = (1 << 20) - 4` overflow extents (the
-  key's 20 bits). The key holds an inode number below `1 << 42`. Past either
-  bound, `sfs_write` returns `-EFBIG`.
+  key's 20 bits); past it `sfs_write` returns `-EFBIG`. The key has room for
+  42 bits of inode number, and SFS inode numbers are 32-bit
+  (`vfs_file.cookie` is a `uint32_t`), so that side never binds. (The first
+  draft added a `1 << 42` check; the compiler showed it always false.)
 - **Feature bit `SFS_FEAT_XEXT` (1u << 3)** is set in the superblock by the
   first commit that writes an overflow record, and never cleared. It records
   the volume's shape for tools and a later fsck; this kernel does not need it
