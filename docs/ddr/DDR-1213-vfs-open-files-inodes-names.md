@@ -1818,6 +1818,39 @@ failure values; L2 and L3 follow from L1's failure; L4 prints `-38`, not
 link's `-EPERM`, a rename over an unheld last name freeing its runs on its
 own (L8 covers it only with a link), a failed link insert's rollback.
 
+#### P5.2 The L arms meet SFS's write limits (local smoke-vfs, Dec 17)
+
+The first local `smoke-vfs` on the P5 code (`build/gatelogs/p5-vfs.log`)
+stopped in L1's setup with `VFSTEST FAIL: write -38`, then in L3's with
+`write 16384` and `write -27`. Three SFS limits, all older than P5, set the
+mechanism (`kernel/fs/sfs/sfs.c`, `sfs_write`):
+
+- SFS appends only: a write at an offset other than the file's size returns
+  `-ENOSYS`. L1 wrote "WXYZ" at offset 0 of an 8-byte file, and L7 wrote at
+  offset 0 of a 4-byte file.
+- One write moves at most 16 KiB, and a file holds at most four extents, so a
+  single 64 KiB write returned 16384, and a second 16 KiB write into the same
+  file got `-EFBIG` (`-27`).
+
+Changes to the P5.1 arms (arm meanings and sentinels unchanged):
+
+- L1 and L7 seek to the end before writing. L1 then reads 12 bytes through b
+  and checks bytes 8 to 11; L2 checks all 12 (`abcdefghWXYZ`). L7 reads
+  through fd1 at offset 4.
+- L3 and L8 use one 16 KiB file (four data blocks), not 64 KiB.
+- `freed` is `delta >= 2` (`L_FREED`), not `>= 8`. Measured on the fixed
+  tree: the last unlink of the 16 KiB file raises the free count by 3 in both
+  L3 and L8 (four data blocks less the commit's own metadata block). A delete
+  that frees no data leaves the delta at 0 or below, so `>= 2` still splits
+  the two: V16's stale count leaves L8's file with a name, so its unlink frees
+  nothing (`freed=0`) as well as `n=2`.
+
+Two later local runs passed `smoke-vfs` with all nine L sentinels
+(`build/gatelogs/p5-vfs1.log`, `p5-vfs2.log`). Under concurrent probes on the
+same volume, a 3-block signal has one block of margin; if CI shows `freed=0`
+on the fixed tree, the file grows by a second extent (as I6 writes, one
+16 KiB write per extent), not the bound loosened.
+
 ## 3. Costs and limits
 
 - Size: P1 to P5 add code to `kernel.bin`. With #186's 1,900,544 B gate
