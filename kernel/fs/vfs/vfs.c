@@ -2148,6 +2148,8 @@ static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     nc_drop(m, (int)(m - g_mounts), new_path);   /* V14: not here */
     int r = m->fs->link(m->ctx, old_path, new_path);
+    if (r == 0)                           /* DDR-1189 A6.3: names change */
+        tc_drop_mount((int)(m - g_mounts));
     mnt_unlock(m);
     return r;
 }
