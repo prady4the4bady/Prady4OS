@@ -384,7 +384,7 @@ static int elf_map_loads(uint64_t as, const uint8_t *img, const struct elf64_ehd
         int trc = tc_open(cap, vf, 0, &tr);
         if (trc == -EIO)
             return ELF_E_INTERP;
-        use_tc = trc == 0;                         /* D9b: never */
+        use_tc = 0; (void)trc;                     /* D9b: never */
     }
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         const struct elf64_phdr *ph = elf_ph(img, eh, i);
