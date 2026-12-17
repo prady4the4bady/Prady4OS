@@ -493,6 +493,33 @@ static void arm_i1b(void) {
     say("PRADYOS_VFS_I1B unlink=", u, " got=", got, " same=", ok, 0, 0);
 }
 
+/* I6 (SFS, DDR-1213 P2c.1): 20 cycles of an O_TRUNC open, a 16 KiB write
+ * (four one-block extents) and an fsync. The allocator's free count may drift
+ * by at most I6_BOUND blocks (P2c.2: the fixed tree's drift plus a margin).
+ * Without the truncate reclaim each cycle leaks at least the four data
+ * blocks and the truncated inode block. */
+#define I6_BOUND 330   /* DDR-1213 P2c.2: fixed 282, V4e 377 */
+static void arm_i6(void) {
+    long fd = open_new("/I6.TXT");
+    long f0 = probe(fd, PC_FREE);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    long bad = 0;
+    for (int i = 0; i < 20; i++) {
+        long t = nsi(SYS_OPEN, (long)"/I6.TXT", O_RDWR | O_TRUNC, 0);
+        if (t < 0) { bad++; continue; }
+        fill(g_a, 16384, 60 + (unsigned)i);
+        if (nsi(SYS_WRITE, t, (long)g_a, 16384) != 16384) bad++;
+        if (nsi(SYS_FSYNC, t, 0, 0) != 0) bad++;   /* DDR-1213 P2c.3 */
+        nsi(SYS_CLOSE, t, 0, 0);
+    }
+    long s = open_rw("/I6.TXT");
+    long f1 = probe(s, PC_FREE);
+    nsi(SYS_CLOSE, s, 0, 0);
+    long d = f0 - f1;
+    say("PRADYOS_VFS_I6 ok=", f0 > 0 && f1 > 0 && d <= I6_BOUND, " bad=", bad,
+        " drift=", d, 0, 0);
+}
+
 __asm__(".globl _start\n"
         "_start:\n"
         "  and $-16, %rsp\n"
@@ -512,6 +539,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(void) {
         arm_i1b();
         arm_i2("PRADYOS_VFS_I2S");
         arm_trunc("PRADYOS_VFS_I5");
+        arm_i6();
         say("PRADYOS_VFS_SFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }
