@@ -1725,7 +1725,7 @@ static int sfs_link(void *ctx, const char *old_path, const char *new_path) {
     s.v.dir.inode_num = ino;
     s.v.dir.name_len = (uint8_t)nlen;
     for (int i = 0; i < nlen; i++) s.v.dir.name[i] = nname[i];
-    int r = bt_insert(c, &s) ? -EIO : sfs_set_extra(c, ino, 1);   /* V12: 0 */
+    int r = bt_insert(c, &s) ? -EIO : sfs_set_extra(c, ino, 0);   /* MUTANT V12 */
     if (r) {
         c->root_btree = sroot;
         c->next_free = snext;
