@@ -938,10 +938,13 @@ int  vfs_default_mnt(void)        { return g_default_mnt; }
  * vfs_mount binds it to the newest mount of that device and vfs_unmount
  * unbinds it. Ids are read and written atomically; a stale id fails the
  * mount-lock liveness check (DDR-954) and an unbound one gives -ENOENT. */
-struct vfs_mp { const char *name; int blk; int mnt; };
-static struct vfs_mp g_mp[4] = {
-    { "fat", -1, -1 }, { "sfs", -1, -1 }, { "ext4", -1, -1 }, { "persist", -1, -1 },
+struct vfs_mp { const char *name; const char *fs; int blk; int mnt; };
+static struct vfs_mp g_mp[4] = {          /* P4.5: fs is the only driver bound */
+    { "fat", "fat32", -1, -1 }, { "sfs", "sfs", -1, -1 },
+    { "ext4", "ext4", -1, -1 }, { "persist", "sfs", -1, -1 },
 };
+
+static int name_eq(const char *a, const char *b);
 
 void vfs_mount_point(const char *name, unsigned blk) {
     struct blk_device *bd = blk_get(blk);
@@ -952,7 +955,8 @@ void vfs_mount_point(const char *name, unsigned blk) {
             continue;
         int id = -1;
         for (int i = 0; i < VFS_MAX_MOUNTS; i++)
-            if (bd && g_mounts[i].used && g_mounts[i].bd == bd)
+            if (bd && g_mounts[i].used && g_mounts[i].bd == bd &&
+                name_eq(g_mounts[i].fs->name, g_mp[e].fs))
                 id = i;
         __atomic_store_n(&g_mp[e].blk, (int)blk, __ATOMIC_RELEASE);
         __atomic_store_n(&g_mp[e].mnt, id, __ATOMIC_RELEASE);
@@ -961,7 +965,8 @@ void vfs_mount_point(const char *name, unsigned blk) {
 
 static void mp_bind(unsigned blk, int id) {
     for (int e = 0; e < 4; e++)
-        if (__atomic_load_n(&g_mp[e].blk, __ATOMIC_ACQUIRE) == (int)blk)
+        if (__atomic_load_n(&g_mp[e].blk, __ATOMIC_ACQUIRE) == (int)blk &&
+            name_eq(g_mounts[id].fs->name, g_mp[e].fs))
             __atomic_store_n(&g_mp[e].mnt, id, __ATOMIC_RELEASE);
 }
 
@@ -1007,11 +1012,14 @@ static int vfs_route(int *mnt, const char **path, char **buf) {
     int root = g_default_mnt;
     if (root < 0 || *mnt != root)         /* V9c: drop the second test */
         return 0;
+    if (!current_thread || !current_thread->is_sovereign)
+        return 0;                         /* P4.5 until C3.1; V9g: delete */
     const char *w = *path;
-    for (int hop = 0; hop < 4; hop++) {
+    for (;;) {                            /* P4.5; V9e: for (int hop = 0; hop < 4; hop++) */
         if (!w || w[0] != '/')
             break;
         const char *c = w + 1;
+        while (*c == '/') c++;            /* P4.5; V9f: delete */
         int n = 0;
         while (c[n] && c[n] != '/') n++;
         int e = mp_find(c, n);
