@@ -273,6 +273,7 @@ struct tcb {
     int        wake_timed_out;   /* 1 if timer expired before wakeup   */
     struct tcb *kmx_next;        /* DDR-1181: kmutex FIFO wait link (kmutex.c) */
     uint32_t    uaccess_pins;    /* DDR-1190 A1.10: uaccess_pin()s this thread holds */
+    uint8_t     exiting;         /* DDR-1216 P1.5: in sched_exit_common */
     void       *ofd_held;        /* DDR-1213 P1.3: struct vfs_ofd whose lock it holds */
     /* DDR-1181 P1c: thread groups. tgid is the process id every thread of one
      * address space reports (getpid); pid stays unique per tcb and is the tid.

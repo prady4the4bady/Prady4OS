@@ -210,6 +210,8 @@
 #define SYS_MEM_SOFTLIMIT  129 /* DDR-1190 A4.4: (pid=0, bytes) -> 0 | -EPERM|-EINVAL; 0 bytes removes */
 #define SYS_MLOCK          130 /* DDR-1190 A5.3: (addr, len) -> 0 | -EINVAL|-ENOMEM|-EPERM|-EIO */
 #define SYS_MUNLOCK        131 /* DDR-1190 A5.3: (addr, len) -> 0 | -EINVAL|-ENOMEM */
+#define SYS_FLOCK          133 /* DDR-1216 P1: (fd, op) -> 0 | -EAGAIN|-EINTR|-EINVAL|-EBADF|-ENOLCK */
+#define SYS_FCNTL          134 /* DDR-1216 P1: (fd, cmd, arg); F_GETLK/F_SETLK/F_SETLKW only */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */

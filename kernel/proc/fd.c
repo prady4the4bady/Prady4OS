@@ -45,21 +45,14 @@ struct fd_entry *fd_get(struct tcb *t, int fd) {
     return &t->fdt.e[fd];
 }
 
-void fd_free(struct tcb *t, int fd) {
+/* DDR-1216 P1.5: the slot is cleared before anything is released, so no
+ * path can see it twice. `posix`: apply the POSIX close rule (close, dup2,
+ * exec); the exit drop and the reaper pass 0 (P1.3). */
+void fd_free_ex(struct tcb *t, int fd, int posix) {
     if (!t || fd < 0 || fd >= FD_MAX)
         return;
     struct fd_entry *e = &t->fdt.e[fd];
-    if (e->kind == FD_PIPE && e->pipe) {
-        /* DDR-787: drop the reference on THIS fd's end; frees once both are 0.
-         * Dropping the last writer is what lets a blocked reader see EOF. */
-        pipe_close(e->pipe, e->flags == PIPE_WRITE_END);
-    } else if (e->kind == FD_EPOLL && e->epoll) {
-        kfree(e->epoll);              /* sole owner (not inherited/dup'd) */
-    } else if (e->kind == FD_SHM) {
-        shm_unhold(e->mnt);           /* DDR-1178 A3.2: this entry's hold */
-    } else if (e->kind == FD_VFS && e->ofd) {
-        vfs_ofd_put(e->ofd);          /* DDR-1213 P1: the last drop frees it */
-    }
+    struct fd_entry x = *e;
     e->ofd   = 0;
     e->pipe  = 0;
     e->epoll = 0;
@@ -68,6 +61,23 @@ void fd_free(struct tcb *t, int fd) {
     e->mnt   = -1;
     e->cap   = 0;
     e->flags = 0;
+    if (x.kind == FD_PIPE && x.pipe) {
+        /* DDR-787: drop the reference on THIS fd's end; frees once both are 0.
+         * Dropping the last writer is what lets a blocked reader see EOF. */
+        pipe_close(x.pipe, x.flags == PIPE_WRITE_END);
+    } else if (x.kind == FD_EPOLL && x.epoll) {
+        kfree(x.epoll);               /* sole owner (not inherited/dup'd) */
+    } else if (x.kind == FD_SHM) {
+        shm_unhold(x.mnt);            /* DDR-1178 A3.2: this entry's hold */
+    } else if (x.kind == FD_VFS && x.ofd) {
+        if (posix)
+            vfs_lock_close((int)t->tgid, x.ofd);   /* DDR-1216 P1: V20 skip */
+        vfs_ofd_put(x.ofd);           /* DDR-1213 P1: the last drop frees it */
+    }
+}
+
+void fd_free(struct tcb *t, int fd) {
+    fd_free_ex(t, fd, 1);
 }
 
 int fd_clone(struct tcb *src, struct tcb *dst) {

@@ -860,6 +860,560 @@ static void arm_l5_l9(void) {
     say("PRADYOS_VFS_L9 rename=", r, " a=", oa >= 0, " b=", ob >= 0, " n=", nlink_of("/L9B"));
 }
 
+/* ---- DDR-1216 P1: file locks (FL1 to FL15) ----------------------------
+ * A page present at a fork is copy-on-write and the kernel's copyout into
+ * one can fail (P2b.1), so every buffer a syscall writes is written by this
+ * code first. Every wait for a child that could hang is bounded (cwait). */
+#ifndef SYS_FLOCK
+#define SYS_FLOCK 133
+#endif
+#ifndef SYS_FCNTL
+#define SYS_FCNTL 134
+#endif
+#define LK_SH 1
+#define LK_EX 2
+#define LK_NB 4
+#define LK_UN 8
+#define F_GETLK  5
+#define F_SETLK  6
+#define F_SETLKW 7
+#define F_RDLCK  0
+#define F_WRLCK  1
+#define F_UNLCK  2
+
+struct kflock { short type, whence; long start, len; int pid; int pad; };
+struct fl_ts { long sec, nsec; };
+
+static void nap(long ms) {
+    struct fl_ts t;
+    t.sec = ms / 1000;
+    t.nsec = (ms % 1000) * 1000000L;
+    nsi(SYS_NANOSLEEP, (long)&t, 0, 0);
+}
+
+static long flk(long fd, long op) { return nsi(SYS_FLOCK, fd, op, 0); }
+
+static long plk(long fd, long cmd, int type, long start, long len) {
+    struct kflock f;
+    f.type = (short)type; f.whence = 0; f.start = start; f.len = len;
+    f.pid = 0; f.pad = 0;
+    return nsi(SYS_FCNTL, fd, cmd, (long)&f);
+}
+
+/* A child's status, or -99 after `ms` (then SIGKILL and reap). */
+static long cwait(long pid, long ms) {
+    int st = 0;
+    for (long i = 0; i < ms / 10; i++) {
+        st = 0;
+        long w = nsi(SYS_WAIT4, pid, (long)&st, 1 /* WNOHANG */);
+        if (w == pid)
+            return st;
+        if (w < 0 && w != -11)
+            return -98;
+        nap(10);
+    }
+    nsi(SYS_KILL, pid, 9, 0);
+    st = 0;
+    nsi(SYS_WAIT4, pid, (long)&st, 0);
+    return -99;
+}
+
+static void mkpipe(int *p) {
+    p[0] = -1; p[1] = -1;
+    long r = nsi(SYS_PIPE, (long)p, 0, 0);
+    if (r != 0)
+        fail("FL pipe ", r);
+}
+
+static void prd(int fd, void *b, long n) {
+    char *c = (char *)b;
+    for (long i = 0; i < n; i++) c[i] = 0;
+    long got = 0;
+    while (got < n) {
+        long r = nsi(SYS_READ, fd, (long)(c + got), n - got);
+        if (r <= 0) break;
+        got += r;
+    }
+}
+
+static void pwr(int fd, const void *b, long n) { nsi(SYS_WRITE, fd, (long)b, n); }
+
+static long fl_open(const char *path) {
+    long fd = nsi(SYS_OPEN, (long)path, O_RDWR | O_CREAT, 0);
+    if (fd < 0)
+        fail("FL open ", fd);
+    return fd;
+}
+
+static void fl1(const char *path, const char *label) {
+    long fd = fl_open(path);
+    long r0 = flk(fd, LK_EX);
+    int c2p[2], p2c[2];
+    mkpipe(c2p); mkpipe(p2c);
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        nsi(SYS_CLOSE, c2p[0], 0, 0); nsi(SYS_CLOSE, p2c[1], 0, 0);
+        long v[3];
+        long cf = fl_open(path);
+        v[0] = flk(cf, LK_EX | LK_NB);
+        v[1] = flk(cf, LK_SH | LK_NB);
+        char b = 'r';
+        pwr(c2p[1], &b, 1);
+        prd(p2c[0], &b, 1);                         /* the parent unlocked */
+        v[2] = flk(cf, LK_EX | LK_NB);
+        pwr(c2p[1], v, sizeof v);
+        nsi(SYS_EXIT, 0, 0, 0);
+        for (;;) { }
+    }
+    nsi(SYS_CLOSE, c2p[1], 0, 0); nsi(SYS_CLOSE, p2c[0], 0, 0);
+    char b;
+    long v[3];
+    prd(c2p[0], &b, 1);
+    flk(fd, LK_UN);
+    b = 'g';
+    pwr(p2c[1], &b, 1);
+    prd(c2p[0], v, sizeof v);
+    cwait(pid, 3000);
+    nsi(SYS_CLOSE, c2p[0], 0, 0); nsi(SYS_CLOSE, p2c[1], 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    if (r0 != 0)
+        fail("FL1 lock ", r0);
+    say(label, v[0], " sh=", v[1], " after=", v[2], 0, 0);
+}
+
+static void fl2_4(void) {
+    long a = fl_open("/FL2.TXT"), b = fl_open("/FL2.TXT"), c = fl_open("/FL2.TXT");
+    long s1 = flk(a, LK_SH | LK_NB), s2 = flk(b, LK_SH | LK_NB), x = flk(c, LK_EX | LK_NB);
+    nsi(SYS_CLOSE, a, 0, 0); nsi(SYS_CLOSE, b, 0, 0); nsi(SYS_CLOSE, c, 0, 0);
+    say("PRADYOS_VFS_FL2 sh1=", s1, " sh2=", s2, " ex=", x, 0, 0);
+
+    long f = fl_open("/FL3.TXT");
+    long d = nsi(SYS_DUP2, f, 30, 0);
+    flk(f, LK_EX);
+    long un = flk(d, LK_UN);
+    long o = fl_open("/FL3.TXT");
+    long other = flk(o, LK_EX | LK_NB);
+    nsi(SYS_CLOSE, o, 0, 0); nsi(SYS_CLOSE, d, 0, 0); nsi(SYS_CLOSE, f, 0, 0);
+    say("PRADYOS_VFS_FL3 un=", un, " other=", other, 0, 0, 0, 0);
+
+    f = fl_open("/FL4.TXT");
+    flk(f, LK_EX);
+    o = fl_open("/FL4.TXT");             /* P1.7: opened while f lives, so */
+    nsi(SYS_CLOSE, f, 0, 0);             /* its address differs, and it    */
+    other = flk(o, LK_EX | LK_NB);       /* holds the inode across f's put */
+    nsi(SYS_CLOSE, o, 0, 0);
+    say("PRADYOS_VFS_FL4 other=", other, 0, 0, 0, 0, 0, 0);
+}
+
+static void fl5(void) {
+    long fd = fl_open("/FL5.TXT");
+    flk(fd, LK_EX);
+    int c2p[2];
+    mkpipe(c2p);
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        nsi(SYS_CLOSE, c2p[0], 0, 0);
+        long cf = fl_open("/FL5.TXT");
+        char b = 'r';
+        pwr(c2p[1], &b, 1);
+        long r = flk(cf, LK_EX);                    /* blocks */
+        nsi(SYS_EXIT, r == 0 ? 0 : 1, 0, 0);
+        for (;;) { }
+    }
+    nsi(SYS_CLOSE, c2p[1], 0, 0);
+    char b;
+    prd(c2p[0], &b, 1);
+    nap(200);
+    flk(fd, LK_UN);
+    long st = cwait(pid, 2000);
+    nsi(SYS_CLOSE, c2p[0], 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_FL5 woke=", st == 0, 0, 0, 0, 0, 0, 0);
+}
+
+/* A child that runs fn on its own fd of path and sends back 3 values. */
+static void fl_child3(const char *path, int which, long *v) {
+    int c2p[2];
+    mkpipe(c2p);
+    long ppid = nsi(SYS_GETPID, 0, 0, 0);
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        nsi(SYS_CLOSE, c2p[0], 0, 0);
+        long r[3];
+        r[0] = r[1] = r[2] = -77;
+        long cf = fl_open(path);
+        if (which == 6) {
+            r[0] = plk(cf, F_SETLK, F_WRLCK, 50, 10);
+            r[1] = plk(cf, F_SETLK, F_WRLCK, 100, 100);
+            struct kflock g;
+            g.type = F_WRLCK; g.whence = 0; g.start = 50; g.len = 10; g.pid = 0; g.pad = 0;
+            long q = nsi(SYS_FCNTL, cf, F_GETLK, (long)&g);
+            r[2] = q == 0 && g.type == F_WRLCK && g.pid == ppid && g.start == 0 && g.len == 100;
+        } else if (which == 8) {
+            r[0] = plk(cf, F_SETLK, F_WRLCK, 45, 10);
+            r[1] = plk(cf, F_SETLK, F_WRLCK, 10, 10);
+            r[2] = plk(cf, F_SETLK, F_WRLCK, 70, 10);
+        } else {
+            r[0] = plk(cf, F_SETLK, F_WRLCK, 0, 10);
+        }
+        pwr(c2p[1], r, sizeof r);
+        nsi(SYS_EXIT, 0, 0, 0);
+        for (;;) { }
+    }
+    nsi(SYS_CLOSE, c2p[1], 0, 0);
+    prd(c2p[0], v, 3 * sizeof(long));
+    cwait(pid, 3000);
+    nsi(SYS_CLOSE, c2p[0], 0, 0);
+}
+
+static void fl6_8(void) {
+    long v[3];
+    long fd = fl_open("/FL6.TXT");
+    plk(fd, F_SETLK, F_WRLCK, 0, 100);
+    fl_child3("/FL6.TXT", 6, v);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_FL6 mid=", v[0], " tail=", v[1], " gl=", v[2], 0, 0);
+
+    fd = fl_open("/FL7.TXT");
+    plk(fd, F_SETLK, F_WRLCK, 0, 100);
+    long f2 = fl_open("/FL7.TXT");
+    nsi(SYS_CLOSE, f2, 0, 0);                       /* the POSIX close rule */
+    fl_child3("/FL7.TXT", 7, v);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_FL7 child=", v[0], 0, 0, 0, 0, 0, 0);
+
+    fd = fl_open("/FL8.TXT");
+    plk(fd, F_SETLK, F_WRLCK, 0, 100);
+    plk(fd, F_SETLK, F_UNLCK, 40, 20);
+    fl_child3("/FL8.TXT", 8, v);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_FL8 hole=", v[0], " left=", v[1], " right=", v[2], 0, 0);
+}
+
+/* FL9: A holds [0,10) and waits for [10,20); B holds [10,20) and asks for
+ * [0,10): B gets -EDEADLK (its exit status). */
+static void fl9(void) {
+    long pf = fl_open("/FL9.TXT");
+    nsi(SYS_CLOSE, pf, 0, 0);
+    int a2p[2], p2a[2], b2p[2], p2b[2];
+    mkpipe(a2p); mkpipe(p2a); mkpipe(b2p); mkpipe(p2b);
+    char b = 'x';
+    long pa = nsi(SYS_FORK, 0, 0, 0);
+    if (pa == 0) {
+        long f = fl_open("/FL9.TXT");
+        plk(f, F_SETLK, F_WRLCK, 0, 10);
+        pwr(a2p[1], &b, 1);
+        prd(p2a[0], &b, 1);
+        long r = plk(f, F_SETLKW, F_WRLCK, 10, 10);
+        nsi(SYS_EXIT, r, 0, 0);
+        for (;;) { }
+    }
+    prd(a2p[0], &b, 1);
+    long pb = nsi(SYS_FORK, 0, 0, 0);
+    if (pb == 0) {
+        long f = fl_open("/FL9.TXT");
+        plk(f, F_SETLK, F_WRLCK, 10, 10);
+        pwr(b2p[1], &b, 1);
+        prd(p2b[0], &b, 1);
+        long r = plk(f, F_SETLKW, F_WRLCK, 0, 10);
+        nsi(SYS_EXIT, r, 0, 0);
+        for (;;) { }
+    }
+    nsi(SYS_CLOSE, a2p[1], 0, 0); nsi(SYS_CLOSE, b2p[1], 0, 0);
+    nsi(SYS_CLOSE, p2a[0], 0, 0); nsi(SYS_CLOSE, p2b[0], 0, 0);
+    prd(b2p[0], &b, 1);
+    b = 'g';
+    pwr(p2a[1], &b, 1);                             /* A asks and sleeps */
+    nap(500);
+    pwr(p2b[1], &b, 1);                             /* B closes the cycle */
+    long dl = cwait(pb, 3000);
+    cwait(pa, 3000);
+    nsi(SYS_CLOSE, a2p[0], 0, 0); nsi(SYS_CLOSE, b2p[0], 0, 0);
+    nsi(SYS_CLOSE, p2a[1], 0, 0); nsi(SYS_CLOSE, p2b[1], 0, 0);
+    say("PRADYOS_VFS_FL9 dl=", dl, 0, 0, 0, 0, 0, 0);
+}
+
+static void fl10(void) {
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        long f = fl_open("/FL10.TXT");
+        plk(f, F_SETLK, F_WRLCK, 0, 100);
+        nsi(SYS_EXIT, 0, 0, 0);                     /* no unlock */
+        for (;;) { }
+    }
+    cwait(pid, 3000);
+    long fd = fl_open("/FL10.TXT");
+    long after = plk(fd, F_SETLK, F_WRLCK, 0, 10);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_FL10 after=", after, 0, 0, 0, 0, 0, 0);
+}
+
+struct fl_sa { unsigned long handler, flags, mask; };
+#define FL_SA_SIGINFO 0x4ul
+#ifndef SYS_SIGACTION2
+#define SYS_SIGACTION2 109
+#endif
+
+__attribute__((noreturn, force_align_arg_pointer))
+static void fl_on_usr1(long sig, void *si) {
+    (void)sig; (void)si;
+    nsi(SYS_SIGRETURN, 0, 0, 0);
+    for (;;) { }
+}
+
+static void fl11(void) {
+    long fd = fl_open("/FL11.TXT");
+    plk(fd, F_SETLK, F_WRLCK, 0, 100);
+    int c2p[2];
+    mkpipe(c2p);
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        struct fl_sa a;
+        a.handler = (unsigned long)fl_on_usr1; a.flags = FL_SA_SIGINFO; a.mask = 0;
+        if (nsi(SYS_SIGACTION2, 10 /* SIGUSR1 */, (long)&a, 0) != 0)
+            nsi(SYS_EXIT, 2, 0, 0);
+        long f = fl_open("/FL11.TXT");
+        char b = 'r';
+        pwr(c2p[1], &b, 1);
+        long r = plk(f, F_SETLKW, F_WRLCK, 0, 10);
+        nsi(SYS_EXIT, r, 0, 0);
+        for (;;) { }
+    }
+    nsi(SYS_CLOSE, c2p[1], 0, 0);                   /* EOF if the child dies */
+    char b;
+    prd(c2p[0], &b, 1);
+    nap(300);
+    nsi(SYS_KILL, pid, 10, 0);
+    long r = cwait(pid, 3000);
+    nsi(SYS_CLOSE, c2p[0], 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_FL11 r=", r, 0, 0, 0, 0, 0, 0);
+}
+
+static void fl12(void) {
+    long fd = fl_open("/FL12.TXT");
+    long fl = flk(fd, LK_EX);
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        long f = fl_open("/FL12.TXT");
+        nsi(SYS_EXIT, plk(f, F_SETLK, F_WRLCK, 0, 0), 0, 0);
+        for (;;) { }
+    }
+    long px = cwait(pid, 3000);
+    flk(fd, LK_UN);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_FL12 fl=", fl, " px=", px, 0, 0, 0, 0);
+}
+
+/* FL13 and FL15: a thread made with SYS_THREAD_CREATE. */
+#ifndef SYS_THREAD_CREATE
+#define SYS_THREAD_CREATE 110
+#endif
+#ifndef SYS_THREAD_EXIT
+#define SYS_THREAD_EXIT 111
+#endif
+
+__attribute__((noreturn, force_align_arg_pointer))
+static void fl_thr_exit(long arg) {
+    (void)arg;
+    nsi(SYS_THREAD_EXIT, 0, 0, 0);
+    for (;;) { }
+}
+
+__attribute__((noreturn, force_align_arg_pointer))
+static void fl_thr_lock(long arg) {
+    (void)arg;
+    long f = nsi(SYS_OPEN, (long)"/FL15.LCK", O_RDWR, 0);
+    if (f >= 0)
+        plk(f, F_SETLK, F_WRLCK, 0, 10);
+    nsi(SYS_THREAD_EXIT, 0, 0, 0);                  /* drops f, keeps the lock */
+    for (;;) { }
+}
+
+/* Four fresh pages: the thread's stack grows down from the top, and the
+ * first word is its clear_tid word. The image is one read-only segment
+ * (.lbss included), so no static variable can be written. */
+static long fl_stack(void) {
+    long s = nsi6(SYS_MMAP, 0, 4 * 4096, 3, 0x22 /* MAP_PRIVATE|MAP_ANON */, -1, 0);
+    if (s < 0 && s > -4096)
+        fail("FL stack ", s);
+    return s;
+}
+
+static int tid_wait(volatile int *w) {
+    for (int i = 0; i < 300 && *w; i++)
+        nap(10);
+    return *w;
+}
+
+static void fl13(void) {
+    long fd = fl_open("/FL13.TXT");
+    plk(fd, F_SETLK, F_WRLCK, 0, 100);
+    long stk = fl_stack();
+    volatile int *tw = (volatile int *)stk;
+    *tw = 1;
+    long tid = nsi6(SYS_THREAD_CREATE, (long)fl_thr_exit, stk + 4 * 4096, 0, 0, (long)tw, 0);
+    if (tid < 0)
+        fail("FL13 thread ", tid);
+    int thr = tid_wait(tw);
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        long f = fl_open("/FL13.TXT");
+        long r = -11;
+        for (int i = 0; i < 40 && r == -11; i++) {
+            r = plk(f, F_SETLK, F_WRLCK, 0, 10);
+            nap(50);
+        }
+        nsi(SYS_EXIT, r, 0, 0);
+        for (;;) { }
+    }
+    long child = cwait(pid, 4000);
+    plk(fd, F_SETLK, F_UNLCK, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_VFS_FL13 child=", child, " thr=", thr, 0, 0, 0, 0);
+}
+
+static void fl14(void) {
+    int c2p[2];
+    mkpipe(c2p);
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        long f = fl_open("/FL14.TXT");
+        plk(f, F_SETLK, F_WRLCK, 0, 100);
+        char b = 'l';
+        pwr(c2p[1], &b, 1);
+        nsi(SYS_EXIT, 0, 0, 0);                     /* a zombie until reaped */
+        for (;;) { }
+    }
+    nsi(SYS_CLOSE, c2p[1], 0, 0);
+    char b;
+    prd(c2p[0], &b, 1);
+    long fd = fl_open("/FL14.TXT");
+    long got = -11;
+    for (int i = 0; i < 40 && got != 0; i++) {
+        got = plk(fd, F_SETLK, F_WRLCK, 0, 10);
+        if (got != 0)
+            nap(50);
+    }
+    cwait(pid, 3000);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    nsi(SYS_CLOSE, c2p[0], 0, 0);
+    say("PRADYOS_VFS_FL14 got=", got, 0, 0, 0, 0, 0, 0);
+}
+
+static void fl15(void) {
+    long pf = fl_open("/FL15.LCK");
+    nsi(SYS_CLOSE, pf, 0, 0);
+    int c2p[2], p2c[2];
+    mkpipe(c2p); mkpipe(p2c);
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        long stk = fl_stack();
+        volatile int *tw = (volatile int *)stk;
+        *tw = 1;
+        long tid = nsi6(SYS_THREAD_CREATE, (long)fl_thr_lock, stk + 4 * 4096, 0, 0, (long)tw, 0);
+        int thr = tid >= 0 ? tid_wait(tw) : 1;
+        char b = thr == 0 ? 'k' : 'n';
+        pwr(c2p[1], &b, 1);
+        prd(p2c[0], &b, 1);
+        nsi(SYS_EXIT, 0, 0, 0);
+        for (;;) { }
+    }
+    nsi(SYS_CLOSE, c2p[1], 0, 0);
+    nsi(SYS_CLOSE, p2c[0], 0, 0);
+    char b;
+    prd(c2p[0], &b, 1);
+    long fd = fl_open("/FL15.LCK");
+    long held = plk(fd, F_SETLK, F_WRLCK, 0, 10);
+    if (held == 0)
+        plk(fd, F_SETLK, F_UNLCK, 0, 10);
+    pwr(p2c[1], &b, 1);
+    cwait(pid, 3000);
+    long after = plk(fd, F_SETLK, F_WRLCK, 0, 10);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    nsi(SYS_CLOSE, c2p[0], 0, 0);
+    nsi(SYS_CLOSE, p2c[1], 0, 0);
+    if (b != 'k')
+        fail("FL15 thread ", b);
+    say("PRADYOS_VFS_FL15 held=", held, " after=", after, 0, 0, 0, 0);
+}
+
+/* FL16 (P1.9.2): H holds [0,10), B [10,20), A [20,30). A asks for [0,20)
+ * and sleeps; B asks for [20,30) and must get -EDEADLK, although the first
+ * record blocking A may be H's (H waits for nothing). `bfirst` swaps which of
+ * H and B locks first, so one run puts H's record first in table order. */
+static long fl16_child(const char *path, long s, long l, long ws, long wl,
+                       int ready, int go) {
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        char b = 'x';
+        long f = fl_open(path);
+        plk(f, F_SETLK, F_WRLCK, s, l);
+        pwr(ready, &b, 1);
+        prd(go, &b, 1);
+        long r = wl ? plk(f, F_SETLKW, F_WRLCK, ws, wl) : 0;
+        nsi(SYS_EXIT, r, 0, 0);
+        for (;;) { }
+    }
+    return pid;
+}
+
+static long fl16_run(const char *path, int bfirst) {
+    long pf = fl_open(path);
+    nsi(SYS_CLOSE, pf, 0, 0);
+    int rd[2], gh[2], gb[2], ga[2];
+    mkpipe(rd); mkpipe(gh); mkpipe(gb); mkpipe(ga);
+    char b = 'x';
+    long ph, pb;
+    if (bfirst) {
+        pb = fl16_child(path, 10, 10, 20, 10, rd[1], gb[0]);
+        prd(rd[0], &b, 1);
+        ph = fl16_child(path, 0, 10, 0, 0, rd[1], gh[0]);
+        prd(rd[0], &b, 1);
+    } else {
+        ph = fl16_child(path, 0, 10, 0, 0, rd[1], gh[0]);
+        prd(rd[0], &b, 1);
+        pb = fl16_child(path, 10, 10, 20, 10, rd[1], gb[0]);
+        prd(rd[0], &b, 1);
+    }
+    long pa = fl16_child(path, 20, 10, 0, 20, rd[1], ga[0]);
+    prd(rd[0], &b, 1);
+    b = 'g';
+    pwr(ga[1], &b, 1);                              /* A asks and sleeps */
+    nap(500);
+    pwr(gb[1], &b, 1);                              /* B closes the cycle */
+    long dl = cwait(pb, 3000);
+    pwr(gh[1], &b, 1);                              /* H lets go */
+    cwait(ph, 3000);
+    cwait(pa, 3000);
+    nsi(SYS_CLOSE, rd[0], 0, 0); nsi(SYS_CLOSE, rd[1], 0, 0);
+    nsi(SYS_CLOSE, gh[0], 0, 0); nsi(SYS_CLOSE, gh[1], 0, 0);
+    nsi(SYS_CLOSE, gb[0], 0, 0); nsi(SYS_CLOSE, gb[1], 0, 0);
+    nsi(SYS_CLOSE, ga[0], 0, 0); nsi(SYS_CLOSE, ga[1], 0, 0);
+    return dl;
+}
+
+static void fl16(void) {
+    long d1 = fl16_run("/FL16A.TXT", 0);
+    long d2 = fl16_run("/FL16B.TXT", 1);
+    say("PRADYOS_VFS_FL16 dl1=", d1, " dl2=", d2, 0, 0, 0, 0);
+}
+
+static void arm_fl(void) {
+    fl1("/FL1.TXT", "PRADYOS_VFS_FL1 ex=");
+    fl2_4();
+    fl5();
+    fl6_8();
+    fl9();
+    fl10();
+    fl11();
+    fl12();
+    fl13();
+    fl14();
+    fl15();
+    fl16();
+}
+
 __asm__(".globl _start\n"
         "_start:\n"
         "  mov %rsp, %rdi\n"
@@ -897,6 +1451,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(long *sp)
         arm_d4s();                                  /* P3.3 item 5 */
         arm_l1_l3();
         arm_l5_l9();
+        arm_fl();                                   /* DDR-1216 P1 */
         say("PRADYOS_VFS_SFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }
@@ -924,6 +1479,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(long *sp)
     arm_d2("PRADYOS_VFS_D2 miss=");
     arm_d3("PRADYOS_VFS_D3 rename=");
     arm_l4();
+    fl1("/FL1.TXT", "PRADYOS_VFS_FL1F ex=");       /* DDR-1216 P1: FAT32 */
     say("PRADYOS_VFS_DONE", NONE, 0, 0, 0, 0, 0, 0);
     nsi(SYS_EXIT, 0, 0, 0);
     for (;;) { }

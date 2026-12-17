@@ -84,6 +84,27 @@ void vfs_ofd_put(struct vfs_ofd *o);
 /* DDR-1213 P1.3: take/release the description's lock, recording it in the
  * current thread's `ofd_held`, so sched_exit can release a lock a killed
  * thread still holds (yield() ends a SIGKILLed thread mid-syscall). */
+/* DDR-1216 P1: advisory locks. flock is owned by the description, POSIX
+ * record locks by the process (tgid). Ranges are [start, end), end
+ * UINT64_MAX to end of file; types VFS_LK_SH / VFS_LK_EX, 0 to unlock. */
+#define VFS_LK_SH    1
+#define VFS_LK_EX    2
+#define VFS_LK_FLOCK 1
+#define VFS_LK_POSIX 2
+#define VFS_LOCK_SH  1
+#define VFS_LOCK_EX  2
+#define VFS_LOCK_NB  4
+#define VFS_LOCK_UN  8
+struct vfs_lock_info { int found; uint64_t start, end; uint8_t type; int pid; };
+long vfs_flock(struct vfs_ofd *o, int op);
+long vfs_posix_lock(struct vfs_ofd *o, int pid, uint64_t start, uint64_t end,
+                    uint8_t type, int block);
+long vfs_posix_getlk(struct vfs_ofd *o, int pid, uint64_t start, uint64_t end,
+                     uint8_t type, struct vfs_lock_info *out);
+/* The POSIX close rule (close, dup2, exec): pid's records on o's inode go. */
+void vfs_lock_close(int pid, struct vfs_ofd *o);
+/* P1.3: the last thread of process pid has exited. */
+void vfs_lock_exit(int pid);
 void vfs_ofd_lock(struct vfs_ofd *o);
 void vfs_ofd_unlock(struct vfs_ofd *o);
 /* Called by sched_exit for the exiting thread: release a held description

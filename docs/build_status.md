@@ -8639,6 +8639,13 @@ QEMU (TCG) only, not verified on real hardware.
 - **Locally:** zero warnings; `kernel.bin` default 1,753,632 B. smoke-vfs PASS three times, smoke-shell PASS, smoke-fs PASS (TCG). Rebuilt Dec 17 from DDR-1213 P5.1 after the container change.
 - **P5.3:** `sfs_unlink`'s extra-names branch uses P3.7's `kind` instead of a second `sfs_is_dir`, and `sfs_link` takes the type from `sfs_kind` and returns a failed read before any change, so a read error cannot link a directory. Not gated (no block-device fault injection).
 
+## 2026-12-17 — C2.2 locks: flock and fcntl record locks (DDR-1216 §2, P1.1 to P1.6)
+
+- `SYS_FLOCK` 133 and `SYS_FCNTL` 134 (`F_GETLK`/`F_SETLK`/`F_SETLKW`); `EDEADLK` 35, `ENOLCK` 37. A static pool of 256 lock records and 64 waiters in `vfs.c` under the leaf spinlock `g_lk_lk`, keyed by the inode-table entry (DDR-1213 P2b). `flock` locks belong to the open file description and go at its last close; POSIX locks belong to the thread group and go at any close of the file by that group (`fd_free_ex(.., 1)`), and at the group's last exit (`vfs_lock_exit`). The deadlock walk stops after 16 steps (`-EDEADLK`). Waiters sleep in `sched_block_timeout` and are woken by an unlock or a signal (`-EINTR`).
+- Exit: an `exiting` flag on the tcb keeps `sched_yield` from re-entering exit on a pending SIGKILL; the exit fd drop runs before `CLEARTID` and does not apply the POSIX close rule (P1.3). A POSIX set holds two inode references across the pool update (P1.5). `[vfs] locks left on free` is printed if an inode is freed with records on it. The DDR-967 boot wait is 2000 ticks (P1.4).
+- Arms (`smoke-vfs`): FL1F (FAT32 run) and FL1 to FL15 (SFS run).
+- **Locally:** zero warnings; `kernel.bin` default 1,774,112 B (`LOCKDEP=1` not built locally; CI checks it). smoke-vfs, smoke-shell, smoke-fs, smoke-pagecache PASS (TCG); no DDR-967 expiry. Rebuilt Dec 17 from DDR-1216 after the container change.
+
 ## 2026-12-17 — DDR-1215 Amendment 2: probe-pack allocation retry and comma escape (#196 review)
 
 - **A2.1:** `pack_init` allocates its table page before leaving `PK_UNINIT`, so a failed allocation is retried at the next fetch and reported as `[probe] LOADFAIL <name> rc=-12` instead of `REFUSED why=pack` for the rest of the boot; a bad header gives the page back. Not gated (no PMM fault injection).
@@ -8653,3 +8660,32 @@ QEMU (TCG) only, not verified on real hardware.
 - `say` in `user/vfstest.c` ends each line with ` .`, and the nine L sentinels end with it, so `r=-1` no longer matches `r=-17` (CodeRabbit Minor). Other sentinels in the runner keep the prefix exposure (recorded in DDR-1213 P5.4).
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-17 — DDR-1216 P1.9: offset base under the description lock; full deadlock walk (#209 review)
+
+- `sys_fcntl` reads the `SEEK_CUR` offset and the `SEEK_END` size under
+  `vfs_ofd_lock`, as `sys_lseek` does (P1.9.1; not gated: an aligned load
+  returns old or new, and QEMU cannot tell them apart).
+- `lk_deadlock` visits every owner and every waiter breadth-first, not the
+  first blocking record (P1.9.2). `VFS_LK_DLSTEPS` is gone.
+- New `smoke-vfs` arm FL16 (two lock orders): `dl1=-35 dl2=-35`. Mutant V24e
+  (first blocking record only) targets it.
+- Local (QEMU only, not verified on real hardware): zero warnings,
+  `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL16
+  `dl1=-35 dl2=-35`); smoke-shell PASS.
+
+## 2026-12-17 — DDR-1216 P1.10: reference count across a sleep (#209 review)
+
+- `lk_set` counts the process's POSIX records on the inode immediately
+  before and after `lk_posix_apply`, in one hold of `g_lk_lk`; `d` is that
+  difference, and 0 on every path that applies nothing. A close by another
+  thread while `F_SETLKW` slept no longer counts as this call's change
+  (CodeRabbit major). Not gated: the early free it caused is not observable
+  deterministically here (P1.10.1).
+- A flock grant removes the description's own flock records on the inode
+  first, so a successful call leaves one mode (P1.10.2; not gated).
+- The 32-record limit is stated as POSIX-only; unmount and the
+  signal-versus-grant order are recorded (P1.10.3 to P1.10.5).
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL15
+  `held=-11 after=0`, FL16 `dl1=-35 dl2=-35`); smoke-shell PASS.

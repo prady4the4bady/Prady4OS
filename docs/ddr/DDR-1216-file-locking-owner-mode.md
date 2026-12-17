@@ -128,6 +128,8 @@ the libc mapping is recorded as a follow-up.
   "the owner I would wait for is itself waiting for a lock held by …" across
   all inodes. If it reaches the caller's own pid, it returns `-EDEADLK`. The
   walk is bounded at 16 steps; at the bound it sleeps (no false `-EDEADLK`).
+  (Superseded by P1.9.2: the walk visits every owner and every waiter, with
+  no step bound.)
   A global "pid P waits for lock L" table of 64 entries holds the edges.
   `flock` gets no deadlock detection (Linux has none either).
 - **Release:**
@@ -140,8 +142,10 @@ the libc mapping is recorded as a follow-up.
     process, which is still running (P1.1 item 3; Codex on #201, 4928868916).
   - Unmount and the inode's last put find no locks left by construction; an
     `assert`-style kernel message (`[vfs] locks left on free`) reports any.
-- **Limits:** at most 256 lock records system-wide and 32 per process.
-  Above that, `-ENOLCK`. This bounds the kernel memory a process can pin.
+- **Limits:** at most 256 lock records system-wide and 32 POSIX records per
+  process. Above that, `-ENOLCK`. This bounds the kernel memory a process can
+  pin. (P1.10.3: flock records are one per open description, so a process
+  holds at most `FD_MAX` (64) of them.)
 - **`F_GETLK`:** returns the first conflicting lock, with `l_pid` the owner,
   or `l_type = F_UNLCK` if none.
 
@@ -287,6 +291,10 @@ be the first to exercise them.
 - Locks are advisory. A process that ignores them can still read and write.
 - Lock waiters are woken all at once; a busy file with many waiters causes a
   thundering herd. Acceptable at this scale; not measured.
+- Unmount does not retire lock records on a detached inode; they end at that
+  inode's last put (P1.10.4).
+- A process can hold up to `FD_MAX` (64) flock records, one per descriptor;
+  only POSIX records count against the 32 (P1.10.3).
 
 ### 5.2 Not built
 
@@ -593,6 +601,232 @@ count reaches 0 while the setter's description still names the inode.
   and every gate on the full CI run), which shows the changes break
   nothing; it does not show they fix anything. Both are labelled
   "not verified" until a gate can reach them.
+
+## P1.6 The rebuild (design before code, Dec 17)
+
+The P1 code written Dec 15 (FL1 to FL15 with P1.3 and P1.4) was never
+pushed and was lost in a container change (SESSION_HANDOFF, Dec 17). It is
+rebuilt from §2 and P1.1 to P1.5, on `c22-p5` (DDR-1213 P5's `SYS_LINK` 132
+is the number before ours). Details the earlier sections leave open:
+
+- **Numbers.** `SYS_FLOCK` 133 and `SYS_FCNTL` 134 are free on `c22-p5`
+  (`kernel/syscall/syscall.h`); `EDEADLK` 35 and `ENOLCK` 37 are free in
+  `errno.h`.
+- **FL1 on FAT32 prints its own label**, `PRADYOS_VFS_FL1F`, with the same
+  values. With one label the `VFS_SENT` pattern is met by either run, so the
+  FAT32 run could fail unseen.
+- **Where the code is.** The pool, the waiters, the deadlock walk and the
+  release paths are in `vfs.c` (P1.1 item 1); `fd_free_ex(t, fd, posix)` in
+  `fd.c` carries the close rule and clears the slot before it releases
+  anything (P1.5); `fd_free` is `fd_free_ex(.., 1)` (close, `dup2`, exec);
+  the exit drop and `sched_free_tcb` pass 0 (P1.3).
+- **Copy-on-write.** A page present at a fork is copy-on-write, and the
+  kernel's copyout into one can fail (DDR-1213 P2b.1). Every buffer the arms
+  hand to a syscall that writes it (pipe reads, `F_GETLK`, `wait4` status,
+  `clear_tid`) is written by the probe first.
+- **libc.** musl's `flock()` and `fcntl()` are not checked to reach 133 and
+  134; the probe calls the syscalls directly. Follow-up, as §2.3 allows.
+- **The probe has no writable statics.** `vfstest.elf` is one `R E` load
+  segment that also holds `.lbss` (`-mcmodel=large`), so a store to a static
+  faults (first rebuild boot: user #PF `err=7` at the store to FL13's
+  `clear_tid` word). FL13 and FL15 put the thread's `clear_tid` word in the
+  first word of its own anonymous mapping, below the stack it grows down from.
+
+Arms, sentinels and mutants are those of §2.5, §2.6, P1.2 and P1.3 (FL1 to
+FL15; V18 to V24, V24b to V24d), plus FL1F, which has no mutant of its own:
+V18 to V24 act on both runs alike.
+
+## P1.7 The safety net hid V19 (local mutant screen, Dec 17)
+
+The local screen of V19 (`vfs_ofd_put` drops no flock lock) passed
+`smoke-vfs`: FL4 printed `other=0` as on the fixed tree. Mechanism, from the
+code: FL4 closes its only descriptor, so the description's last put is also
+the inode's last put, and `lk_inode_gone` (P1.1 item 4) removes the record
+V19 left. The re-open makes a fresh inode with no records. The serial log
+of that boot was overwritten, so the `[vfs] locks left on free` line it
+should have printed is inferred, not seen.
+
+Two changes, both tightening:
+
+1. **FL4 holds the inode.** Before the locked descriptor is closed, the arm
+   opens `/FL4.TXT` a second time (its own description, no lock) and keeps
+   that open until the end. The locked description's last put is then not
+   the inode's, so only `vfs_ofd_put` can remove the record. Expected line
+   unchanged: `PRADYOS_VFS_FL4 other=0`. Under V19 the record stays:
+   `other=-11`.
+2. **`smoke-vfs` forbids `[vfs] locks left on free`.** P1.3 says nothing
+   remains on an inode at its last put on a correct tree; the safety net is
+   for a bug. With the line forbidden, any mutant whose leaked record the net
+   would clean up (V19, V20, V23, V24c, V24d) fails the gate even where its
+   own arm would not see it. V24d's target (FL15) already depends on the net
+   firing, so V24d now also fails on the line.
+
+The other mutants are screened after this change.
+
+**Correction (same day, V19 screened again on `ed12f37`).** With change 1,
+V19 failed the gate on the forbidden line, but FL4 itself still printed
+`other=0`. A flock record's owner is its description's address, and the
+re-open made after the close got a description at the freed one's address
+(`kmalloc` reuses it), so the leaked record looked like the opener's own.
+FL4 now opens its second description *before* it closes the locked one: the
+two addresses differ while both are live, and that second description holds
+the inode, so the separate `keep` open goes. Expected line unchanged.
+
+## P1.8 Local mutant screen: V24b's second arm, V24c replaced (Dec 17)
+
+Screened locally on the rebuilt P1 code (QEMU only; CI runs follow on the
+final head). Two results differ from P1.3's list:
+
+1. **V24b also turns FL15 red** (`held=0`), besides its target FL13
+   (`child=0`). Mechanism, from the code: under V24b thread W's exit applies
+   the close rule to W's copy of the descriptor, and the close rule drops
+   every POSIX record the process holds on that inode, so C's lock is gone
+   before the parent's first try. P1.3 predicted FL15 green under V24b. The
+   extra red is a second arm for the same bug, not a vacuity: FL13 still goes
+   red on its own.
+2. **V24c was not the mutant P1.3 describes.** As built, it released locks
+   from `sched_free_tcb` at the reap of *any* user thread, so a thread's reap
+   dropped its live process's records and FL13 and FL15 went red with FL14.
+   It is replaced by **V24c2**: the release runs at the reap of the process's
+   main thread only (`t->is_user && !t->is_thread`), and not at the last
+   thread's exit. Screened red on FL14 only (`got=-11`), as P1.3 predicts.
+   The CI copy is named V24c2; V24c is not run.
+
+The other mutants were red on the arms §2.6, P1.3 and P1.7 name: V18 on FL2,
+V19 on FL4 (and the forbidden line), V20 on FL7, V21 on FL8, V22 on FL9, V23
+on FL10 (with FL14 and FL15), V24 on FL11, V24d on FL15.
+
+## P1.9 Two Codex findings on #209: the offset base and the full deadlock walk (Dec 17)
+
+Codex reviewed `13c48ca` and raised two P2 findings. Both trace to real paths
+in the code; both are fixed here, before the P1 merge.
+
+### P1.9.1 The `SEEK_CUR` and `SEEK_END` base is read under the description lock
+
+- **Path.** `sys_fcntl` (`kernel/syscall/sys_file.c`) computes the base of an
+  `l_whence == SEEK_CUR` range from `e->ofd->off` without `vfs_ofd_lock`.
+  `read`, `write` and `lseek` update that offset under the lock (DDR-1213
+  P1). A second thread sharing the description can move the offset while the
+  lock call reads it: a C data race on the shared field.
+- **Fix.** Snapshot the base under `vfs_ofd_lock`, exactly as `sys_lseek`
+  does (`kernel/syscall/sys_proc.c`), for both `SEEK_CUR` (`off`) and
+  `SEEK_END` (`file->size`), and drop the lock before any blocking lock wait.
+  The lock is a sleeping `kmutex`; `g_lk_lk` is not held at that point, so
+  the order rule of P1.1 is unchanged.
+- **Not gated.** On x86-64 the aligned 8-byte load returns either the old or
+  the new offset, which a racing `lseek` makes equally valid; no QEMU run can
+  tell a locked snapshot from an unlocked one. Recorded as not gated, with
+  this reason.
+
+### P1.9.2 The deadlock walk visits every owner, not the first conflict
+
+- **Path (three processes, one file).** H holds `[0,10)`, B holds `[10,20)`,
+  A holds `[20,30)`. A asks `F_SETLKW` for `[0,20)` and sleeps (neither H nor
+  B waits). B asks `F_SETLKW` for `[20,30)`. The walk in `lk_deadlock`
+  (`kernel/fs/vfs/vfs.c`) starts at A, finds A waiting, and follows only the
+  *first* record in table order that blocks A's request. When that is H's
+  record, H is not waiting, the walk ends with "no cycle", and B sleeps,
+  although A waits for B and B waits for A. The cycle stays unreported for as
+  long as H holds its range. The first-waiter-only lookup has the same gap for
+  a process with two waiting threads.
+- **Fix.** §2.4's walk becomes a breadth-first visit of the wait graph under
+  `g_lk_lk`:
+  - The queue starts with the owner of **every** record that blocks the
+    request (not the first).
+  - For each owner taken from the queue: if it is the caller, `-EDEADLK`.
+    Otherwise every POSIX waiter of that owner not visited yet is marked
+    visited, and the owner of every record that blocks that waiter's request
+    joins the queue, unless already queued.
+  - The queue and the visited marks are static arrays used only under
+    `g_lk_lk` (`VFS_LK_MAX` owners, `VFS_LK_WAITERS` marks), not stack.
+  - The walk ends when the queue is empty. Each waiter is visited once and each
+    owner is queued once, so the work is bounded by 64 waiters times 256
+    records. `VFS_LK_DLSTEPS` and §2.4's "16 steps; at the bound it sleeps"
+    are retired: nothing is cut short, so there is no bound to fall back on.
+  - A cycle found is a real one at that instant (every edge is a live
+    record and a live waiter), so there is still no false `-EDEADLK`.
+- **Gate: new arm FL16** in `smoke-vfs`, run twice with the lock order
+  swapped. Records go in the first free slot (`lk_posix_apply`), so the run
+  where H locks before B puts H's record first in table order, and the run
+  where B locks first puts B's first. Each run: H, B, A lock as above (the
+  parent waits for each child's "locked" byte before the next fork), A asks
+  and sleeps (500 ms), then B asks. B's exit status is the result; then H is
+  told to exit, A gets its range and exits 0.
+  - Sentinel: `PRADYOS_VFS_FL16 dl1=-35 dl2=-35 .`
+  - Vacuity check, before writing it: on `13c48ca` the H-first run reports
+    `-99` (B sleeps until `cwait` kills it at 3 s), so the arm is red on the
+    unfixed tree. The B-first run is `-35` on both trees; it is kept so that
+    the arm does not depend on which order the slots happen to give.
+- **Mutant V24e:** each step takes only the first blocking record (the old
+  walk's choice). Red on FL16 (`dl1=-99`). V22 (no walk at all) also turns
+  FL16 red besides FL9.
+- **Mutant set rebuilt.** The code under every earlier mutant moved, so
+  V18 to V24d are rebuilt on the new head under new branch names
+  (`mut/lk8-*`), hunks unchanged, plus V24e. The `mut/lk7-*` runs on
+  `1cf9ad8` do not count for the merge.
+
+## P1.10 CodeRabbit on #209: the reference count across a sleep (Dec 17)
+
+CodeRabbit reviewed `b495443` (review 6398144502): one major finding, three
+minor, one trivial. Each was checked against the code.
+
+**P1.10.1 (major, fixed): `d` counted another thread's changes.** `lk_set`
+counted the process's POSIX records on the inode on entry and again on
+return, and `vfs_posix_lock` gave back `2 - d` references. `F_SETLKW` drops
+`g_lk_lk` while it sleeps. If another thread of the same process closes a
+descriptor of the same file meanwhile, the close rule removes the process's
+records on that inode and puts their references itself. On return the
+difference then counts those removals as this call's. Path: P holds `[0,10)`
+through fd 1; thread A sleeps in `F_SETLKW` on `[20,30)` behind a child's
+lock; thread B closes fd 2 of the same file (the record and its reference
+go); the child unlocks; A's grant adds one record, `d = 1 - 1 = 0`, and A
+puts both references. The new record has none, and P's close of fd 1 later
+makes the inode's last put while P's own description still points at it.
+The other direction (another thread adds records during the sleep) leaks.
+
+Fix: count immediately before `lk_posix_apply` and immediately after it,
+under the same hold of `g_lk_lk`, and set `d` only from that pair. Every path
+that applies nothing (`-EAGAIN`, `-EDEADLK`, `-EINTR`, waiter `-ENOLCK`)
+leaves `d = 0`.
+
+**Not gated.** The wrong count frees the inode one put early. This kernel
+cannot observe that deterministically: KASAN here poisons freed pages, not
+`kmalloc` objects, and the freed inode's memory is handed straight back to the
+next allocation of that size, so a fresh open can even get the same address.
+The fix is correct by construction: both counts sit in one critical section
+with the apply between them.
+
+**P1.10.2 (minor, fixed): a flock conversion could leave two modes.** A
+flock request removes its description's old record before it may sleep.
+Another sharer of the same description (a forked child, another thread) can
+install a record during the sleep; the conflict check skips the description's
+own records, so the resumed request granted and left both. Fix: the grant
+removes any flock record of the same description on that inode first, so a
+successful call leaves exactly one. Not gated (a race between sharers of one
+description; no arm forces the order).
+
+**P1.10.3 (minor, scope narrowed): flock and the per-process limit.** The
+32-record limit is counted on POSIX records, which have an owning process.
+A flock record belongs to a description, which can be shared across
+processes, so it has no single owner to count against. The limit is narrowed
+in §2 to POSIX records; a process holds at most one flock record per
+descriptor (`FD_MAX` = 64), and the 256-record pool bounds the total.
+
+**P1.10.4 (minor, recorded): unmount does not retire lock records.** A record
+is keyed by the in-memory inode. After an unmount, records on a detached
+inode conflict only with other holders of that same detached inode, never
+with a file reopened after a remount (a new inode). They end at that inode's
+last put. Retiring locks at unmount is a follow-up, recorded in §5.
+
+**P1.10.5 (trivial, unchanged): a pending signal and a granted lock.** If the
+conflict clears before a woken waiter rechecks, the lock is granted and the
+call returns 0; the signal is delivered on return. POSIX allows a blocked
+`F_SETLKW` that acquires the lock to succeed; `-EINTR` is promised only when
+the wait is abandoned. Behaviour unchanged.
+
+**Mutants.** P1.10.1 changes the lines V24d targets, so the whole set is
+rebuilt on the new head under new branch names (`mut/lk9-*`); the hunks stay
+the same. No new mutant: neither fix is gated.
 
 ## P2.1 How P2 is built (design before code, Dec 15)
 
