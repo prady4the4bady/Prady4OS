@@ -1015,7 +1015,7 @@ static int vfs_route(int *mnt, const char **path, char **buf) {
     if (!current_thread || !current_thread->is_sovereign)
         return 0;                         /* P4.5 until C3.1; V9g: delete */
     const char *w = *path;
-    for (;;) {                            /* P4.5; V9e: for (int hop = 0; hop < 4; hop++) */
+    for (int hop = 0; hop < 4; hop++) {   /* MUTANT V9e */
         if (!w || w[0] != '/')
             break;
         const char *c = w + 1;
