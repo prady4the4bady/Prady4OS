@@ -1921,6 +1921,88 @@ one `..` only, so no arm sees this.
   not resolve `/..`; V9d, which is that tree's router, is screened locally
   before CI and must be red on M3B alone.
 
+#### P4.5 CodeRabbit on #203: who may route, and three path cases (Dec 17)
+
+CodeRabbit's review of `8745452` raised three architecture findings (Major)
+and three inline findings. Each was traced against the code.
+
+**A. The boot policy becomes writable by any program (real, security).**
+`/etc/aether/config` lives on blk2's SFS volume (DDR-761), or on the host
+image `/persist` names (DDR-770). AETHERD, which is sovereign, reads it at
+start and applies its mode and egress rules. Before P4, a program on the
+system root could not name either volume. With P4, any program holding the
+ordinary filesystem grant can rewrite it through `/sfs/etc/aether/config`
+or `/persist/etc/aether/config`. On the host image the change outlives the
+boot. Nothing checks who wrote the file: owner and mode are stored from
+DDR-1216 P2 on, but enforcement waits for C3.1 (operator 7724035606).
+
+**B. Two writable contexts for one image (real, partly older than P4).**
+When ext4 is absent the host SFS image sits at blk index 3, so the generic
+mount there and the DDR-768 persistence mount are two SFS mounts of one
+device, each with its own tree root and journal generation. Both existed
+before P4. What P4 adds is a route from the system root to the newer one.
+
+**C. `/sfs` names a volume boot is about to reformat (real).** The prefix
+is bound to the scratch mount while the destructive self-tests are still
+ahead. Sovereign probes on it are covered by the DDR-967 wait
+(`smnt_pid`); any other program, PRISM included, is not, and loses what it
+writes there when the volume is reformatted.
+
+**Change, the safest option (operator rule of Dec 14: a decision outside
+the stop list takes the safest option and is recorded).**
+- `vfs_route` routes only for a **sovereign** caller. Any other caller's
+  path is passed to the system root unchanged, as before P4. That closes A
+  and C for every program the kernel did not mark sovereign, and leaves B
+  reachable only by sovereign code, which could already write blk2 through
+  its own SFS root. The restriction is lifted when C3.1 enforces owner and
+  mode; until then `/fat`, `/sfs`, `/ext4` and `/persist` are a sovereign
+  facility. The question goes to the operator on #45.
+- A prefix binds only to a mount of its own filesystem: `fat` to FAT32,
+  `sfs` and `persist` to SFS, `ext4` to ext4 (`vfs_fs_name`). With no ext4
+  disk, `/ext4` is then `-ENOENT` instead of naming the SFS persistence
+  image (part of B, from CodeRabbit's summary). Not gated: no smoke profile
+  boots without ext4 and checks `/ext4`; recorded.
+- VFSTEST3 becomes sovereign, so it can still run M1 to M3. It used to find
+  its role by its refused pcache probe; it now gets `argv[1] = "M"` through
+  `elf_load_args` (the DOMCAP pattern, DDR-1085).
+- A fourth instance, **VFSTEST4**, not sovereign, `argv[1] = "N"`, runs
+  **M5**: `getdents("/sfs", 0)` is `-ENOENT` (`PRADYOS_VFS_M5 r=-2`). It
+  touches no file, so it is not in `smnt_pid`. Routed, the same call lists
+  the SFS root and returns a length of 0 or more, so M5 does not depend on
+  what the volume holds.
+
+**Inline 1: four mount exits stop the walk (real).** `hop < 4` ends the loop
+with the system root and a remainder that still names a prefix, so
+`/sfs/../sfs/../sfs/../sfs/../sfs/m1.txt` reaches FAT32 as `/sfs/m1.txt`.
+Each pass either returns, breaks, or continues on a strictly shorter
+remainder (at least `/x/..` is consumed), so the bound is removed.
+
+**Inline 2: a doubled separator hides the prefix (real).** The component is
+measured from `w + 1`, so `//sfs/m1.txt` has an empty first component and
+is not routed. Leading separators are skipped before each component is
+measured. (After a mount exit P4.4 already drops them.)
+
+**Inline 3: M1's write can still be discarded (real, harness only).** P4.3's
+`fsync` comes after the write, so a DISCARD from the SFS-rooted run between
+the two drops the append. M1 now writes, `fsync`s and reads the file back,
+and repeats the three at most eight times until the read returns `m1m1`.
+This establishes M1's precondition, durable bytes; it does not weaken M1,
+M2 or M3: if routing or the write is broken no repetition succeeds, and a
+lost `fsync` still shows in M2 and M3, whose reads follow later DISCARDs.
+
+**Arms.**
+- **M3C:** `//sfs/m1.txt` and `/sfs/../sfs/../sfs/../sfs/../sfs/m1.txt` both
+  read `m1m1`: `PRADYOS_VFS_M3C dbl=1 hops=1`.
+- **M5:** as above.
+
+**Mutants** (each red on its own arm alone; screened locally before CI):
+- **V9e:** restore the `hop < 4` bound. Target M3C (`hops=0`).
+- **V9f:** drop the per-component separator skip. Target M3C (`dbl=0`).
+- **V9g:** drop the sovereign test. Target M5 (`r` of 0 or more).
+- V9, V10, V9b and V9c keep their CI evidence from `95d23bc`: their arms'
+  assertions are unchanged, and the harness change (who runs M1 to M3) is
+  shown working by the green head, not by those mutants.
+
 ### P5. Hard links
 
 - New syscall `SYS_LINK` (next free NSI number when it lands; 132 today,
