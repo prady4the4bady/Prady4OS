@@ -4818,7 +4818,7 @@ smoke-vfs: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/vfs.log KEEP_SERIAL=1 TIMEOUT_S=180 QEMU_PROBES=vfs \
 	EXTRA_SENTINEL="$$(printf '$(VFS_SENT)')" \
-	FORBIDDEN_SENTINEL="$$(printf 'VFSTEST FAIL\nvfs probe FAILED to load')" \
+	FORBIDDEN_SENTINEL="$$(printf 'VFSTEST FAIL\nvfs probe FAILED to load\n[vfs] locks left on free')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[vfs] PASS -- O1-O4 (shared descriptions); P2b inodes: FAT32 I1 I2F I3 I4 I4b I7 I11 I13 I14, SFS I1b I2S I5; P2c: SFS I6 (truncate reclaim); P3 name cache: D1 D2 D3 (FAT32), D1S D2S D3S (SFS); P4 mount points: M1 M2 M3 (system root), M4 (SFS root); P5 hard links: L4 (FAT32), L1 L2 L3 L5 L6 L7 L8 L9 (SFS); DDR-1216 P1 locks: FL1F (FAT32), FL1 to FL15 (SFS)"
 
