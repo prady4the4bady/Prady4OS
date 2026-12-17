@@ -2003,6 +2003,25 @@ lost `fsync` still shows in M2 and M3, whose reads follow later DISCARDs.
   assertions are unchanged, and the harness change (who runs M1 to M3) is
   shown working by the green head, not by those mutants.
 
+#### P4.6 M5 as P4.5 wrote it was vacuous (local smoke-vfs, Dec 17)
+
+**Artefact.** The first local smoke-vfs on P4.5 printed `PRADYOS_VFS_M5 r=0`
+on the fixed tree and on all three mutants.
+
+**Mechanism.** `sys_getdents` turns every `vfs_readdir` failure into 0, its
+end-of-directory value (DDR-742), so a missing `/sfs` on the FAT32 root and
+an empty or ended listing look the same. M5 could not tell routing from no
+routing.
+
+**Change.**
+- M5 opens `/sfs/FILE0` instead. The kernel creates `FILE0` to `FILE9` on
+  the SFS root before any probe is spawned. Not routed, the open is looked up
+  on FAT32 and fails `-ENOENT` (`PRADYOS_VFS_M5 r=-2`); routed (V9g), it
+  opens (`r=0`).
+- VFSTEST4 goes into `smnt_pid` (now ten entries): under V9g it reaches
+  `/sfs`, and without the wait it could run after the reformat, which would
+  make V9g's result depend on timing.
+
 ### P5. Hard links
 
 - New syscall `SYS_LINK` (next free NSI number when it lands; 132 today,
