@@ -2652,11 +2652,8 @@ long vfs_posix_lock(struct vfs_ofd *o, int pid, uint64_t s, uint64_t e,
     /* P1.5: take 2 references before the lock (the most one call can add),
      * give back 2 - d after it. The caller holds the description, so it
      * holds the inode. V24d: no references at all. */
-    ino_get_n(ino, 2);
-    int d = 0;
+    (void)ino_get_n; int d = 0;   /* MUTANT V24d: records hold no reference */
     long r = lk_set(VFS_LK_POSIX, ino, 0, pid, s, e, type, block, &d);
-    for (int i = 0; i < 2 - d; i++)
-        vfs_inode_put(ino);
     return r;
 }
 
@@ -2712,9 +2709,7 @@ void vfs_lock_close(int pid, struct vfs_ofd *o) {
     struct vfs_inode *ino = lk_ino(o);
     if (!ino || !pid)
         return;
-    int n = lk_remove(VFS_LK_POSIX, pid, ino, 0, 0, VFS_LK_MAX);
-    for (int i = 0; i < n; i++)
-        vfs_inode_put(ino);
+    (void)lk_remove(VFS_LK_POSIX, pid, ino, 0, 0, VFS_LK_MAX);   /* MUTANT V24d */
 }
 
 /* P1.3: the process `pid` has ended; its records go, then their inodes'
@@ -2724,8 +2719,7 @@ void vfs_lock_exit(int pid) {
     int n;
     do {
         n = lk_remove(VFS_LK_POSIX, pid, 0, 0, inos, VFS_LK_PER_PROC);
-        for (int i = 0; i < n; i++)
-            vfs_inode_put(inos[i]);
+        /* MUTANT V24d: no puts */
     } while (n == VFS_LK_PER_PROC);
 }
 
