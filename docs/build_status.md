@@ -8679,3 +8679,16 @@ QEMU (TCG) only, not verified on real hardware.
 - **Locally:** zero warnings; `kernel.bin` default 1,757,760 B. smoke-dynlink PASS (H1 `shared=208 of=208`, H2 `same=1`, H3 `before=1 after=0 other=ok mp=0`, H4 `before=1 new=ok old=ok after=0`, H5 `before=1 id=same new=ok rn=0`), smoke-shell PASS.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-17 — DDR-1216 P1.9: offset base under the description lock; full deadlock walk (#209 review)
+
+- `sys_fcntl` reads the `SEEK_CUR` offset and the `SEEK_END` size under
+  `vfs_ofd_lock`, as `sys_lseek` does (P1.9.1; not gated: an aligned load
+  returns old or new, and QEMU cannot tell them apart).
+- `lk_deadlock` visits every owner and every waiter breadth-first, not the
+  first blocking record (P1.9.2). `VFS_LK_DLSTEPS` is gone.
+- New `smoke-vfs` arm FL16 (two lock orders): `dl1=-35 dl2=-35`. Mutant V24e
+  (first blocking record only) targets it.
+- Local (QEMU only, not verified on real hardware): zero warnings,
+  `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL16
+  `dl1=-35 dl2=-35`); smoke-shell PASS.

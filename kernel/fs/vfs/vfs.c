@@ -2429,7 +2429,6 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
 #define VFS_LK_MAX      256
 #define VFS_LK_PER_PROC 32
 #define VFS_LK_WAITERS  64
-#define VFS_LK_DLSTEPS  16
 
 struct vfs_lock {
     struct vfs_inode *ino;               /* 0: free slot                   */
@@ -2483,28 +2482,51 @@ static void lk_wake_all(void) {
         }
 }
 
-/* g_lk_lk held. Would the POSIX owner `pid`, waiting for record `c`, close a
- * cycle back to itself? Follows "the owner I would wait for is waiting for a
- * lock held by ..." at most VFS_LK_DLSTEPS steps; at the bound it says no
- * (it sleeps; no false -EDEADLK). */
-static int lk_deadlock(int pid, const struct vfs_lock *c) {
-    int owner = c->pid;
-    for (int step = 0; step < VFS_LK_DLSTEPS; step++) {
+/* g_lk_lk held. Would `pid`, asking for (ino, [s, e), type), close a wait
+ * cycle back to itself? P1.9.2: a breadth-first visit of "owner -> each of
+ * its POSIX waiters -> the owner of every record blocking that waiter". The
+ * queue starts with the owner of every record blocking the request. Each
+ * owner is queued once and each waiter visited once, so the walk is bounded
+ * without a step limit; every edge is live, so a cycle found is real. */
+static int g_lk_dlq[VFS_LK_MAX];
+static uint8_t g_lk_dlv[VFS_LK_WAITERS];
+
+/* At most one owner per record, so the queue cannot overflow. */
+static void lk_dl_push(int *n, int owner) {
+    for (int i = 0; i < *n; i++)
+        if (g_lk_dlq[i] == owner)
+            return;
+    if (*n < VFS_LK_MAX)
+        g_lk_dlq[(*n)++] = owner;
+}
+
+/* Queue the owner of every POSIX record blocking (ino, pid, [s, e), type). */
+static void lk_dl_blockers(int *n, struct vfs_inode *ino, int pid,
+                           uint64_t s, uint64_t e, uint8_t type) {
+    for (int i = 0; i < VFS_LK_MAX; i++)
+        if (lk_conflicts(&g_lk[i], ino, VFS_LK_POSIX, pid, 0, s, e, type)) {
+            lk_dl_push(n, g_lk[i].pid);
+            /* V24e: break (only the first blocking record, the old walk) */
+        }
+}
+
+static int lk_deadlock(int pid, struct vfs_inode *ino, uint64_t s, uint64_t e,
+                       uint8_t type) {
+    int n = 0;
+    for (int i = 0; i < VFS_LK_WAITERS; i++)
+        g_lk_dlv[i] = 0;
+    lk_dl_blockers(&n, ino, pid, s, e, type);
+    for (int h = 0; h < n; h++) {
+        int owner = g_lk_dlq[h];
         if (owner == pid)
             return 1;
-        const struct vfs_lkw *w = 0;
-        for (int i = 0; i < VFS_LK_WAITERS; i++)
-            if (g_lkw[i].t && g_lkw[i].kind == VFS_LK_POSIX && g_lkw[i].pid == owner) {
-                w = &g_lkw[i];
-                break;
-            }
-        if (!w)
-            return 0;
-        const struct vfs_lock *n = lk_find_conflict(w->ino, VFS_LK_POSIX, w->pid,
-                                                    0, w->start, w->end, w->type);
-        if (!n)
-            return 0;
-        owner = n->pid;
+        for (int i = 0; i < VFS_LK_WAITERS; i++) {
+            const struct vfs_lkw *w = &g_lkw[i];
+            if (!w->t || g_lk_dlv[i] || w->kind != VFS_LK_POSIX || w->pid != owner)
+                continue;
+            g_lk_dlv[i] = 1;
+            lk_dl_blockers(&n, w->ino, w->pid, w->start, w->end, w->type);
+        }
     }
     return 0;
 }
@@ -2624,7 +2646,7 @@ static long lk_set(uint8_t kind, struct vfs_inode *ino, struct vfs_ofd *ofd, int
             break;
         }
         if (!block) { r = -EAGAIN; break; }
-        if (kind == VFS_LK_POSIX && lk_deadlock(pid, c)) { r = -EDEADLK; break; }   /* V22: 0 */
+        if (kind == VFS_LK_POSIX && lk_deadlock(pid, ino, s, e, type)) { r = -EDEADLK; break; }   /* V22: 0 */
         if (signal_interruptible(t) || signal_kill_pending(t) ||
             signal_fatal_pending(t)) { r = -EINTR; break; }      /* V24: skip */
         if (!w) {
