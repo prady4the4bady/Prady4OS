@@ -663,6 +663,8 @@ static void arm_m4(void) {
     long fd = nsi(SYS_OPEN, (long)"/fat/HELLO.TXT", 0, 0);
     if (fd >= 0) nsi(SYS_CLOSE, fd, 0, 0);
     say("PRADYOS_VFS_M4 r=", fd < 0 ? fd : 0, 0, 0, 0, 0, 0, 0);
+}
+
 /* DDR-1213 P3.3 item 5: HAM0P9 and HA1C4B share one FNV-1a hash
  * (0xbf6187b4), so they share an SFS directory key. A rename onto HA1C4B
  * must not replace HAM0P9's record. */
