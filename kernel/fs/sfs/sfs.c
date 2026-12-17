@@ -1493,7 +1493,7 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
         return -1;
     for (unsigned i = 0; i < onr; i++)            /* DDR-1213 P2c.1: pending */
         free_run(c, ors[i], orc[i]);              /* until the commit        */
-    (void)sfs_xext_free(c, f->cookie, onx);       /* DDR-1217 P1; V35: skip */
+    (void)onx;                                    /* DDR-1217 P1; V35: skip */
     if (sfs_commit(c) != 0)                       /* DDR-1213 P2a */
         return -EIO;
     f->size = len;
