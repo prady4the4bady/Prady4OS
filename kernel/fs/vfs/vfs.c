@@ -2400,7 +2400,7 @@ static int lk_conflicts(const struct vfs_lock *l, struct vfs_inode *ino,
         return 0;                        /* one owner never blocks itself  */
     if (l->end <= s || e <= l->start)
         return 0;
-    return l->type == VFS_LK_EX || type == VFS_LK_EX;   /* V18: return 1  */
+    (void)type; return 1;   /* MUTANT V18 */
 }
 
 static struct vfs_lock *lk_find_conflict(struct vfs_inode *ino, uint8_t kind,
