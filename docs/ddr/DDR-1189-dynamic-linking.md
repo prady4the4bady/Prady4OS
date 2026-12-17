@@ -1150,14 +1150,24 @@ is what today's private copy gives them too.
 |---|---|---|
 | `write(2)`, `pwrite`, io_uring writes, `MAP_SHARED` write-back | `vfs_write`, `vfs_write_prepaid` | that file's entry |
 | `truncate` | `vfs_truncate` | that file's entry |
-| unlink, rename (either name), link | `vfs_unlink`, `vfs_rename`, and `vfs_link` once C2.2 P5 adds it | every entry of the mount |
-| a key moves (an orphan, a rename) | `pc_rekey` | every entry of the mount |
-| unmount, reformat | `vfs_unmount`; every `pc_drop(mi, 0, 0)` site, which includes the boot-time `sfs_format` paths in `kernel/main.c` | every entry of the mount |
+| unlink, rename (either name), link | `unlink_r`, `rename_r` after the driver's call succeeds, and `vfs_link` once C2.2 P5 adds it | every entry of the mount |
+| a key moves (an orphan, a rename) | `pc_rekey`'s only callers are `unlink_r` and `rename_r` (through `ino_orphan` and the rename's rekey), so the row above covers it | every entry of the mount |
+| unmount, mount, transaction begin, commit and abort, `VFS_PC_DISCARD` | `vfs_unmount`, `vfs_mount`, `vfs_txn_*`, `vfs_pcache_probe`: the sites that call `pc_drop(mi, 0, 0)`, each called whether or not the page cache is on. A boot-time `sfs_format` runs before its volume is mounted, and a later reformat follows an unmount (DDR-967) | every entry of the mount |
 
 - Name changes drop the whole mount's entries because a filesystem may reuse
   an identity for a new file (FAT32's directory slot, SFS's inode number).
   These operations are rare; a wrong entry would serve the old file's bytes as
   a new file's code.
+- **The drops sit after the change, under the mount lock.** A drop before a
+  write would let a mapper refill the entry from the old bytes before the
+  write lands.
+- **Which drop is the only one.** A file created in a freed identity gets its
+  bytes through `write(2)`, whose drop already removes any entry at that
+  identity, so the unlink drop is a second line, not the only one. A rename
+  onto an existing name is different: FAT32 removes the destination first and
+  hands its directory slot straight back to the renamed file
+  (`fat32_rename`, DDR-958 §6), so the file under the old name's identity now
+  has other bytes and no write happened. Only the rename drop covers that.
 - **A fill racing an invalidation.** A global sequence number is raised by
   every drop. A fill records it before its first read, and publishes the entry
   only if it is unchanged. Otherwise the fill's frames are freed, the entry is
@@ -1190,17 +1200,19 @@ is what today's private copy gives them too.
 | H2 | the interpreter page the kernel mapped at `AT_BASE` (the first PT_LOAD, file offset 0) is the frame of the first `mmap`'s page 0 | `PRADYOS_DYN_H2 same=1` |
 | H3 | a page shared before (`before=1`) gets its own frame when `mprotect` adds write (`after=0`); a byte written there is not seen by the other mapping (`other=ok`) | `PRADYOS_DYN_H3 before=1 after=0 other=ok` |
 | H4 | a 2-page file `/H4.BIN` on FAT: two mappings share a frame (`before=1`); after `write(2)` changes it, a new mapping reads the new bytes (`new=ok`), the old mapping still reads the old ones (`old=ok`), and the two no longer share (`after=0`) | `PRADYOS_DYN_H4 before=1 new=ok old=ok after=0` |
-| H5 | `/H5.BIN` is mapped (`before=1` with a second mapping), unmapped, unlinked and created again with other bytes; a new mapping reads the new bytes | `PRADYOS_DYN_H5 before=1 new=ok` |
+| H5 | `/H5.BIN` (one page of `C`) is mapped twice (`before=1`) and unmapped; `/H5N.BIN` (one page of `D`, the same size) is renamed onto it; the renamed file has the old one's identity (`id=same`, from `fstat`'s `st_ino`), and a new mapping reads `D` (`new=ok`) | `PRADYOS_DYN_H5 before=1 id=same new=ok` |
 
 - **Vacuity, read from the code:** on the unfixed tree op 14 returns `-EINVAL`
   (the switch has no case 14), so every arm prints a failing value. Each arm
   also asserts the sharing it depends on (`before=1`), so none can pass on a
   tree that copies.
 - H1 names the page count, so the arm checks every page, not one.
-- H5 relies on FAT32 giving the new `/H5.BIN` the old one's directory slot,
-  that is, the same identity. That is checked when the arm is built: the arm
-  prints the identity comparison as data (`id=same`), and if it is not the
-  same the arm cannot show D9e and is redesigned before code review.
+- H5 relies on FAT32 giving the renamed file the destination's directory
+  slot, that is, the same identity, and the two files have the same size, so
+  the A6.3 size check cannot mask D9e either. The arm asserts `id=same`.
+- Amended before code (the first H5 unlinked and re-created the file): the
+  re-created file's bytes arrive by `write(2)`, whose drop removes the entry at
+  that identity, so that H5 stayed green with the unlink drop removed.
 
 ### A6.5 Mutants (each must be red in CI on its own arm)
 
@@ -1210,7 +1222,7 @@ is what today's private copy gives them too.
 | D9b | the interpreter mapping never uses the text cache | H2 (`same=0`) |
 | D9c | shared text PTEs carry `PTE_SW_SHMEM`, so pass 1b skips the copy | H3 (`after=1`, `other` wrong) |
 | D9d | `vfs_write` does not drop the entry | H4 (`new` wrong) |
-| D9e | `vfs_unlink` does not drop the mount's entries | H5 (`new` wrong) |
+| D9e | `rename_r` does not drop the mount's entries | H5 (`new` wrong) |
 
 ### A6.6 What changes from §4's arm H
 
@@ -1230,7 +1242,8 @@ window. H1 and H2 check frame identity instead, which is exact.
     arm can map without the read right;
   - the fill race (A6.3): it needs a write landing inside a fill;
   - the pressure drop (A6.3);
-  - the drops at truncate, rename, link, `pc_rekey`, unmount and reformat:
-    H4 and H5 show the write and unlink drops only;
+  - the drops at truncate, unlink, link, mount, unmount, transactions and
+    `VFS_PC_DISCARD`: H4 and H5 show the write and rename drops only (the
+    unlink drop is also shadowed by the write drop, A6.3);
   - the fallbacks in A6.2.
 - QEMU (TCG) only, not verified on real hardware.
