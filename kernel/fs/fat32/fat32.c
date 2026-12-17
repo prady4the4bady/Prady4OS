@@ -903,13 +903,21 @@ static int fat32_cur_size(void *ctx, const struct vfs_file *f, uint64_t *size) {
 
 /* DDR-1213 P3.1: the directory entry an ident names (its cluster and byte
  * offset, as fat32_ident packs them), or 0 if the place is not in the data
- * area. The pointer is into rd_data's buffer: read it before the next read. */
-static uint8_t *ident_entry(struct fat32_ctx *c, uint64_t ident) {
+ * area. The pointer is into the scratch buffer: read it before the next read.
+ * P3.3: the read is checked; a failed one sets *err to -EIO and returns 0
+ * (the scratch buffer would still hold the previous sector). */
+static uint8_t *ident_entry(struct fat32_ctx *c, uint64_t ident, int *err) {
     uint32_t clus = (uint32_t)(ident >> 16);
     uint32_t off = (uint32_t)(ident & 0xFFFF);
+    *err = 0;
     if (!valid_chain(clus) || off >= (uint32_t)c->spc * 512 || (off & 31))
         return 0;
-    return rd_data(c, clus_first_sector(c, clus) + off / 512) + off % 512;
+    if (c->bd->read(c->bd, clus_first_sector(c, clus) + off / 512,
+                    (void *)(uintptr_t)c->scratch, 1) != 0) {
+        *err = -EIO;
+        return 0;
+    }
+    return (uint8_t *)(uintptr_t)c->scratch + off % 512;
 }
 
 /* DDR-1213 P3.1: one component in directory `dir` (0: the root; otherwise
@@ -919,7 +927,10 @@ static int fat32_lookup(void *ctx, uint64_t dir, const char *name, int len,
     struct fat32_ctx *c = (struct fat32_ctx *)ctx;
     uint32_t clus = c->root_clus;
     if (dir) {
-        uint8_t *de = ident_entry(c, dir);
+        int err;
+        uint8_t *de = ident_entry(c, dir, &err);
+        if (err)
+            return err;                          /* P3.3: not cached */
         if (!de || de[0] == 0x00 || de[0] == 0xE5 || !(de[11] & ATTR_DIRECTORY))
             return -ENOENT;
         uint32_t first = ((uint32_t)rd16(de, 20) << 16) | rd16(de, 26);
@@ -937,7 +948,10 @@ static int fat32_lookup(void *ctx, uint64_t dir, const char *name, int len,
  * deleted slot is -ENOENT. */
 static int fat32_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
     struct fat32_ctx *c = (struct fat32_ctx *)ctx;
-    uint8_t *de = ident_entry(c, ident);
+    int err;
+    uint8_t *de = ident_entry(c, ident, &err);
+    if (err)
+        return err;                              /* P3.3: a failed open */
     if (!de || de[0] == 0x00 || de[0] == 0xE5 ||
         (de[11] & ATTR_LFN) == ATTR_LFN || (de[11] & ATTR_VOLUME_ID))
         return -ENOENT;
