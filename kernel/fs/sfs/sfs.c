@@ -826,8 +826,9 @@ static int sfs_do_lookup(struct sfs_ctx *c, uint64_t parent,
         return -1;
     uint64_t key = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
     struct sfs_leaf_slot s;
-    if (bt_search(c, key, &s) != 0)
-        return -1;
+    int b = bt_search(c, key, &s);
+    if (b != 0)
+        return b == -ENOMEM ? -ENOMEM : -1;    /* DDR-1213 P3.3 */
     if (s.v.dir.inode_num == 0)                /* DDR-741: tombstone = not found */
         return -1;
     if (s.v.dir.name_len != len)               /* hash-collision guard */
@@ -2490,6 +2491,27 @@ static uint64_t sfs_ident(void *ctx, const struct vfs_file *f) {
     return (uint64_t)f->cookie | ((uint64_t)f->dirent_clus << 32);
 }
 
+/* DDR-1213 P3.3: 1 if `ino` is a directory, 0 if not (or no inode), -ENOMEM
+ * if a page or the tree search failed; sfs_is_dir answers 0 for all three. */
+static int sfs_kind(struct sfs_ctx *c, uint64_t ino) {
+    if (ino == SFS_ROOT_INODE)
+        return 1;
+    struct sfs_leaf_slot s;
+    int b = bt_search(c, SFS_KEY_INODE | ino, &s);
+    if (b == -ENOMEM)
+        return -ENOMEM;
+    if (b != 0)
+        return 0;
+    uint64_t ip = pmm_alloc_page();
+    if (!ip)
+        return -ENOMEM;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    rd_block(c, s.v.ino.inode_block, in);
+    int d = (in->flags & SFS_INO_DIR) != 0;
+    pmm_free_page(ip);
+    return d;
+}
+
 /* DDR-1213 P3.1: one component in directory `dir` (0: the root). The child's
  * ident is its inode number as sfs_ident gives it (the 32-bit cookie). */
 static int sfs_lookup(void *ctx, uint64_t dir, const char *name, int len,
@@ -2498,10 +2520,14 @@ static int sfs_lookup(void *ctx, uint64_t dir, const char *name, int len,
     if (c->failed)
         return -EIO;
     uint64_t ino;
-    if (sfs_do_lookup(c, dir ? dir : SFS_ROOT_INODE, name, len, &ino) != 0)
-        return -ENOENT;
+    int r = sfs_do_lookup(c, dir ? dir : SFS_ROOT_INODE, name, len, &ino);
+    if (r != 0)
+        return r == -ENOMEM ? -ENOMEM : -ENOENT;   /* P3.3: only absence caches */
+    int k = sfs_kind(c, ino);
+    if (k < 0)
+        return k;
     *child = (uint32_t)ino;
-    *is_dir = sfs_is_dir(c, ino);
+    *is_dir = k;
     return 0;
 }
 
