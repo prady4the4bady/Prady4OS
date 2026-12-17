@@ -1019,7 +1019,6 @@ static int vfs_route(int *mnt, const char **path, char **buf) {
         if (!w || w[0] != '/')
             break;
         const char *c = w + 1;
-        while (*c == '/') c++;            /* P4.5; V9f: delete */
         int n = 0;
         while (c[n] && c[n] != '/') n++;
         int e = mp_find(c, n);
