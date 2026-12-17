@@ -19,6 +19,8 @@
 #define ENOMEM         12   /* out of memory                        */
 #define EACCES         13   /* permission denied                    */
 #define EFAULT         14   /* bad address (user pointer)           */
+#define ENOTDIR        20   /* a path component is not a directory (DDR-1213 P3.1) */
+#define EISDIR         21   /* is a directory (DDR-1213 P3.1)       */
 #define EINVAL         22   /* invalid argument                     */
 #define EEXIST         17   /* file/entry already exists            */
 #define EBUSY          16   /* resource busy (DDR-1181: exec with live threads) */

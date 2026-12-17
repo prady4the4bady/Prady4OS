@@ -159,6 +159,19 @@ struct vfs_fs_ops {
      * commit and never frees what it named (SFS); vfs_rename then orphans a
      * held destination after the rename instead of unlinking it first. */
     int rename_keeps_dst;
+    /* DDR-1213 P3.1: optional, for the name cache. lookup: one component
+     * `name` (len bytes) in directory `dir` (0 = the root): 0 with *child
+     * (the ident fs->ident gives the opened file) and *is_dir, -ENOENT when
+     * the name does not exist, any other negative value on a failure. NULL:
+     * the mount is not cached. open_ident: the handle of the file `ident`
+     * names; -ENOENT if it is gone, -EISDIR for a directory. */
+    int (*lookup)(void *ctx, uint64_t dir, const char *name, int len,
+                  uint64_t *child, int *is_dir);
+    int (*open_ident)(void *ctx, uint64_t ident, struct vfs_file *out);
+    /* P3.1: 1 if a file has exactly one spelling and an ident is never
+     * reused (SFS): a name change drops only its own entry. 0 (FAT32): a
+     * name change clears the mount's whole table. */
+    int nc_exact;
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);
@@ -235,6 +248,13 @@ void vfs_yieldstall_wait(void);
  * free units (fs->free_units), or -ENOSYS. */
 #define VFS_PC_FSKIND  4
 #define VFS_PC_FREE    5
+/* DDR-1213 P3.1: the name cache's gate counters. NCWATCH makes f's file the
+ * mount's watched ident and zeroes both counters; NCLOOK counts fs->lookup
+ * calls that answered it, NCHIT cache hits that answered it as a path's
+ * final component. */
+#define VFS_PC_NCWATCH 6
+#define VFS_PC_NCLOOK  7
+#define VFS_PC_NCHIT   8
 int      vfs_fsync(const struct vfs_file *f);
 int      vfs_sync_all(void);
 uint64_t vfs_pcache_shrink(uint64_t want);
