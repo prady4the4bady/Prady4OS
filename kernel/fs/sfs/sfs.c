@@ -1186,7 +1186,7 @@ static int sfs_read(void *ctx, const struct vfs_file *f, uint64_t off, void *buf
      * last one starting at or before the next byte wanted; the read then
      * takes them in order. */
     if (copied < len && fpos < fsize && in->xext_count != 0) {   /* V31: && 0 */
-        uint64_t want = off + copied;            /* V32: + 20 (lands one extent late) */
+        uint64_t want = off + copied + 20;       /* V32: + 20 (lands one extent late) */
         uint32_t lo = 0, hi = in->xext_count - 1;
         struct sfs_xext x;
         while (lo < hi) {
