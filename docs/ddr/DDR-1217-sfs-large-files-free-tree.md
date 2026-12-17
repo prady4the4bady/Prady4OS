@@ -409,7 +409,29 @@ Vacuity, checked against today's code (P1 head) before writing the arms:
   format). F4 puts the 16-block run at the lower start, so first fit is
   visibly wrong. Their mutants V43, V44 and V45 show each can go red.
 
-### 3.10 Not gated
+### 3.10 Existing checks that depend on where blocks land
+
+P2 changes placement (coalescing and best fit), and some existing checks
+assume today's placement. Each must still pass **unchanged**; P2 does not
+edit an existing assertion.
+
+- **I10, I10b, I10c** (`sfs_selftest_journal`, DDR-1213 P2a.2/P2a.3): the
+  setup `st_reuse_setup` asserts that a 16-block write `B` inside a
+  transaction starts exactly at the run `C`'s unlink freed (`*b0 == c0`).
+  With coalescing, `C`'s 16 blocks can merge with a neighbour (its inode
+  block, or a B+ tree block freed in the same commit), and best fit then
+  splits the merged run from its front, which can start before `c0`.
+- **The free-space GC check** (`grew` at most 170).
+- **I8, I9** use `st_listed` and `st_staged`, which test overlap with any
+  run, so coalescing does not change them.
+
+If P2's placement breaks I10's setup, the code does not change the
+assertion: that would be loosening a gate, which is on the operator's stop
+list. Instead P2 stops and the choice goes to #45, with the measured
+placement (where `C`'s blocks and their neighbours landed). The code is run
+against these checks locally before any push.
+
+### 3.11 Not gated
 
 - The rollback behaviour of §3.7 (no older kernel boots in CI against an
   index-root volume). Recorded, not verified.
