@@ -57,7 +57,7 @@ Older checkpoints are in `docs/archive/SESSION_HANDOFF-2026-10-17.md`.
 
 ## Next
 
-- **C2.2 (DDR-1213, DDR-1216), in the operator's order (7600310981, 7682196520, 7724035606):** P1, P2a, P2b, P2c and the DDR-1216 design are merged. Next: P3 (#202), then rebuild P4, P5, DDR-1216 P1 (locks; P1.4's DDR-967 wait of 2000 ticks goes with it) and P2 (owner and mode), each with its mutants in CI, at most 3 runs at a time.
+- **C2.2 (DDR-1213, DDR-1216), in the operator's order (7600310981, 7682196520, 7724035606):** P1, P2a, P2b, P2c, P3 (#202) and the DDR-1216 design are merged. Next: P4 (#203, open), then the rebuilt P5, DDR-1216 P1 (locks; P1.4's DDR-967 wait of 2000 ticks goes with it) and P2 (owner and mode), each with its mutants in CI, at most 3 runs at a time.
 - **Carried from #196's review (Minor, both fail closed today):** `pack_init` keeps `PK_BAD` when its one-page allocation fails, so a later `probe_get` never retries and reports `why=pack` (return `-ENOMEM`, leave `PK_UNINIT`); `boot_test.sh` passes `QEMU_PROBEPACK` to `-fw_cfg` without doubling commas (`${QEMU_PROBEPACK//,/,,}`, as `QEMU_PROBES` does). Both go into DDR-1215's next phase PR.
 - Then C1.6 P4 (shared text, needs C2.1), then Phase 2 onward by `Needs`. C11.1 stays last.
 - **C2.1 gaps, recorded:** no mutant shows the at-rest scan (arm C), arm D or arm K red (P1b); a failing swap device is not gated (A2.18, and so A4.11); a floor regression under 16 frames is not gated (A2.20); repayment (A4.10, M23c) is timing-dependent and not gated; a thread that never makes a syscall is not made to repay. P4b: the soft limit counts evictable 4 KiB leaves only (DDR-1190 A6.7, kept on review).
