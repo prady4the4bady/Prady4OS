@@ -8695,14 +8695,16 @@ QEMU (TCG) only, not verified on real hardware.
 - Gates: `smoke-vfs-bigwrite` arm B re-pointed to `ext5=4096`, new arms X1
   (`n=64 rd=262144 ok=1`) and X2 (`ok=3`); `smoke-fs-sfs-rw` self-test arms X3
   (`tomb=8 runs=13 n=12`), X4 (`rd=1 cnt=8 feat=1`), X5 (`size=6000 ok=1
-  runs=13`). Mutants V30 to V35.
+  runs=13`), X6 (`ok=3`, DDR-1217 §2.9: unaligned reads straight from
+  `sfs_read`, since ring-3 reads arrive page-aligned and could not see a
+  late search). Mutants V30 to V35; V32 targets X6.
 - DDR-1217 §2.8: the BIGWRITE probe is spawned after the free-space GC check.
   With X1 running inside the GC window the check read `grew=491` (threshold
   170, unchanged); moved, it reads `grew=92`.
 - Local (QEMU, TCG): zero warnings; `kernel.bin` 1,790,528 B, `LOCKDEP=1`
-  1,811,008 B (89,536 B under the 1,900,544 B gate). On this build smoke-vfs
-  (`grew=92`), smoke-pagecache, smoke-vfs-bigwrite, smoke-fs-sfs-rw,
-  smoke-mkfs-sfs and smoke-shell PASS; smoke-fs passed on the build before the
-  §2.8 move.
+  1,811,008 B before X6 (89,536 B under the 1,900,544 B gate). smoke-vfs
+  (`grew=92`), smoke-pagecache, smoke-vfs-bigwrite, smoke-mkfs-sfs and
+  smoke-shell PASS on the §2.8 build, smoke-fs on the build before it;
+  smoke-fs-sfs-rw (X6 `ok=3`) and smoke-shell PASS with X6.
 
 QEMU (TCG) only, not verified on real hardware.

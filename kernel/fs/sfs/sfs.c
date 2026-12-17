@@ -2387,8 +2387,8 @@ static int sfs_get_tag(struct sfs_ctx *c, uint64_t ino, void *out, uint32_t len)
 
 /* LZ4 + tag self-test (slice 4i, destructive). 7 = all passed. */
 /* DDR-1217 P1 self-test (destructive): files of 12 appends of 3000 B, so 4
- * inline and 8 overflow extents. Prints the X3, X4, X5 lines; returns a
- * bitmask (1 X4, 2 X5, 4 X3), 7 when all hold. */
+ * inline and 8 overflow extents. Prints the X4, X6, X5, X3 lines; returns a
+ * bitmask (1 X4, 2 X5, 4 X3, 8 X6), 15 when all hold. */
 #define XST_PART 3000u
 #define XST_N    12u
 static void xst_fill(uint8_t *w) {
@@ -2461,6 +2461,28 @@ int sfs_selftest_xext(struct blk_device *bd) {
     xst_line("X4", " rd=", rd, " cnt=", cnt, " feat=", feat);
     if (rd && cnt == 8 && feat)
         result |= 1;
+
+    /* X6 (DDR-1217 §2.9): 20 B read straight from sfs_read (no page cache),
+     * starting 10 B before overflow extents 5, 7 and 11, so the search must
+     * find the extent before the boundary. */
+    uint64_t x6 = 0;
+    if (rd) {
+        static const uint32_t at[3] = { 5, 7, 11 };
+        for (int k = 0; k < 3; k++) {
+            uint64_t o = (uint64_t)at[k] * XST_PART - 10;
+            memset(r, 0, 20);
+            if (sfs_read(c, &f, o, r, 20) == 20 && memcmp(r, w + o, 20) == 0)
+                x6++;
+        }
+    }
+    {
+        kline k; kline_init(&k);
+        kline_s(&k, "[sfs] xext X6 ok="); kline_d(&k, x6);
+        kline_s(&k, " .\r\n");
+        kline_emit(&k);
+    }
+    if (x6 == 3)
+        result |= 8;
 
     /* X5: truncate to 6000 B (inside the inline part): size, content, and
      * all 13 old runs (4 inline, 8 overflow, the inode block) queued. */

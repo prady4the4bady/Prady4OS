@@ -4066,7 +4066,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * and X5 lines print inside the self-test. */
                 int xr = sfs_selftest_xext(sbd);
                 kputs("[sfs] xext ");
-                kputs(xr == 7 ? "overflow extents OK\r\n" : "FAIL\r\n");
+                kputs(xr == 15 ? "overflow extents OK\r\n" : "FAIL\r\n");
 
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
