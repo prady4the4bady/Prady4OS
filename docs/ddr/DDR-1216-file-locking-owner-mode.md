@@ -719,8 +719,14 @@ Details P2.1 leaves open or states differently from the tree:
   commit is the transaction's). `sfs_do_create`'s `memset` is the only
   place a fresh inode is made; every other writer reads the current block
   first, so the mode survives writes, truncates and link-count changes.
-- **Arms.** W1, W2 and W5 on the SFS run after FL15 (P1.6 ended there), W4
-  on the FAT32 run after FL1F. W3k is bit 2048 of `sfs_selftest_journal`.
+- **Arms.** W1 and W2 on the SFS run after FL15 (P1.6 ended there), W4 on
+  the FAT32 run after FL1F. W3k is bit 2048 of `sfs_selftest_journal`.
+- **W5 runs in VFSTEST3, not the SFS run** (P2.1 item 2 said the SFS run).
+  `/ext4` is routed only for paths on the system root (DDR-1213 P4.1), and
+  the SFS run is rooted on SFS, so its open of `/ext4/EXT4.TXT` was
+  `-ENOENT` (first local boot: `PRADYOS_VFS_W5 r=-1002`, the probe's
+  open-failure code). VFSTEST3 is the system-rooted run that already does
+  M1 to M3 through `/sfs` and `/fat`; W5 follows `arm_m`.
 - **`smoke-vfs` gains `ext4-image`** (P2.1 item 2). Its ext4 disk is attached
   by `boot_test.sh` whenever `build/ext4.img` exists, so a local tree that
   already has the image boots the same disks as CI.
