@@ -64,6 +64,24 @@ static uint32_t fat_next(struct fat32_ctx *c, uint32_t clus) {
     return rd32(rd_fat(c, sec), off) & 0x0FFFFFFFu;
 }
 
+/* DDR-1213 P3.4: checked forms for dir_scan, whose result the name cache
+ * keeps. A failed read returns 0 / sets *err to -EIO; the buffer would still
+ * hold the previous sector. */
+static uint8_t *rd_data_chk(struct fat32_ctx *c, uint32_t lba) {
+    if (c->bd->read(c->bd, lba, (void *)(uintptr_t)c->scratch, 1) != 0)
+        return 0;
+    return (uint8_t *)(uintptr_t)c->scratch;
+}
+static uint32_t fat_next_chk(struct fat32_ctx *c, uint32_t clus, int *err) {
+    uint32_t sec = c->fat_start + (clus * 4) / 512;
+    uint32_t off = (clus * 4) % 512;
+    if (c->bd->read(c->bd, sec, (void *)(uintptr_t)c->fatbuf, 1) != 0) {
+        *err = -EIO;
+        return 0;
+    }
+    return rd32((uint8_t *)(uintptr_t)c->fatbuf, off) & 0x0FFFFFFFu;
+}
+
 static uint32_t clus_first_sector(struct fat32_ctx *c, uint32_t clus) {
     return c->data_start + (clus - 2) * c->spc;
 }
@@ -133,7 +151,8 @@ static int ci_eq(const char *a, int alen, const char *b, int blen) {
  *                  the 8.3 short name otherwise.
  *   want == NULL : return the `index`-th visible entry, filling name_out with its
  *                  long name (or 8.3 name). `.`/`..` are surfaced.
- * Reconstructs VFAT long names (UTF-16 -> ASCII). Returns 0 on hit, -1 at end. */
+ * Reconstructs VFAT long names (UTF-16 -> ASCII). Returns 0 on hit, -1 at end,
+ * -EIO when a directory or FAT sector read fails (DDR-1213 P3.4). */
 static int dir_scan(struct fat32_ctx *c, uint32_t dir_clus, const char *want, int wlen,
                     int index, char *name_out, struct dirent_info *out) {
     int count = 0;
@@ -147,7 +166,9 @@ static int dir_scan(struct fat32_ctx *c, uint32_t dir_clus, const char *want, in
     uint32_t clus = dir_clus;
     while (valid_chain(clus)) {
         for (uint32_t s = 0; s < c->spc; s++) {
-            uint8_t *sec = rd_data(c, clus_first_sector(c, clus) + s);
+            uint8_t *sec = rd_data_chk(c, clus_first_sector(c, clus) + s);
+            if (!sec)
+                return -EIO;                   /* P3.4: not a hit or a miss */
             for (int e = 0; e < 16; e++) {
                 uint8_t *de = sec + e * 32;
                 if (de[0] == 0x00) return -1;          /* end of directory */
@@ -221,7 +242,10 @@ static int dir_scan(struct fat32_ctx *c, uint32_t dir_clus, const char *want, in
                 return 0;
             }
         }
-        clus = fat_next(c, clus);
+        int err = 0;
+        clus = fat_next_chk(c, clus, &err);
+        if (err)
+            return -EIO;
     }
     return -1;
 }
@@ -573,7 +597,10 @@ static int fat32_create(void *ctx, const char *path, struct vfs_file *out) {
     if (!dir)
         return -1;
     struct dirent_info ex;
-    if (dir_scan(c, dir, leaf, leaf_len, 0, 0, &ex) == 0)
+    int er = dir_scan(c, dir, leaf, leaf_len, 0, 0, &ex);
+    if (er == -EIO)
+        return -EIO;                             /* P3.5: not "absent" */
+    if (er == 0)
         return -1;                               /* already exists */
 
     uint32_t slot_clus; uint16_t slot_off;
@@ -789,7 +816,10 @@ static int fat32_rename(void *ctx, const char *old_path, const char *new_path,
      * comp_key folds to one 8.3 key. Compared by entry location, not by path
      * string, because the strings differ while the record does not. */
     struct dirent_info nd;
-    int have_dst = (dir_scan(c, ndir, nleaf, nlen, 0, 0, &nd) == 0);
+    int dr = dir_scan(c, ndir, nleaf, nlen, 0, 0, &nd);
+    if (dr == -EIO)
+        return -EIO;                             /* P3.5: not "absent" */
+    int have_dst = (dr == 0);
     if (have_dst) {
         if (nd.ent_clus == od.ent_clus && nd.ent_off == od.ent_off)
             return 0;                            /* POSIX no-op */
@@ -937,7 +967,10 @@ static int fat32_lookup(void *ctx, uint64_t dir, const char *name, int len,
         clus = first ? first : c->root_clus;
     }
     struct dirent_info di;
-    if (dir_scan(c, clus, name, len, 0, 0, &di) != 0)
+    int sr = dir_scan(c, clus, name, len, 0, 0, &di);
+    if (sr == -EIO)
+        return -EIO;                             /* P3.4: not cached */
+    if (sr != 0)
         return -ENOENT;
     *child = ((uint64_t)di.ent_clus << 16) | di.ent_off;
     *is_dir = (di.attr & ATTR_DIRECTORY) != 0;
