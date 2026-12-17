@@ -2717,7 +2717,7 @@ void vfs_ofd_get(struct vfs_ofd *o) {
 void vfs_ofd_put(struct vfs_ofd *o) {
     if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) == 0) {
         struct vfs_inode *ino = o->ino;
-        lk_remove(VFS_LK_FLOCK, 0, ino, o, 0, 0);   /* DDR-1216: V19 skip */
+        /* MUTANT V19: no flock drop */
         kfree(o);
         if (ino)
             vfs_inode_put(ino);           /* DDR-1213 P2b */
