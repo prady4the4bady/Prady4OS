@@ -1731,6 +1731,91 @@ one is from the passing and failing boots side by side.
   - L6 has no mutant of its own: V4d (P2, target I5) also turns it red, and a
     second mutant of the same `O_TRUNC` line would be the same mutant.
 
+#### P5.1 How P5 is built (design before code, Dec 17)
+
+This fixes P5's encoding, driver contract and arm texts. A first P5 build
+was lost unpushed in the Dec 17 container change; this is written fresh
+from §2 P5 above and the code on `c22-p4`.
+
+**Link count on SFS.** `struct sfs_inode.reserved0` holds the file's extra
+names: links minus one. It is 0 on every inode written so far, so an
+existing file reads as one link. That is the operator's Q1 placement
+(#45 7600369636) with no format change. A count above 65535 extra names is
+refused with `-EMLINK` (31, new in `errno.h`). Every SFS inode rewrite
+(`sfs_write`, `sfs_truncate`) reads the whole record and writes it back, so
+the count survives them.
+
+**Driver contract.**
+- New op `link(ctx, old_path, new_path)`: 0, or a negative errno.
+- `unlink` and `rename` may return **1**: the call succeeded and the inode
+  it took a name from (unlink's target, rename's replaced destination)
+  still has another name. The VFS then does not orphan or rekey that inode,
+  does not release it, and drops none of its cached pages; it returns 0 to
+  its caller. FAT32, pdrive and ext4 never return 1.
+- New op `links(ctx, f)`: the file's link count. `fstat` reports it as
+  `st_nlink`; a driver without the op reports 1.
+
+**SFS.**
+- `sfs_link`: walk the old path to its inode; a directory is `-EPERM`
+  (POSIX allows it, and SFS's emptiness rules assume one parent). Walk the
+  new path's parent; a live entry there is `-EEXIST`. Then in one
+  transaction: rewrite the inode copy-on-write with the count raised, queue
+  the old inode block, insert the new name. One commit. A failed insert
+  restores `root_btree` and `next_free`, as `sfs_rename` does (P2b.5).
+- `sfs_unlink` of a file with extra names: rewrite the inode with the count
+  lowered, tombstone the name, queue nothing, add no orphan; one commit;
+  return 1. A file with no extra names behaves as today.
+- `sfs_rename`: when old and new resolve to the same inode, return 0 and
+  change nothing (POSIX; today it compares directory keys and removes the
+  old name). When it replaces a file: with extra names, lower its count in
+  the same commit and return 1; with none and `dst_held`, orphan it, as
+  today; with none and not held, queue its runs in the same commit (today
+  they leak until reformat).
+
+**VFS.** `vfs_link(cap, mnt, old, new)` routes both paths (P4.1) and returns
+`-EXDEV` when they land on different mounts. It needs `CAP_FS_WRITE`, takes
+the mount lock and drops the new name's cache entry (P3.1) before the
+driver call. A driver without `link` gives `-EPERM` when it can create
+files (FAT32, pdrive; operator Q3) and `-EROFS` (30, new) when it cannot
+(ext4). `unlink_r` and `rename_r` treat 1 as above.
+
+**Syscall.** `SYS_LINK` 132 (`kernel/syscall/syscall.h`: 131 is the highest
+defined; `MAX_SYSCALLS` 192). `(old, new) -> 0 | -errno`. A rollback task
+(`t->rb_log`) gets `-EPERM`, as for rename. Errors pass through except a
+bare -1, which becomes `-ENOENT`.
+
+**Gate: `smoke-vfs` arms.** L4 runs in the FAT32-rooted run, the rest in the
+SFS-rooted run. `n` is `st_nlink` from `fstat`.
+| Arm | Expected |
+|---|---|
+| L1 link a to b; both report 2; bytes written through a read through b | `PRADYOS_VFS_L1 link=0 na=2 nb=2 same=1` |
+| L2 unlink a; b reads, reports 1 | `PRADYOS_VFS_L2 unlink=0 rd=1 n=1` |
+| L3 unlink b; the free count rises by the file's units, as I3 counts | `PRADYOS_VFS_L3 unlink=0 freed=1` |
+| L4 link on FAT32 | `PRADYOS_VFS_L4 r=-1` |
+| L5 open of the new name fails, link succeeds, open succeeds | `PRADYOS_VFS_L5 miss=1 link=0 open=1` |
+| L6 link a to b; 8 bytes; `open(a, O_TRUNC)`; b's size and count | `PRADYOS_VFS_L6 size=0 n=2` |
+| L7 link a to b; open b (fd1); unlink a; open b (fd2); write via fd2, read via fd1 | `PRADYOS_VFS_L7 got=1` |
+| L8 link b to c; rename a over b; c reports 1; unlink c frees | `PRADYOS_VFS_L8 n=1 freed=1` |
+| L9 link a to b; rename a to b; both open, count 2 | `PRADYOS_VFS_L9 rename=0 a=1 b=1 n=2` |
+
+**Mutants** (§2 P5's list), each to be red in CI on its own arm:
+V11 unlink ignores the count (frees, no decrement; L2 `n=2`), V12 link does
+not raise the count (L1 `na=1`), V13 FAT32 gets a `link` op returning 0
+(L4 `r=0`), V14 `vfs_link` drops no cache entry (L5 `open=0`), V15
+`unlink_r` treats 1 as 0 (L7: the second open makes a new inode, `got=0`),
+V16 `sfs_rename` leaves the replaced count (L8 `n=2`), V17 `sfs_rename`
+compares keys, not inodes (L9 `a=0`). L6 has no mutant (V4d covers its line,
+§2 P5).
+
+**Vacuity** on `c22-p4` (no link syscall): every L arm's `link` call gets
+`-ENOSYS` from the empty syscall slot, so L1, L5, L6, L7, L8 and L9 print
+failure values; L2 and L3 follow from L1's failure; L4 prints `-38`, not
+`-1`.
+
+**Not gated:** `-EMLINK`, `-EROFS` (no ext4 in `smoke-vfs`), a directory
+link's `-EPERM`, a rename over an unheld last name freeing its runs on its
+own (L8 covers it only with a link), a failed link insert's rollback.
+
 ## 3. Costs and limits
 
 - Size: P1 to P5 add code to `kernel.bin`. With #186's 1,900,544 B gate
