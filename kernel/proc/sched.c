@@ -2212,6 +2212,7 @@ static void sched_reap_deferred(void) {
  * unlinked and not running anywhere. Freeing outside g_sched_lock keeps that
  * leaf lock short (the reaper otherwise held it across vmm teardown). */
 static void sched_free_tcb(struct tcb *t) {
+    { void vfs_lock_exit(int pid); if (t->is_user) vfs_lock_exit((int)t->tgid); }   /* MUTANT V24c */
     /* rq-2 D4: the victim may still be executing on its kernel stack (a ZOMBIE
      * mid-final-switch). Wait for its owner CPU's finish_task_switch release
      * before freeing that stack — this is what replaces rq-1's
@@ -3828,7 +3829,7 @@ static void sched_exit_common(int status, int group) {
     }
     if (current_thread->is_user && last) {
         { void vfs_lock_exit(int pid);             /* vfs.c, DDR-1216 P1.3 */
-          vfs_lock_exit((int)current_thread->tgid); }   /* V23: skip */
+          (void)vfs_lock_exit; }   /* MUTANT V24c: moved to sched_free_tcb */
         /* DDR-1171: a REJECTED rollback task undoes its filesystem effects here,
          * in its own context (its cap + root mount) and at the one point it can
          * no longer write, so the replay cannot race its own writes. */
