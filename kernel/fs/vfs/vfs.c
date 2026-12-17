@@ -2510,7 +2510,7 @@ static int lk_posix_apply(int pid, struct vfs_inode *ino, uint64_t s, uint64_t e
             p[np++] = (struct lk_piece){ l->start, l->end, l->type };
             continue;
         }
-        /* V21: an unlock keeps no pieces (continue here when type == 0). */
+        if (type == 0) continue;   /* MUTANT V21 */
         if (l->start < s)                                 /* left piece     */
             p[np++] = (struct lk_piece){ l->start, s, l->type };
         if (l->end > e)                                   /* right piece    */
