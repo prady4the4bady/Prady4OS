@@ -1891,6 +1891,36 @@ one is from the passing and failing boots side by side.
 - The harness hazard is recorded: any probe that writes on a mount a
   sovereign probe discards must `fsync` before it relies on the bytes.
 
+#### P4.4 A second `..` past a child's root (Codex on #203, Dec 17)
+
+**Finding.** Codex on #203 (review of `8745452`): `/sfs/../../HELLO.TXT`
+leaves the child at the first `..`, and the rest, `/../HELLO.TXT`, goes to
+the system root unchanged.
+
+**Trace.** In `vfs_route` the `up` branch copies the remainder from the
+`..` onwards and loops. The next hop's first component is `..`, which is no
+prefix, so the loop ends and the root's filesystem receives
+`/../HELLO.TXT`. Neither FAT32 nor SFS has a `..` record in its root
+directory, so the open fails, where POSIX resolves `/..` to `/`. M3 tests
+one `..` only, so no arm sees this.
+
+**Change.**
+- When the walk leaves a child, `.` and `..` components at the front of
+  the remainder are dropped before it is resolved on the system root: the
+  root is its own parent. That is the whole fix, in the `up` branch only.
+- A path that starts on the system root with no prefix is still passed
+  through byte for byte (P4.1): `/../HELLO.TXT` typed directly keeps
+  today's result. Only a remainder that the router produced is clamped,
+  and no such path existed before P4.
+- **Arm M3B:** `/sfs/../../HELLO.TXT` reads the root's `HELLO.TXT`,
+  `PRADYOS_VFS_M3B up2=1`.
+- **Mutant V9d:** delete the clamp's `..` clause (the `.` clause and the
+  slash skip stay), which hands the root `/../HELLO.TXT` as before.
+  Target M3B (`up2=0`). Vacuity: M3B is
+  red on the tree before this change only if the root's filesystem does
+  not resolve `/..`; V9d, which is that tree's router, is screened locally
+  before CI and must be red on M3B alone.
+
 ### P5. Hard links
 
 - New syscall `SYS_LINK` (next free NSI number when it lands; 132 today,
