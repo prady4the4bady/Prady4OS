@@ -594,6 +594,40 @@ count reaches 0 while the setter's description still names the inode.
   nothing; it does not show they fix anything. Both are labelled
   "not verified" until a gate can reach them.
 
+## P1.6 The rebuild (design before code, Dec 17)
+
+The P1 code written Dec 15 (FL1 to FL15 with P1.3 and P1.4) was never
+pushed and was lost in a container change (SESSION_HANDOFF, Dec 17). It is
+rebuilt from §2 and P1.1 to P1.5, on `c22-p5` (DDR-1213 P5's `SYS_LINK` 132
+is the number before ours). Details the earlier sections leave open:
+
+- **Numbers.** `SYS_FLOCK` 133 and `SYS_FCNTL` 134 are free on `c22-p5`
+  (`kernel/syscall/syscall.h`); `EDEADLK` 35 and `ENOLCK` 37 are free in
+  `errno.h`.
+- **FL1 on FAT32 prints its own label**, `PRADYOS_VFS_FL1F`, with the same
+  values. With one label the `VFS_SENT` pattern is met by either run, so the
+  FAT32 run could fail unseen.
+- **Where the code is.** The pool, the waiters, the deadlock walk and the
+  release paths are in `vfs.c` (P1.1 item 1); `fd_free_ex(t, fd, posix)` in
+  `fd.c` carries the close rule and clears the slot before it releases
+  anything (P1.5); `fd_free` is `fd_free_ex(.., 1)` (close, `dup2`, exec);
+  the exit drop and `sched_free_tcb` pass 0 (P1.3).
+- **Copy-on-write.** A page present at a fork is copy-on-write, and the
+  kernel's copyout into one can fail (DDR-1213 P2b.1). Every buffer the arms
+  hand to a syscall that writes it (pipe reads, `F_GETLK`, `wait4` status,
+  `clear_tid`) is written by the probe first.
+- **libc.** musl's `flock()` and `fcntl()` are not checked to reach 133 and
+  134; the probe calls the syscalls directly. Follow-up, as §2.3 allows.
+- **The probe has no writable statics.** `vfstest.elf` is one `R E` load
+  segment that also holds `.lbss` (`-mcmodel=large`), so a store to a static
+  faults (first rebuild boot: user #PF `err=7` at the store to FL13's
+  `clear_tid` word). FL13 and FL15 put the thread's `clear_tid` word in the
+  first word of its own anonymous mapping, below the stack it grows down from.
+
+Arms, sentinels and mutants are those of §2.5, §2.6, P1.2 and P1.3 (FL1 to
+FL15; V18 to V24, V24b to V24d), plus FL1F, which has no mutant of its own:
+V18 to V24 act on both runs alike.
+
 ## P2.1 How P2 is built (design before code, Dec 15)
 
 Reading the gates before writing P2 showed two arms of §3.4 that cannot run
