@@ -1397,6 +1397,110 @@ runs" and drops the orphan, the same leak item 2 closed one call higher.
   rename does not drop the target's entry (D3 red); **V8** the cache never
   fills (D1 red).
 
+#### P3.1 How P3 is built (design before code, Dec 17)
+
+The first build of P3 was lost with its container before it was pushed; this
+section is the design it is rebuilt from.
+
+**Table.** Per mount, 32 direct-mapped slots, each holding (parent ident,
+name of at most 40 bytes) to (child ident, is-directory), or a negative entry.
+The slot is chosen by a hash of the parent and the name; a new entry replaces
+whatever the slot held. The root directory is parent ident 0, which no
+driver uses for a file: an SFS ident is an inode number (0 is a tombstone),
+and a FAT32 ident is `ent_clus << 16 | ent_off` with `ent_clus >= 2`. The table
+is read and written only with the mount lock held, so it needs no lock of its
+own. `vfs_mount` and `vfs_unmount` clear the mount's slots.
+
+**Driver ops** (both optional; a driver without them is not cached and keeps
+whole-path `fs->open`):
+- `lookup(ctx, dir, name, len, &child, &is_dir)`: one component in one
+  directory. 0 on a hit, `-ENOENT` when the name does not exist, another
+  negative value on any other failure (which is never cached). The child
+  ident it returns is the one `fs->ident` gives for the opened file, so a
+  hit can find the file's inode in P2's table.
+  - SFS: `sfs_do_lookup` in the parent's directory, then `sfs_is_dir`.
+  - FAT32: the directory's first cluster comes from its own entry (the root
+    for ident 0), then `dir_scan`.
+- `open_ident(ctx, ident, &vfs_file)`: the handle from the ident alone.
+  `-ENOENT` if the file is gone, `-EISDIR` for a directory.
+  - SFS: the inode's block through the B-tree's inode key, as `sfs_open` does.
+  - FAT32: the one entry at the ident's place; a free or deleted slot is
+    `-ENOENT`.
+
+**Open.** `vfs_open` and `vfs_open_desc` (not create) walk the path one
+component at a time through the table, calling `lookup` on a miss and
+caching what it answers, `-ENOENT` included. A negative hit, or a file in the
+middle of the path, fails the open as the driver's walk would. The final
+component must be a file. Then:
+- `vfs_open_desc` takes the inode from P2's table if it holds the ident,
+  and calls no driver op at all;
+- otherwise `open_ident` builds the handle. If it answers `-ENOENT`, the
+  mount's table is cleared and the open falls back to `fs->open` (the check
+  the design asked for; it cannot fire while every name change drops its
+  entry).
+
+A path with a `.` or `..` component, a component longer than 40 bytes, or
+an empty component is not cached: it goes to `fs->open` unchanged.
+
+**Dropping entries.** `vfs_create`, `vfs_open_desc` (create), `vfs_unlink`
+and `vfs_rename` (both names) drop entries under the mount lock, before the
+driver op:
+- SFS (`nc_exact` set): the one (parent, name) entry. The parent is resolved
+  through the table first. If it cannot be resolved (a missing intermediate
+  that `sfs_create` would make), the whole table is cleared, since the new
+  directory would turn a cached negative entry stale. Exact drops are safe
+  on SFS because a name is its bytes, a file has one name until P5, and an
+  inode number is never reused (`next_inode` only grows), so an entry keyed
+  by a removed directory can never be reached again.
+- FAT32 (`nc_exact` clear): the whole table. A FAT32 file answers to more
+  than one spelling (case folding, and the 8.3 alias of a long name), so a
+  negative entry for one spelling could survive a create under another.
+  FAT32's unlink and rename refuse directories (`fat32.c:710`, `:784`) and
+  its create makes none, so a directory's ident never changes under the VFS.
+- `vfs_txn_abort` clears the whole table: an abort can undo a create.
+
+**The gate's counters.** A probe op, `VFS_PC_NCWATCH` on an fd, names that
+fd's file as the mount's watched ident and zeroes two counters: `looks`
+(`lookup` calls that answered the watched ident) and `hits` (table hits that
+answered it as the final component). `VFS_PC_NCLOOK` and `VFS_PC_NCHIT`
+read them. Counting only the watched ident keeps other probes, which create
+and remove files on the same mounts at the same time, out of the count.
+
+**Arms** (run on both mounts; on SFS they print D1S, D2S, D3S):
+- **D1**: open the file once, watch it, then 100 open/read/close cycles. The
+  gate needs `ok=1 bad=0`, where ok is `hits + looks == 100` and
+  `looks <= 5`. On a quiet mount the result is 100 hits and 0 lookups; the
+  bound allows for another probe clearing a FAT32 table a few times. Under
+  V8 (never fills) it is 0 hits and 100 lookups. A cache that is bypassed
+  altogether gives 0 and 0, so the sum is checked too. FAT32 uses the
+  image's `/DOCS/NOTE.TXT` (FAT32 create makes no directories); SFS creates
+  `/D1D/D1.TXT`.
+- **D2**: an open of a missing name fails (`miss=1`), a create of it
+  succeeds, and a plain open of it then succeeds (`open=1`).
+- **D3**: write "aaaa" to a, "bbbb" to b; open b and keep it open, so the
+  cache holds b's entry and b's inode stays alive after the rename; rename a
+  over b; open b and read it: "aaaa" (`a=1`). Expected
+  `rename=0 held=1 a=1`.
+
+**Mutants:**
+- **V6**: create drops nothing (both create paths). Target D2 and D2S
+  (`open=0`).
+- **V7**: rename drops the old name's entry but not the new name's. Target
+  D3S (`a=0`: the open of b returns the held old b). D3 on FAT32 stays
+  green, because the old name's drop already clears the whole FAT32 table.
+- **V8**: nothing is ever cached. Target D1 and D1S (`ok=0`, 100 lookups).
+
+**Vacuity**, each arm on the tree its mutant makes: under V6 the stale
+negative entry fails the third open; under V7 old b is an orphan still on
+disk, so `open_ident` succeeds and returns its bytes; under V8 every open
+calls `lookup`. On the tree before P3 none of the D lines exist.
+
+**Not gated:** the fallback when `open_ident` answers `-ENOENT` (no tree
+with correct dropping reaches it); the `.`/`..` and long-name bypass; the
+32-slot replacement.
+
+QEMU (TCG) only, not verified on real hardware.
+
 ### P4. Mount points
 
 - A small mount-point table: a path prefix in the root mount names another
