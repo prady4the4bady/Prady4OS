@@ -1650,8 +1650,8 @@ Two findings on `2bce02f`, both checked against the code.
      destination lookup.
    - Every other `bt_search` caller already treats nonzero as "not there" and
      writes nothing on it (`sfs_open`, `sfs_open_ident`,
-     `inode_block_of_root`, `sfs_open_version`). `sfs_inode_runs` reports no
-   runs, so a reclaim on a failed read leaks blocks instead of freeing them.
+     `inode_block_of_root`, `sfs_open_version`). P3.6 corrects what this
+     item said about `sfs_inode_runs`.
    - Unchanged and recorded with the P3.3 follow-up: `bt_insert`, `bt_delete`
      and the data and inode reads outside the lookup chain still use
      unchecked `rd_block`. P3 does not cache their results.
@@ -1661,6 +1661,25 @@ this rule when P5 is brought up to date.
 
 **Not gated.** Both need a failed device read at one exact place, and there is
 no block-device fault injection. D1 to D4S and their mutants are unchanged.
+
+#### P3.6 `sfs_inode_runs` keeps the orphan on a failed read (CodeRabbit on #202, Dec 17)
+
+P3.5 said `sfs_inode_runs` would report no runs on `-EIO`, a leak. That was
+wrong (CodeRabbit 4958186361). It treats any search result other than
+`-ENOMEM` as "no such inode" and returns 0 runs. Its orphan callers,
+`sfs_release` and the mount's orphan pass, then drop the orphan record, so
+the blocks are lost for good instead of being retried at the next mount.
+Its inode-block read is unchecked too: a failed read leaves the page as the
+allocator gave it, and its bytes would be freed as extents, which corrupts
+the free list.
+
+Fix: `sfs_inode_runs` returns -1 when the search gives `-EIO`, as for
+`-ENOMEM`, and reads the inode block with `rd_block_chk`, returning -1 when
+that read fails. Both orphan callers already keep the record on -1
+(DDR-1213 P2c.3). `sfs_unlink`'s own reclaim already reads -1 as "no runs":
+the name goes and the blocks leak, as on `-ENOMEM` before.
+
+**Not gated** (no block-device fault injection).
 
 ### P4. Mount points
 
