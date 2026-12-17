@@ -2599,8 +2599,7 @@ static long lk_set(uint8_t kind, struct vfs_inode *ino, struct vfs_ofd *ofd, int
         }
         if (!block) { r = -EAGAIN; break; }
         if (kind == VFS_LK_POSIX && lk_deadlock(pid, ino, s, e, type)) { r = -EDEADLK; break; }   /* V22: 0 */
-        if (signal_interruptible(t) || signal_kill_pending(t) ||
-            signal_fatal_pending(t)) { r = -EINTR; break; }      /* V24: skip */
+        (void)t;   /* MUTANT V24: no signal recheck */
         if (!w) {
             for (int i = 0; i < VFS_LK_WAITERS; i++)
                 if (!g_lkw[i].t) { w = &g_lkw[i]; break; }
