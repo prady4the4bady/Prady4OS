@@ -63,8 +63,10 @@ touch `struct sfs_inode` (§2.1).
   the slot's 264-byte union), where `fpos` is the file offset of its first
   byte. The unused `ext { start; count; }` union member goes.
 - **Bounds.** At most `SFS_MAX_XEXT = (1 << 20) - 4` overflow extents (the
-  key's 20 bits). The key holds an inode number below `1 << 42`. Past either
-  bound, `sfs_write` returns `-EFBIG`.
+  key's 20 bits); past it `sfs_write` returns `-EFBIG`. The key has room for
+  42 bits of inode number, and SFS inode numbers are 32-bit
+  (`vfs_file.cookie` is a `uint32_t`), so that side never binds. (The first
+  draft added a `1 << 42` check; the compiler showed it always false.)
 - **Feature bit `SFS_FEAT_XEXT` (1u << 3)** is set in the superblock by the
   first commit that writes an overflow record, and never cleared. It records
   the volume's shape for tools and a later fsck; this kernel does not need it
@@ -140,9 +142,13 @@ extents, is **not gated** (about a million appends; out of reach under TCG).
 
 | Arm | What | Sentinel |
 |---|---|---|
-| X3 | a file of 12 extents (8 overflow); unlink; every overflow record is a tombstone and 13 runs were queued | `[sfs] xext X3 tomb=8 runs=13 .` |
+| X3 | a file of 12 extents (8 overflow); unlink; every overflow record is a tombstone and 13 runs were queued (a context counter of queued `free_run` calls; B+ copy-on-write frees no nodes, so the count is exact) | `[sfs] xext X3 tomb=8 runs=13 n=12 .` |
 | X4 | the same 12-extent file, unmount, mount, read back byte-exact; `xext_count` and the feature bit survive | `[sfs] xext X4 rd=1 cnt=8 feat=1 .` |
 | X5 | truncate the 12-extent file to 6000 B: size, content, and all old runs queued | `[sfs] xext X5 size=6000 ok=1 runs=13 .` |
+
+A mutant first drafted for V32 (`fpos < want` for `<=`) is vacuous: it can
+only start the walk one extent early, and the walk skips an extent that
+does not overlap. Replaced before any run.
 
 Vacuity, checked before writing them: on the unfixed tree the fifth write
 returns `-27`, so B, X1 and X2 fail; the self-test does not exist, so X3 to X5
@@ -154,10 +160,40 @@ are missing.
 |---|---|---|
 | V30 | the overflow record is not inserted (count still bumps) | X1 (`ok=0`), X4 |
 | V31 | the read ignores overflow extents | X1 (`rd=16384`) |
-| V32 | the binary search takes the extent before the right one | X2 |
-| V33 | freeing skips the overflow records | X3 (`tomb=0 runs=5`) |
+| V32 | the search looks for the byte 20 past the one wanted, so a read starting 10 B before a boundary lands one extent late (X1's reads start on boundaries and stay right) | X2 (`ok=0`) |
+| V33 | unlink skips the overflow records | X3 (`tomb=0 runs=5`) |
 | V34 | the inode CoW drops `xext_count` | X4 (`cnt=0`) |
 | V35 | truncate frees inline runs only | X5 (`runs=5`) |
+
+### 2.8 The free-space GC check and the BIGWRITE probe (Dec 17)
+
+The first local run of P1 turned `smoke-vfs` and `smoke-shell` red on
+`[sfs] free-space GC FAIL` (`grew=491`, threshold 170), while
+`smoke-pagecache` on the same build passed (`grew=92`).
+
+**Mechanism.** The GC check (`kernel/main.c`, DDR-762-v2) measures the SFS
+volume's high-water mark (`next_free_block`) across ten create/write/fsync/
+unlink cycles on `root_smnt`. It assumes nothing else allocates on that
+volume during the window. The BIGWRITE probe is spawned on the same volume
+about 130 lines earlier and runs concurrently. Before P1 it wrote a few
+extents. X1 now writes 64 extents and inserts 60 overflow records, each a
+B+ copy-on-write commit that never frees its old nodes. In the failing boot
+the probe's arm B printed before the GC result and X1 after it
+(`build/gatelogs/vfs.log.fail-15626`, lines 568, 571, 587), so X1 ran inside
+the window. In the passing `smoke-pagecache` boot the GC result printed
+before BIGWRITE started. The overlap is a scheduling race, which also
+explains the spread on the unchanged tree (`grew=92` and `grew=126` on
+`cd1f447`, local).
+
+**Fix.** Spawn BIGWRITE after the GC check and the persisted free-list check,
+in the same scope, so nothing of the probe's runs in the measurement window.
+The threshold (170), the cycle count and every sentinel stay as they are.
+The probe's own arms do not depend on when it starts.
+
+**Gated by:** the existing GC check itself. With the spawn back in its old
+place the check is red on this tree (measured above); moved, it must be
+green in `smoke-vfs`, `smoke-shell` and `smoke-pagecache`. No new mutant:
+the change removes a confound and adds no behaviour.
 
 ## 3. P2: the on-disk free tree (outline; its own amendment before code)
 
