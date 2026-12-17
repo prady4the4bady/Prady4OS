@@ -909,6 +909,7 @@ static int comp_len(const char *p) {
 }
 
 static uint64_t inode_block_of(struct sfs_ctx *c, uint64_t ino, struct sfs_inode *in);
+static int sfs_kind(struct sfs_ctx *c, uint64_t ino);       /* DDR-1213 P3.3 */
 
 /* DDR-738: is `ino` a directory? The root inode is a directory by definition
  * (it predates any inode block on legacy volumes), so it never reads a block. */
@@ -1526,8 +1527,12 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
     if (sfs_do_lookup(c, parent, name, len, &ino) != 0)
         return -1;                              /* absent or already a tombstone */
 
-    /* A directory may only be removed when empty (no LIVE child of `ino`). */
-    if (sfs_is_dir(c, ino)) {
+    /* A directory may only be removed when empty (no LIVE child of `ino`).
+     * DDR-1213 P3.7: a failed type check is returned, not read as "a file". */
+    int kind = sfs_kind(c, ino);
+    if (kind < 0)
+        return kind;
+    if (kind) {
         char probe[256]; int cnt = 0;
         if (sfs_dir_walk(c, c->root_btree, ino, 0, &cnt, probe) == 1)
             return -1;                          /* not empty (ENOTEMPTY) */
@@ -1544,7 +1549,7 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
     /* DDR-1213 P5.1: a file with another name loses this one only: the
      * tombstone, then the count lowered, in one commit; nothing is freed or
      * orphaned, and 1 tells the VFS so. V11: skip this block. */
-    if (!sfs_is_dir(c, ino) && sfs_extra(c, ino) > 0) {
+    if (!kind && sfs_extra(c, ino) > 0) {        /* P5.3: kind from P3.7 */
         uint64_t sroot = c->root_btree, snext = c->next_free;
         uint64_t dkey = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
         struct sfs_leaf_slot t;
@@ -1668,7 +1673,10 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
         if (dst_ino == ino)
             return 0;                    /* P5.1: one file, two names: POSIX
                                           * no-op (V17: not this test) */
-        if (sfs_is_dir(c, dst_ino)) {
+        int dk = sfs_kind(c, dst_ino);   /* DDR-1213 P3.7 */
+        if (dk < 0)
+            return dk;
+        if (dk) {
             char probe[256]; int cnt = 0;
             if (sfs_dir_walk(c, c->root_btree, dst_ino, 0, &cnt, probe) == 1)
                 return -1;               /* destination directory not empty */
@@ -1745,7 +1753,10 @@ static int sfs_link(void *ctx, const char *old_path, const char *new_path) {
     if (sfs_walk(c, old_path, 0, &oparent, &oname, &olen) != 0 ||
         sfs_do_lookup(c, oparent, oname, olen, &ino) != 0)
         return -ENOENT;
-    if (sfs_is_dir(c, ino))
+    int k = sfs_kind(c, ino);                    /* DDR-1213 P5.3 */
+    if (k < 0)
+        return k;
+    if (k)
         return -EPERM;
     if (sfs_walk(c, new_path, 0, &nparent, &nname, &nlen) != 0)
         return -ENOENT;
