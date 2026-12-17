@@ -32,8 +32,10 @@
 #define EPIPE          32   /* broken pipe: write with no reader (DDR-787) */
 #define ESPIPE         29   /* illegal seek (non-seekable fd)       */
 #define ERANGE         34   /* result too large for the buffer      */
+#define EDEADLK        35   /* resource deadlock (DDR-1216 P1)      */
 #define ENAMETOOLONG   36   /* file name / string too long          */
 #define ENODEV         19   /* no such device (e.g. no GPU framebuffer) */
+#define ENOLCK         37   /* no locks available (DDR-1216 P1)     */
 #define ENOSYS         38   /* function not implemented             */
 #define ENOSPC         28   /* no space left (bounded kernel table full) */
 #define EFBIG          27   /* file too large (DDR-1089: SFS 4-extent ceiling) */

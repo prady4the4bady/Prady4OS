@@ -8630,4 +8630,11 @@ QEMU (TCG) only, not verified on real hardware.
 - Arms (`smoke-vfs`): L4 (FAT32 run) and L1 L2 L3 L5 L6 L7 L8 L9 (SFS run). P5.2: L1/L7 append (SFS appends only), L3/L8 use one 16 KiB file and `freed` is `delta >= 2` (measured 3 on the fixed tree).
 - **Locally:** zero warnings; `kernel.bin` default 1,753,632 B. smoke-vfs PASS three times, smoke-shell PASS, smoke-fs PASS (TCG). Rebuilt Dec 17 from DDR-1213 P5.1 after the container change.
 
+## 2026-12-17 — C2.2 locks: flock and fcntl record locks (DDR-1216 §2, P1.1 to P1.6)
+
+- `SYS_FLOCK` 133 and `SYS_FCNTL` 134 (`F_GETLK`/`F_SETLK`/`F_SETLKW`); `EDEADLK` 35, `ENOLCK` 37. A static pool of 256 lock records and 64 waiters in `vfs.c` under the leaf spinlock `g_lk_lk`, keyed by the inode-table entry (DDR-1213 P2b). `flock` locks belong to the open file description and go at its last close; POSIX locks belong to the thread group and go at any close of the file by that group (`fd_free_ex(.., 1)`), and at the group's last exit (`vfs_lock_exit`). The deadlock walk stops after 16 steps (`-EDEADLK`). Waiters sleep in `sched_block_timeout` and are woken by an unlock or a signal (`-EINTR`).
+- Exit: an `exiting` flag on the tcb keeps `sched_yield` from re-entering exit on a pending SIGKILL; the exit fd drop runs before `CLEARTID` and does not apply the POSIX close rule (P1.3). A POSIX set holds two inode references across the pool update (P1.5). `[vfs] locks left on free` is printed if an inode is freed with records on it. The DDR-967 boot wait is 2000 ticks (P1.4).
+- Arms (`smoke-vfs`): FL1F (FAT32 run) and FL1 to FL15 (SFS run).
+- **Locally:** zero warnings; `kernel.bin` default 1,774,112 B (`LOCKDEP=1` not built locally; CI checks it). smoke-vfs, smoke-shell, smoke-fs, smoke-pagecache PASS (TCG); no DDR-967 expiry. Rebuilt Dec 17 from DDR-1216 after the container change.
+
 QEMU (TCG) only, not verified on real hardware.

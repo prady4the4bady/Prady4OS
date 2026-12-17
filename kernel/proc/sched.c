@@ -1700,6 +1700,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->kmx_next        = 0;   /* DDR-1181: not waiting on any kmutex */
     t->uaccess_pins    = 0;   /* DDR-1190 A1.10; kmalloc does not zero (rule 11) */
     t->ofd_held        = 0;   /* DDR-1213 P1.3 */
+    t->exiting         = 0;   /* DDR-1216 P1.5 */
     t->tgid            = 0;   /* DDR-1181 P1c: set with pid by the user creators */
     t->is_thread       = 0;
     t->clear_tid       = 0;
@@ -2273,7 +2274,7 @@ static void sched_free_tcb(struct tcb *t) {
         }
     }
     for (int i = 0; i < FD_MAX; i++)
-        fd_free(t, i);
+        fd_free_ex(t, i, 0);            /* DDR-1216 P1.3: empty after exit */
     if (t->rb_log)                      /* DDR-1171: the rollback log page */
         aether_rb_free(t);
     if (t->caps)
@@ -3480,7 +3481,9 @@ void yield(void) {
      * syscall for a catchable signal needs an EINTR return at each loop, which
      * is a far larger change (DDR-1090 §3, and it is what would give the still
      * subject-less SA_RESTART a subject). */
-    if (current_thread->is_user &&
+    /* DDR-1216 P1.5: a thread already in sched_exit_common is doing what
+     * SIGKILL asks; a second exit on top of it would walk its fds twice. */
+    if (current_thread->is_user && !current_thread->exiting &&
         (current_thread->sig_pending & (1ull << SIGKILL)))
         sched_exit(-1);                     /* never returns */
 
@@ -3755,6 +3758,7 @@ static void sched_exit_common(int status, int group) {
     void agent_metrics_reap(uint32_t pid, uint64_t run_ticks, uint64_t dispatches);
     struct tcb *self = current_thread;
     struct mm *mm = self->mm;
+    self->exiting = 1;                 /* DDR-1216 P1.5: exit runs once */
 
     /* DDR-1188 A8 M6.2: a memory wait this thread never ended (killed in
      * yield() inside reclaim) is released here, once. */
@@ -3797,6 +3801,14 @@ static void sched_exit_common(int status, int group) {
         irq_restore(gfl);
     }
 
+    /* DDR-1216 P1.3: this thread's fds close now, at exit, in its own
+     * context, not when it is reaped: a zombie keeps no description and so
+     * no flock lock. No POSIX close rule here (a thread's exit is not the
+     * process's); the process's records go at its last exit below. */
+    for (int i = 0; i < FD_MAX; i++)
+        if (self->fdt.e[i].kind != FD_NONE)
+            fd_free_ex(self, i, 0);            /* V24b: 1 */
+
     /* DDR-1181 P1c: CLEARTID. Written while the mm is certainly still mapped
      * (this thread holds a reference until it is reaped). A bad address is
      * ignored, as on Linux. */
@@ -3815,6 +3827,8 @@ static void sched_exit_common(int status, int group) {
         __atomic_store_n(&mm->group_set, 1u, __ATOMIC_RELEASE);
     }
     if (current_thread->is_user && last) {
+        { void vfs_lock_exit(int pid);             /* vfs.c, DDR-1216 P1.3 */
+          vfs_lock_exit((int)current_thread->tgid); }   /* V23: skip */
         /* DDR-1171: a REJECTED rollback task undoes its filesystem effects here,
          * in its own context (its cap + root mount) and at the one point it can
          * no longer write, so the replay cannot race its own writes. */

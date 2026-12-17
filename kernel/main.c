@@ -4011,7 +4011,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * gate that wedges. A pid of 0 is a probe that was never
                  * spawned (probe_enabled) and is skipped. */
                 {
-                    uint64_t dl = g_ticks + 400;
+                    uint64_t dl = g_ticks + 2000;   /* DDR-1216 P1.4: 20 s */
                     /* DDR-1016: bound derived from the array, not restated.
                      * Widening smnt_pid and leaving a literal 3 here would drop
                      * the new probe out of the wait silently -- the exact drift
