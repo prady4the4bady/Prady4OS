@@ -1062,7 +1062,7 @@ static int nc_step(struct vfs_mount *m, int mi, uint64_t dir, const char *name,
         g_nc_looks[mi]++;
     if (r != 0 && r != -ENOENT)
         return 1;
-    e->used = 1;                          /* V8 fills nothing */
+    e->used = 0;                          /* V8 fills nothing */
     e->neg = r != 0;
     e->dir = dir;
     e->child = r ? 0 : *child;
