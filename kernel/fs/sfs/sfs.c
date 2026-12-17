@@ -1329,7 +1329,7 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
         xs.key = sfs_xkey(f->cookie, 4 + in->xext_count);
         xs.v.xext.ref = ext;
         xs.v.xext.fpos = off;
-        if (bt_insert(c, &xs)) {                 /* V30: skip this insert */
+        if (0 && bt_insert(c, &xs)) {            /* V30: skip this insert */
             pmm_free_page(ip);
             return -EIO;
         }
