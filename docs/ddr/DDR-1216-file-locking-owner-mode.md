@@ -128,6 +128,8 @@ the libc mapping is recorded as a follow-up.
   "the owner I would wait for is itself waiting for a lock held by …" across
   all inodes. If it reaches the caller's own pid, it returns `-EDEADLK`. The
   walk is bounded at 16 steps; at the bound it sleeps (no false `-EDEADLK`).
+  (Superseded by P1.9.2: the walk visits every owner and every waiter, with
+  no step bound.)
   A global "pid P waits for lock L" table of 64 entries holds the edges.
   `flock` gets no deadlock detection (Linux has none either).
 - **Release:**
@@ -687,6 +689,75 @@ final head). Two results differ from P1.3's list:
 The other mutants were red on the arms §2.6, P1.3 and P1.7 name: V18 on FL2,
 V19 on FL4 (and the forbidden line), V20 on FL7, V21 on FL8, V22 on FL9, V23
 on FL10 (with FL14 and FL15), V24 on FL11, V24d on FL15.
+
+## P1.9 Two Codex findings on #209: the offset base and the full deadlock walk (Dec 17)
+
+Codex reviewed `13c48ca` and raised two P2 findings. Both trace to real paths
+in the code; both are fixed here, before the P1 merge.
+
+### P1.9.1 The `SEEK_CUR` and `SEEK_END` base is read under the description lock
+
+- **Path.** `sys_fcntl` (`kernel/syscall/sys_file.c`) computes the base of an
+  `l_whence == SEEK_CUR` range from `e->ofd->off` without `vfs_ofd_lock`.
+  `read`, `write` and `lseek` update that offset under the lock (DDR-1213
+  P1). A second thread sharing the description can move the offset while the
+  lock call reads it: a C data race on the shared field.
+- **Fix.** Snapshot the base under `vfs_ofd_lock`, exactly as `sys_lseek`
+  does (`kernel/syscall/sys_proc.c`), for both `SEEK_CUR` (`off`) and
+  `SEEK_END` (`file->size`), and drop the lock before any blocking lock wait.
+  The lock is a sleeping `kmutex`; `g_lk_lk` is not held at that point, so
+  the order rule of P1.1 is unchanged.
+- **Not gated.** On x86-64 the aligned 8-byte load returns either the old or
+  the new offset, which a racing `lseek` makes equally valid; no QEMU run can
+  tell a locked snapshot from an unlocked one. Recorded as not gated, with
+  this reason.
+
+### P1.9.2 The deadlock walk visits every owner, not the first conflict
+
+- **Path (three processes, one file).** H holds `[0,10)`, B holds `[10,20)`,
+  A holds `[20,30)`. A asks `F_SETLKW` for `[0,20)` and sleeps (neither H nor
+  B waits). B asks `F_SETLKW` for `[20,30)`. The walk in `lk_deadlock`
+  (`kernel/fs/vfs/vfs.c`) starts at A, finds A waiting, and follows only the
+  *first* record in table order that blocks A's request. When that is H's
+  record, H is not waiting, the walk ends with "no cycle", and B sleeps,
+  although A waits for B and B waits for A. The cycle stays unreported for as
+  long as H holds its range. The first-waiter-only lookup has the same gap for
+  a process with two waiting threads.
+- **Fix.** §2.4's walk becomes a breadth-first visit of the wait graph under
+  `g_lk_lk`:
+  - The queue starts with the owner of **every** record that blocks the
+    request (not the first).
+  - For each owner taken from the queue: if it is the caller, `-EDEADLK`.
+    Otherwise every POSIX waiter of that owner not visited yet is marked
+    visited, and the owner of every record that blocks that waiter's request
+    joins the queue, unless already queued.
+  - The queue and the visited marks are static arrays used only under
+    `g_lk_lk` (`VFS_LK_MAX` owners, `VFS_LK_WAITERS` marks), not stack.
+  - The walk ends when the queue is empty. Each waiter is visited once and each
+    owner is queued once, so the work is bounded by 64 waiters times 256
+    records. `VFS_LK_DLSTEPS` and §2.4's "16 steps; at the bound it sleeps"
+    are retired: nothing is cut short, so there is no bound to fall back on.
+  - A cycle found is a real one at that instant (every edge is a live
+    record and a live waiter), so there is still no false `-EDEADLK`.
+- **Gate: new arm FL16** in `smoke-vfs`, run twice with the lock order
+  swapped. Records go in the first free slot (`lk_posix_apply`), so the run
+  where H locks before B puts H's record first in table order, and the run
+  where B locks first puts B's first. Each run: H, B, A lock as above (the
+  parent waits for each child's "locked" byte before the next fork), A asks
+  and sleeps (500 ms), then B asks. B's exit status is the result; then H is
+  told to exit, A gets its range and exits 0.
+  - Sentinel: `PRADYOS_VFS_FL16 dl1=-35 dl2=-35 .`
+  - Vacuity check, before writing it: on `13c48ca` the H-first run reports
+    `-99` (B sleeps until `cwait` kills it at 3 s), so the arm is red on the
+    unfixed tree. The B-first run is `-35` on both trees; it is kept so that
+    the arm does not depend on which order the slots happen to give.
+- **Mutant V24e:** each step takes only the first blocking record (the old
+  walk's choice). Red on FL16 (`dl1=-99`). V22 (no walk at all) also turns
+  FL16 red besides FL9.
+- **Mutant set rebuilt.** The code under every earlier mutant moved, so
+  V18 to V24d are rebuilt on the new head under new branch names
+  (`mut/lk8-*`), hunks unchanged, plus V24e. The `mut/lk7-*` runs on
+  `1cf9ad8` do not count for the merge.
 
 ## P2.1 How P2 is built (design before code, Dec 15)
 

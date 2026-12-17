@@ -8669,3 +8669,16 @@ QEMU (TCG) only, not verified on real hardware.
 - `say` in `user/vfstest.c` ends each line with ` .`, and the nine L sentinels end with it, so `r=-1` no longer matches `r=-17` (CodeRabbit Minor). Other sentinels in the runner keep the prefix exposure (recorded in DDR-1213 P5.4).
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-17 — DDR-1216 P1.9: offset base under the description lock; full deadlock walk (#209 review)
+
+- `sys_fcntl` reads the `SEEK_CUR` offset and the `SEEK_END` size under
+  `vfs_ofd_lock`, as `sys_lseek` does (P1.9.1; not gated: an aligned load
+  returns old or new, and QEMU cannot tell them apart).
+- `lk_deadlock` visits every owner and every waiter breadth-first, not the
+  first blocking record (P1.9.2). `VFS_LK_DLSTEPS` is gone.
+- New `smoke-vfs` arm FL16 (two lock orders): `dl1=-35 dl2=-35`. Mutant V24e
+  (first blocking record only) targets it.
+- Local (QEMU only, not verified on real hardware): zero warnings,
+  `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL16
+  `dl1=-35 dl2=-35`); smoke-shell PASS.
