@@ -1397,6 +1397,323 @@ runs" and drops the orphan, the same leak item 2 closed one call higher.
   rename does not drop the target's entry (D3 red); **V8** the cache never
   fills (D1 red).
 
+#### P3.1 How P3 is built (design before code, Dec 17)
+
+The first build of P3 was lost with its container before it was pushed; this
+section is the design it is rebuilt from.
+
+**Table.** Per mount, 32 direct-mapped slots, each holding (parent ident,
+name of at most 40 bytes) to (child ident, is-directory), or a negative entry.
+The slot is chosen by a hash of the parent and the name; a new entry replaces
+whatever the slot held. The root directory is parent ident 0, which no
+driver uses for a file: an SFS ident is an inode number (0 is a tombstone),
+and a FAT32 ident is `ent_clus << 16 | ent_off` with `ent_clus >= 2`. The table
+is read and written only with the mount lock held, so it needs no lock of its
+own. `vfs_mount` and `vfs_unmount` clear the mount's slots.
+
+**Driver ops** (both optional; a driver without them is not cached and keeps
+whole-path `fs->open`):
+- `lookup(ctx, dir, name, len, &child, &is_dir)`: one component in one
+  directory. 0 on a hit, `-ENOENT` when the name does not exist, another
+  negative value on any other failure (which is never cached). The child
+  ident it returns is the one `fs->ident` gives for the opened file, so a
+  hit can find the file's inode in P2's table.
+  - SFS: `sfs_do_lookup` in the parent's directory, then `sfs_is_dir`.
+  - FAT32: the directory's first cluster comes from its own entry (the root
+    for ident 0), then `dir_scan`.
+- `open_ident(ctx, ident, &vfs_file)`: the handle from the ident alone.
+  `-ENOENT` if the file is gone, `-EISDIR` for a directory.
+  - SFS: the inode's block through the B-tree's inode key, as `sfs_open` does.
+  - FAT32: the one entry at the ident's place; a free or deleted slot is
+    `-ENOENT`.
+
+**Open.** `vfs_open` and `vfs_open_desc` (not create) walk the path one
+component at a time through the table, calling `lookup` on a miss and
+caching what it answers, `-ENOENT` included. A negative hit, or a file in the
+middle of the path, fails the open as the driver's walk would. The final
+component must be a file. Then:
+- `vfs_open_desc` takes the inode from P2's table if it holds the ident,
+  and calls no driver op at all;
+- otherwise `open_ident` builds the handle. If it answers `-ENOENT`, the
+  mount's table is cleared and the open falls back to `fs->open` (the check
+  the design asked for; it cannot fire while every name change drops its
+  entry).
+
+A path with a `.` or `..` component, a component longer than 40 bytes, or
+an empty component is not cached: it goes to `fs->open` unchanged.
+
+**Dropping entries.** `vfs_create`, `vfs_open_desc` (create), `vfs_unlink`
+and `vfs_rename` (both names) drop entries under the mount lock, before the
+driver op:
+- SFS (`nc_exact` set): the one (parent, name) entry. The parent is resolved
+  through the table first. If it cannot be resolved (a missing intermediate
+  that `sfs_create` would make), the whole table is cleared, since the new
+  directory would turn a cached negative entry stale. Exact drops are safe
+  on SFS because a name is its bytes, a file has one name until P5, and an
+  inode number is never reused (`next_inode` only grows), so an entry keyed
+  by a removed directory can never be reached again.
+- FAT32 (`nc_exact` clear): the whole table. A FAT32 file answers to more
+  than one spelling (case folding, and the 8.3 alias of a long name), so a
+  negative entry for one spelling could survive a create under another.
+  FAT32's unlink and rename refuse directories (`fat32.c:710`, `:784`) and
+  its create makes none, so a directory's ident never changes under the VFS.
+- `vfs_txn_abort` clears the whole table: an abort can undo a create.
+
+**The gate's counters.** A probe op, `VFS_PC_NCWATCH` on an fd, names that
+fd's file as the mount's watched ident and zeroes two counters: `looks`
+(`lookup` calls that answered the watched ident) and `hits` (table hits that
+answered it as the final component). `VFS_PC_NCLOOK` and `VFS_PC_NCHIT`
+read them. Counting only the watched ident keeps other probes, which create
+and remove files on the same mounts at the same time, out of the count.
+
+**Arms** (run on both mounts; on SFS they print D1S, D2S, D3S):
+- **D1**: open the file once, watch it, then 100 open/read/close cycles. The
+  gate needs `ok=1 bad=0`, where ok is `hits + looks == 100` and
+  `looks <= 5`. On a quiet mount the result is 100 hits and 0 lookups; the
+  bound allows for another probe clearing a FAT32 table a few times. Under
+  V8 (never fills) it is 0 hits and 100 lookups. A cache that is bypassed
+  altogether gives 0 and 0, so the sum is checked too. FAT32 uses the
+  image's `/DOCS/NOTE.TXT` (FAT32 create makes no directories); SFS creates
+  `/D1D/D1.TXT`.
+- **D2**: an open of a missing name fails (`miss=1`), a create of it
+  succeeds, and a plain open of it then succeeds (`open=1`).
+- **D3**: write "aaaa" to a, "bbbb" to b; open b and keep it open, so the
+  cache holds b's entry and b's inode stays alive after the rename; rename a
+  over b; open b and read it: "aaaa" (`a=1`). Expected
+  `rename=0 held=1 a=1`.
+
+**Mutants:**
+- **V6**: create drops nothing (both create paths). Target D2 and D2S
+  (`open=0`).
+- **V7**: rename drops the old name's entry but not the new name's. Target
+  D3S (`a=0`: the open of b returns the held old b). D3 on FAT32 stays
+  green, because the old name's drop already clears the whole FAT32 table.
+- **V8**: nothing is ever cached. Target D1 and D1S (`ok=0`, 100 lookups).
+
+**Vacuity**, each arm on the tree its mutant makes: under V6 the stale
+negative entry fails the third open; under V7 old b is an orphan still on
+disk, so `open_ident` succeeds and returns its bytes; under V8 every open
+calls `lookup`. On the tree before P3 none of the D lines exist.
+
+**Not gated:** the fallback when `open_ident` answers `-ENOENT` (no tree
+with correct dropping reaches it); the `.`/`..` and long-name bypass; the
+32-slot replacement.
+
+QEMU (TCG) only, not verified on real hardware.
+
+
+#### P3.2 Mutant evidence: V6 is caught before D2 (CI and local, Dec 17)
+
+- **V8** (`e->used = 0`): red in CI run 49963451024, only in `smoke-vfs`
+  (shard 4), on its arms: `PRADYOS_VFS_D1 ok=0 bad=0 looks=100 hits=0` and
+  `PRADYOS_VFS_D1S ok=0 bad=0 looks=100 hits=0`.
+- **V7** (rename drops the old name's entry, not the new name's): red in CI run 49966891756, only in
+  `smoke-vfs` (shard 4), on its arm: `PRADYOS_VFS_D3S rename=0 held=1 a=0`.
+  D3 on FAT32 stays `a=1`: its drop clears the whole FAT32 table (P3.1).
+- **V6** (create drops no cache entry): red in CI run 49966889211, but not on
+  D2/D2S. Every shard and `smoke-lockdep` stopped at the first gate with
+  `BIGWRITE FAIL: reopen`: a file just created is hidden by the negative
+  entry its earlier lookup left. Each shard stops at its first failing gate,
+  so `smoke-vfs` did not run. Locally (`build/gatelogs/scr-V6.log`) the vfs
+  probe itself stopped right after I1B with `VFSTEST FAIL: reopen -2` in both
+  runs, before any D arm.
+- **What that shows.** The property V6 breaks (a create removes the
+  negative entry) is gated, red in CI, by BIGWRITE and by the vfs probe's own
+  reopen. D2 and D2S were never the arm that saw it: no boot under V6 reaches
+  them. They stay as arms (they name the property and print the cache
+  counters), recorded here as not shown red on their own.
+
+#### P3.3 Failed reads are not names (CodeRabbit on #202, Dec 17)
+
+Four findings on `189a5ef`, each checked against the code:
+
+1. **FAT32 `ident_entry` decoded a failed read** (4957249105). `rd_data`
+   ignores the device's result and returns the shared scratch buffer, which
+   a failed virtio read leaves holding the previous sector. The whole-path
+   walk compared names, so stale bytes could not pass as the file; the ident
+   path checks only the entry's kind. Fix: `ident_entry` reads its sector
+   itself and checks the result; a failed read is `-EIO` from both
+   `fat32_lookup` and `fat32_open_ident`. `nc_step` caches only 0 and
+   `-ENOENT`, and `nc_open` turns any other `open_ident` result into a
+   failed open, so the failure is neither cached nor read as absence.
+   `dir_scan` keeps `rd_data`: it compares names, as the old walk did.
+2. **SFS cached an allocation failure as a missing name** (4957249113).
+   `bt_search` returns `-ENOMEM` without a page (DDR-1213 P2c.4);
+   `sfs_do_lookup` turned that into -1 and `sfs_lookup` into `-ENOENT`, a
+   negative entry. Fix: `sfs_do_lookup` returns `-ENOMEM` as it gets it
+   (its other callers test `!= 0` and are unchanged), and `sfs_lookup`
+   passes it on.
+3. **SFS cached a directory as a file when the type read had no page**
+   (4957249116). `sfs_is_dir` answers 0 for "not a directory", for "no
+   page" and for "inode not found". Fix: `sfs_lookup` uses a new
+   `sfs_kind`, which returns `-ENOMEM` for no page or a failed tree search
+   and 1 or 0 otherwise; `sfs_is_dir` and its other callers are unchanged.
+4. **A rename into its own subtree left a stale entry** (4957249126). The
+   pre-rename `nc_drop(new_path)` walks the destination's parent through
+   the old name and caches it again. Fix: after a successful driver rename,
+   `vfs_rename` drops both names again. The pre-rename drops stay (the
+   destination-unlink path depends on them).
+
+5. **An SFS rename could displace another name** (CodeRabbit's review
+   summary on `189a5ef`, architecture note 2). A directory record's key is
+   the parent and the name's 32-bit FNV-1a hash. When the destination's key
+   holds a live record with a different spelling, `sfs_do_lookup` of the
+   destination fails its name check, the destination counts as absent, and
+   `bt_insert` overwrites the other name's record: that file loses its only
+   name and its inode is never freed (the bug predates P3). With the cache,
+   the displaced name still opens from its entry, because the drops are by
+   spelling. And `okey == nkey` with two different spellings returned 0
+   without renaming anything. Fix: `sfs_rename` refuses with `-EEXIST`
+   whenever the destination key holds a live record whose spelling differs
+   (as `sfs_do_create` already refuses on any live record at the key), and
+   `okey == nkey` is the no-op only when the spellings match. FNV-1a
+   collisions are cheap to find: `HAM0P9` and `HA1C4B` both hash to
+   `0xbf6187b4`.
+   - **Arm D4S** (`smoke-vfs`, SFS run, after D3S): create `/HAM0P9`
+     holding `keep`, create `/D4X.TXT`, open and close `/HAM0P9` (its entry
+     is cached), rename `/D4X.TXT` to `/HA1C4B`, then open `/HAM0P9` and read
+     it. Expected `PRADYOS_VFS_D4S r=-17 keep=1`. Vacuity: on `5bc5dbc` the
+     rename returns 0 (the record is overwritten), so `r=0`.
+   - **Mutant V7c:** `sfs_rename` skips the spelling check. Target D4S
+     (`r=0`). D1 to D3S do not rename onto a colliding key, so they stay
+     green.
+
+**Not gated.** 1 to 3 need a failed device read or an allocation failure
+at one exact lookup, which no gate can arrange today. 4 needs a directory
+renamed into its own subtree; neither `sys_rename` nor `sfs_rename` refuses
+that (POSIX says `-EINVAL`), and doing it on the gate's disk would leave a
+directory cycle there. Refusing it is a separate change, recorded as a
+follow-up. D1 to D3 and their mutants V6 to V8 are unchanged.
+
+#### P3.4 The lookup's own directory scan reads through the cache (CodeRabbit on #202, Dec 17)
+
+P3.3 item 1 kept `rd_data` in `dir_scan` because `dir_scan` compares names.
+That reasoning holds for the whole-path walk and fails for the cache
+(CodeRabbit 4957656278, on `8942eb3`). `fat32_lookup` calls `dir_scan`
+itself. `rd_data` and `rd_fat` ignore the device's result, and a failed
+virtio read leaves the shared buffer holding the previous sector
+(`kernel/drivers/blk/virtio_blk.c`). So a failed directory-sector read can
+make the scan hit a same-named entry in another directory, or miss, and a
+failed FAT read can end or redirect the chain. Before P3 such a result
+misled one open. `nc_step` now stores it as a positive or negative entry,
+and it keeps answering after the device recovers, until the entry is
+evicted or dropped.
+
+Fix:
+
+- `dir_scan` reads its directory sectors and its next-cluster FAT entries
+  with checked reads, and returns `-EIO` when either read fails. It still
+  returns 0 on a hit and -1 at the end of the directory.
+- `fat32_lookup` returns that `-EIO`. `nc_step` caches only 0 and
+  `-ENOENT`, so nothing is stored and the next lookup reads again.
+- Every other `dir_scan` caller tests `!= 0` or `== 0` and is unchanged:
+  `-EIO` reads as "not found" there, as before. A stale buffer could give
+  them any answer before; now they get "not found". `rd_data`, `rd_fat` and
+  `fat_next` stay unchecked for the other readers (file data, allocation),
+  which P3 does not cache. Checking them all is the follow-up this record
+  already names.
+
+**Not gated.** It needs a failed device read during one directory scan,
+which no gate can arrange today (there is no block-device fault
+injection). D1 to D4S and mutants V6 to V8 and V7c are unchanged.
+
+#### P3.5 A failed read is neither a name nor its absence (CodeRabbit on #202, Dec 17)
+
+Two findings on `2bce02f`, both checked against the code.
+
+1. **P3.4 let a failed scan through as "absent" in FAT32's mutations**
+   (4957999734). `fat32_create` tests `dir_scan(...) == 0` for "already
+   exists" and `fat32_rename` sets `have_dst` the same way. Since P3.4 a
+   failed directory read is `-EIO`, which both read as "no such name": create
+   then writes a second live entry with that name, and rename skips removing
+   the destination and writes another. P3.4 made this path; before it the
+   scan went on through stale bytes, which was wrong in other ways. Fix: both
+   return `-EIO` on a `dir_scan` result of `-EIO` before changing anything.
+   The other callers (`walk_dir`, `resolve_parent`, `fat32_open`, readdir, unlink, the
+   rename source) change nothing when a name is missing, so they stay as
+   they are.
+2. **SFS lookup reads are unchecked too** (4957999741). `rd_block` drops the
+   device's result, so a failed B-tree node read or inode read leaves the page
+   as `pmm_alloc_page` gave it (KASAN poison has `SFS_INO_DIR` set). The
+   lookup chain can then report a wrong hit, a wrong miss or a wrong type, and
+   `nc_step` keeps it. Fix:
+   - `rd_block_chk` returns the device's result. `bt_search_root` reads its
+     nodes with it and returns `-EIO` on a failed read (after freeing its
+     page), as it already returns `-ENOMEM`.
+   - `sfs_do_lookup` and `sfs_lookup` pass `-EIO` on as they pass `-ENOMEM`.
+     `sfs_kind` returns `-EIO` for a failed tree search or a failed inode
+     read. `nc_step` caches neither.
+   - The two SFS callers that write when a name is absent abort instead:
+     `sfs_do_create` returns the error when its probe search gives `-EIO`
+     or `-ENOMEM` (before this, `-ENOMEM` also counted as "absent"), and
+     `sfs_rename` does the same for its destination-key check and its
+     destination lookup.
+   - Every other `bt_search` caller already treats nonzero as "not there" and
+     writes nothing on it (`sfs_open`, `sfs_open_ident`,
+     `inode_block_of_root`, `sfs_open_version`). P3.6 corrects what this
+     item said about `sfs_inode_runs`.
+   - Unchanged and recorded with the P3.3 follow-up: `bt_insert`, `bt_delete`
+     and the data and inode reads outside the lookup chain still use
+     unchecked `rd_block`. P3 does not cache their results.
+
+P5's `sfs_link` makes the same "is the destination absent" test; it follows
+this rule when P5 is brought up to date.
+
+**Not gated.** Both need a failed device read at one exact place, and there is
+no block-device fault injection. D1 to D4S and their mutants are unchanged.
+
+#### P3.6 `sfs_inode_runs` keeps the orphan on a failed read (CodeRabbit on #202, Dec 17)
+
+P3.5 said `sfs_inode_runs` would report no runs on `-EIO`, a leak. That was
+wrong (CodeRabbit 4958186361). It treats any search result other than
+`-ENOMEM` as "no such inode" and returns 0 runs. Its orphan callers,
+`sfs_release` and the mount's orphan pass, then drop the orphan record, so
+the blocks are lost for good instead of being retried at the next mount.
+Its inode-block read is unchecked too: a failed read leaves the page as the
+allocator gave it, and its bytes would be freed as extents, which corrupts
+the free list.
+
+Fix: `sfs_inode_runs` returns -1 when the search gives `-EIO`, as for
+`-ENOMEM`, and reads the inode block with `rd_block_chk`, returning -1 when
+that read fails. Both orphan callers already keep the record on -1
+(DDR-1213 P2c.3). `sfs_unlink`'s own reclaim already reads -1 as "no runs":
+the name goes and the blocks leak, as on `-ENOMEM` before.
+
+**Not gated** (no block-device fault injection).
+
+#### P3.7 A failed type check is not "a file" (CodeRabbit on #202, Dec 17)
+
+Two findings in CodeRabbit's review of `2bce02f..da0ef09`:
+
+1. **SFS (4958849927), fixed.** `sfs_unlink` and `sfs_rename` ask
+   `sfs_is_dir` whether the name they are about to remove or replace is a
+   directory. `sfs_is_dir` answers 0 when its inode search or inode read
+   fails, and P3.5 made that search return `-EIO`. So a failed read there
+   reads as "a file": `sfs_unlink` skips the emptiness check and tombstones
+   a non-empty directory, and `sfs_rename` sets `dst_file` and binds the
+   source over a non-empty directory. In both, the directory's children lose
+   their path.
+
+   Fix: both callers use `sfs_kind` (P3.3), which keeps a failed search or
+   read apart from "not a directory". A negative result is returned before
+   any tombstone or name change. The emptiness check runs, as before, only
+   when the inode is a directory. `sfs_kind` gets a forward declaration.
+   `sfs_is_dir`'s other callers (the walk and the readdir paths) change no
+   names and stay as they are.
+
+2. **FAT32 (4958849917), not changed.** On a rename onto a held file, the
+   VFS unlinks the destination's name before it calls `fat32_rename` (P2b,
+   above: "FAT32 keeps the name-only unlink before `fat32_rename`"). If
+   `fat32_rename` then fails, the destination stays unnamed and its data
+   stays readable through the handle until the last close. P2b records this
+   as a limit for every failure inside `fat32_rename`. P3.5's `-EIO` return
+   is one more such failure. The alternative, going on as if the
+   destination were absent, is the duplicate-name case P3.5 fixed. An
+   atomic FAT32 replace stays out of scope, as P2b says.
+
+**Not gated** (no block-device fault injection). D1 to D4S and their mutants
+are unchanged.
+
 ### P4. Mount points
 
 - A small mount-point table: a path prefix in the root mount names another
