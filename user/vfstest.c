@@ -941,12 +941,10 @@ static void fl2_4(void) {
 
     f = fl_open("/FL4.TXT");
     flk(f, LK_EX);
-    long keep = fl_open("/FL4.TXT");     /* P1.7: holds the inode, no lock */
-    nsi(SYS_CLOSE, f, 0, 0);
-    o = fl_open("/FL4.TXT");
-    other = flk(o, LK_EX | LK_NB);
+    o = fl_open("/FL4.TXT");             /* P1.7: opened while f lives, so */
+    nsi(SYS_CLOSE, f, 0, 0);             /* its address differs, and it    */
+    other = flk(o, LK_EX | LK_NB);       /* holds the inode across f's put */
     nsi(SYS_CLOSE, o, 0, 0);
-    nsi(SYS_CLOSE, keep, 0, 0);
     say("PRADYOS_VFS_FL4 other=", other, 0, 0, 0, 0, 0, 0);
 }
 
