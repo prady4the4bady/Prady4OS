@@ -765,7 +765,11 @@ static long fat32_free_units(void *ctx) {
  * Semantics follow sfs_rename exactly so `mv` means one thing on every volume:
  * an existing regular-file destination is replaced, a directory destination is
  * refused, and naming the same entry twice is a no-op. */
-static int fat32_rename(void *ctx, const char *old_path, const char *new_path) {
+static int fat32_rename(void *ctx, const char *old_path, const char *new_path,
+                        int dst_held) {
+    /* DDR-1213 P2c.3: vfs_rename unlinks a held FAT32 destination first
+     * (rename_keeps_dst is 0), so dst_held tells this driver nothing. */
+    (void)dst_held;
     struct fat32_ctx *c = (struct fat32_ctx *)ctx;
     char okey[11], nkey[11];
     const char *oleaf, *nleaf; int olen, nlen;
