@@ -1681,6 +1681,39 @@ the name goes and the blocks leak, as on `-ENOMEM` before.
 
 **Not gated** (no block-device fault injection).
 
+#### P3.7 A failed type check is not "a file" (CodeRabbit on #202, Dec 17)
+
+Two findings in CodeRabbit's review of `2bce02f..da0ef09`:
+
+1. **SFS (4958849927), fixed.** `sfs_unlink` and `sfs_rename` ask
+   `sfs_is_dir` whether the name they are about to remove or replace is a
+   directory. `sfs_is_dir` answers 0 when its inode search or inode read
+   fails, and P3.5 made that search return `-EIO`. So a failed read there
+   reads as "a file": `sfs_unlink` skips the emptiness check and tombstones
+   a non-empty directory, and `sfs_rename` sets `dst_file` and binds the
+   source over a non-empty directory. In both, the directory's children lose
+   their path.
+
+   Fix: both callers use `sfs_kind` (P3.3), which keeps a failed search or
+   read apart from "not a directory". A negative result is returned before
+   any tombstone or name change. The emptiness check runs, as before, only
+   when the inode is a directory. `sfs_kind` gets a forward declaration.
+   `sfs_is_dir`'s other callers (the walk and the readdir paths) change no
+   names and stay as they are.
+
+2. **FAT32 (4958849917), not changed.** On a rename onto a held file, the
+   VFS unlinks the destination's name before it calls `fat32_rename` (P2b,
+   above: "FAT32 keeps the name-only unlink before `fat32_rename`"). If
+   `fat32_rename` then fails, the destination stays unnamed and its data
+   stays readable through the handle until the last close. P2b records this
+   as a limit for every failure inside `fat32_rename`. P3.5's `-EIO` return
+   is one more such failure. The alternative, going on as if the
+   destination were absent, is the duplicate-name case P3.5 fixed. An
+   atomic FAT32 replace stays out of scope, as P2b says.
+
+**Not gated** (no block-device fault injection). D1 to D4S and their mutants
+are unchanged.
+
 ### P4. Mount points
 
 - A small mount-point table: a path prefix in the root mount names another
