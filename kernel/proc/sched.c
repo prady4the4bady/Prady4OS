@@ -3807,7 +3807,7 @@ static void sched_exit_common(int status, int group) {
      * process's); the process's records go at its last exit below. */
     for (int i = 0; i < FD_MAX; i++)
         if (self->fdt.e[i].kind != FD_NONE)
-            fd_free_ex(self, i, 0);            /* V24b: 1 */
+            fd_free_ex(self, i, 1);            /* MUTANT V24b */
 
     /* DDR-1181 P1c: CLEARTID. Written while the mm is certainly still mapped
      * (this thread holds a reference until it is reaped). A bad address is
