@@ -950,6 +950,11 @@ static int fat32_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
     return 0;
 }
 
+static int fat32_link_mut(void *c, const char *a, const char *b) {
+    (void)c; (void)a; (void)b;
+    return 0;                                    /* MUTANT V13 */
+}
+
 static const struct vfs_fs_ops fat32_ops = {
     .name    = "fat32",
     .mount   = fat32_mount,
@@ -972,6 +977,7 @@ static const struct vfs_fs_ops fat32_ops = {
     .free_units      = fat32_free_units,
     .lookup          = fat32_lookup,             /* DDR-1213 P3.1 */
     .open_ident      = fat32_open_ident,
+    .link            = fat32_link_mut,
 };
 
 void fat32_register(void) {
