@@ -1,0 +1,205 @@
+# DDR-1217 — C2.3 item 1: SFS large files (P1) and the on-disk free tree (P2)
+
+**Status:** design. No code in this PR.
+**Checklist:** C2.3 "SFS large files (> 16 KiB), SFS on-disk free tree. Ref: DDR-1100."
+**Order:** C2.2's last item ("permissions, ACLs, file locking") is built as
+far as the operator allows: locks (DDR-1216 P1, #209) and stored owner/mode
+(DDR-1216 P2) land first; enforcement and ACLs wait for C3.1 (#45
+7724035606). The Dec 14 order (#45) says "then the next checklist item",
+which is C2.3. P1 here is coded only after DDR-1216 P2 merges, because both
+touch `struct sfs_inode` (§2.1).
+**Labels:** QEMU (TCG) only, not verified on real hardware.
+
+---
+
+## 1. What exists (measured on `ed75219`, plus DDR-1216 P2's inode layout)
+
+- **Inode** (`kernel/fs/sfs/sfs.h`): one 4 KiB block. `extent_count`
+  (`uint16_t`) and `inline_extents[4]` (24 B each). After DDR-1216 P2 the
+  tag is 3956 B and `uid` is the last 4 bytes (offset 4092).
+- **Writes are append-only, one extent per call.** `sfs_write`
+  (`sfs.c:1219`) refuses `off != size` with `-ENOSYS` and a fifth extent with
+  `-EFBIG` (`sfs.c:1250`). `fd_write_user` issues one `vfs_write` per 4 KiB
+  chunk, so a ring-3 file stops at 16,384 B. DDR-1100 §1 separates the three
+  ceilings; only `inline_extents[4]` is a format limit.
+- **Reads** (`sfs_read`, `sfs.c:1103`) walk the inline extents from the start
+  on every call.
+- **Freeing.** `sfs_inode_runs` (`sfs.c:1430`) returns at most five runs (four
+  extents and the inode block) for unlink, rename-over and orphan reclaim;
+  `sfs_truncate` collects the same five (`sfs.c:1348`). Runs go to
+  `pending_runs[256]`, then `free_runs[256]` after the superblock write
+  (DDR-1213 P2a). The on-disk list is two alternating blocks of 254 runs
+  (`struct sfs_freelist_disk`). Allocation is exact-fit (`alloc_run`), else
+  the high-water mark `next_free` moves. A full list leaks the rest (bounded),
+  and nothing is freed while a snapshot exists (`free_run`).
+- **The B+ tree has no delete.** Removal writes a tombstone through
+  `bt_insert` (dirents: `sfs.c:1591`).
+- **Key space** (`sfs.h:22-25`): `SFS_KEY_EXTENT` (`0x4000…`, "(inode<<20)|
+  block_idx") is defined and **no code uses it** (grep: header only).
+- **Mount does not read `features`.** `sfs.c` never tests the field. A kernel
+  that predates a format extension therefore trusts every field it knows, and
+  an A/B rollback (DDR-1171) can boot such a kernel on a disk this one wrote.
+
+## 2. P1: more than four extents per file
+
+### 2.1 Where the extra extents live
+
+- **The inline four stay where they are**, and `extent_count` keeps meaning
+  "inline extents in use", never more than 4. An older kernel reads
+  `inline_extents[e]` for `e < extent_count`. If `extent_count` could exceed
+  4 it would index into the tag bytes and read whatever blocks those bytes
+  name, which could be another file's data. Keeping it at most 4 means an
+  older kernel sees a file cut short at its fourth extent, never someone
+  else's blocks.
+- **New field `xext_count` (`uint32_t`)**: the number of overflow extents,
+  taken from the tag's tail, just before `uid` (offset 4088). The tag
+  shrinks from 3956 to 3952 B. Every inode written so far has zeros there:
+  the kernel's one tag writer zeroes the tag before writing 24 bytes, and
+  `mkfs_sfs` zeroes the block (DDR-1216 §3.1 checked both). So an old image
+  reads `xext_count == 0`.
+- **Overflow extent `i` (0-based)** is a B+ record under the reserved key:
+  `SFS_KEY_EXTENT | (ino << 20) | (4 + i)`. Its value is
+  `struct sfs_xext { struct sfs_extent_ref ref; uint64_t fpos; }` (32 B, in
+  the slot's 264-byte union), where `fpos` is the file offset of its first
+  byte. The unused `ext { start; count; }` union member goes.
+- **Bounds.** At most `SFS_MAX_XEXT = (1 << 20) - 4` overflow extents (the
+  key's 20 bits). The key holds an inode number below `1 << 42`. Past either
+  bound, `sfs_write` returns `-EFBIG`.
+- **Feature bit `SFS_FEAT_XEXT` (1u << 3)** is set in the superblock by the
+  first commit that writes an overflow record, and never cleared. It records
+  the volume's shape for tools and a later fsck; this kernel does not need it
+  to read the volume. **No version bump:** `SFS_VERSION` stays 2, and an image
+  without overflow records is byte-for-byte what it was.
+
+### 2.2 Writing
+
+`sfs_write` at `off == size`:
+
+1. If `extent_count < 4`, as today.
+2. Otherwise write the extent (`write_extent`, unchanged), insert its record
+   with `fpos = size`, set `xext_count += 1` and the feature bit, CoW the
+   inode and insert its key. All of this is one `sfs_commit`, so a crash keeps
+   either the old file or the new one.
+3. `sfs_defer_reserve` (DDR-1190 A3.17) counts against `4 + SFS_MAX_XEXT`
+   instead of 4.
+
+`fd_write_user`'s 4 KiB `CHUNK` is **not** raised (DDR-1100 §6 still
+applies): with overflow extents, a ring-3 file grows by 4 KiB appends without
+a 16 KiB ceiling.
+
+### 2.3 Reading
+
+- The inline extents are read as today; their `fpos` is the running sum.
+- If the request reaches past the inline part and `xext_count > 0`, a
+  **binary search over the overflow index** (`bt_search` per probe, comparing
+  `fpos`) finds the first overflow extent that overlaps `off`. The read then
+  takes the next index each time until the request is filled. A sequential
+  read therefore costs `O(log n)` lookups to start, plus one lookup per extent
+  it actually touches, instead of a walk from extent 0.
+- A record that is missing, or a tombstone, before `4 + xext_count` is
+  corruption: the read returns `-EIO`, never a short count.
+
+### 2.4 Freeing (unlink, rename-over, orphan reclaim, truncate)
+
+- One helper, `sfs_free_extents(c, ino, in)`, queues every run (inline,
+  overflow, inode block) and tombstones each overflow record. It replaces
+  `sfs_inode_runs`' fixed five-run arrays and `sfs_truncate`'s copy of them.
+  The callers keep their order rule: runs are queued only after the key that
+  stops naming them is in the tree (DDR-1213 P2a, P2c.1).
+- `pending_runs` stays at 256. A large file that frees more than that leaks
+  the rest. This is the existing bounded-leak policy. P2 removes it. Recorded,
+  not hidden: P1's gate measures the leak (§2.6, X3).
+- **Truncate.** `SFS_TRUNC_MAX` (64 KiB, read-then-rewrite) stays the bound
+  on the **surviving length**. Truncating a large file to 64 KiB or less now
+  works: the old extents, overflow included, are all freed. A larger
+  surviving length stays `-EFBIG`, as today. `O_TRUNC` (length 0) takes the
+  same path.
+
+### 2.5 Host tools
+
+`sfs_readback.c` and `mkfs_sfs` read and author inline extents only. They stay
+as they are (DDR-1100 §4 records mkfs's packing). P1's gate checks large files
+in-kernel, not with the host readback. Recorded as a limit.
+
+### 2.6 P1 gate
+
+**`smoke-vfs-bigwrite`, ring 3 (`user/bigwritetest.c`):**
+
+| Arm | What | Sentinel |
+|---|---|---|
+| B (re-pointed) | the fifth 4 KiB write now succeeds | `ext5=4096` (was `ext5=-27`) |
+| X1 | 64 appends of 4096 B (60 overflow extents), close, reopen, read all 262,144 B, byte-exact against a position pattern | `PRADYOS_BIGWRITE_X1 n=64 rd=262144 ok=1 .` |
+| X2 | `lseek` to three offsets inside the overflow part, each 20 B straddling an extent boundary, read and compare | `PRADYOS_BIGWRITE_X2 ok=3 .` |
+
+Arm B's old value pinned the format limit that P1 removes. The arm still
+runs and still pins an exact value; `-EFBIG` itself, at `4 + SFS_MAX_XEXT`
+extents, is **not gated** (about a million appends; out of reach under TCG).
+
+**`smoke-fs-sfs-rw`, kernel self-test `sfs_selftest_xext`** (destructive, after
+`sfs_selftest_lz4`, same scratch disk):
+
+| Arm | What | Sentinel |
+|---|---|---|
+| X3 | a file of 12 extents (8 overflow); unlink; every overflow record is a tombstone and 13 runs were queued | `[sfs] xext X3 tomb=8 runs=13 .` |
+| X4 | the same 12-extent file, unmount, mount, read back byte-exact; `xext_count` and the feature bit survive | `[sfs] xext X4 rd=1 cnt=8 feat=1 .` |
+| X5 | truncate the 12-extent file to 6000 B: size, content, and all old runs queued | `[sfs] xext X5 size=6000 ok=1 runs=13 .` |
+
+Vacuity, checked before writing them: on the unfixed tree the fifth write
+returns `-27`, so B, X1 and X2 fail; the self-test does not exist, so X3 to X5
+are missing.
+
+### 2.7 P1 mutants (each must be red in CI on its own arm)
+
+| Mutant | Change | Red on |
+|---|---|---|
+| V30 | the overflow record is not inserted (count still bumps) | X1 (`ok=0`), X4 |
+| V31 | the read ignores overflow extents | X1 (`rd=16384`) |
+| V32 | the binary search takes the extent before the right one | X2 |
+| V33 | freeing skips the overflow records | X3 (`tomb=0 runs=5`) |
+| V34 | the inode CoW drops `xext_count` | X4 (`cnt=0`) |
+| V35 | truncate frees inline runs only | X5 (`runs=5`) |
+
+## 3. P2: the on-disk free tree (outline; its own amendment before code)
+
+What P2 must deliver:
+
+- Free space that is **never leaked** by a full list: no 254-run on-disk cap,
+  no 256-run in-memory cap. Runs coalesce with their neighbours. Allocation
+  can split a run (first-fit by size), not only take an exact fit.
+- The free records commit with the same root as the metadata, so a crash
+  never pairs a root with the wrong free set (the problem DDR-1213 P2a solved
+  with two list blocks).
+
+The hard part, to settle in the P2 amendment: changing the free tree
+allocates tree nodes, which changes the free tree. The candidates are:
+
+1. Free records in the main B+ tree under the fourth key type
+   (`0xC000… | start`). One root covers everything. Node allocation inside a
+   commit is served from an in-memory batch, and the tree takes the batch's
+   inserts and removals once, at commit, from the high-water mark.
+2. A separate free tree named by `free_extent_tree`, written copy-on-write
+   and published in the same superblock write.
+
+Snapshots (C2.3 item 3) will need shared-block accounting. P2 keeps today's
+rule (no freeing while a snapshot exists) and records it.
+
+## 4. Limits and follow-ups
+
+- Overflow records freed by unlink become tombstones; the tree never shrinks
+  (the same as dirents today).
+- A large file written in 4 KiB appends costs one 272-byte leaf slot per
+  extent, about 7% metadata. Merging a new extent into the last one when it is
+  raw and physically adjacent is a later optimisation, not part of P1.
+- Mid-file overwrite stays `-ENOSYS` (append-only, DDR-1089).
+- An older kernel booted on a volume with overflow extents (DDR-1171 rollback)
+  reads such a file only up to its fourth extent. Unlinking it there leaks the
+  overflow blocks and leaves their records. That kernel's `sfs_write` refuses
+  the file (`-EFBIG`), so it cannot corrupt it.
+
+## 5. Size
+
+P1 adds the overflow paths and one boot self-test to `kernel.bin`; a few KiB
+is a guess. The default build on the DDR-1216 P1 head (`b495443`) is
+1,782,336 B locally, 118,208 B under the 1,900,544 B gate (local, not
+verified in CI). The binding `LOCKDEP=1` size is not measured on that head;
+P1 measures both on its own head.
