@@ -180,6 +180,28 @@ W2 and W3 share J1 (each also lands on J2: the kernel's replay needs the commit 
 - The journal-full refusal (`-ENOSPC`), unreachable with `E4J_MAX = 16`.
 - Timestamps' exact values (only that the operation succeeds and e2fsck is clean).
 
+## 8. Amendment 1 (before the code commit): the journal is mapped through its extent list
+
+**Failing artefact.** [Certain] The first local boot of `smoke-fs-ext4w` on the P1 code printed `PRADYOS_E4W_E1 mode=0644 r=-30`: the mount stayed read-only. With a refusal reason added (below), the same boot printed `[ext4] read-only: journal inode`. On the gate image (`make ext4w-image`, 16 MiB, mkfs defaults, e2fsprogs 1.47.0), `debugfs -R 'stat <8>'` shows the journal as **three** extents: `(0-9):9-18, (10-24):20-34, (25-1023):292-1290`. mkfs places a small volume's journal in the gaps around the flex_bg metadata.
+
+**Mechanism.** §2.1's policy and the code assumed "the journal is one extent (mkfs makes it so)" and refused anything else. That assumption is false for this image and for any volume whose journal mkfs (or `tune2fs -j`) had to fragment.
+
+**Decision.** The journal is mapped through the extent list held in inode 8 itself:
+- the extent header has depth 0 and 1 to 4 entries (the most an inode holds in line);
+- the entries are in order, start at logical block 0 and leave no gap; none is uninitialised (`ee_len` ≤ 32768);
+- together they cover at least `s_maxlen` blocks;
+- journal block `n` maps to the entry that holds it. Anything else (a depth-1 tree, a gap, too few blocks) keeps the volume read-only, as before.
+
+Enlarging the gate image until mkfs made one extent was rejected: it would fit the test to the code, and the volumes PRADYOS meets are not chosen by its test.
+
+**Refusal reason.** A refused volume now prints one line at mount, `[ext4] read-only: <reason>`, where the reason is one of `geometry`, `features`, `journal or state`, `checksum type`, `journal inode`, `journal superblock`, `journal superblock checksum`, `replay` or `journal upgrade`. [Certain] None of those lines matches a `GLOBAL_FORBIDDEN` entry (checked against all 79). The default `build/ext4.img` (no `metadata_csum`, §3.1) prints `[ext4] read-only: features` in every boot that attaches it; no gate's assertion reads that line. `smoke-fs-ext4w` adds `[ext4] read-only` to the forbidden list of all three boots.
+
+**`smoke-probepack` arm P.** The two new probe programs (`e4wtest1`, `e4wtest2`) are pack entries, so arm P's exact line becomes `[probe] pack ok n=10` (was `n=8`). The count stays exact; the arm is not loosened.
+
+**Not gated (added to §6).**
+- Mapping beyond the journal's first extent. Every P1 transaction is three journal blocks starting at `s_first` (1), inside the first extent (journal blocks 0-9) on the gate image, and so are the two transactions `debugfs` writes for J3.
+- The refusal of a depth-1 journal tree.
+
 ## 7. Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened (one gate and one shard line are added). No change to V1 scope or checklist order: this is the checklist's next unblocked item after C2.3 item 1's P2, which waits on #45 7824376760. No on-disk format of PRADYOS's own (SFS) changes.
