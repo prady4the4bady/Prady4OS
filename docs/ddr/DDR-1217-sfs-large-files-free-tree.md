@@ -68,9 +68,10 @@ touch `struct sfs_inode` (§2.1).
   (`vfs_file.cookie` is a `uint32_t`), so that side never binds. (The first
   draft added a `1 << 42` check; the compiler showed it always false.)
 - **Feature bit `SFS_FEAT_XEXT` (1u << 3)** is set in the superblock by the
-  first commit that writes an overflow record, and never cleared. It records
-  the volume's shape for tools and a later fsck; this kernel does not need it
-  to read the volume. **No version bump:** `SFS_VERSION` stays 2, and an image
+  first commit that writes an overflow record. It is advisory (§2.10 C): a
+  crash replay or an older kernel can clear it while records remain, so it
+  records the volume's shape for tools and a later fsck only when set; this
+  kernel never reads it. **No version bump:** `SFS_VERSION` stays 2, and an image
   without overflow records is byte-for-byte what it was.
 
 ### 2.2 Writing
@@ -224,6 +225,20 @@ inline part, so it is red too; V32 is the only mutant red on X6 alone.
 X2 stays as a user-level check of reads that straddle an overflow boundary
 through the page cache; it has no mutant of its own.
 
+### 2.10 Review fixes before merge (CodeRabbit on `578fa99`, Dec 18)
+
+Four findings, each traced against the code before any change.
+
+**A. Extent fields are trusted from disk (major, security).** [Certain] `ext_copy` sizes its buffer from `logical_len` (`order_for(llen)`) but fills it with `block_count` blocks, and on the LZ4 path hands `comp_len` to `lz4_decompress` with no check against the `block_count` blocks it read. A record with `logical_len = 1, block_count = 2` writes a block past a one-page buffer. The finding names the overflow records (`xext_get`); the same function reads the **inline** extents, so the gap predates P1 and covers both. Fix, in `ext_copy` (one place, both paths): `logical_len > 0`; a raw extent has `block_count == ceil(logical_len / 4096)`; an LZ4 extent has `comp_len > 0` and `block_count == ceil(comp_len / 4096)`; `block_start >= 1` and `block_start + block_count <= total_blocks`. Anything else is a read error (`-1`, as a failed decompress already is). These are exactly the shapes `write_extent` produces, so no valid image changes behaviour. Not gated: no boot test mounts a crafted image (the same reason as DDR-1213 P5.4).
+
+**B. A full volume (major).** [Certain] `alloc_run` moves `next_free` past `total_blocks` without a check, and `write_extent` and the B+ tree writes discard the device's refusal, so on a full volume `sfs_write` can report success and publish a root naming blocks never written. The defect predates P1 (the comment on `sfs_defer_reserve` says "SFS keeps no space account"; at the base, many small files reach it as surely as one file's appends do here). Fix, proportionate to this PR: before it allocates anything, `sfs_write` requires `total_blocks - next_free` to cover the data's raw block count plus the worst case of its metadata at the tree's current depth `d` (each of the write's two B+ tree inserts copies at most two nodes per level and may add a root: `2 * (2d + 1)`, plus the inode block and one level of growth), and returns `-ENOSPC` otherwise. The check is conservative: blocks on the in-memory free list are not counted, so a nearly full volume can refuse a write that would have fitted. Space accounting in `alloc_run` itself and propagating failed node writes stay with the operator's pending decision on B+ tree node writes (DDR-1216 P2.4 item 3). Not gated (no boot test fills an SFS volume).
+
+**C. The feature bit after a replay (minor).** [Certain] §2.1 says `SFS_FEAT_XEXT` is "never cleared". A crash after the journal record and before the superblock write replays the journaled root (which holds the records) but checkpoints the old superblock's feature word, and an older kernel writes its own feature word. §2.1 is corrected: the bit is advisory. This kernel never reads it; readers use each inode's `xext_count`. A clear bit does not mean a volume has no overflow records.
+
+**D. An older kernel's truncate (major, architecture).** [Certain] §4 covered an older kernel's read, write and unlink, not its truncate. An older kernel that truncates a file with overflow records keeps the inode bytes that are now `xext_count` and leaves the records. If this kernel then appends to the file, it numbers the new record after the stale ones and a later read can return discarded bytes. Fix: both sides of the agreement are checked before they are used. `sfs_write` on a file with `xext_count > 0` requires the last overflow record to end at the inode's `size` (`fpos + logical_len == size`), else `-EIO`. `sfs_read`, before it uses the overflow records, requires the first to start where the inline extents end, else `-EIO`. An older kernel's truncate to zero or to a prefix breaks both, so the file reads its inline bytes and refuses further appends instead of mixing old and new bytes. Repairing such a file (dropping the stale records) is left to a later fsck. Not gated: no gate boots an older kernel.
+
+The six P1 mutants (V30 to V35) are one-line edits of code these fixes do not touch. Each is checked to apply unchanged to the new head before its CI result counts.
+
 ## 3. P2: the on-disk free tree (outline; its own amendment before code)
 
 What P2 must deliver:
@@ -259,7 +274,8 @@ rule (no freeing while a snapshot exists) and records it.
 - An older kernel booted on a volume with overflow extents (DDR-1171 rollback)
   reads such a file only up to its fourth extent. Unlinking it there leaks the
   overflow blocks and leaves their records. That kernel's `sfs_write` refuses
-  the file (`-EFBIG`), so it cannot corrupt it.
+  the file (`-EFBIG`). Its truncate leaves stale records behind; §2.10 D makes
+  this kernel refuse to use them.
 
 ## 5. Size
 
