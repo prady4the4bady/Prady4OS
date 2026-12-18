@@ -376,7 +376,7 @@ static int e4j_commit(struct ext4_ctx *c) {
     memset(d, 0, c->block_size);
     wbe32(d, 0, JBD2_MAGIC); wbe32(d, 4, JBD2_DESCRIPTOR); wbe32(d, 8, T);
     uint32_t t = 12;
-    wbe32(le, 0, T);
+    wbe32(le, 0, T + 1);                          /* MUTANT W3 */
     for (int i = 0; i < c->j.n; i++) {
         uint8_t *b = (uint8_t *)(uintptr_t)c->j.pg[i];
         uint32_t fl = (i ? JBD2_TAG_SAME_UUID : 0) | (i == c->j.n - 1 ? JBD2_TAG_LAST : 0);
