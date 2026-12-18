@@ -111,7 +111,8 @@ a 16 KiB ceiling.
   stops naming them is in the tree (DDR-1213 P2a, P2c.1).
 - `pending_runs` stays at 256. A large file that frees more than that leaks
   the rest. This is the existing bounded-leak policy. P2 removes it. Recorded,
-  not hidden: P1's gate measures the leak (§2.6, X3).
+  not hidden. Not gated: X3 (§2.6) checks that every run of a 12-extent file is
+  queued, and no gate fills the 256-run queue (corrected; CodeRabbit on #214).
 - **Truncate.** `SFS_TRUNC_MAX` (64 KiB, read-then-rewrite) stays the bound
   on the **surviving length**. Truncating a large file to 64 KiB or less now
   works: the old extents, overflow included, are all freed. A larger
@@ -245,7 +246,7 @@ Eight findings, each traced against the code before any change.
 
 **H. A zero-length extent before the read offset (minor, CodeRabbit on `0d0c8ce`).** [Certain] `ext_copy` returns 0 ("no overlap") before A's `logical_len == 0` check, so a zero-length extent at or before the offset is skipped instead of refused, and a file made only of one returns a short read. Fix: the length check moves above the overlap test. Not gated.
 
-**Not changed: more than 256 freed runs (CodeRabbit on `0d0c8ce`).** Unlinking a file with more overflow records than `pending_runs` holds tombstones the records and leaks the runs that do not fit. That is the bounded-leak policy §2.4 records for P1 ("P2 removes it"), and X3 measures it. P2's on-disk free tree removes both the 256-run queue and the 254-run list.
+**Not changed: more than 256 freed runs (CodeRabbit on `0d0c8ce`).** Unlinking a file with more overflow records than `pending_runs` holds tombstones the records and leaks the runs that do not fit. That is the bounded-leak policy §2.4 records for P1 ("P2 removes it"). It is not gated: X3 checks that all 13 runs of a 12-extent file are queued and never fills the queue (an earlier draft of this paragraph said X3 measures the leak; it does not). P2's on-disk free tree removes both the 256-run queue and the 254-run list.
 
 The six P1 mutants (V30 to V35) are one-line edits of code these fixes do not touch. Each is checked to apply unchanged to the new head before its CI result counts.
 
