@@ -266,10 +266,12 @@ static uint64_t alloc_block(struct sfs_ctx *c) {
 }
 
 /* Smallest buddy order whose allocation holds `bytes`. */
-static unsigned order_for(uint32_t bytes) {
-    unsigned pages = (bytes + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE;
+/* DDR-1217 §2.10 E: 64-bit, so a length near 4 GiB cannot wrap to order 0. An
+ * order above PMM_MAX_ORDER makes pmm_alloc_pages fail, never a small buffer. */
+static unsigned order_for(uint64_t bytes) {
+    uint64_t pages = (bytes + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE;
     unsigned order = 0;
-    while ((1u << order) < pages) order++;
+    while (order < 63 && (1ull << order) < pages) order++;
     return order;
 }
 
@@ -1130,7 +1132,7 @@ static int ext_copy(struct sfs_ctx *c, const struct sfs_extent_ref *exr, uint64_
     if (!buf_p) return -1;
     uint8_t *eb = (uint8_t *)(uintptr_t)buf_p;
     if (ex.flags & SFS_EXT_LZ4) {
-        unsigned cord = order_for(ex.block_count * SFS_BLOCK_SIZE);
+        unsigned cord = order_for((uint64_t)ex.block_count * SFS_BLOCK_SIZE);
         uint64_t cbp = pmm_alloc_pages(cord);
         if (!cbp) { pmm_free_pages(buf_p, ord); return -1; }
         uint8_t *cb = (uint8_t *)(uintptr_t)cbp;
@@ -1243,7 +1245,7 @@ static int write_extent(struct sfs_ctx *c, const uint8_t *data, uint32_t len,
     unsigned cord = 0;
 
     if (len >= 64) {                   /* worth trying to compress */
-        cord = order_for(len + len / 16 + SFS_BLOCK_SIZE);
+        cord = order_for((uint64_t)len + len / 16 + SFS_BLOCK_SIZE);
         uint64_t htp = pmm_alloc_page();
         cbp = pmm_alloc_pages(cord);
         if (htp && cbp) {

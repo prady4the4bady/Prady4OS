@@ -8772,6 +8772,11 @@ QEMU (TCG) only, not verified on real hardware.
   start where the inline extents end (`-EIO` otherwise; CodeRabbit major,
   architecture). Not gated (no gate boots an older kernel).
 - `SFS_FEAT_XEXT` is documented as advisory (CodeRabbit minor).
+- DDR-1217 §2.10 E: `order_for` takes 64 bits, and its three callers compute
+  their byte counts in 64 bits, so a crafted `logical_len` near 4 GiB cannot
+  wrap to a one-page copy buffer; an oversized order fails in
+  `pmm_alloc_pages` and the read returns `-1` (CodeRabbit follow-up on A,
+  security). Not gated (no crafted-image boot test).
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,794,624 B; smoke-fs-sfs-rw (X3-X6), smoke-vfs-bigwrite (X1
   `n=64 rd=262144 ok=1`), smoke-vfs and smoke-shell PASS.
