@@ -1307,12 +1307,12 @@ static int write_extent(struct sfs_ctx *c, const uint8_t *data, uint32_t len,
  * compressed file can still be appended. `off` must equal the current file size
  * (mid-file overwrite is a later slice). Up to 4 inline extents, then
  * DDR-1217 P1's overflow records (SFS_MAX_XEXT more). */
-/* DDR-1217 §2.10 B: do `data` blocks plus one write's worst-case metadata fit
- * below total_blocks? A write makes two B+ tree inserts; each copies at most
+/* DDR-1217 §2.10 B, I: do `data` blocks plus `writes` writes' worst-case
+ * metadata fit below total_blocks? A write makes two B+ tree inserts; each copies at most
  * two nodes per level of the current depth d and may add a root (2d + 1);
  * then the inode block and one level of growth. Free-list runs are not
  * counted, so the answer is conservative. A tree too deep to walk is "no". */
-static int sfs_space_ok(struct sfs_ctx *c, uint64_t data) {
+static int sfs_space_ok(struct sfs_ctx *c, uint64_t data, uint64_t writes) {
     uint64_t np = pmm_alloc_page();
     if (!np)
         return 0;
@@ -1329,7 +1329,7 @@ static int sfs_space_ok(struct sfs_ctx *c, uint64_t data) {
     pmm_free_page(np);
     if (!leaf)
         return 0;
-    uint64_t need = data + 2 * (2 * d + 1) + 1 + 2;
+    uint64_t need = data + writes * (2 * (2 * d + 1) + 1 + 2);
     return c->total_blocks > c->next_free && c->total_blocks - c->next_free >= need;
 }
 
@@ -1387,7 +1387,7 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
     }
     /* DDR-1217 §2.10 B: nothing is allocated unless the data's raw blocks and
      * the worst case of this write's metadata fit below total_blocks. */
-    if (!sfs_space_ok(c, ((uint64_t)len + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE)) {
+    if (!sfs_space_ok(c, ((uint64_t)len + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE, 1)) {
         pmm_free_page(ip);
         return -ENOSPC;
     }
@@ -1437,11 +1437,12 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
  * only the file's end takes a write, and the file holds at most 4 extents,
  * counting the `nwrites` buffered writes not yet written (each will be one
  * extent). SFS keeps no space account (alloc_run bumps next_free without a
- * bound), so there is nothing to reserve. */
+ * bound), so there is nothing to reserve; DDR-1217 §2.10 I: the pending set
+ * (the unsent writes and this one) must still pass sfs_write's space rule. */
 static long sfs_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base,
                               uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
-    (void)old_end; (void)new_end;
+    (void)old_end;
     if (c->failed)
         return -EIO;                            /* DDR-1213 P2a.5 */
     if (f->dirent_clus != 0)
@@ -1457,6 +1458,12 @@ static long sfs_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base
         rc = -ENOSYS;
     else if ((uint64_t)in->extent_count + in->xext_count + nwrites >= 4u + SFS_MAX_XEXT)
         rc = -EFBIG;                            /* DDR-1217 P1 */
+    else {
+        uint64_t w = (uint64_t)nwrites + 1;      /* §2.10 I: each segment rounds up */
+        uint64_t bytes = new_end > base ? new_end - base : 0;
+        if (!sfs_space_ok(c, (bytes + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE + w, w))
+            rc = -ENOSPC;
+    }
     pmm_free_page(ip);
     return rc;
 }

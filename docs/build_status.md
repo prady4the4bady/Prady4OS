@@ -8788,6 +8788,10 @@ QEMU (TCG) only, not verified on real hardware.
   major). Not gated.
 - DDR-1217 §2.10 H: `ext_copy` refuses a zero-length extent before the
   overlap test, so it is never silently skipped (CodeRabbit minor). Not gated.
+- DDR-1217 §2.10 I: `sfs_defer_reserve` applies the same space rule to the
+  pending buffered writes and the one being admitted, and refuses with
+  `-ENOSPC`; before this, a nearly full volume admitted a buffered append
+  whose every flush then failed (CodeRabbit major). Not gated.
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,794,624 B; smoke-fs-sfs-rw (X3-X6), smoke-vfs-bigwrite (X1
   `n=64 rd=262144 ok=1`), smoke-vfs and smoke-shell PASS.
