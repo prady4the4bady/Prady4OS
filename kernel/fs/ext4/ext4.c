@@ -405,7 +405,7 @@ static int e4j_commit(struct ext4_ctx *c) {
     memset(d, 0, c->block_size);
     wbe32(d, 0, JBD2_MAGIC); wbe32(d, 4, JBD2_COMMIT); wbe32(d, 8, T);
     wbe32(d, 0x10, crc32c(c->j.jseed, d, c->block_size));   /* h_chksum[0] */
-    if (e4_write_block(c, e4j_phys(c, pos + 1 + (uint32_t)c->j.n), d) != 0 || e4_flush(c) != 0)
+    if (/* MUTANT W2: no commit block */ e4_flush(c) != 0)
         goto out;
     c->j.seq = T + 1;                             /* durable from here */
     if (__atomic_exchange_n(&g_e4_crash, 0, __ATOMIC_ACQ_REL)) {
