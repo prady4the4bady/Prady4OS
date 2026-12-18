@@ -1317,16 +1317,16 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@: ---- host, on a copy: J1, E3, E4
 	cp $(EXT4W_IMG) build/ext4-crash.img
-	@set -e; out=$$(e2fsck -fy build/ext4-crash.img 2>&1; echo "rc=$$?"); echo "$$out" > $(E4W_D)/j1-fsck.txt; \
+	@out=$$(e2fsck -fy build/ext4-crash.img 2>&1; echo "rc=$$?"); echo "$$out" > $(E4W_D)/j1-fsck.txt; \
 	  echo "$$out" | grep -q 'recovering journal' || { echo "[ext4w] FAIL J1: e2fsck did not recover the journal"; cat $(E4W_D)/j1-fsck.txt; exit 1; }; \
-	  echo "$$out" | grep -Eq '^rc=[01]$$' || { echo "[ext4w] FAIL J1: e2fsck -fy rc"; cat $(E4W_D)/j1-fsck.txt; exit 1; }; \
 	  m=$$(debugfs -R 'stat /W2.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Mode: *\(0[0-7]*\).*/\1/p'); \
 	  [ "$$m" = "0604" ] || { echo "[ext4w] FAIL J1: /W2.TXT mode=$$m after replay (want 0604)"; exit 1; }; \
 	  echo "[ext4w] J1 ok: e2fsck replayed the PRADYOS transaction, /W2.TXT mode=0604"
-	@set -e; rc=0; e2fsck -fn build/ext4-crash.img > $(E4W_D)/e3-fsck.txt 2>&1 || rc=$$?; \
+	@grep -qx 'rc=0' $(E4W_D)/j1-fsck.txt || { echo "[ext4w] FAIL E3: J1's e2fsck -fy repaired something"; cat $(E4W_D)/j1-fsck.txt; exit 1; }; \
+	  rc=0; e2fsck -fn build/ext4-crash.img > $(E4W_D)/e3-fsck.txt 2>&1 || rc=$$?; \
 	  [ $$rc -eq 0 ] || { echo "[ext4w] FAIL E3: e2fsck -fn rc=$$rc"; cat $(E4W_D)/e3-fsck.txt; exit 1; }; \
-	  echo "[ext4w] E3 ok: e2fsck -fn rc=0"
-	@set -e; m=$$(debugfs -R 'stat /W1.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Mode: *\(0[0-7]*\).*/\1/p'); \
+	  echo "[ext4w] E3 ok: e2fsck -fy rc=0 after the replay, e2fsck -fn rc=0"
+	@m=$$(debugfs -R 'stat /W1.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Mode: *\(0[0-7]*\).*/\1/p'); \
 	  debugfs -R 'cat /W1.TXT' build/ext4-crash.img 2>/dev/null > $(E4W_D)/w1.bin; \
 	  want=$$( { head -c 4096 /dev/zero | tr '\000' A; head -c 4096 /dev/zero | tr '\000' C; } | sha256sum | cut -c1-64); \
 	  got=$$(sha256sum < $(E4W_D)/w1.bin | cut -c1-64); \
@@ -1338,14 +1338,14 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=1 blocks=1 revoked=0 ok\nPRADYOS_E4W_J2 mode=0604 .\nPRADYOS_E4W_E6 mode=0640 r=0 .\nPRADYOS_E4W_DONE phase=2 .')" \
 	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@set -e; rc=0; e2fsck -fn $(EXT4W_IMG) > $(E4W_D)/e5-fsck.txt 2>&1 || rc=$$?; \
+	@rc=0; e2fsck -fn $(EXT4W_IMG) > $(E4W_D)/e5-fsck.txt 2>&1 || rc=$$?; \
 	  f=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^Filesystem features: *//p'); \
 	  [ $$rc -eq 0 ] || { echo "[ext4w] FAIL E5: e2fsck -fn rc=$$rc"; cat $(E4W_D)/e5-fsck.txt; exit 1; }; \
 	  case " $$f " in *" needs_recovery "*) echo "[ext4w] FAIL E5: needs_recovery still set ($$f)"; exit 1;; esac; \
 	  echo "[ext4w] E5 ok: e2fsck -fn rc=0, no needs_recovery"
 	@: ---- boot 3: a journal written by debugfs, with a revoke
 	$(MAKE) --no-print-directory ext4w-image
-	@set -e; b1=$$(debugfs -R 'bmap /W1.TXT 0' $(EXT4W_IMG) 2>/dev/null); b2=$$(debugfs -R 'bmap /W2.TXT 0' $(EXT4W_IMG) 2>/dev/null); \
+	@b1=$$(debugfs -R 'bmap /W1.TXT 0' $(EXT4W_IMG) 2>/dev/null); b2=$$(debugfs -R 'bmap /W2.TXT 0' $(EXT4W_IMG) 2>/dev/null); \
 	  [ -n "$$b1" ] && [ -n "$$b2" ] || { echo "[ext4w] FAIL J3 setup: bmap"; exit 1; }; \
 	  head -c 4096 /dev/zero | tr '\000' E > $(E4W_D)/e.bin; head -c 4096 /dev/zero | tr '\000' F > $(E4W_D)/f.bin; \
 	  printf 'jo -c\njw -b %s %s\njw -b %s %s\njc\njo\njw -r %s\njc\n' "$$b1" "$(E4W_D)/e.bin" "$$b2" "$(E4W_D)/f.bin" "$$b2" \
