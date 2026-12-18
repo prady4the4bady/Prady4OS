@@ -144,8 +144,10 @@ the libc mapping is recorded as a follow-up.
     `assert`-style kernel message (`[vfs] locks left on free`) reports any.
 - **Limits:** at most 256 lock records system-wide and 32 POSIX records per
   process. Above that, `-ENOLCK`. This bounds the kernel memory a process can
-  pin. (P1.10.3: flock records are one per open description, so a process
-  holds at most `FD_MAX` (64) of them.)
+  pin. (P1.10.3: flock records are one per open description. `FD_MAX` (64)
+  bounds each thread's descriptor table, not the process: `SYS_THREAD_CREATE`
+  copies the table, so a process can hold more than 64 flock records, and only
+  the 256-record pool bounds the total.)
 - **`F_GETLK`:** returns the first conflicting lock, with `l_pid` the owner,
   or `l_type = F_UNLCK` if none.
 
@@ -292,9 +294,12 @@ be the first to exercise them.
 - Lock waiters are woken all at once; a busy file with many waiters causes a
   thundering herd. Acceptable at this scale; not measured.
 - Unmount does not retire lock records on a detached inode; they end at that
-  inode's last put (P1.10.4).
-- A process can hold up to `FD_MAX` (64) flock records, one per descriptor;
-  only POSIX records count against the 32 (P1.10.3).
+  inode's last put. Until then, holders of that detached inode can still take
+  new locks on it and waiters on it can still be granted, because the lock
+  table keys on the in-memory inode, not on mount liveness (P1.10.4).
+- Flock records are not counted per process: `FD_MAX` (64) bounds one
+  thread's descriptor table, threads copy it, and only the 256-record pool
+  bounds the total. Only POSIX records count against the 32 (P1.10.3).
 
 ### 5.2 Not built
 
@@ -809,14 +814,18 @@ description; no arm forces the order).
 32-record limit is counted on POSIX records, which have an owning process.
 A flock record belongs to a description, which can be shared across
 processes, so it has no single owner to count against. The limit is narrowed
-in §2 to POSIX records; a process holds at most one flock record per
-descriptor (`FD_MAX` = 64), and the 256-record pool bounds the total.
+in §2 to POSIX records. There is at most one flock record per open
+description; `FD_MAX` (64) bounds each thread's descriptor table, not the
+process (threads copy the table), so only the 256-record pool bounds the total.
+(Wording corrected after CodeRabbit 4968406683 on #209.)
 
 **P1.10.4 (minor, recorded): unmount does not retire lock records.** A record
 is keyed by the in-memory inode. After an unmount, records on a detached
 inode conflict only with other holders of that same detached inode, never
 with a file reopened after a remount (a new inode). They end at that inode's
-last put. Retiring locks at unmount is a follow-up, recorded in §5.
+last put. Until then, new grants and waiter wake-ups on the detached inode
+still proceed among its holders. Retiring locks at unmount is a follow-up,
+recorded in §5.
 
 **P1.10.5 (trivial, unchanged): a pending signal and a granted lock.** If the
 conflict clears before a woken waiter rechecks, the lock is granted and the
@@ -930,3 +939,62 @@ Details P2.1 leaves open or states differently from the tree:
 - **`smoke-vfs` gains `ext4-image`** (P2.1 item 2). Its ext4 disk is attached
   by `boot_test.sh` whenever `build/ext4.img` exists, so a local tree that
   already has the image boots the same disks as CI.
+
+## P2.3 Codex on #212: checked inode reads and the mode write (Dec 18)
+
+Three findings on `03becdc`, all confirmed against the tree:
+
+1. **`sfs_put_mode` read** (P1). `inode_block_of` reads with `rd_block`,
+   which discards the device result, and returns the block number either
+   way. On a failed read the scratch page is taken as the inode; only `mode`
+   is overwritten, so the copy published by the commit loses the file's size
+   and extent map. Fix: read with `sfs_inode_chk` (DDR-1213 P5.4). A failed
+   read returns `-EIO` (or `-ENOMEM`), no record returns `-EIO`, and nothing
+   is allocated or inserted.
+2. **`sfs_put_mode` write** (P1). The new block's `wr_block` result was
+   dropped, so `bt_insert` and the commit could publish a root naming a block
+   that was never written, and queue the old block for reuse. Fix: a failed
+   write returns `-EIO` before `bt_insert`. `sfs_setmode` takes
+   `root_btree` and `next_free` before the call and restores both on any
+   failure, as `sfs_link` does, so no later commit publishes the half-made
+   change; the block `alloc_block` took from the free list is leaked
+   (bounded: one block per failed `fchmod`).
+3. **`sfs_attr` read** (P2). The same unchecked read made `fstat` report
+   whatever the scratch page held. Fix: `sfs_inode_chk`; any result other
+   than a block returns -1, so `vfs_getattr` falls back to its defaults.
+
+Not gated: nothing in the boot tests makes one SFS block read or write fail
+on demand (the same reason as DDR-1213 P5.4). `sfs_set_extra` (P5.1) has the
+same unchecked write; it predates this PR and is recorded as a follow-up for
+its own change rather than widened into this one.
+
+## P2.4 CodeRabbit on #212: the mount lock, ext4 reads, B+ tree writes (Dec 18)
+
+Review 6402987272 on `d1aaf51`, checked against the tree:
+
+1. **`vfs_getattr` and `vfs_setmode` read `m->fs` before the mount lock**
+   (major, confirmed). `vfs_unmount` sets `m->fs = 0` under `mnt_lock`, so an
+   unmount between `mnt_get` and the callback check makes the check
+   dereference NULL. Fix: take `mnt_lock_live` first, then test the
+   callback, unlocking on the unsupported path. Error results are unchanged
+   (`getattr` keeps the defaults; `setmode` is `-EPERM` without the op,
+   `-EIO` on a dead mount). The same order in `link_r`, `vfs_links`,
+   `readdir_r` and `vfs_txn_begin` predates this PR and is a recorded
+   follow-up for its own change. Not gated: the window is a few instructions
+   wide and no boot test races an unmount against `fstat`.
+2. **ext4 `getattr` after a failed read** (minor, confirmed). `e4_read_block`
+   discarded the device result and `e4_read_inode` returned 0 for every
+   nonzero inode number, so a failed read reported the bytes left in
+   `c->inobuf` from another inode. Fix: `e4_read_block` returns the device
+   result and `e4_read_inode` returns -1 if either read fails. Its three
+   existing callers already test for nonzero and now fail the lookup or read
+   instead of using stale bytes. Not gated (no on-demand read fault).
+3. **SFS B+ tree node writes are unchecked** (architecture, major). True,
+   and older than this PR: DDR-1213 P2a made the publication path (free list,
+   journal, superblock) act on the device result and recorded that data and
+   B+ tree node writes still do not. `fchmod` is one more caller of
+   `bt_insert`, as `link`, `rename` and every create already are. Checking
+   every node write means changing `bt_insert` and its CoW helpers for all
+   callers, which is its own design, not part of the owner and mode fields.
+   Recorded as a follow-up and put to the operator; P2.3's inode-block write
+   check stands.

@@ -39,8 +39,9 @@ static uint32_t rd32(const uint8_t *p, int o) {
 }
 
 /* Read one ext4 block into `buf` (block_size bytes; buf is a PMM page). */
-static void e4_read_block(struct ext4_ctx *c, uint64_t blk, void *buf) {
-    c->bd->read(c->bd, blk * c->spb, buf, c->spb);
+/* DDR-1216 P2.4: returns the device result (0 on success). */
+static int e4_read_block(struct ext4_ctx *c, uint64_t blk, void *buf) {
+    return c->bd->read(c->bd, blk * c->spb, buf, c->spb);
 }
 
 /* Load inode `ino` into `out` (out has room for inode_size bytes). 0 on success. */
@@ -55,7 +56,8 @@ static int e4_read_inode(struct ext4_ctx *c, uint32_t ino, uint8_t *out) {
     uint64_t desc_blk  = desc_byte / c->block_size;
     uint32_t desc_off  = (uint32_t)(desc_byte % c->block_size);
     uint8_t *bb = (uint8_t *)(uintptr_t)c->blkbuf;
-    e4_read_block(c, desc_blk, bb);
+    if (e4_read_block(c, desc_blk, bb) != 0)
+        return -1;                       /* P2.4: not another inode's bytes */
     uint64_t itable = rd32(bb, desc_off + 0x08);
     if (c->is64 && c->desc_size >= 64)
         itable |= (uint64_t)rd32(bb, desc_off + 0x28) << 32;
@@ -65,7 +67,8 @@ static int e4_read_inode(struct ext4_ctx *c, uint32_t ino, uint8_t *out) {
     uint64_t ino_blk  = ino_byte / c->block_size;
     uint32_t ino_off  = (uint32_t)(ino_byte % c->block_size);
     uint8_t *ib = (uint8_t *)(uintptr_t)c->inobuf;
-    e4_read_block(c, ino_blk, ib);
+    if (e4_read_block(c, ino_blk, ib) != 0)
+        return -1;
     /* an inode may straddle two blocks only if inode_size > block_size, which we
      * do not support; inode_size (256) <= block_size always here. */
     for (uint32_t i = 0; i < c->inode_size; i++)

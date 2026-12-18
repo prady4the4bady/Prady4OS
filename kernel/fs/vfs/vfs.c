@@ -2169,9 +2169,12 @@ void vfs_getattr(const struct vfs_file *f, uint32_t *mode, uint32_t *uid, uint32
     *uid = 0;
     *gid = 0;
     struct vfs_mount *m = mnt_get(f->mnt);
-    if (!m || !m->fs->getattr)
+    if (!m || !mnt_lock_live(m))
         return;
-    if (!mnt_lock_live(m)) return;
+    if (!m->fs->getattr) {               /* P2.4: m->fs read under the lock */
+        mnt_unlock(m);
+        return;
+    }
     uint32_t md = 0, u = 0, g = 0;
     if (m->fs->getattr(m->ctx, f, &md, &u, &g) == 0) {
         *mode = md & 07777;
@@ -2185,9 +2188,11 @@ int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
     struct vfs_mount *m = mnt_get(f->mnt);
     if (!m || !cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
-    if (!m->fs->setmode)
-        return -EPERM;
     if (!mnt_lock_live(m)) return -EIO;
+    if (!m->fs->setmode) {               /* P2.4: m->fs read under the lock */
+        mnt_unlock(m);
+        return -EPERM;
+    }
     int r = m->fs->setmode(m->ctx, f, mode & 07777);
     mnt_unlock(m);
     return r;
