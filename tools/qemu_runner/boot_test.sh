@@ -196,8 +196,16 @@ EXT4DISK=()
 # QEMU_NO_EXT4 suppresses the ext4 disk even if build/ext4.img exists — the
 # virtio-blk driver caps at VBLK_MAX=4 instances, so a gate that needs its own
 # extra disk (smoke-sfs-persist's mkfs image) drops ext4 to stay within the cap.
-if [ -f build/ext4.img ] && [ -z "${QEMU_NO_EXT4:-}" ]; then
-    EXT4DISK=(-drive if=none,format=raw,file=build/ext4.img,id=disk3
+# DDR-1218 §3.1: QEMU_EXT4_IMG names another image for the ext4 slot (the
+# writable build/ext4w.img of smoke-fs-ext4w). Unset, the slot is
+# build/ext4.img as before; a named image that does not exist is an error.
+EXT4_IMG_PATH="${QEMU_EXT4_IMG:-build/ext4.img}"
+if [ -n "${QEMU_EXT4_IMG:-}" ] && [ ! -f "$EXT4_IMG_PATH" ]; then
+    echo "[smoke] FAIL — QEMU_EXT4_IMG=$EXT4_IMG_PATH does not exist."
+    exit 1
+fi
+if [ -f "$EXT4_IMG_PATH" ] && [ -z "${QEMU_NO_EXT4:-}" ]; then
+    EXT4DISK=(-drive if=none,format=raw,file="${EXT4_IMG_PATH//,/,,}",id=disk3
               -device virtio-blk-pci,drive=disk3)
 fi
 

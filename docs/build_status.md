@@ -8729,3 +8729,30 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,782,336 B; smoke-vfs, smoke-fs-ext4, smoke-fs-sfs-rw and
   smoke-shell PASS.
+
+## 2026-12-18 — DDR-1218 P1: ext4 journaled write (C2.3 item 2)
+
+- A `metadata_csum` ext4 volume that passes the §2.1 policy mounts writable;
+  any other volume stays read-only and prints one `[ext4] read-only: <reason>`
+  line (A1). `fchmod` and an in-place overwrite (`-EFBIG` past the end, on a
+  hole or on an uninitialised extent) are each one JBD2 transaction with
+  checksum v3: data and flush, descriptor + copy + commit (each flushed),
+  checkpoint, then the journal superblock closed.
+- Mount replays a committed journal in three passes (scan, revokes, replay),
+  and switches the journal to checksum v3 (+ revoke, + 64-bit) on the first
+  writable mount, as Linux does.
+- The journal is mapped through inode 8's in-line extent list, 1 to 4
+  extents (A1: the 16 MiB gate image's journal is three extents).
+- `build/ext4.img` is made without `metadata_csum`, so it stays read-only and
+  smoke-vfs W5 keeps `-30`; `smoke-fs-ext4w` uses its own
+  `build/ext4w.img`, attached through the new runner variable
+  `QEMU_EXT4_IMG` (§3.1).
+- Test-only crash hook: `SYS_PCACHE_PROBE` op 9, `-EPERM` unless the boot
+  selected `ext4w`. Probe `E4WTEST` (two builds) is in the probe pack, so
+  smoke-probepack arm P reads `n=10` (A1).
+- New gate `smoke-fs-ext4w` (shard 5): three boots and host checks with
+  e2fsprogs (E1 E2 E2X C1 J1 E3 E4 J2 E6 E5 J3).
+- Local (QEMU only, not verified on real hardware; e2fsprogs 1.47.0): zero
+  warnings; `kernel.bin` 1,794,624 B; smoke-fs-ext4w PASS (all 11 arms; J2
+  `[ext4] replay txns=1 blocks=1 revoked=0 ok`, J3 `txns=3 blocks=1
+  revoked=1 ok`, `w1=E w2=B`).

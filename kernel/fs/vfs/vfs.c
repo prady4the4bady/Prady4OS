@@ -11,6 +11,8 @@
 #include "spinlock.h"
 #include "signal.h"     /* DDR-1216 P1: a lock wait ends on a signal */
 #include "console.h"    /* DDR-1216 P1.1: [vfs] locks left on free */
+#include "ext4.h"       /* DDR-1218 §3: VFS_PC_E4CRASH */
+#include "fwcfg.h"      /* DDR-1218 §3: probe_enabled */
 
 static const struct vfs_fs_ops *g_fs[VFS_MAX_FS];
 static unsigned                 g_nfs;
@@ -2385,6 +2387,12 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
         return __atomic_load_n(&g_nc_looks[f->mnt], __ATOMIC_RELAXED);
     if (op == VFS_PC_NCHIT)
         return __atomic_load_n(&g_nc_hits[f->mnt], __ATOMIC_RELAXED);
+    if (op == VFS_PC_E4CRASH) {                              /* DDR-1218 §3 */
+        if (!probe_enabled("ext4w"))
+            return -EPERM;
+        ext4_arm_crash();
+        return 0;
+    }
     if (op == VFS_PC_FREE) {
         if (!m->fs->free_units)
             return -ENOSYS;

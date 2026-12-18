@@ -227,11 +227,15 @@ USER_SHAKE_SRC  := user/shaketest.c      # DDR-1052: FIPS 202 SHA-3/SHAKE KAT pr
 USER_SHAKE_ELF  := build/shaketest.elf
 USER_MLDSA_SRC  := user/mldsatest.c      # DDR-1054: FIPS 204 ML-DSA-44 keyGen KAT probe
 USER_MLDSA_ELF  := build/mldsatest.elf
+USER_E4W_SRC    := user/e4wtest.c        # DDR-1218: ext4 journaled write (built 2x, -DE4W_PHASE)
+USER_E4W1_ELF   := build/e4wtest1.elf
+USER_E4W2_ELF   := build/e4wtest2.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
 # NAME=ELF; NAME is the pin name main.c's probe_spawn() asks for.
 PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   sha512test=$(USER_SHA512_ELF) aeadtest=$(USER_AEAD_ELF) ed25519test=$(USER_ED25519_ELF) \
-  sha256test=$(USER_SHA256_ELF) shaketest=$(USER_SHAKE_ELF) mldsatest=$(USER_MLDSA_ELF)
+  sha256test=$(USER_SHA256_ELF) shaketest=$(USER_SHAKE_ELF) mldsatest=$(USER_MLDSA_ELF) \
+  e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -378,7 +382,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack
+.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -689,6 +693,10 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c kernel/crypto/mldsa.c -o build/mldsa_user.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -Iuser/include -c $(USER_MLDSA_SRC) -o build/mldsatest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MLDSA_ELF) build/mldsatest.o build/mldsa_user.o build/keccak_user.o
+	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=1 -c $(USER_E4W_SRC) -o build/e4wtest1.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W1_ELF) build/e4wtest1.o
+	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=2 -c $(USER_E4W_SRC) -o build/e4wtest2.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W2_ELF) build/e4wtest2.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_LOCKBOX_ELF) build/lockboxtest.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c kernel/crypto/hkdf.c -o build/hkdf_user.o
@@ -1178,8 +1186,21 @@ ext4-image:
 	@mkdir -p build/ext4root
 	printf 'ext4 read works' > build/ext4root/EXT4.TXT
 	rm -f $(EXT4_IMG)
-	mkfs.ext4 -q -F -b 4096 -d build/ext4root $(EXT4_IMG) 16M
-	@echo "ext4: $(EXT4_IMG) (16 MiB, ext4, /EXT4.TXT)"
+	@:  # DDR-1218 §3.1: without metadata_csum the write policy keeps this
+	@:  # volume read-only, so smoke-vfs W5 (-EROFS) keeps its meaning.
+	mkfs.ext4 -q -F -b 4096 -O ^metadata_csum -d build/ext4root $(EXT4_IMG) 16M
+	@echo "ext4: $(EXT4_IMG) (16 MiB, ext4 without metadata_csum, /EXT4.TXT)"
+
+# DDR-1218 §3: the writable ext4 volume for smoke-fs-ext4w (mkfs defaults,
+# metadata_csum and the journal included). /W1.TXT is 8192 'A', /W2.TXT 4096 'B'.
+EXT4W_IMG := build/ext4w.img
+ext4w-image:
+	@mkdir -p build/ext4wroot
+	head -c 8192 /dev/zero | tr '\000' A > build/ext4wroot/W1.TXT
+	head -c 4096 /dev/zero | tr '\000' B > build/ext4wroot/W2.TXT
+	rm -f $(EXT4W_IMG)
+	mkfs.ext4 -q -F -b 4096 -d build/ext4wroot $(EXT4W_IMG) 16M
+	@echo "ext4w: $(EXT4W_IMG) (16 MiB, ext4 defaults, /W1.TXT /W2.TXT)"
 
 # Kernel boot gate: proves the kernel boots and prints its sentinel. Deliberately
 # does NOT depend on the FAT image — the kernel gate must not fail just because a
@@ -1275,6 +1296,69 @@ smoke-fs-ext4: $(IMG) fat-image sfs-image ext4-image
 # probe is spawned with its root_mnt set to ext4 (not the FAT default). It opens
 # /EXT4.TXT (ext4-only) AND fails /HELLO.TXT (FAT-only) -> proves SYS_OPEN
 # resolves against the SELECTED root. Needs the ext4 disk (like smoke-fs-ext4).
+# DDR-1218 P1: ext4 journaled write. Boot 1 writes (E1, E2, E2X) and crashes
+# right after a fchmod's commit block is durable (C1). The host checks the
+# crashed image with e2fsprogs on a COPY: Linux replays the PRADYOS transaction
+# (J1), the result is consistent (E3), and E1/E2 reached their homes (E4).
+# Boot 2 mounts the crashed image itself: PRADYOS replays it (J2), writes again
+# (E6), and the host sees a closed, consistent volume (E5). Boot 3 mounts a
+# fresh image whose journal debugfs wrote, with a revoke (J3).
+# Every boot names its ext4 image through QEMU_EXT4_IMG (DDR-1218 §3.1).
+E4W_D := build/gatelogs/ext4w
+smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
+	@echo "[ext4w] ext4 journaled write gate (DDR-1218 P1)..."
+	@mkdir -p $(E4W_D)
+	@e2fsck -V 2>&1 | head -1
+	@: ---- boot 1: write, then crash after the commit of fchmod W2 0604
+	TIMEOUT_S=120 QEMU_PROBES=ext4w QEMU_EXT4_IMG=$(EXT4W_IMG) \
+	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot1.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_E1 mode=0600 r=0 .\nPRADYOS_E4W_E2 wr=4096 rd=ok .\nPRADYOS_E4W_E2X r=-27 .\nPRADYOS_E4W_ARMED r=0 .\n[ext4] crash-after-commit seq=')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] replay\n[ext4] read-only')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@: ---- host, on a copy: J1, E3, E4
+	cp $(EXT4W_IMG) build/ext4-crash.img
+	@set -e; out=$$(e2fsck -fy build/ext4-crash.img 2>&1; echo "rc=$$?"); echo "$$out" > $(E4W_D)/j1-fsck.txt; \
+	  echo "$$out" | grep -q 'recovering journal' || { echo "[ext4w] FAIL J1: e2fsck did not recover the journal"; cat $(E4W_D)/j1-fsck.txt; exit 1; }; \
+	  echo "$$out" | grep -Eq '^rc=[01]$$' || { echo "[ext4w] FAIL J1: e2fsck -fy rc"; cat $(E4W_D)/j1-fsck.txt; exit 1; }; \
+	  m=$$(debugfs -R 'stat /W2.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Mode: *\(0[0-7]*\).*/\1/p'); \
+	  [ "$$m" = "0604" ] || { echo "[ext4w] FAIL J1: /W2.TXT mode=$$m after replay (want 0604)"; exit 1; }; \
+	  echo "[ext4w] J1 ok: e2fsck replayed the PRADYOS transaction, /W2.TXT mode=0604"
+	@set -e; rc=0; e2fsck -fn build/ext4-crash.img > $(E4W_D)/e3-fsck.txt 2>&1 || rc=$$?; \
+	  [ $$rc -eq 0 ] || { echo "[ext4w] FAIL E3: e2fsck -fn rc=$$rc"; cat $(E4W_D)/e3-fsck.txt; exit 1; }; \
+	  echo "[ext4w] E3 ok: e2fsck -fn rc=0"
+	@set -e; m=$$(debugfs -R 'stat /W1.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Mode: *\(0[0-7]*\).*/\1/p'); \
+	  debugfs -R 'cat /W1.TXT' build/ext4-crash.img 2>/dev/null > $(E4W_D)/w1.bin; \
+	  want=$$( { head -c 4096 /dev/zero | tr '\000' A; head -c 4096 /dev/zero | tr '\000' C; } | sha256sum | cut -c1-64); \
+	  got=$$(sha256sum < $(E4W_D)/w1.bin | cut -c1-64); \
+	  [ "$$m" = "0600" ] && [ "$$got" = "$$want" ] || { echo "[ext4w] FAIL E4: /W1.TXT mode=$$m bytes=$$got"; exit 1; }; \
+	  echo "[ext4w] E4 ok: /W1.TXT mode=0600, 4096 A then 4096 C"
+	@: ---- boot 2: the crashed image itself, PRADYOS replays it, then writes
+	TIMEOUT_S=120 QEMU_PROBES=ext4w2 QEMU_EXT4_IMG=$(EXT4W_IMG) \
+	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot2.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=1 blocks=1 revoked=0 ok\nPRADYOS_E4W_J2 mode=0604 .\nPRADYOS_E4W_E6 mode=0640 r=0 .\nPRADYOS_E4W_DONE phase=2 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@set -e; rc=0; e2fsck -fn $(EXT4W_IMG) > $(E4W_D)/e5-fsck.txt 2>&1 || rc=$$?; \
+	  f=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^Filesystem features: *//p'); \
+	  [ $$rc -eq 0 ] || { echo "[ext4w] FAIL E5: e2fsck -fn rc=$$rc"; cat $(E4W_D)/e5-fsck.txt; exit 1; }; \
+	  case " $$f " in *" needs_recovery "*) echo "[ext4w] FAIL E5: needs_recovery still set ($$f)"; exit 1;; esac; \
+	  echo "[ext4w] E5 ok: e2fsck -fn rc=0, no needs_recovery"
+	@: ---- boot 3: a journal written by debugfs, with a revoke
+	$(MAKE) --no-print-directory ext4w-image
+	@set -e; b1=$$(debugfs -R 'bmap /W1.TXT 0' $(EXT4W_IMG) 2>/dev/null); b2=$$(debugfs -R 'bmap /W2.TXT 0' $(EXT4W_IMG) 2>/dev/null); \
+	  [ -n "$$b1" ] && [ -n "$$b2" ] || { echo "[ext4w] FAIL J3 setup: bmap"; exit 1; }; \
+	  head -c 4096 /dev/zero | tr '\000' E > $(E4W_D)/e.bin; head -c 4096 /dev/zero | tr '\000' F > $(E4W_D)/f.bin; \
+	  printf 'jo -c\njw -b %s %s\njw -b %s %s\njc\njo\njw -r %s\njc\n' "$$b1" "$(E4W_D)/e.bin" "$$b2" "$(E4W_D)/f.bin" "$$b2" \
+	    | debugfs -w -f - $(EXT4W_IMG) > $(E4W_D)/j3-debugfs.txt 2>&1; \
+	  dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep -q 'needs_recovery' || { echo "[ext4w] FAIL J3 setup: no needs_recovery"; cat $(E4W_D)/j3-debugfs.txt; exit 1; }; \
+	  echo "[ext4w] J3 setup: debugfs logged blocks $$b1 (E) and $$b2 (F), revoked $$b2"
+	TIMEOUT_S=120 QEMU_PROBES=ext4w2 QEMU_EXT4_IMG=$(EXT4W_IMG) \
+	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot3.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=3 blocks=1 revoked=1 ok\nPRADYOS_E4W_J3 w1=E w2=B .\nPRADYOS_E4W_DONE phase=2 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[ext4w] PASS: E1 E2 E2X C1 J1 E3 E4 J2 E6 E5 J3"
+
 smoke-rootmount: $(IMG) fat-image sfs-image ext4-image
 	TIMEOUT_S=90 \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_ROOTMOUNT_OK ext4')" \
@@ -4087,7 +4171,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=8\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=10\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"
