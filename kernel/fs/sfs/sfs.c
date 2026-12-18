@@ -76,6 +76,8 @@ struct sfs_ctx {
     uint64_t next_inode;
     uint64_t generation;
     uint64_t txn_log_start;            /* journal block                         */
+    uint32_t features;                 /* SFS_FEAT_* (DDR-1217 P1: XEXT)        */
+    uint64_t runs_queued;              /* DDR-1217 P1: free_run calls that queued */
     int      in_txn;                   /* transaction open: defer superblock     */
     uint64_t saved_root;               /* rollback point for txn_abort           */
     uint64_t saved_next_free;
@@ -220,6 +222,7 @@ static void free_run(struct sfs_ctx *c, uint64_t start, uint32_t count) {
         c->pending_runs[c->pending_run_count].start = start;
         c->pending_runs[c->pending_run_count].count = count;
         c->pending_run_count++;
+        c->runs_queued++;                      /* DDR-1217 P1: the self-test's count */
     }
 }
 
@@ -263,10 +266,12 @@ static uint64_t alloc_block(struct sfs_ctx *c) {
 }
 
 /* Smallest buddy order whose allocation holds `bytes`. */
-static unsigned order_for(uint32_t bytes) {
-    unsigned pages = (bytes + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE;
+/* DDR-1217 §2.10 E: 64-bit, so a length near 4 GiB cannot wrap to order 0. An
+ * order above PMM_MAX_ORDER makes pmm_alloc_pages fail, never a small buffer. */
+static unsigned order_for(uint64_t bytes) {
+    uint64_t pages = (bytes + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE;
     unsigned order = 0;
-    while ((1u << order) < pages) order++;
+    while (order < 63 && (1ull << order) < pages) order++;
     return order;
 }
 
@@ -312,6 +317,7 @@ static int sfs_write_super(struct sfs_ctx *c) {
     sb->next_inode       = c->next_inode;
     sb->txn_log_start    = c->txn_log_start;
     sb->txn_log_blocks   = 1;
+    sb->features         = c->features;     /* DDR-1217 P1 */
     sb->free_block_count = (c->total_blocks > c->next_free)
                          ? (c->total_blocks - c->next_free) : 0;
     /* DDR-889: the list was saved BEFORE this write (sfs_publish); the
@@ -1100,6 +1106,82 @@ static uint64_t inode_block_of(struct sfs_ctx *c, uint64_t ino, struct sfs_inode
 
 /* Read file bytes by walking the inode's inline extents in order (slice 4f).
  * A versioned handle (vfs_file.dirent_clus != 0) reads from that snapshot root. */
+/* Materialise one extent at file offset `fpos` (decompress if needed) and
+ * copy its overlap with [off, off+len) to out[*copied...]. 0, or -1 when a
+ * page could not be had or the extent does not decompress. */
+static int ext_copy(struct sfs_ctx *c, const struct sfs_extent_ref *exr, uint64_t fpos,
+                    uint64_t off, uint32_t len, uint64_t fsize, uint8_t *out,
+                    uint32_t *copied) {
+    struct sfs_extent_ref ex = *exr;
+    uint32_t llen = ex.logical_len;
+    if (llen == 0)                                   /* §2.10 H: refused, not skipped */
+        return -1;
+    if (!(fpos + llen > off && fpos < off + len))
+        return 0;                                    /* no overlap */
+    /* DDR-1217 §2.10 A: only the shapes write_extent makes. The buffer is
+     * sized from logical_len and filled from block_count, so the two must
+     * agree, and the run must lie inside the volume. */
+    uint64_t want_blocks = (ex.flags & SFS_EXT_LZ4)
+        ? ((uint64_t)ex.comp_len + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE
+        : ((uint64_t)llen + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE;
+    if (((ex.flags & SFS_EXT_LZ4) && ex.comp_len == 0) ||
+        ex.block_count != want_blocks || ex.block_start == 0 ||
+        ex.block_start > c->total_blocks ||
+        ex.block_count > c->total_blocks - ex.block_start)
+        return -1;
+    unsigned ord = order_for(llen);
+    uint64_t buf_p = pmm_alloc_pages(ord);           /* materialised extent  */
+    if (!buf_p) return -1;
+    uint8_t *eb = (uint8_t *)(uintptr_t)buf_p;
+    if (ex.flags & SFS_EXT_LZ4) {
+        unsigned cord = order_for((uint64_t)ex.block_count * SFS_BLOCK_SIZE);
+        uint64_t cbp = pmm_alloc_pages(cord);
+        if (!cbp) { pmm_free_pages(buf_p, ord); return -1; }
+        uint8_t *cb = (uint8_t *)(uintptr_t)cbp;
+        /* DDR-1217 §2.10 F: a failed read would leave stale memory in cb. */
+        for (uint32_t i = 0; i < ex.block_count; i++)
+            if (rd_block_chk(c, ex.block_start + i, cb + (uint64_t)i * SFS_BLOCK_SIZE) != 0) {
+                pmm_free_pages(cbp, cord);
+                pmm_free_pages(buf_p, ord);
+                return -1;
+            }
+        uint32_t dlen = lz4_decompress(cb, ex.comp_len, eb, llen);
+        pmm_free_pages(cbp, cord);
+        if (dlen != llen) { pmm_free_pages(buf_p, ord); return -1; }
+    } else {
+        /* DDR-1217 §2.10 F: likewise, never copy out an unread block. */
+        for (uint32_t i = 0; i < ex.block_count; i++)
+            if (rd_block_chk(c, ex.block_start + i, eb + (uint64_t)i * SFS_BLOCK_SIZE) != 0) {
+                pmm_free_pages(buf_p, ord);
+                return -1;
+            }
+    }
+    for (uint32_t i = 0; i < llen && *copied < len; i++) {
+        uint64_t fo = fpos + i;
+        if (fo >= off && fo < off + len && fo < fsize)
+            out[(*copied)++] = eb[i];
+    }
+    pmm_free_pages(buf_p, ord);
+    return 0;
+}
+
+/* DDR-1217 P1: overflow record idx (>= 4) of ino under `root`. 0, -ENOMEM,
+ * or -EIO when it is missing, a tombstone or unreadable: inside
+ * [4, 4 + xext_count) that is corruption, never a short read. */
+static int xext_get(struct sfs_ctx *c, uint64_t root, uint64_t ino, uint32_t idx,
+                    struct sfs_xext *out) {
+    struct sfs_leaf_slot s;
+    int r = bt_search_root(c, root, sfs_xkey(ino, idx), &s);
+    if (r == -ENOMEM)
+        return -ENOMEM;
+    if (r != 0 || s.v.xext.ref.block_count == 0)
+        return -EIO;
+    *out = s.v.xext;
+    return 0;
+}
+
+static uint32_t sfs_xext_free(struct sfs_ctx *c, uint64_t ino, uint32_t nx);
+
 static int sfs_read(void *ctx, const struct vfs_file *f, uint64_t off, void *buf, uint32_t len) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
     uint64_t root = f->dirent_clus ? f->dirent_clus : c->root_btree;
@@ -1108,44 +1190,52 @@ static int sfs_read(void *ctx, const struct vfs_file *f, uint64_t off, void *buf
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
     if (!inode_block_of_root(c, root, f->cookie, in)) { pmm_free_page(ip); return -1; }
     uint64_t fsize = in->size;
-    int ecount = in->extent_count;
+    int ecount = in->extent_count > 4 ? 4 : in->extent_count;
 
-    /* Walk extents by logical offset; materialise each (decompress if needed)
-     * into a scratch buffer and copy the overlap with [off,off+len). */
+    /* Walk the inline extents by logical offset; materialise each that
+     * overlaps [off, off+len) and copy the overlap. */
     uint8_t *out = (uint8_t *)buf;
     uint32_t copied = 0;
     uint64_t fpos = 0;
-    int rc = (int)copied;
+    int rc;
     for (int e = 0; e < ecount && copied < len && fpos < fsize; e++) {
-        struct sfs_extent_ref ex = in->inline_extents[e];
-        uint32_t llen = ex.logical_len;
-        if (fpos + llen > off && fpos < off + len) {     /* overlaps the request */
-            unsigned ord = order_for(llen);
-            uint64_t buf_p = pmm_alloc_pages(ord);       /* materialised extent  */
-            if (!buf_p) { rc = -1; goto done; }
-            uint8_t *eb = (uint8_t *)(uintptr_t)buf_p;
-            if (ex.flags & SFS_EXT_LZ4) {
-                unsigned cord = order_for(ex.block_count * SFS_BLOCK_SIZE);
-                uint64_t cbp = pmm_alloc_pages(cord);
-                if (!cbp) { pmm_free_pages(buf_p, ord); rc = -1; goto done; }
-                uint8_t *cb = (uint8_t *)(uintptr_t)cbp;
-                for (uint32_t i = 0; i < ex.block_count; i++)
-                    rd_block(c, ex.block_start + i, cb + (uint64_t)i * SFS_BLOCK_SIZE);
-                uint32_t dlen = lz4_decompress(cb, ex.comp_len, eb, llen);
-                pmm_free_pages(cbp, cord);
-                if (dlen != llen) { pmm_free_pages(buf_p, ord); rc = -1; goto done; }
-            } else {
-                for (uint32_t i = 0; i < ex.block_count; i++)
-                    rd_block(c, ex.block_start + i, eb + (uint64_t)i * SFS_BLOCK_SIZE);
-            }
-            for (uint32_t i = 0; i < llen && copied < len; i++) {
-                uint64_t fo = fpos + i;
-                if (fo >= off && fo < off + len && fo < fsize)
-                    out[copied++] = eb[i];
-            }
-            pmm_free_pages(buf_p, ord);
+        if (ext_copy(c, &in->inline_extents[e], fpos, off, len, fsize, out, &copied) != 0) {
+            rc = -1;
+            goto done;
         }
-        fpos += llen;
+        fpos += in->inline_extents[e].logical_len;
+    }
+
+    /* DDR-1217 P1: the overflow extents. A binary search on fpos finds the
+     * last one starting at or before the next byte wanted; the read then
+     * takes them in order. */
+    if (copied < len && fpos < fsize && in->xext_count != 0) {   /* V31: && 0 */
+        uint64_t want = off + copied;            /* V32: + 20 (lands one extent late) */
+        uint32_t lo = 0, hi = in->xext_count - 1;
+        struct sfs_xext x;
+        /* DDR-1217 §2.10 D: the records belong to these inline extents only if
+         * the first starts where they end (an older kernel's truncate breaks it). */
+        int r0 = xext_get(c, root, f->cookie, 4, &x);
+        if (r0 != 0 || x.fpos != fpos) { rc = r0 == -ENOMEM ? -1 : -EIO; goto done; }
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo + 1) / 2;
+            int r = xext_get(c, root, f->cookie, 4 + mid, &x);
+            if (r != 0) { rc = r == -ENOMEM ? -1 : -EIO; goto done; }
+            if (x.fpos <= want)
+                lo = mid;
+            else
+                hi = mid - 1;
+        }
+        for (uint32_t i = lo; i < in->xext_count && copied < len; i++) {
+            int r = xext_get(c, root, f->cookie, 4 + i, &x);
+            if (r != 0) { rc = r == -ENOMEM ? -1 : -EIO; goto done; }
+            if (x.fpos >= fsize)
+                break;
+            if (ext_copy(c, &x.ref, x.fpos, off, len, fsize, out, &copied) != 0) {
+                rc = -1;
+                goto done;
+            }
+        }
     }
     rc = (int)copied;
 done:
@@ -1166,7 +1256,7 @@ static int write_extent(struct sfs_ctx *c, const uint8_t *data, uint32_t len,
     unsigned cord = 0;
 
     if (len >= 64) {                   /* worth trying to compress */
-        cord = order_for(len + len / 16 + SFS_BLOCK_SIZE);
+        cord = order_for((uint64_t)len + len / 16 + SFS_BLOCK_SIZE);
         uint64_t htp = pmm_alloc_page();
         cbp = pmm_alloc_pages(cord);
         if (htp && cbp) {
@@ -1215,7 +1305,34 @@ static int write_extent(struct sfs_ctx *c, const uint8_t *data, uint32_t len,
 
 /* Append/grow write: each call adds one extent (independently compressed), so a
  * compressed file can still be appended. `off` must equal the current file size
- * (mid-file overwrite is a later slice). Up to 4 inline extents. */
+ * (mid-file overwrite is a later slice). Up to 4 inline extents, then
+ * DDR-1217 P1's overflow records (SFS_MAX_XEXT more). */
+/* DDR-1217 §2.10 B, I: do `data` blocks plus `writes` writes' worst-case
+ * metadata fit below total_blocks? A write makes two B+ tree inserts; each copies at most
+ * two nodes per level of the current depth d and may add a root (2d + 1);
+ * then the inode block and one level of growth. Free-list runs are not
+ * counted, so the answer is conservative. A tree too deep to walk is "no". */
+static int sfs_space_ok(struct sfs_ctx *c, uint64_t data, uint64_t writes) {
+    uint64_t np = pmm_alloc_page();
+    if (!np)
+        return 0;
+    struct sfs_node *n = (struct sfs_node *)(uintptr_t)np;
+    uint64_t blk = c->root_btree, d = 1;
+    for (;;) {
+        rd_block(c, blk, n);
+        if ((n->flags & SFS_NODE_LEAF) || d > 16)
+            break;
+        blk = n->child0;
+        d++;
+    }
+    int leaf = (n->flags & SFS_NODE_LEAF) != 0;
+    pmm_free_page(np);
+    if (!leaf)
+        return 0;
+    uint64_t need = data + writes * (2 * (2 * d + 1) + 1 + 2);
+    return c->total_blocks > c->next_free && c->total_blocks - c->next_free >= need;
+}
+
 static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *buf, uint32_t len) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
     if (c->failed)
@@ -1247,9 +1364,32 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
         pmm_free_page(ip);        /* mid-file overwrite: a later slice, see above */
         return -ENOSYS;
     }
-    if (in->extent_count >= 4) {
-        pmm_free_page(ip);        /* file full: 4 inline extents is the ceiling   */
+    int over = in->extent_count >= 4;            /* DDR-1217 P1: an overflow record */
+    if (over && in->xext_count >= SFS_MAX_XEXT) {  /* the key holds 20 bits of index */
+        pmm_free_page(ip);        /* file full                                     */
         return -EFBIG;
+    }
+
+    /* DDR-1217 §2.10 D, G: append only to a chain whose first record starts
+     * where the inline extents end and whose last ends at size, the same two
+     * ends the read checks; stale records (an older kernel's truncate) fail. */
+    if (over && in->xext_count != 0) {
+        uint64_t iend = 0;
+        for (int e = 0; e < 4; e++)
+            iend += in->inline_extents[e].logical_len;
+        struct sfs_xext first, last;
+        int rf = xext_get(c, c->root_btree, f->cookie, 4, &first);
+        int rl = rf ? rf : xext_get(c, c->root_btree, f->cookie, 4 + in->xext_count - 1, &last);
+        if (rl != 0 || first.fpos != iend || last.fpos + last.ref.logical_len != in->size) {
+            pmm_free_page(ip);
+            return rl == -ENOMEM ? -ENOMEM : -EIO;
+        }
+    }
+    /* DDR-1217 §2.10 B: nothing is allocated unless the data's raw blocks and
+     * the worst case of this write's metadata fit below total_blocks. */
+    if (!sfs_space_ok(c, ((uint64_t)len + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE, 1)) {
+        pmm_free_page(ip);
+        return -ENOSPC;
     }
 
     struct sfs_extent_ref ext;
@@ -1257,7 +1397,21 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
         pmm_free_page(ip);
         return -ENOSPC;
     }
-    in->inline_extents[in->extent_count++] = ext;
+    if (!over) {
+        in->inline_extents[in->extent_count++] = ext;
+    } else {
+        struct sfs_leaf_slot xs;
+        memset(&xs, 0, sizeof xs);
+        xs.key = sfs_xkey(f->cookie, 4 + in->xext_count);
+        xs.v.xext.ref = ext;
+        xs.v.xext.fpos = off;
+        if (bt_insert(c, &xs)) {                 /* V30: skip this insert */
+            pmm_free_page(ip);
+            return -EIO;
+        }
+        in->xext_count++;                        /* the inode CoW carries it; V34: drop */
+        c->features |= SFS_FEAT_XEXT;
+    }
     in->size = off + len;
     if (ext.flags & SFS_EXT_LZ4)
         in->flags |= SFS_I_LZ4;
@@ -1283,11 +1437,12 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
  * only the file's end takes a write, and the file holds at most 4 extents,
  * counting the `nwrites` buffered writes not yet written (each will be one
  * extent). SFS keeps no space account (alloc_run bumps next_free without a
- * bound), so there is nothing to reserve. */
+ * bound), so there is nothing to reserve; DDR-1217 §2.10 I: the pending set
+ * (the unsent writes and this one) must still pass sfs_write's space rule. */
 static long sfs_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base,
                               uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
-    (void)old_end; (void)new_end;
+    (void)old_end;
     if (c->failed)
         return -EIO;                            /* DDR-1213 P2a.5 */
     if (f->dirent_clus != 0)
@@ -1301,8 +1456,14 @@ static long sfs_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base
         rc = -EIO;
     else if (base != in->size)
         rc = -ENOSYS;
-    else if (in->extent_count + nwrites >= 4)
-        rc = -EFBIG;
+    else if ((uint64_t)in->extent_count + in->xext_count + nwrites >= 4u + SFS_MAX_XEXT)
+        rc = -EFBIG;                            /* DDR-1217 P1 */
+    else {
+        uint64_t w = (uint64_t)nwrites + 1;      /* §2.10 I: each segment rounds up */
+        uint64_t bytes = new_end > base ? new_end - base : 0;
+        if (!sfs_space_ok(c, (bytes + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE + w, w))
+            rc = -ENOSPC;
+    }
     pmm_free_page(ip);
     return rc;
 }
@@ -1355,6 +1516,7 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
         }
         ors[onr] = oiblk; orc[onr] = 1; onr++;
     }
+    uint32_t onx = in->xext_count;               /* DDR-1217 P1: freed below too */
 
     /* Materialise the surviving prefix BEFORE touching the inode, so a failure
      * here leaves the file exactly as it was. */
@@ -1384,6 +1546,7 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
     }
 
     in->extent_count = 0;                     /* drop the old extents ... */
+    in->xext_count = 0;                       /* DDR-1217 P1: overflow ones too */
     in->size = 0;
     in->flags &= ~(uint32_t)SFS_I_LZ4;
     if (len > 0) {                            /* ... and re-write the content */
@@ -1413,6 +1576,7 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
         return -1;
     for (unsigned i = 0; i < onr; i++)            /* DDR-1213 P2c.1: pending */
         free_run(c, ors[i], orc[i]);              /* until the commit        */
+    (void)sfs_xext_free(c, f->cookie, onx);       /* DDR-1217 P1; V35: skip */
     if (sfs_commit(c) != 0)                       /* DDR-1213 P2a */
         return -EIO;
     f->size = len;
@@ -1428,8 +1592,10 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
  * page could be had to read it, so an orphan's caller keeps its entry;
  * P2c.4: also when the inode lookup could not get its page; P3.6: and when
  * the lookup or the inode read fails. */
-static int sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_t *rc_) {
+static int sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_t *rc_,
+                          uint32_t *nx) {
     int nr = 0;
+    *nx = 0;                                    /* DDR-1217 P1: overflow count */
     uint64_t ip = pmm_alloc_page();
     if (!ip)
         return -1;
@@ -1457,9 +1623,32 @@ static int sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_
             nr++;
         }
         rs[nr] = iblk; rc_[nr] = 1; nr++;      /* the inode block */
+        *nx = in->xext_count;
     }
     pmm_free_page(ip);
     return nr;
+}
+
+/* DDR-1217 P1: tombstone ino's overflow records [4, 4 + nx) and queue their
+ * runs. Called where the caller queues the inline runs: after the key that
+ * stops naming them is in the tree, before the commit. A run is queued only
+ * once its record's tombstone is in, so a failed insert leaks the run and
+ * never frees blocks a live record names. Returns the tombstones written. */
+static uint32_t sfs_xext_free(struct sfs_ctx *c, uint64_t ino, uint32_t nx) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < nx; i++) {
+        struct sfs_xext x;
+        if (xext_get(c, c->root_btree, ino, 4 + i, &x) != 0)
+            continue;                           /* leak, never corruption */
+        struct sfs_leaf_slot s;
+        memset(&s, 0, sizeof s);
+        s.key = sfs_xkey(ino, 4 + i);           /* block_count 0: a tombstone */
+        if (bt_insert(c, &s))
+            continue;
+        free_run(c, x.ref.block_start, x.ref.block_count);
+        n++;
+    }
+    return n;
 }
 
 /* DDR-1213 P5.4: read ino's inode block with the device's result. Returns
@@ -1586,8 +1775,8 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
         return 1;
     }
 
-    uint64_t rs[5]; uint32_t rc_[5];
-    int nr = name_only ? 0 : sfs_inode_runs(c, ino, rs, rc_);   /* -1: none */
+    uint64_t rs[5]; uint32_t rc_[5]; uint32_t nx = 0;
+    int nr = name_only ? 0 : sfs_inode_runs(c, ino, rs, rc_, &nx);   /* -1: none */
 
     /* Overwrite the name->inode entry with a tombstone (bt_insert replaces). */
     uint64_t dir_key = (parent << 32) | (uint64_t)sfs_name_hash32(name, len);
@@ -1600,6 +1789,8 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
         return -1;
     for (int i = 0; i < nr; i++)                 /* DDR-1213 P2a: pending until */
         free_run(c, rs[i], rc_[i]);              /* the commit publishes        */
+    if (nr > 0)
+        (void)sfs_xext_free(c, ino, nx);         /* DDR-1217 P1; V33: skip */
     /* DDR-1213 P2c.1: a held file goes on the orphan list, published by the
      * same commit as the root without its name. */
     if (name_only)
@@ -1618,12 +1809,13 @@ static void sfs_release(void *ctx, struct vfs_file *f) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
     if (c->failed)
         return;
-    uint64_t rs[5]; uint32_t rc_[5];
-    int nr = sfs_inode_runs(c, f->cookie, rs, rc_);
+    uint64_t rs[5]; uint32_t rc_[5]; uint32_t nx = 0;
+    int nr = sfs_inode_runs(c, f->cookie, rs, rc_, &nx);
     if (nr < 0)
         return;          /* DDR-1213 P2c.3: stays listed; the next mount frees it */
     for (int i = 0; i < nr; i++)
         free_run(c, rs[i], rc_[i]);
+    (void)sfs_xext_free(c, f->cookie, nx);       /* DDR-1217 P1 */
     /* DDR-1213 P2c.1: off the list in the same commit that frees its runs. */
     for (uint32_t i = 0; i < c->orphan_count; i++)
         if (c->orphans[i] == f->cookie) {
@@ -1752,10 +1944,11 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
     } else if (dst_file && dst_held) {
         sfs_orphan_add(c, dst_ino);
     } else if (dst_file) {
-        uint64_t rs[5]; uint32_t rc_[5];
-        int nr = sfs_inode_runs(c, dst_ino, rs, rc_);
+        uint64_t rs[5]; uint32_t rc_[5]; uint32_t nx = 0;
+        int nr = sfs_inode_runs(c, dst_ino, rs, rc_, &nx);
         for (int i = 0; i < nr; i++)
             free_run(c, rs[i], rc_[i]);
+        (void)sfs_xext_free(c, dst_ino, nx);     /* DDR-1217 P1 */
     }
 
     if (sfs_commit(c) != 0)              /* ONE commit covers both changes */
@@ -1912,6 +2105,8 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
     c->next_inode  = sb->next_inode;
     c->generation  = sb->generation;
     c->txn_log_start = sb->txn_log_start;
+    c->features    = sb->features;          /* DDR-1217 P1: kmalloc doesn't zero */
+    c->runs_queued = 0;
     c->in_txn      = 0;
     c->saved_root = c->saved_next_free = c->saved_next_inode = 0;
     c->free_run_count = 0;              /* DDR-762-v2: kmalloc doesn't zero */
@@ -2000,14 +2195,15 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
     if (c->orphan_count) {
         uint32_t n = c->orphan_count, kept = 0;
         for (uint32_t i = 0; i < n; i++) {
-            uint64_t rs[5]; uint32_t rc_[5];
-            int nr = sfs_inode_runs(c, c->orphans[i], rs, rc_);
+            uint64_t rs[5]; uint32_t rc_[5]; uint32_t nx = 0;
+            int nr = sfs_inode_runs(c, c->orphans[i], rs, rc_, &nx);
             if (nr < 0) {                        /* DDR-1213 P2c.3: retried at */
                 c->orphans[kept++] = c->orphans[i];   /* the next mount        */
                 continue;
             }
             for (int k = 0; k < nr; k++)
                 free_run(c, rs[k], rc_[k]);
+            (void)sfs_xext_free(c, c->orphans[i], nx);   /* DDR-1217 P1 */
         }
         c->orphan_count = kept;
         int prc = sfs_commit(c);
@@ -2280,6 +2476,149 @@ static int sfs_get_tag(struct sfs_ctx *c, uint64_t ino, void *out, uint32_t len)
 }
 
 /* LZ4 + tag self-test (slice 4i, destructive). 7 = all passed. */
+/* DDR-1217 P1 self-test (destructive): files of 12 appends of 3000 B, so 4
+ * inline and 8 overflow extents. Prints the X4, X6, X5, X3 lines; returns a
+ * bitmask (1 X4, 2 X5, 4 X3, 8 X6), 15 when all hold. */
+#define XST_PART 3000u
+#define XST_N    12u
+static void xst_fill(uint8_t *w) {
+    uint32_t x = 0x9E3779B9u;                  /* not compressible: raw extents */
+    for (uint32_t i = 0; i < XST_PART * XST_N; i++) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        w[i] = (uint8_t)x;
+    }
+}
+
+static int xst_write12(struct sfs_ctx *c, const char *name, const uint8_t *w,
+                       struct vfs_file *f) {
+    if (sfs_create(c, name, f) != 0)
+        return -1;
+    for (uint32_t e = 0; e < XST_N; e++)
+        if (sfs_write(c, f, (uint64_t)e * XST_PART, w + e * XST_PART, XST_PART) !=
+            (int)XST_PART)
+            return -1;
+    return 0;
+}
+
+static void xst_line(const char *arm, const char *a, uint64_t va, const char *b,
+                     uint64_t vb, const char *d, uint64_t vd) {
+    kline k; kline_init(&k);
+    kline_s(&k, "[sfs] xext "); kline_s(&k, arm);
+    kline_s(&k, a); kline_d(&k, va);
+    kline_s(&k, b); kline_d(&k, vb);
+    kline_s(&k, d); kline_d(&k, vd);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
+int sfs_selftest_xext(struct blk_device *bd) {
+    void *ctx;
+    int result = 0;
+    if (sfs_format(bd) != 0 || sfs_mount(bd, &ctx) != 0)
+        return -1;
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    uint64_t wp = pmm_alloc_pages(4), rp = pmm_alloc_pages(4), ip = pmm_alloc_page();
+    if (!wp || !rp || !ip) {
+        if (wp) pmm_free_pages(wp, 4);
+        if (rp) pmm_free_pages(rp, 4);
+        if (ip) pmm_free_page(ip);
+        sfs_umount(c);
+        return -1;
+    }
+    uint8_t *w = (uint8_t *)(uintptr_t)wp, *r = (uint8_t *)(uintptr_t)rp;
+    struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
+    const uint32_t total = XST_PART * XST_N;
+    xst_fill(w);
+
+    /* X4: write, unmount, mount, read back; the count and the bit survive. */
+    struct vfs_file f;
+    uint64_t rd = 0, cnt = 0, feat = 0;
+    if (xst_write12(c, "XA", w, &f) == 0) {
+        sfs_umount(c);
+        if (sfs_mount(bd, &ctx) != 0) {
+            pmm_free_pages(wp, 4); pmm_free_pages(rp, 4); pmm_free_page(ip);
+            return -1;
+        }
+        c = (struct sfs_ctx *)ctx;
+        if (sfs_open(c, "XA", &f) == 0) {
+            memset(r, 0, total);
+            rd = sfs_read(c, &f, 0, r, total) == (int)total && memcmp(r, w, total) == 0;
+            if (inode_block_of(c, f.cookie, in))
+                cnt = in->xext_count;
+            feat = (c->features & SFS_FEAT_XEXT) != 0;
+        }
+    }
+    xst_line("X4", " rd=", rd, " cnt=", cnt, " feat=", feat);
+    if (rd && cnt == 8 && feat)
+        result |= 1;
+
+    /* X6 (DDR-1217 §2.9): 20 B read straight from sfs_read (no page cache),
+     * starting 10 B before overflow extents 5, 7 and 11, so the search must
+     * find the extent before the boundary. */
+    uint64_t x6 = 0;
+    if (rd) {
+        static const uint32_t at[3] = { 5, 7, 11 };
+        for (int k = 0; k < 3; k++) {
+            uint64_t o = (uint64_t)at[k] * XST_PART - 10;
+            memset(r, 0, 20);
+            if (sfs_read(c, &f, o, r, 20) == 20 && memcmp(r, w + o, 20) == 0)
+                x6++;
+        }
+    }
+    {
+        kline k; kline_init(&k);
+        kline_s(&k, "[sfs] xext X6 ok="); kline_d(&k, x6);
+        kline_s(&k, " .\r\n");
+        kline_emit(&k);
+    }
+    if (x6 == 3)
+        result |= 8;
+
+    /* X5: truncate to 6000 B (inside the inline part): size, content, and
+     * all 13 old runs (4 inline, 8 overflow, the inode block) queued. */
+    uint64_t size = 0, ok = 0, runs = 0;
+    if (rd) {
+        uint64_t q0 = c->runs_queued;
+        if (sfs_truncate(c, &f, 6000) == 0) {
+            runs = c->runs_queued - q0;
+            if (inode_block_of(c, f.cookie, in))
+                size = in->size;
+            memset(r, 0, total);
+            ok = sfs_read(c, &f, 0, r, 6000) == 6000 && memcmp(r, w, 6000) == 0;
+        }
+    }
+    xst_line("X5", " size=", size, " ok=", ok, " runs=", runs);
+    if (size == 6000 && ok && runs == 13)
+        result |= 2;
+
+    /* X3: unlink a 12-extent file; its 8 overflow records are tombstones and
+     * its 13 runs are queued. */
+    struct vfs_file g;
+    uint64_t tomb = 0;
+    runs = 0;
+    if (xst_write12(c, "XB", w, &g) == 0) {
+        uint64_t ino = g.cookie, q0 = c->runs_queued;
+        if (sfs_unlink(c, "XB", 0) == 0) {
+            runs = c->runs_queued - q0;
+            for (uint32_t i = 0; i < XST_N - 4; i++) {
+                struct sfs_leaf_slot s;
+                if (bt_search_root(c, c->root_btree, sfs_xkey(ino, 4 + i), &s) == 0 &&
+                    s.v.xext.ref.block_count == 0)
+                    tomb++;
+            }
+        }
+    }
+    xst_line("X3", " tomb=", tomb, " runs=", runs, " n=", XST_N);
+    if (tomb == 8 && runs == 13)
+        result |= 4;
+
+    pmm_free_pages(wp, 4);
+    pmm_free_pages(rp, 4);
+    pmm_free_page(ip);
+    sfs_umount(c);
+    return result;
+}
+
 int sfs_selftest_lz4(struct blk_device *bd) {
     void *ctx;
     struct sfs_ctx *c;

@@ -4075,6 +4075,12 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                   kline_s(&k, lr == 7 ? "compress/readback/tag OK\r\n" : "FAIL\r\n");
                   kline_emit(&k); }
 
+                /* DDR-1217 P1: overflow extents (destructive); the X3, X4
+                 * and X5 lines print inside the self-test. */
+                int xr = sfs_selftest_xext(sbd);
+                kputs("[sfs] xext ");
+                kputs(xr == 15 ? "overflow extents OK\r\n" : "FAIL\r\n");
+
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
                  * CLEAN, remount, provision /etc/aether/config, and root a probe
@@ -4114,16 +4120,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                             sched_unblock(sp);
                             kputs("[sfs] persistent root provisioned; SFS-rooted probe spawned\r\n");
                         }
-                        /* DDR-764: ring-3 large-write probe — writes 8 KiB to the
-                         * SFS root (2 extents via the 4 KiB write chunk; the old
-                         * 256 B chunk short-wrote at ~1 KiB). */
-                        struct tcb *bw = 0;
-                        uint64_t bwlen = (uint64_t)((uintptr_t)bigwritetest_elf_end - (uintptr_t)bigwritetest_elf);
-                        if (elf_load((void *)(uintptr_t)bigwritetest_elf, bwlen,
-                                     "BIGWRITE", &bw) == ELF_OK && bw) {
-                            bw->root_mnt = root_smnt;
-                            sched_unblock(bw);
-                        }
+                        /* DDR-764's BIGWRITE probe is spawned after the
+                         * free-space GC check below (DDR-1217 §2.8). */
 
                         /* DDR-761/770: release the AETHER daemon into its root.
                          * If a host mkfs.sfs image provisioned /etc/aether/config
@@ -4393,6 +4391,20 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                                 kputs("\n");
                                 kputs(fl > 0 ? "[sfs] freelist persist OK\n"
                                              : "[sfs] freelist persist FAIL\n");
+                            }
+                        }
+                        /* DDR-764: ring-3 large-write probe on the SFS root.
+                         * DDR-1217 §2.8: spawned only now, after the GC check,
+                         * which measures the volume's high-water mark and
+                         * assumes no other writer; X1's 60 overflow inserts
+                         * inside that window pushed it past its threshold. */
+                        {
+                            struct tcb *bw = 0;
+                            uint64_t bwlen = (uint64_t)((uintptr_t)bigwritetest_elf_end - (uintptr_t)bigwritetest_elf);
+                            if (elf_load((void *)(uintptr_t)bigwritetest_elf, bwlen,
+                                         "BIGWRITE", &bw) == ELF_OK && bw) {
+                                bw->root_mnt = root_smnt;
+                                sched_unblock(bw);
                             }
                         }
                     }
