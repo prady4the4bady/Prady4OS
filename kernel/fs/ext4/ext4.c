@@ -886,7 +886,7 @@ static int ext4_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
     uint8_t *in = b + off;
     wr16(in, 0, (uint16_t)((rd16(in, 0) & ~07777u) | (mode & 07777u)));
     wr32(in, 0x0C, e4_now());                     /* i_ctime */
-    e4_inode_csum(c, ino, in);                    /* W1: drop this */
+    /* MUTANT W1: inode checksum not recomputed */
     return e4j_commit(c);
 }
 
