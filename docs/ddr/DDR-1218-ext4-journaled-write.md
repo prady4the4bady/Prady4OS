@@ -144,6 +144,15 @@ Every arm is checked for vacuity on the unfixed tree: today `fchmod` on ext4 is 
 
 Shard: a new line in `tools/ci/gate_shards.txt` (an addition, nothing loosened).
 
+### 3.1 Two images, so no existing gate changes meaning
+
+[Certain] `smoke-vfs` arm W5 (DDR-1216 §3.4) asserts that `fchmod` on `/ext4/EXT4.TXT` is `-EROFS` (`W5 r=-30`, `Makefile` `VFS_SENT`), and four gates attach `build/ext4.img` (`smoke-fs-ext4`, `smoke-rootmount`, `smoke-aether-sfsroot`, `smoke-vfs`). With the default image writable, W5 would go red and those boots could write to a volume their assertions treat as read-only.
+
+So:
+- `make ext4-image` adds `-O ^metadata_csum` to its `mkfs.ext4`. §2.1 refuses a volume without `metadata_csum`, so that image mounts read-only exactly as today. W5's assertion is unchanged, and it now tests the policy's refusal path (one of §6's not-gated items becomes gated). The other three gates only read `/EXT4.TXT`, which a non-checksummed ext4 serves identically.
+- `smoke-fs-ext4w` builds its own `build/ext4w.img` with the default feature set (§1) and attaches it in the ext4 slot through a new runner variable, `QEMU_EXT4_IMG` (default `build/ext4.img`, so every other gate boots as before).
+- A local leftover `build/ext4w.img` cannot leak into another gate: the runner attaches it only when a gate names it.
+
 ## 4. Mutants (P1), each on its own arm
 
 | Mutant | Change | Target arm |
@@ -165,7 +174,7 @@ W2 and W3 share J1; W3 also lands on J2 because the kernel verifies tags. A muta
 ## 6. Not gated (P1)
 
 - Ordered-data timing: that a crash between step 2 and step 4 never exposes unflushed data. Nothing in QEMU's raw-file backend reorders writes, so no test can tell the orders apart.
-- The read-only fallback for each refused feature in §2.1 (only the default image's features are booted).
+- The read-only fallback for each refused feature in §2.1 except `metadata_csum`, which W5 covers (§3.1).
 - The journal-full refusal (`-ENOSPC`), unreachable with `E4J_MAX = 16`.
 - Timestamps' exact values (only that the operation succeeds and e2fsck is clean).
 
