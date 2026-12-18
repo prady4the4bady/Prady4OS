@@ -8646,6 +8646,15 @@ QEMU (TCG) only, not verified on real hardware.
 - Arms (`smoke-vfs`): FL1F (FAT32 run) and FL1 to FL15 (SFS run).
 - **Locally:** zero warnings; `kernel.bin` default 1,774,112 B (`LOCKDEP=1` not built locally; CI checks it). smoke-vfs, smoke-shell, smoke-fs, smoke-pagecache PASS (TCG); no DDR-967 expiry. Rebuilt Dec 17 from DDR-1216 after the container change.
 
+## 2026-12-17 — C2.2 owner and mode on disk (DDR-1216 §3, P2.1, P2.2)
+
+- SFS: `sfs_inode.reserved1` is `mode` (permission bits, `SFS_MODE_SET` = bit 15), `reserved2` is `gid`, and the old tag's last 4 bytes are `uid` (the tag is 3956 bytes; `_Static_assert`s pin the size and `offsetof(uid)` 4092). No version bump: an inode written before this reads 0644 (0755 for a directory), uid 0, gid 0. New files, directories and the format's root store `SFS_MODE_SET | 0644` or `0755`, uid 0, gid 0.
+- Ops `getattr` and `setmode` (`vfs_getattr`, `vfs_setmode`). SFS `setmode` rewrites the inode block copy-on-write and commits once; a snapshot handle reports the defaults and refuses with `-EROFS`. FAT32 reports 0755 (directory), 0444 (read-only attribute) or 0644, and refuses with `-EPERM`. ext4 reports its own `i_mode`, `i_uid`, `i_gid` and refuses with `-EROFS`.
+- `SYS_FCHMOD` 135 (`fd, mode & 07777`): `-EBADF` for a non-VFS fd, `-EPERM` without `CAP_FS_WRITE` in the fd's capability or under a rollback log (DDR-1171). `fstat` fills `st_mode`, `st_uid`, `st_gid`. No permission is enforced (C3.1).
+- Arms: W1, W2 (`smoke-vfs`, SFS run), W5 (system-rooted VFSTEST3, through `/ext4`, so `smoke-vfs` builds `ext4-image`), W4 (FAT32 run), W3k `[sfs] oldmode ok=1` (`sfs_selftest_journal` bit 2048; `smoke-fs`, `smoke-fs-sfs-rw`, `smoke-fs-liveness`).
+- **Not gated:** the stored uid and gid (nothing can set a value other than 0 before C3.1); FAT32's 0444 and 0755; ext4's reported mode; the snapshot defaults.
+- **Locally:** zero warnings (kernel and the host `mkfs.sfs`, `sfs_readback`); `kernel.bin` default 1,778,208 B. smoke-vfs (W1 `mode=0100644 uid=0 gid=0`, W2 `r=0 mode=0100600`, W4 `r=-1 mode=0100644`, W5 `r=-30`), smoke-fs, smoke-fs-sfs-rw, smoke-fs-liveness (`[sfs] oldmode ok=1`), smoke-shell, smoke-pagecache, smoke-fs-ext4 PASS (TCG).
+
 ## 2026-12-17 — DDR-1215 Amendment 2: probe-pack allocation retry and comma escape (#196 review)
 
 - **A2.1:** `pack_init` allocates its table page before leaving `PK_UNINIT`, so a failed allocation is retried at the next fetch and reported as `[probe] LOADFAIL <name> rc=-12` instead of `REFUSED why=pack` for the rest of the boot; a bad header gives the page back. Not gated (no PMM fault injection).
@@ -8689,3 +8698,34 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL15
   `held=-11 after=0`, FL16 `dl1=-35 dl2=-35`); smoke-shell PASS.
+
+## 2026-12-18 — DDR-1216 P2.3: checked inode reads and the mode write (#212 review)
+
+- `sfs_put_mode` and `sfs_attr` read the inode with `sfs_inode_chk`, so a
+  failed device read fails `fchmod` (`-EIO`, or `-ENOMEM`) and makes `fstat`
+  fall back to the defaults, instead of using the scratch page (Codex P1, P2).
+- `sfs_put_mode` returns `-EIO` when the new inode block's write fails, before
+  `bt_insert`; `sfs_setmode` restores `root_btree` and `next_free` on any
+  failure, as `sfs_link` does (Codex P1).
+- Not gated: no boot test fails one SFS block read or write on demand
+  (as DDR-1213 P5.4). `sfs_set_extra`'s unchecked write predates this PR and
+  is a recorded follow-up.
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,782,336 B; smoke-vfs, smoke-fs-sfs-rw (`[sfs] oldmode ok=1`)
+  and smoke-shell PASS.
+
+## 2026-12-18 — DDR-1216 P2.4: mount lock order and ext4 read errors (#212 review)
+
+- `vfs_getattr` and `vfs_setmode` take `mnt_lock_live` before reading
+  `m->fs`; `vfs_unmount` clears it under that lock (CodeRabbit major). The
+  same order in `link_r`, `vfs_links`, `readdir_r` and `vfs_txn_begin`
+  predates this PR and is a recorded follow-up.
+- `e4_read_block` returns the device result and `e4_read_inode` fails when
+  either read fails, so ext4 `fstat` keeps the defaults instead of another
+  inode's bytes (CodeRabbit minor).
+- Unchecked SFS B+ tree node writes (CodeRabbit architecture finding)
+  predate this PR (DDR-1213 P2a) and are put to the operator (P2.4 item 3).
+- Not gated (no unmount race or on-demand read fault in the boot tests).
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,782,336 B; smoke-vfs, smoke-fs-ext4, smoke-fs-sfs-rw and
+  smoke-shell PASS.
