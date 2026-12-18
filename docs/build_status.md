@@ -8698,3 +8698,18 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL15
   `held=-11 after=0`, FL16 `dl1=-35 dl2=-35`); smoke-shell PASS.
+
+## 2026-12-18 — DDR-1216 P2.3: checked inode reads and the mode write (#212 review)
+
+- `sfs_put_mode` and `sfs_attr` read the inode with `sfs_inode_chk`, so a
+  failed device read fails `fchmod` (`-EIO`, or `-ENOMEM`) and makes `fstat`
+  fall back to the defaults, instead of using the scratch page (Codex P1, P2).
+- `sfs_put_mode` returns `-EIO` when the new inode block's write fails, before
+  `bt_insert`; `sfs_setmode` restores `root_btree` and `next_free` on any
+  failure, as `sfs_link` does (Codex P1).
+- Not gated: no boot test fails one SFS block read or write on demand
+  (as DDR-1213 P5.4). `sfs_set_extra`'s unchecked write predates this PR and
+  is a recorded follow-up.
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,782,336 B; smoke-vfs, smoke-fs-sfs-rw (`[sfs] oldmode ok=1`)
+  and smoke-shell PASS.
