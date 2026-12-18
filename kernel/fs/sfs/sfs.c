@@ -1333,7 +1333,7 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
             pmm_free_page(ip);
             return -EIO;
         }
-        in->xext_count++;                        /* the inode CoW carries it; V34: drop */
+        /* in->xext_count++; */                  /* the inode CoW carries it; V34: drop */
         c->features |= SFS_FEAT_XEXT;
     }
     in->size = off + len;
