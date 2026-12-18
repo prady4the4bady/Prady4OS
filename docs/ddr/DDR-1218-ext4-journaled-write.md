@@ -121,7 +121,7 @@ The image gets two extra files at mkfs time: `/W1.TXT` (8,192 B of `A`) and `/W2
 | Arm | Check | What it proves |
 |---|---|---|
 | J1 | `e2fsck -fy` on the copy reports a journal recovery, then `debugfs -R 'stat /W2.TXT'` shows mode `0604` | Linux's own tools accept and replay a PRADYOS transaction (format and v3 checksums) |
-| E3 | `e2fsck -fn` on the copy after J1 exits 0 | everything PRADYOS checkpointed before the crash (E1, E2) is consistent, checksums included |
+| E3 | J1's `e2fsck -fy` exits 0 (it replayed the journal and found nothing else to fix), and `e2fsck -fn` on the copy afterwards exits 0 | everything PRADYOS wrote, checkpointed (E1, E2) or replayed (C1), is consistent, checksums included (A2) |
 | E4 | `debugfs -R 'stat /W1.TXT'` shows mode `0600`; `cat` shows 4,096 `C` at 4096 | E1 and E2 reached the disk |
 
 **Boot 2** (the crashed image itself, not the copy; `QEMU_PROBES=ext4w2`). After the replay check the probe does one more `fchmod`, which runs all six steps of §2.3 to completion:
@@ -203,6 +203,16 @@ Enlarging the gate image until mkfs made one extent was rejected: it would fit t
 **Not gated (added to §6).**
 - Mapping beyond the journal's first extent. Every P1 transaction is three journal blocks starting at `s_first` (1), inside the first extent (journal blocks 0-9) on the gate image, and so are the two transactions `debugfs` writes for J3.
 - The refusal of a depth-1 journal tree.
+
+## 9. Amendment 2 (after the code commit, before the PR): E3 was vacuous against W1
+
+**Failing artefact.** [Certain] Locally, the W2 screen's `j1-fsck.txt` shows `e2fsck -fy` on correct code exiting `rc=0` after `recovering journal`. J1 accepted `rc` 0 or 1, and E3 ran `e2fsck -fn` only **after** J1's `-fy`. `-fy` repairs a bad inode checksum and exits 1, so a W1 image (inode checksum not recomputed) would be repaired by J1 before E3 looked at it. E3 could not go red on W1, its own target: the vacuity check §3 says every arm gets, and I missed it. [Likely] W1's first local screen failed inside the J1 host block without naming an arm, because the blocks ran under `set -e`; its files were overwritten by the next screen before they were read.
+
+**Decision.**
+- E3 now also requires J1's `e2fsck -fy` to exit 0. On correct code it does (measured above); any repair, an inode checksum included, makes it 1. The `e2fsck -fn` afterwards stays.
+- J1 keeps only what it proves: the journal was recovered, and `/W2.TXT` reads `0604` afterwards.
+- The host blocks drop `set -e`. Every check already has its own `|| { echo "[ext4w] FAIL <arm>: ..."; exit 1; }`, so an unexpected failure now reaches that line instead of exiting without naming an arm.
+- W1's target stays E3. The mutant branches are rebuilt on the head that carries this amendment, and W1 is screened again locally.
 
 ## 7. Stop-list check
 
