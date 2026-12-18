@@ -939,3 +939,31 @@ Details P2.1 leaves open or states differently from the tree:
 - **`smoke-vfs` gains `ext4-image`** (P2.1 item 2). Its ext4 disk is attached
   by `boot_test.sh` whenever `build/ext4.img` exists, so a local tree that
   already has the image boots the same disks as CI.
+
+## P2.3 Codex on #212: checked inode reads and the mode write (Dec 18)
+
+Three findings on `03becdc`, all confirmed against the tree:
+
+1. **`sfs_put_mode` read** (P1). `inode_block_of` reads with `rd_block`,
+   which discards the device result, and returns the block number either
+   way. On a failed read the scratch page is taken as the inode; only `mode`
+   is overwritten, so the copy published by the commit loses the file's size
+   and extent map. Fix: read with `sfs_inode_chk` (DDR-1213 P5.4). A failed
+   read returns `-EIO` (or `-ENOMEM`), no record returns `-EIO`, and nothing
+   is allocated or inserted.
+2. **`sfs_put_mode` write** (P1). The new block's `wr_block` result was
+   dropped, so `bt_insert` and the commit could publish a root naming a block
+   that was never written, and queue the old block for reuse. Fix: a failed
+   write returns `-EIO` before `bt_insert`. `sfs_setmode` takes
+   `root_btree` and `next_free` before the call and restores both on any
+   failure, as `sfs_link` does, so no later commit publishes the half-made
+   change; the block `alloc_block` took from the free list is leaked
+   (bounded: one block per failed `fchmod`).
+3. **`sfs_attr` read** (P2). The same unchecked read made `fstat` report
+   whatever the scratch page held. Fix: `sfs_inode_chk`; any result other
+   than a block returns -1, so `vfs_getattr` falls back to its defaults.
+
+Not gated: nothing in the boot tests makes one SFS block read or write fail
+on demand (the same reason as DDR-1213 P5.4). `sfs_set_extra` (P5.1) has the
+same unchecked write; it predates this PR and is recorded as a follow-up for
+its own change rather than widened into this one.
