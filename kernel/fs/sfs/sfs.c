@@ -1825,7 +1825,7 @@ static int sfs_attr(struct sfs_ctx *c, uint64_t ino, uint32_t *mode,
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
     int r = -1;
     if (sfs_inode_chk(c, ino, in) > 0) {        /* P2.3: a failed read is -1 */
-        if (in->mode & SFS_MODE_SET)                     /* V26: in->mode always */
+        if (1)                                           /* MUTANT V26: raw field */
             *mode = in->mode & 07777;
         else
             *mode = (in->flags & SFS_INO_DIR) ? 0755 : 0644;
