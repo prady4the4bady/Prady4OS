@@ -552,7 +552,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
         int trc = tc_open(fe->cap, fe->ofd->file, t->mm, &tr);
         if (trc == -EIO)
             return -EIO;
-        use_tc = trc == 0;                       /* D9: never */
+        use_tc = 0; (void)trc;                   /* D9: never */
     }
 
     uint64_t base;
