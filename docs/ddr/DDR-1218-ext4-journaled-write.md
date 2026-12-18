@@ -132,11 +132,11 @@ The image gets two extra files at mkfs time: `/W1.TXT` (8,192 B of `A`) and `/W2
 | E6 | `PRADYOS_E4W_E6 mode=0640 r=0` | a writable mount works after a replay |
 | E5 | host, on the boot-2 image: `e2fsck -fn` exits 0 and `dumpe2fs -h` lists no `needs_recovery` | replay and a complete operation both leave the volume closed (`RECOVER` clear, `s_start = 0`) |
 
-**Boot 3** (a fresh image whose journal the host's `debugfs` wrote with `jo -c`: transaction 1 logs `/W1.TXT`'s first data block as all `E` and `/W2.TXT`'s data block as all `F`; transaction 2 revokes `/W2.TXT`'s block; `jc` without a checkpoint), `QEMU_PROBES=ext4w2`:
+**Boot 3** (a fresh image whose journal the host's `debugfs` wrote with `jo -c`: transaction 1 logs `/W1.TXT`'s first data block as all `E`, transaction 2 logs `/W2.TXT`'s data block as all `F`, transaction 3 revokes `/W2.TXT`'s block; `jc` without a checkpoint; A1 corrects the transaction count), `QEMU_PROBES=ext4w2`:
 
 | Arm | Line | What it proves |
 |---|---|---|
-| J3 | `[ext4] replay txns=2 blocks=1 revoked=1 ok` and `PRADYOS_E4W_J3 w1=E w2=B` | PRADYOS replays a journal another tool wrote, and honours a revoke |
+| J3 | `[ext4] replay txns=3 blocks=1 revoked=1 ok` and `PRADYOS_E4W_J3 w1=E w2=B` | PRADYOS replays a journal another tool wrote, and honours a revoke |
 
 [Certain] the host tools can build J3's journal: locally (e2fsprogs 1.47.0, the image above with `/W1.TXT` at block 1291 and `/W2.TXT` at 1293), `debugfs -w` with `jo -c; jw -b 1291 e.bin; jw -b 1293 f.bin; jc; jo; jw -r 1293; jc` left `dumpe2fs -h` showing `needs_recovery`, journal features `journal_incompat_revoke journal_64bit journal_checksum_v3`, start 1, sequence 1; `e2fsck -fy` on a copy printed `recovering journal`, and `debugfs cat` then read `/W1.TXT` as `E` and `/W2.TXT` as `B` (the revoke honoured). The same tool is the reference for PRADYOS's own writer: its journal blocks have the format J1 must match. CI's e2fsprogs version is whatever the runner's package manager installs; the gate prints `e2fsck -V` so a version change is visible.
 
@@ -197,6 +197,8 @@ Enlarging the gate image until mkfs made one extent was rejected: it would fit t
 **Refusal reason.** A refused volume now prints one line at mount, `[ext4] read-only: <reason>`, where the reason is one of `geometry`, `features`, `journal or state`, `checksum type`, `journal inode`, `journal superblock`, `journal superblock checksum`, `replay` or `journal upgrade`. [Certain] None of those lines matches a `GLOBAL_FORBIDDEN` entry (checked against all 79). The default `build/ext4.img` (no `metadata_csum`, §3.1) prints `[ext4] read-only: features` in every boot that attaches it; no gate's assertion reads that line. `smoke-fs-ext4w` adds `[ext4] read-only` to the forbidden list of all three boots.
 
 **`smoke-probepack` arm P.** The two new probe programs (`e4wtest1`, `e4wtest2`) are pack entries, so arm P's exact line becomes `[probe] pack ok n=10` (was `n=8`). The count stays exact; the arm is not loosened.
+
+**J3's transaction count.** [Certain] `debugfs` commits each `jw` as its own transaction: `logdump` on the J3 image shows sequence 1 (descriptor at journal block 1, commit at 3, block 1291), sequence 2 (4 and 6, block 1293) and sequence 3 (revoke table at 7, commit at 8). The first local run of the gate printed `[ext4] replay txns=3 blocks=1 revoked=1 ok`, with `w1=E w2=B`. §3 expected `txns=2` because the earlier local check of the `debugfs` journal (§3) read only the final bytes, not the transaction count. J3's line is corrected to `txns=3`; the arm keeps all its strength, and it now tests the cross-transaction revoke rule directly (a block logged in sequence 2 is revoked by sequence 3, since 2 ≤ 3).
 
 **Not gated (added to §6).**
 - Mapping beyond the journal's first extent. Every P1 transaction is three journal blocks starting at `s_first` (1), inside the first extent (journal blocks 0-9) on the gate image, and so are the two transactions `debugfs` writes for J3.
