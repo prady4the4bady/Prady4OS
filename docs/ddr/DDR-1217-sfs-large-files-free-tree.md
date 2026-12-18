@@ -290,7 +290,15 @@ rule (no freeing while a snapshot exists) and records it.
   reads such a file only up to its fourth extent. Unlinking it there leaks the
   overflow blocks and leaves their records. That kernel's `sfs_write` refuses
   the file (`-EFBIG`). Its truncate leaves stale records behind; §2.10 D makes
-  this kernel refuse to use them.
+  this kernel refuse to use them. Its mount-time orphan recovery needs no file
+  operation at all: if this kernel unlinks a held overflow file and stops
+  before the last close, the older kernel's next mount frees the inline runs
+  and the inode block, then drops the orphan entry, so the overflow records
+  and runs stay allocated with nothing left for this kernel to retry
+  (CodeRabbit on `ade5913`, answered on #214). Free capacity is lost; no
+  other file's data is exposed. Preventing it needs an incompatible feature
+  bit, a format decision for the operator (§2.10 C keeps `SFS_FEAT_XEXT`
+  advisory).
 
 ## 5. Size
 

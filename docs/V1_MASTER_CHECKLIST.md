@@ -151,8 +151,10 @@ Status: DONE (permission enforcement and ACLs moved to C3.1, 7724035606). Needs:
 Exit gate: `smoke-vfs` (O, I, FL and W arms) and the SFS self-test arms in `smoke-fs-sfs-rw`.
 
 ### C2.3 Filesystem completion
-Status: TODO. Needs: C2.2.
+Status: IN PROGRESS. Needs: C2.2 (done). **Design:** DDR-1217 (SFS large files and free tree, P1 and P2).
 - [ ] SFS large files (> 16 KiB), SFS on-disk free tree. Ref: DDR-1100.
+  - Large files done: #214 `2a3c489` (DDR-1217 P1: extents past the fourth live in B+ tree overflow records; arms X1 to X6 in `smoke-vfs-bigwrite` and `smoke-fs-sfs-rw`; mutants V30 to V35 red on their own arms, #214 comment 7833597791; head `ade5913`, run 50241789235). Review fixes §2.10 A to I are not gated (no boot test fills an SFS volume, boots an older kernel or mounts a malformed image).
+  - Free tree (P2): blocked on the operator's answer to #45 7824376760.
 - [ ] ext4 write (journaled)
 - [ ] snapshots (copy-on-write), TRIM, I/O scheduler
 - [ ] durable on-disk audit log (unblocked by SFS large files)
