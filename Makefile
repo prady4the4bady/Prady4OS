@@ -1249,7 +1249,7 @@ smoke-fs-rw: $(IMG) fat-image sfs-image
 # B+tree (create/lookup), and does a 64 KiB extent write -> read-back -> grow.
 # Asserts the SFS-specific self-test lines (create/lookup + byte-exact + grow).
 smoke-fs-sfs-rw: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'create/lookup OK\nbyte-exact OK\nto 69632 OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\n[sfs] orphan pass ok=1\n[sfs] orphan replay ok=1\n[sfs] orphan rename ok=1\n[sfs] oldmode ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
+	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'create/lookup OK\nbyte-exact OK\nto 69632 OK\njournal abort/commit/replay OK\n[sfs] xext X4 rd=1 cnt=8 feat=1 .\n[sfs] xext X6 ok=3 .\n[sfs] xext X5 size=6000 ok=1 runs=13 .\n[sfs] xext X3 tomb=8 runs=13 n=12 .\n[sfs] xext overflow extents OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\n[sfs] orphan pass ok=1\n[sfs] orphan replay ok=1\n[sfs] orphan rename ok=1\n[sfs] oldmode ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # SFS hierarchical-directory gate (DDR-738): the kernel builds /etc/aether/config
@@ -3299,7 +3299,7 @@ smoke-sfsroot: $(IMG) fat-image sfs-image
 # at ~1 KiB (5th SFS extent rejected); the 4 KiB chunk lands 8 KiB in 2 extents.
 smoke-vfs-bigwrite: $(IMG) fat-image sfs-image
 	TIMEOUT_S=90 \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_BIGWRITE_ERRNO rw=-38 ext5=-27\nPRADYOS_BIGWRITE_OK')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_BIGWRITE_ERRNO rw=-38 ext5=4096\nPRADYOS_BIGWRITE_X1 n=64 rd=262144 ok=1 .\nPRADYOS_BIGWRITE_X2 ok=3 .\nPRADYOS_BIGWRITE_OK')" \
 	FORBIDDEN_SENTINEL="BIGWRITE FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 

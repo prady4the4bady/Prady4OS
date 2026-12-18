@@ -140,8 +140,10 @@ the libc mapping is recorded as a follow-up.
     fd: this is the POSIX close rule, unpopular but standard. The exit of
     a thread made by `SYS_THREAD_CREATE` does not: those locks belong to the
     process, which is still running (P1.1 item 3; Codex on #201, 4928868916).
-  - Unmount and the inode's last put find no locks left by construction; an
+  - The inode's last put finds no locks left by construction; an
     `assert`-style kernel message (`[vfs] locks left on free`) reports any.
+    Unmount does not retire records on a detached inode: they end at that
+    inode's last put (§5.1, P1.10.4).
 - **Limits:** at most 256 lock records system-wide and 32 POSIX records per
   process. Above that, `-ENOLCK`. This bounds the kernel memory a process can
   pin. (P1.10.3: flock records are one per open description. `FD_MAX` (64)

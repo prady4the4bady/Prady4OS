@@ -43,6 +43,7 @@ struct blk_device;                     /* kernel/drivers/blk/blk.h */
 #define SFS_FEAT_VERSIONING (1u << 0)
 #define SFS_FEAT_TXN_LOG    (1u << 1)
 #define SFS_FEAT_LZ4        (1u << 2)
+#define SFS_FEAT_XEXT       (1u << 3)   /* DDR-1217 P1: overflow extent records */
 
 /* A retained snapshot: an immutable B+ tree root captured at a generation. */
 struct sfs_snap {
@@ -87,6 +88,28 @@ _Static_assert(sizeof(struct sfs_superblock) == 4096, "sfs superblock != 4096");
 #define SFS_NODE_LEAF     1u
 #define SFS_NODE_INTERNAL 2u
 
+/* One extent. Each write produces one, which may be independently
+ * LZ4-compressed (so a compressed file can still be appended). */
+struct sfs_extent_ref {
+    uint64_t block_start;              /* first physical block                   */
+    uint32_t block_count;             /* physical blocks (compressed or raw)     */
+    uint32_t logical_len;              /* uncompressed bytes this extent holds    */
+    uint32_t comp_len;                 /* compressed bytes (0 = stored raw)       */
+    uint32_t flags;                    /* SFS_EXT_LZ4                             */
+};                                     /* 24 bytes */
+
+/* DDR-1217 P1: overflow extent i of inode ino is the B+ record
+ * SFS_KEY_EXTENT | (ino << 20) | (4 + i); fpos is its first byte's file
+ * offset. A tombstone (freed) has ref.block_count == 0. */
+struct sfs_xext {
+    struct sfs_extent_ref ref;
+    uint64_t fpos;
+};                                     /* 32 bytes */
+#define SFS_MAX_XEXT   ((1u << 20) - 4u)
+static inline uint64_t sfs_xkey(uint64_t ino, uint32_t idx) {
+    return SFS_KEY_EXTENT | (ino << 20) | (uint64_t)idx;
+}
+
 /* Leaf slot value, interpreted by the key type. */
 struct sfs_dirent {                    /* DIR */
     uint64_t inode_num;
@@ -99,7 +122,7 @@ struct sfs_leaf_slot {
     union {
         struct sfs_dirent dir;                          /* SFS_KEY_DIR    */
         struct { uint64_t inode_block; } ino;           /* SFS_KEY_INODE  */
-        struct { uint64_t start; uint32_t count; } ext; /* SFS_KEY_EXTENT */
+        struct sfs_xext xext;                           /* SFS_KEY_EXTENT */
         uint8_t raw[264];
     } v;
 };                                     /* 8 + 264 = 272 bytes */
@@ -129,16 +152,8 @@ struct sfs_node {
     } u;
 };                                     /* exactly SFS_BLOCK_SIZE */
 
-/* Inode record — its own 4 KiB block. Each write produces one extent, which may
- * be independently LZ4-compressed (so a compressed file can still be appended). */
-struct sfs_extent_ref {
-    uint64_t block_start;              /* first physical block                   */
-    uint32_t block_count;             /* physical blocks (compressed or raw)     */
-    uint32_t logical_len;              /* uncompressed bytes this extent holds    */
-    uint32_t comp_len;                 /* compressed bytes (0 = stored raw)       */
-    uint32_t flags;                    /* SFS_EXT_LZ4                             */
-};                                     /* 24 bytes */
-
+/* Inode record — its own 4 KiB block. At most 4 extents inline
+ * (extent_count); DDR-1217 P1: xext_count more as B+ records. */
 struct sfs_inode {
     uint64_t size;                     /* logical (uncompressed) size            */
     uint32_t flags;
@@ -149,11 +164,14 @@ struct sfs_inode {
     uint16_t mode;                     /* DDR-1216 §3.1: 07777 bits | SFS_MODE_SET */
     uint32_t gid;                      /* DDR-1216 §3.1: 0 until C3.1 */
     struct sfs_extent_ref inline_extents[4];            /* 96 bytes */
-    uint8_t  tag[SFS_BLOCK_SIZE - (8+4+4+8+8+2+2+4+96) - 4]; /* 3956 B metadata tag */
+    uint8_t  tag[SFS_BLOCK_SIZE - (8+4+4+8+8+2+2+4+96) - 8]; /* 3952 B metadata tag */
+    uint32_t xext_count;               /* DDR-1217 P1: overflow extents (B+ records) */
     uint32_t uid;                      /* DDR-1216 §3.1: the old tag's last 4 bytes */
 };                                     /* exactly SFS_BLOCK_SIZE */
 _Static_assert(sizeof(struct sfs_inode) == SFS_BLOCK_SIZE, "sfs_inode is one block");
 _Static_assert(__builtin_offsetof(struct sfs_inode, uid) == 4092, "uid at the old tag's tail");
+_Static_assert(__builtin_offsetof(struct sfs_inode, xext_count) == 4088,
+               "xext_count just before uid, in the old tag's zeroed tail");
 
 /* Hash a name component to 32 bits (FNV-1a). */
 static inline uint32_t sfs_name_hash32(const char *s, int len) {
@@ -191,6 +209,8 @@ int  sfs_selftest_snapshot(struct blk_device *bd);
  * and round-trips a metadata tag across a remount. Returns a bitmask: bit0
  * compressed, bit1 readback-exact, bit2 tag-roundtrip. 7 = passed. */
 int  sfs_selftest_lz4(struct blk_device *bd);
+/* DDR-1217 P1: overflow extents, arms X3 X4 X5 (destructive). 7 = all held. */
+int  sfs_selftest_xext(struct blk_device *bd);
 
 /* DDR-762-v2: read the committed superblock's high-water block (next_free_block)
  * straight off the device — lets a self-test observe block reuse (free-space GC)

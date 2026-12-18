@@ -8739,3 +8739,69 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,782,336 B; smoke-vfs, smoke-fs-ext4, smoke-fs-sfs-rw and
   smoke-shell PASS.
+
+## 2026-12-17 — DDR-1217 P1: SFS files past four extents (C2.3)
+
+- Extents past the fourth go to B+ tree overflow records
+  (`SFS_KEY_EXTENT|(ino<<20)|(4+i)`, value `{ref, fpos}`); the inode keeps
+  `extent_count` as the inline count (at most 4) and a new `xext_count` at
+  offset 4088 (the tag shrinks from 3956 to 3952 B). Feature bit
+  `SFS_FEAT_XEXT`; no version bump. Reads binary-search `fpos`; unlink,
+  release, rename-over, orphan reclaim and truncate tombstone the records and
+  queue their runs.
+- Gates: `smoke-vfs-bigwrite` arm B re-pointed to `ext5=4096`, new arms X1
+  (`n=64 rd=262144 ok=1`) and X2 (`ok=3`); `smoke-fs-sfs-rw` self-test arms X3
+  (`tomb=8 runs=13 n=12`), X4 (`rd=1 cnt=8 feat=1`), X5 (`size=6000 ok=1
+  runs=13`), X6 (`ok=3`, DDR-1217 §2.9: unaligned reads straight from
+  `sfs_read`, since ring-3 reads arrive page-aligned and could not see a
+  late search). Mutants V30 to V35; V32 targets X6.
+- DDR-1217 §2.8: the BIGWRITE probe is spawned after the free-space GC check.
+  With X1 running inside the GC window the check read `grew=491` (threshold
+  170, unchanged); moved, it reads `grew=92`.
+- Local (QEMU, TCG): zero warnings; `kernel.bin` 1,790,528 B, `LOCKDEP=1`
+  1,811,008 B before X6 (89,536 B under the 1,900,544 B gate). smoke-vfs
+  (`grew=92`), smoke-pagecache, smoke-vfs-bigwrite, smoke-mkfs-sfs and
+  smoke-shell PASS on the §2.8 build, smoke-fs on the build before it;
+  smoke-fs-sfs-rw (X6 `ok=3`) and smoke-shell PASS with X6.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-18 — DDR-1217 §2.10: review fixes before merge (#214, CodeRabbit on 578fa99)
+
+- `ext_copy` accepts only the extent shapes `write_extent` makes: raw
+  `block_count == ceil(logical_len/4096)`, LZ4 `block_count ==
+  ceil(comp_len/4096)`, the run inside the volume. It reads inline and
+  overflow extents alike, so the out-of-bounds write it closes predates P1
+  (CodeRabbit major, security). Not gated (no crafted-image boot test).
+- `sfs_write` returns `-ENOSPC` before allocating anything unless the data's
+  raw blocks plus the worst-case metadata at the current tree depth fit below
+  `total_blocks` (CodeRabbit major; the unbounded `alloc_run` predates P1).
+  Conservative: free-list runs are not counted. Not gated.
+- Stale overflow records left by an older kernel's truncate are refused:
+  an append needs the last record to end at `size`, a read needs the first to
+  start where the inline extents end (`-EIO` otherwise; CodeRabbit major,
+  architecture). Not gated (no gate boots an older kernel).
+- `SFS_FEAT_XEXT` is documented as advisory (CodeRabbit minor).
+- DDR-1217 §2.10 E: `order_for` takes 64 bits, and its three callers compute
+  their byte counts in 64 bits, so a crafted `logical_len` near 4 GiB cannot
+  wrap to a one-page copy buffer; an oversized order fails in
+  `pmm_alloc_pages` and the read returns `-1` (CodeRabbit follow-up on A,
+  security). Not gated (no crafted-image boot test).
+- DDR-1217 §2.10 F: `ext_copy` reads every block through `rd_block_chk` and
+  returns `-1` on a failed read, so a block past the device (the superblock's
+  `total_blocks` is not checked against the device) or any other read
+  failure cannot hand stale memory to the reader (CodeRabbit, security). The
+  mount-time bound is a recorded follow-up. Not gated.
+- DDR-1217 §2.10 G: an append to a file with overflow records checks both
+  ends of the chain, as the read does: the first record starts at the end of
+  the inline extents, the last ends at `size`; otherwise `-EIO` (CodeRabbit
+  major). Not gated.
+- DDR-1217 §2.10 H: `ext_copy` refuses a zero-length extent before the
+  overlap test, so it is never silently skipped (CodeRabbit minor). Not gated.
+- DDR-1217 §2.10 I: `sfs_defer_reserve` applies the same space rule to the
+  pending buffered writes and the one being admitted, and refuses with
+  `-ENOSPC`; before this, a nearly full volume admitted a buffered append
+  whose every flush then failed (CodeRabbit major). Not gated.
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,794,624 B; smoke-fs-sfs-rw (X3-X6), smoke-vfs-bigwrite (X1
+  `n=64 rd=262144 ok=1`), smoke-vfs and smoke-shell PASS.
