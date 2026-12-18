@@ -1024,7 +1024,7 @@ static int fat32_getattr(void *ctx, const struct vfs_file *f, uint32_t *mode,
 
 static int fat32_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
     (void)ctx; (void)f; (void)mode;
-    return -EPERM;                               /* V27: return 0 */
+    return 0;                                    /* MUTANT V27 */
 }
 
 static const struct vfs_fs_ops fat32_ops = {
