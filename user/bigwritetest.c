@@ -14,6 +14,7 @@
 #define SYS_OPEN   7
 #define SYS_CLOSE  8
 #define SYS_EXIT   4
+#define SYS_LSEEK  10
 #define O_WRONLY   0x1
 #define O_CREAT    0x40
 
@@ -27,7 +28,7 @@
  * sfs_write returned a bare -1 for seven unrelated conditions and
  * fd_write_user flattened every negative to -EIO. */
 #define ENOSYS_    38   /* mid-file overwrite: sfs_write is append-only         */
-#define EFBIG_     27   /* file full: 4 inline extents is the SFS ceiling       */
+#define EFBIG_     27   /* file full: past 4 + SFS_MAX_XEXT extents (DDR-1217)   */
 
 static inline long nsi(long n, long a1, long a2, long a3) {
     long r;
@@ -52,6 +53,9 @@ static char *dec(char *p, long v) {
     while (n) *p++ = t[--n];
     return p;
 }
+
+/* DDR-1217 P1: the byte at file offset `pos` of /XBIG.TXT. */
+static char xpat(long pos) { return (char)(pos * 131 + (pos >> 12) * 7 + 3); }
 
 __attribute__((noreturn)) static void fail(const char *why) {
     wr("BIGWRITE FAIL: ");
@@ -100,9 +104,11 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     /* DDR-1089 ARM B — the file-full refusal is a DIFFERENT number.
      *
      * Four separate 4096-byte writes are four extents (fd_write_user's chunk is
-     * 4096, so one vfs_write per call); the fifth has nowhere to go. Before this
-     * change arm A and arm B returned the SAME value, so the pair is what proves
-     * the split rather than either arm alone. */
+     * 4096, so one vfs_write per call). Before this change arm A and arm B
+     * returned the SAME value, so the pair is what proves the split rather than
+     * either arm alone. DDR-1217 P1 re-points it: the fifth write now goes to
+     * an overflow record and succeeds (4096); -EFBIG is past 4 + SFS_MAX_XEXT
+     * extents, out of reach here (not gated). */
     long ff = nsi(SYS_OPEN, (long)"/EXT5.TXT", O_CREAT | O_WRONLY, 0);
     if (ff < 0) fail("O_CREAT open EXT5");
     for (int e = 0; e < 4; e++)
@@ -122,6 +128,63 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
         *p++ = ' '; *p++ = 'e'; *p++ = 'x'; *p++ = 't'; *p++ = '5'; *p++ = '=';
         p = dec(p, fifth);
         *p++ = '\n';
+        nsi(SYS_WRITE, 1, (long)line, p - line);
+    }
+
+    /* DDR-1217 P1 ARMS X1 and X2 -- past the old four-extent ceiling.
+     * X1: 64 appends of 4096 B (4 inline extents, 60 overflow records), close,
+     * reopen, read all 262,144 B back against a position pattern. X2: lseek
+     * to three offsets in the overflow part, each 20 B straddling a boundary
+     * between two extents. Both report; the gate judges. */
+    {
+        char blk[4096];
+        long fx = nsi(SYS_OPEN, (long)"/XBIG.TXT", O_CREAT | O_WRONLY, 0);
+        if (fx < 0) fail("O_CREAT open XBIG");
+        long nw = 0;
+        for (long e = 0; e < 64; e++) {
+            for (long i = 0; i < 4096; i++) blk[i] = xpat(e * 4096 + i);
+            if (nsi(SYS_WRITE, fx, (long)blk, 4096) == 4096) nw++;
+        }
+        nsi(SYS_CLOSE, fx, 0, 0);
+        long xr = nsi(SYS_OPEN, (long)"/XBIG.TXT", 0 /*O_RDONLY*/, 0);
+        if (xr < 0) fail("reopen XBIG");
+        long rd = 0, ok = 1;
+        for (long e = 0; e < 64; e++) {
+            long g = nsi(SYS_READ, xr, (long)blk, 4096);
+            if (g <= 0) { ok = 0; break; }
+            for (long i = 0; i < g; i++)
+                if (blk[i] != xpat(rd + i)) ok = 0;
+            rd += g;
+        }
+        long okx = 0;
+        static const long at[3] = { 20 * 4096 - 10, 37 * 4096 - 10, 63 * 4096 - 10 };
+        for (int k = 0; k < 3; k++) {
+            char s[20];
+            if (nsi(SYS_LSEEK, xr, at[k], 0 /*SEEK_SET*/) != at[k]) continue;
+            if (nsi(SYS_READ, xr, (long)s, 20) != 20) continue;
+            long good = 1;
+            for (int i = 0; i < 20; i++)
+                if (s[i] != xpat(at[k] + i)) good = 0;
+            okx += good;
+        }
+        nsi(SYS_CLOSE, xr, 0, 0);
+        char line[96]; char *p = line;
+        const char *t1 = "PRADYOS_BIGWRITE_X1 n=";
+        for (int i = 0; t1[i]; i++) *p++ = t1[i];
+        p = dec(p, nw);
+        const char *t2 = " rd=";
+        for (int i = 0; t2[i]; i++) *p++ = t2[i];
+        p = dec(p, rd);
+        const char *t3 = " ok=";
+        for (int i = 0; t3[i]; i++) *p++ = t3[i];
+        p = dec(p, ok);
+        *p++ = ' '; *p++ = '.'; *p++ = '\n';
+        nsi(SYS_WRITE, 1, (long)line, p - line);
+        p = line;
+        const char *t4 = "PRADYOS_BIGWRITE_X2 ok=";
+        for (int i = 0; t4[i]; i++) *p++ = t4[i];
+        p = dec(p, okx);
+        *p++ = ' '; *p++ = '.'; *p++ = '\n';
         nsi(SYS_WRITE, 1, (long)line, p - line);
     }
     (void)ENOSYS_; (void)EFBIG_;
