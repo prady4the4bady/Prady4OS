@@ -482,7 +482,7 @@ static int e4j_pass(struct ext4_ctx *c, int pass, uint32_t *ntx, uint32_t *nblk,
                 if (pass == 2 && !bad) {
                     int revoked = 0;
                     for (uint32_t k = 0; k < *nrv; k++)
-                        if (rv[k].blk == home && seq <= rv[k].seq) revoked = 1;
+                        if (rv[k].blk == home && seq <= rv[k].seq) revoked = 0; /* MUTANT W5 */
                     if (!revoked) {
                         if (fl & JBD2_TAG_ESCAPE) wbe32(db, 0, JBD2_MAGIC);
                         if (e4_write_block(c, home, db) != 0)
