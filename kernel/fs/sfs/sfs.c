@@ -1114,6 +1114,8 @@ static int ext_copy(struct sfs_ctx *c, const struct sfs_extent_ref *exr, uint64_
                     uint32_t *copied) {
     struct sfs_extent_ref ex = *exr;
     uint32_t llen = ex.logical_len;
+    if (llen == 0)                                   /* §2.10 H: refused, not skipped */
+        return -1;
     if (!(fpos + llen > off && fpos < off + len))
         return 0;                                    /* no overlap */
     /* DDR-1217 §2.10 A: only the shapes write_extent makes. The buffer is
@@ -1122,7 +1124,7 @@ static int ext_copy(struct sfs_ctx *c, const struct sfs_extent_ref *exr, uint64_
     uint64_t want_blocks = (ex.flags & SFS_EXT_LZ4)
         ? ((uint64_t)ex.comp_len + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE
         : ((uint64_t)llen + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE;
-    if (llen == 0 || ((ex.flags & SFS_EXT_LZ4) && ex.comp_len == 0) ||
+    if (((ex.flags & SFS_EXT_LZ4) && ex.comp_len == 0) ||
         ex.block_count != want_blocks || ex.block_start == 0 ||
         ex.block_start > c->total_blocks ||
         ex.block_count > c->total_blocks - ex.block_start)
@@ -1136,14 +1138,23 @@ static int ext_copy(struct sfs_ctx *c, const struct sfs_extent_ref *exr, uint64_
         uint64_t cbp = pmm_alloc_pages(cord);
         if (!cbp) { pmm_free_pages(buf_p, ord); return -1; }
         uint8_t *cb = (uint8_t *)(uintptr_t)cbp;
+        /* DDR-1217 §2.10 F: a failed read would leave stale memory in cb. */
         for (uint32_t i = 0; i < ex.block_count; i++)
-            rd_block(c, ex.block_start + i, cb + (uint64_t)i * SFS_BLOCK_SIZE);
+            if (rd_block_chk(c, ex.block_start + i, cb + (uint64_t)i * SFS_BLOCK_SIZE) != 0) {
+                pmm_free_pages(cbp, cord);
+                pmm_free_pages(buf_p, ord);
+                return -1;
+            }
         uint32_t dlen = lz4_decompress(cb, ex.comp_len, eb, llen);
         pmm_free_pages(cbp, cord);
         if (dlen != llen) { pmm_free_pages(buf_p, ord); return -1; }
     } else {
+        /* DDR-1217 §2.10 F: likewise, never copy out an unread block. */
         for (uint32_t i = 0; i < ex.block_count; i++)
-            rd_block(c, ex.block_start + i, eb + (uint64_t)i * SFS_BLOCK_SIZE);
+            if (rd_block_chk(c, ex.block_start + i, eb + (uint64_t)i * SFS_BLOCK_SIZE) != 0) {
+                pmm_free_pages(buf_p, ord);
+                return -1;
+            }
     }
     for (uint32_t i = 0; i < llen && *copied < len; i++) {
         uint64_t fo = fpos + i;
@@ -1359,12 +1370,17 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
         return -EFBIG;
     }
 
-    /* DDR-1217 §2.10 D: append only after the last overflow record, which must
-     * end at size; stale records (an older kernel's truncate) are refused. */
+    /* DDR-1217 §2.10 D, G: append only to a chain whose first record starts
+     * where the inline extents end and whose last ends at size, the same two
+     * ends the read checks; stale records (an older kernel's truncate) fail. */
     if (over && in->xext_count != 0) {
-        struct sfs_xext last;
-        int rl = xext_get(c, c->root_btree, f->cookie, 4 + in->xext_count - 1, &last);
-        if (rl != 0 || last.fpos + last.ref.logical_len != in->size) {
+        uint64_t iend = 0;
+        for (int e = 0; e < 4; e++)
+            iend += in->inline_extents[e].logical_len;
+        struct sfs_xext first, last;
+        int rf = xext_get(c, c->root_btree, f->cookie, 4, &first);
+        int rl = rf ? rf : xext_get(c, c->root_btree, f->cookie, 4 + in->xext_count - 1, &last);
+        if (rl != 0 || first.fpos != iend || last.fpos + last.ref.logical_len != in->size) {
             pmm_free_page(ip);
             return rl == -ENOMEM ? -ENOMEM : -EIO;
         }

@@ -8777,6 +8777,17 @@ QEMU (TCG) only, not verified on real hardware.
   wrap to a one-page copy buffer; an oversized order fails in
   `pmm_alloc_pages` and the read returns `-1` (CodeRabbit follow-up on A,
   security). Not gated (no crafted-image boot test).
+- DDR-1217 §2.10 F: `ext_copy` reads every block through `rd_block_chk` and
+  returns `-1` on a failed read, so a block past the device (the superblock's
+  `total_blocks` is not checked against the device) or any other read
+  failure cannot hand stale memory to the reader (CodeRabbit, security). The
+  mount-time bound is a recorded follow-up. Not gated.
+- DDR-1217 §2.10 G: an append to a file with overflow records checks both
+  ends of the chain, as the read does: the first record starts at the end of
+  the inline extents, the last ends at `size`; otherwise `-EIO` (CodeRabbit
+  major). Not gated.
+- DDR-1217 §2.10 H: `ext_copy` refuses a zero-length extent before the
+  overlap test, so it is never silently skipped (CodeRabbit minor). Not gated.
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,794,624 B; smoke-fs-sfs-rw (X3-X6), smoke-vfs-bigwrite (X1
   `n=64 rd=262144 ok=1`), smoke-vfs and smoke-shell PASS.
