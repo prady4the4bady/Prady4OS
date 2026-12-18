@@ -8713,3 +8713,19 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,782,336 B; smoke-vfs, smoke-fs-sfs-rw (`[sfs] oldmode ok=1`)
   and smoke-shell PASS.
+
+## 2026-12-18 — DDR-1216 P2.4: mount lock order and ext4 read errors (#212 review)
+
+- `vfs_getattr` and `vfs_setmode` take `mnt_lock_live` before reading
+  `m->fs`; `vfs_unmount` clears it under that lock (CodeRabbit major). The
+  same order in `link_r`, `vfs_links`, `readdir_r` and `vfs_txn_begin`
+  predates this PR and is a recorded follow-up.
+- `e4_read_block` returns the device result and `e4_read_inode` fails when
+  either read fails, so ext4 `fstat` keeps the defaults instead of another
+  inode's bytes (CodeRabbit minor).
+- Unchecked SFS B+ tree node writes (CodeRabbit architecture finding)
+  predate this PR (DDR-1213 P2a) and are put to the operator (P2.4 item 3).
+- Not gated (no unmount race or on-demand read fault in the boot tests).
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,782,336 B; smoke-vfs, smoke-fs-ext4, smoke-fs-sfs-rw and
+  smoke-shell PASS.
