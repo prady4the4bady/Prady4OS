@@ -1,0 +1,176 @@
+# DDR-1218: ext4 write, journaled (C2.3 item 2)
+
+- **Status:** Proposed 2026-12-18. P1 is specified in full; P2 and P3 are outlines, and each gets an amendment before its code.
+- **Checklist:** C2.3 item 2, "ext4 write (journaled)". Needs C2.2 (done).
+- **Supersedes:** the "Read-only. No ext4 writes (by design)" line of ADR-019. Everything else in ADR-019 stands.
+- **Honesty:** QEMU (TCG) only, not verified on real hardware. Linux compatibility is checked with e2fsprogs on the host (`e2fsck`, `debugfs`, `dumpe2fs`), never with a Linux kernel.
+
+## 1. Problem
+
+`kernel/fs/ext4/ext4.c` is read-only: `create`, `write`, `unlink`, `truncate` and `rename` are NULL, and `setmode` is `-EROFS` (DDR-1216 P2). The checklist asks for journaled ext4 write.
+
+[Certain] The gate's image (`make ext4-image`: `mkfs.ext4 -q -F -b 4096 -d`, 16 MiB, e2fsprogs 1.47.0 locally) has these features:
+
+`has_journal ext_attr resize_inode dir_index filetype extent 64bit flex_bg sparse_super large_file huge_file dir_nlink extra_isize metadata_csum`
+
+So, with `dumpe2fs -h` showing the journal on inode 8, 1024 blocks and "Journal features: (none)":
+- every metadata block a writer touches carries a crc32c checksum (`metadata_csum`): the superblock, the group descriptors, the block and inode bitmaps (their checksums live in the descriptor), every inode, and every directory block (a 12-byte tail);
+- a writer that skips the journal leaves the volume inconsistent after any crash between its writes.
+
+The kernel has no crc32c today (`git grep -i crc32c` on `kernel/` finds nothing).
+
+## 2. Decisions
+
+### 2.1 Which volumes are written (the write-mount policy)
+
+A mount is **writable** only if all of these hold; otherwise it stays read-only exactly as today, and every write op returns `-EROFS`:
+
+| Check | Required |
+|---|---|
+| block size | 4096 |
+| inode size | 256 (128 has no room for `i_checksum_hi`, and the follow-up recorded on #212 already refuses `< 128`) |
+| `feature_incompat` | a subset of `filetype, extent, 64bit, flex_bg, recover` (plus `journal_dev` refused outright) |
+| `feature_ro_compat` | a subset of `sparse_super, large_file, huge_file, dir_nlink, extra_isize, metadata_csum` (`gdt_csum` without `metadata_csum` is refused: a second checksum scheme for one feature) |
+| `feature_compat` | may hold anything: compat features are by definition safe to ignore when writing |
+| `has_journal` | set, internal journal (inode 8), JBD2 superblock v2, block size 4096 |
+| journal features | `incompat` a subset of `revoke, 64bit, csum_v3`; `csum_v2` and `async_commit` refused |
+| `s_state` | `EXT4_VALID_FS` set, `EXT4_ERROR_FS` clear (a volume Linux flagged as damaged is not written) |
+| `metadata_csum` | set (P1 writes checksums only one way) |
+
+[Likely] the safest reading of "unknown feature": refuse to write, keep reading. The read path does not change and does not start verifying checksums in P1 (a read-side check is P3).
+
+### 2.2 The checksum (crc32c)
+
+- `crc32c(seed, buf, len)`, the Castagnoli polynomial (reflected 0x82F63B78), one 1 KiB table built at first use (not in `.rodata`).
+- ext4 calls it with the raw running value, no final inversion (`ext4_chksum`): the gate's host `e2fsck` is the oracle for every field below.
+- Seed: `s_checksum_seed` if `INCOMPAT_CSUM_SEED` is set (not in the allowed set above, so in P1 always) `crc32c(~0, s_uuid, 16)`.
+- Fields written (offsets in the ext4 on-disk layout):
+  - superblock `s_checksum` (0x3FC): `crc32c(~0, sb, 0x3FC)`;
+  - group descriptor `bg_checksum` (0x1E, 16 bits): low 16 bits of `crc32c(seed, le32 group) -> desc with the field zeroed`;
+  - `bg_block_bitmap_csum_lo/hi` (0x18, 0x38) and `bg_inode_bitmap_csum_lo/hi` (0x1A, 0x3A): `crc32c(seed, bitmap)` over the bitmap's bytes (blocks per group / 8, inodes per group / 8);
+  - inode `i_checksum_lo` (0x7C) and `i_checksum_hi` (0x82): `crc32c(crc32c(crc32c(seed, le32 ino), le32 i_generation), inode with both fields zeroed, inode_size bytes)`;
+  - directory block tail (`ext4_dir_entry_tail`, the last 12 bytes: inode 0, rec_len 12, name_len 0, file_type 0xDE, checksum): `crc32c(crc32c(crc32c(seed, le32 dir ino), le32 dir generation), block, 4084)`.
+
+### 2.3 The journal: JBD2, checksum v3, one transaction per operation
+
+- **Format.** Standard JBD2 so that `e2fsck` (and a Linux kernel) can replay it: descriptor blocks (`journal_block_tag3_t`, 16 bytes: blocknr, flags, blocknr_high, checksum), a commit block, and revoke blocks only when P2 frees a metadata block. All JBD2 fields are big-endian.
+- **Checksum v3**, the Linux default on a `metadata_csum` volume: at the first writable mount the kernel sets `JBD2_FEATURE_INCOMPAT_CSUM_V3` (and `64BIT` when the fs is 64-bit) and `s_checksum_type = 4` in the journal superblock, as the Linux ext4 driver does. Then:
+  - journal seed `j_seed = crc32c(~0, journal s_uuid, 16)`;
+  - tag checksum: `crc32c(crc32c(j_seed, be32 sequence), data block, 4096)`, all 32 bits;
+  - descriptor and revoke tail (`jbd2_journal_block_tail`, last 4 bytes): `crc32c(j_seed, block with the tail zeroed)`;
+  - commit block `h_chksum[0]`: `crc32c(j_seed, commit block with h_chksum zeroed)`, `h_chksum_type`/`h_chksum_size` 0 (v3 puts the checksum in `h_chksum[0]` only);
+  - journal superblock `s_checksum`: `crc32c(~0, journal superblock with s_checksum zeroed, 1024)` (Linux's `jbd2_superblock_csum`).
+  [Guessing] the exact field coverage of the v3 commit checksum is the part most likely to be wrong; arm J1 below fails if it is.
+- **One running transaction per VFS operation, committed and checkpointed before the operation returns.** The VFS already serialises a mount's operations under its mount lock (`mnt_lock_live`), so there is never more than one transaction. No background commit thread, no transaction batching (a performance item for later, recorded).
+- **Ordered data**, like Linux's default `data=ordered`: file data is never journaled; data blocks are written and flushed before the metadata that points at them commits.
+- **The sequence for one operation** (each "flush" is `blk_flush` on the ext4 device, which the virtio driver implements, DDR-1143 §10.2):
+  1. build the new contents of every metadata block in memory (at most `E4J_MAX = 16` blocks per transaction; P1 logs one inode-table block per operation, P2 adds bitmaps, descriptors, the superblock and directory blocks); compute every checksum in §2.2;
+  2. write the data blocks; flush;
+  3. write the journal superblock with `s_start` = the transaction's first block and `s_sequence` = T, and the fs superblock with `INCOMPAT_RECOVER` set (direct writes, as Linux does); flush;
+  4. write the descriptor block and the metadata copies into the journal; flush; write the commit block; flush. **The transaction is durable here.**
+  5. checkpoint: write every logged block to its home location; flush;
+  6. write the journal superblock with `s_start = 0`, `s_sequence = T + 1`, and the fs superblock with `RECOVER` clear (direct writes); flush.
+  The fs superblock's `RECOVER` bit is never part of a logged copy: P2, which logs the superblock for its free counts, logs it with `RECOVER` clear, so a replay leaves it clear.
+- **Crash at each step** (the reasoning the gate's J arms test):
+  - before 4's commit block: replay finds a descriptor without a commit and stops; the old state stands (newly allocated data blocks are unreferenced, which e2fsck accepts);
+  - after 4, before or during 5: replay writes every logged block to its home; idempotent;
+  - after 5, before 6: replay again, harmless.
+- **The journal space** is a ring of `s_maxlen - s_first` blocks. Because every transaction is checkpointed before the next starts, each one starts at `s_first` and the ring never wraps. A transaction larger than the journal is refused with `-ENOSPC` before step 2 (cannot happen with `E4J_MAX = 16` and a 1024-block journal).
+
+### 2.4 Replay at mount
+
+- On a writable mount, if the fs superblock has `INCOMPAT_RECOVER` set and the journal superblock has `s_start != 0`, the kernel replays before the mount returns:
+  - pass 1 (scan): from `s_start` and `s_sequence`, follow descriptor, revoke and commit blocks while the sequence matches and every checksum verifies; the last complete transaction is the end;
+  - pass 2 (revoke): collect revoked block numbers with their sequence;
+  - pass 3 (replay): copy each logged block to its home unless a later or equal sequence revoked it.
+  Then flush, `s_start = 0`, `s_sequence` = last + 1, clear `RECOVER`, flush. Prints `[ext4] replay txns=<n> blocks=<n> revoked=<n>`.
+- Replay reads journals written by other tools (the gate's J3 uses `debugfs`), so it parses tag v3 and the v2/v3 `64BIT` variant; any feature outside §2.1's journal set makes the mount read-only and prints `[ext4] journal: unsupported features, read-only`.
+- A read-only mount never replays: it reads the volume as it is, as today. The checklist's "durable" promise is for writable mounts.
+
+### 2.5 P1 operations
+
+- **`setmode`**: change `i_mode & 07777`, set `i_ctime` (low 32 bits and `i_ctime_extra`) to the RTC time; one journaled block (the inode-table block). Replaces DDR-1216 P2's `-EROFS`.
+- **`write` within the file's current size** (overwrite in place): data blocks found through `e4_bmap` are rewritten (read-modify-write for a partial block); the inode's `i_mtime`/`i_ctime` change in one journaled block. A write that would extend the file returns `-EFBIG` in P1 (honest: allocation is P2). `shared_write` stays 0 until P2.
+- Writable mount state: one journal context (`struct e4j`) in `struct ext4_ctx`, initialised in `ext4_mount` (every field, kmalloc does not zero).
+
+### 2.6 P2 outline (amended before code)
+
+Allocation: `create`, extending `write`, `truncate`, `unlink`, with block and inode bitmaps, group descriptor and superblock free counts, depth-0 extents (at most 4; a fifth extent is `-EFBIG`, depth-1 trees are P3), linear directory insert and delete with the tail checksum (a directory with `EXT4_INDEX_FL` is refused with `-EROFS`), and revoke records for freed metadata blocks. The open-but-unlinked rule (DDR-1213 P2b) uses ext4's own orphan list (`s_last_orphan` chained through `i_dtime`), so a crash leaves what e2fsck expects. The amendment names the arms and mutants.
+
+### 2.7 P3 outline
+
+`rename`, `link`, `mkdir`/`rmdir`, depth-1 extent trees, read-side checksum verification, batching several operations per transaction.
+
+## 3. Gate: `smoke-fs-ext4w` (new, P1)
+
+A user probe `E4WTEST` in the probe pack (DDR-1215: no bytes in `kernel.bin`), selected with `QEMU_PROBES=ext4w`. It works on the ext4 mount point (`/ext4`, #203) through ordinary syscalls (`open`, `write`, `pread`, `fchmod`). A test-only crash hook, op `PCACHE_E4_CRASH` of `SYS_PCACHE_PROBE` (`-EPERM` unless the boot selected `ext4w`), makes the next ext4 transaction stop after step 4 (commit written and flushed), print `[ext4] crash-after-commit seq=<T>` and spin; the gate kills QEMU on that line.
+
+The image gets two extra files at mkfs time: `/W1.TXT` (8,192 B of `A`) and `/W2.TXT` (4,096 B of `B`).
+
+**Boot 1** (`QEMU_PROBES=ext4w`):
+
+| Arm | Line or check | What it proves |
+|---|---|---|
+| E1 | `PRADYOS_E4W_E1 mode=0600 r=0` | `fchmod` on ext4 succeeds and `stat` reads it back |
+| E2 | `PRADYOS_E4W_E2 wr=4096 rd=ok` | an in-place overwrite at offset 4096 of `/W1.TXT` with `C` reads back |
+| E2x | `PRADYOS_E4W_E2X r=-27` | a write past the end is `-EFBIG` in P1 |
+| C1 | `[ext4] crash-after-commit seq=` | the probe overwrote `/W2.TXT` with `D` after arming the hook |
+
+**Host checks after boot 1** (the Makefile, on a copy `build/ext4-crash.img`):
+
+| Arm | Check | What it proves |
+|---|---|---|
+| J1 | `e2fsck -fy` on the copy reports a journal recovery, then `debugfs -R 'cat /W2.TXT'` is all `D` | Linux's own tools accept and replay a PRADYOS transaction (format and v3 checksums) |
+| E3 | `e2fsck -fn` on the copy after J1 exits 0 | everything PRADYOS checkpointed before the crash (E1, E2) is consistent, checksums included |
+| E4 | `debugfs -R 'stat /W1.TXT'` shows mode `0600`; `cat` shows 4,096 `C` at 4096 | E1 and E2 reached the disk |
+
+**Boot 2** (the crashed image itself, not the copy; `QEMU_PROBES=ext4w2`). After the replay check the probe does one more `fchmod`, which runs all six steps of §2.3 to completion:
+
+| Arm | Line or check | What it proves |
+|---|---|---|
+| J2 | `[ext4] replay txns=1` and `PRADYOS_E4W_J2 w2=D` | PRADYOS replays its own committed transaction at mount |
+| E6 | `PRADYOS_E4W_E6 mode=0640 r=0` | a writable mount works after a replay |
+| E5 | host, on the boot-2 image: `e2fsck -fn` exits 0 and `dumpe2fs -h` lists no `needs_recovery` | replay and a complete operation both leave the volume closed (`RECOVER` clear, `s_start = 0`) |
+
+**Boot 3** (a fresh image whose journal the host's `debugfs` wrote with `jo -c`: transaction 1 logs `/W1.TXT`'s first data block as all `E` and `/W2.TXT`'s data block as all `F`; transaction 2 revokes `/W2.TXT`'s block; `jc` without a checkpoint), `QEMU_PROBES=ext4w2`:
+
+| Arm | Line | What it proves |
+|---|---|---|
+| J3 | `[ext4] replay txns=2 ... revoked=1` and `PRADYOS_E4W_J3 w1=E w2=B` | PRADYOS replays a journal another tool wrote, and honours a revoke |
+
+[Certain] the host tools can build J3's journal: locally (e2fsprogs 1.47.0, the image above with `/W1.TXT` at block 1291 and `/W2.TXT` at 1293), `debugfs -w` with `jo -c; jw -b 1291 e.bin; jw -b 1293 f.bin; jc; jo; jw -r 1293; jc` left `dumpe2fs -h` showing `needs_recovery`, journal features `journal_incompat_revoke journal_64bit journal_checksum_v3`, start 1, sequence 1; `e2fsck -fy` on a copy printed `recovering journal`, and `debugfs cat` then read `/W1.TXT` as `E` and `/W2.TXT` as `B` (the revoke honoured). The same tool is the reference for PRADYOS's own writer: its journal blocks have the format J1 must match. CI's e2fsprogs version is whatever the runner's package manager installs; the gate prints `e2fsck -V` so a version change is visible.
+
+Every arm is checked for vacuity on the unfixed tree: today `fchmod` on ext4 is `-EROFS` (E1 fails), `write` has no driver op (E2 fails), there is no crash hook (C1 never prints, so the gate fails on its sentinel), and there is no replay (J2, J3 fail).
+
+Shard: a new line in `tools/ci/gate_shards.txt` (an addition, nothing loosened).
+
+## 4. Mutants (P1), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W1 | the inode checksum is not recomputed after `setmode` | E3 (`e2fsck -fn`: inode checksum) |
+| W2 | step 4 never writes the commit block | J1 (`/W2.TXT` still `B` after `e2fsck -fy`) |
+| W3 | the tag checksum seeds with sequence + 1 | J1 (e2fsck rejects the transaction) and J2 |
+| W4 | mount skips replay | J2 only |
+| W5 | replay ignores revoke records | J3 only |
+| W6 | step 5 (checkpoint) is skipped | E4 (`/W1.TXT` keeps its old mode and bytes on disk); also E1, which re-reads the inode from disk |
+| W7 | step 6 is skipped (journal superblock still points at the transaction; `RECOVER` stays set) | E5 |
+
+W2 and W3 share J1; W3 also lands on J2 because the kernel verifies tags. A mutant of replay's own closing step is not listed: replay closes with the same helper as step 6, so W7 covers both. Every mutant is screened locally before its CI run.
+
+## 5. Size
+
+[Guessing] 9 to 12 KiB of `.text` for P1 (crc32c, checksum helpers, journal writer, replay, two ops). Headroom is 97,728 B in the binding `LOCKDEP=1` build (CI on `ae04eca`, run 50134686777).
+
+## 6. Not gated (P1)
+
+- Ordered-data timing: that a crash between step 2 and step 4 never exposes unflushed data. Nothing in QEMU's raw-file backend reorders writes, so no test can tell the orders apart.
+- The read-only fallback for each refused feature in §2.1 (only the default image's features are booted).
+- The journal-full refusal (`-ENOSPC`), unreachable with `E4J_MAX = 16`.
+- Timestamps' exact values (only that the operation succeeds and e2fsck is clean).
+
+## 7. Stop-list check
+
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened (one gate and one shard line are added). No change to V1 scope or checklist order: this is the checklist's next unblocked item after C2.3 item 1's P2, which waits on #45 7824376760. No on-disk format of PRADYOS's own (SFS) changes.
+
+QEMU (TCG) only, not verified on real hardware.
