@@ -416,9 +416,7 @@ static int e4j_commit(struct ext4_ctx *c) {
             yield();                              /* the gate kills QEMU here */
     }
     /* step 5: checkpoint */
-    for (int i = 0; i < c->j.n; i++)
-        if (e4_write_block(c, c->j.home[i], (const void *)(uintptr_t)c->j.pg[i]) != 0)
-            goto out;
+    /* MUTANT W6: no checkpoint */
     if (e4_flush(c) != 0)
         goto out;
     /* step 6 */
