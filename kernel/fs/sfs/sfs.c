@@ -1879,6 +1879,7 @@ static int sfs_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
         return -EIO;
     if (f->dirent_clus != 0)
         return -EROFS;                           /* a snapshot */
+    (void)mode; return 0;   /* MUTANT V25: nothing written */
     uint64_t sroot = c->root_btree, snext = c->next_free;
     int r = sfs_put_mode(c, f->cookie, (uint16_t)(SFS_MODE_SET | (mode & 07777)));
     if (r) {                                     /* V25: return 0 before this */
