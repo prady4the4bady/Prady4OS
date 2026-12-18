@@ -1114,6 +1114,17 @@ static int ext_copy(struct sfs_ctx *c, const struct sfs_extent_ref *exr, uint64_
     uint32_t llen = ex.logical_len;
     if (!(fpos + llen > off && fpos < off + len))
         return 0;                                    /* no overlap */
+    /* DDR-1217 §2.10 A: only the shapes write_extent makes. The buffer is
+     * sized from logical_len and filled from block_count, so the two must
+     * agree, and the run must lie inside the volume. */
+    uint64_t want_blocks = (ex.flags & SFS_EXT_LZ4)
+        ? ((uint64_t)ex.comp_len + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE
+        : ((uint64_t)llen + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE;
+    if (llen == 0 || ((ex.flags & SFS_EXT_LZ4) && ex.comp_len == 0) ||
+        ex.block_count != want_blocks || ex.block_start == 0 ||
+        ex.block_start > c->total_blocks ||
+        ex.block_count > c->total_blocks - ex.block_start)
+        return -1;
     unsigned ord = order_for(llen);
     uint64_t buf_p = pmm_alloc_pages(ord);           /* materialised extent  */
     if (!buf_p) return -1;
@@ -1189,6 +1200,10 @@ static int sfs_read(void *ctx, const struct vfs_file *f, uint64_t off, void *buf
         uint64_t want = off + copied;            /* V32: + 20 (lands one extent late) */
         uint32_t lo = 0, hi = in->xext_count - 1;
         struct sfs_xext x;
+        /* DDR-1217 §2.10 D: the records belong to these inline extents only if
+         * the first starts where they end (an older kernel's truncate breaks it). */
+        int r0 = xext_get(c, root, f->cookie, 4, &x);
+        if (r0 != 0 || x.fpos != fpos) { rc = r0 == -ENOMEM ? -1 : -EIO; goto done; }
         while (lo < hi) {
             uint32_t mid = lo + (hi - lo + 1) / 2;
             int r = xext_get(c, root, f->cookie, 4 + mid, &x);
@@ -1279,6 +1294,32 @@ static int write_extent(struct sfs_ctx *c, const uint8_t *data, uint32_t len,
  * compressed file can still be appended. `off` must equal the current file size
  * (mid-file overwrite is a later slice). Up to 4 inline extents, then
  * DDR-1217 P1's overflow records (SFS_MAX_XEXT more). */
+/* DDR-1217 §2.10 B: do `data` blocks plus one write's worst-case metadata fit
+ * below total_blocks? A write makes two B+ tree inserts; each copies at most
+ * two nodes per level of the current depth d and may add a root (2d + 1);
+ * then the inode block and one level of growth. Free-list runs are not
+ * counted, so the answer is conservative. A tree too deep to walk is "no". */
+static int sfs_space_ok(struct sfs_ctx *c, uint64_t data) {
+    uint64_t np = pmm_alloc_page();
+    if (!np)
+        return 0;
+    struct sfs_node *n = (struct sfs_node *)(uintptr_t)np;
+    uint64_t blk = c->root_btree, d = 1;
+    for (;;) {
+        rd_block(c, blk, n);
+        if ((n->flags & SFS_NODE_LEAF) || d > 16)
+            break;
+        blk = n->child0;
+        d++;
+    }
+    int leaf = (n->flags & SFS_NODE_LEAF) != 0;
+    pmm_free_page(np);
+    if (!leaf)
+        return 0;
+    uint64_t need = data + 2 * (2 * d + 1) + 1 + 2;
+    return c->total_blocks > c->next_free && c->total_blocks - c->next_free >= need;
+}
+
 static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *buf, uint32_t len) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
     if (c->failed)
@@ -1314,6 +1355,23 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
     if (over && in->xext_count >= SFS_MAX_XEXT) {  /* the key holds 20 bits of index */
         pmm_free_page(ip);        /* file full                                     */
         return -EFBIG;
+    }
+
+    /* DDR-1217 §2.10 D: append only after the last overflow record, which must
+     * end at size; stale records (an older kernel's truncate) are refused. */
+    if (over && in->xext_count != 0) {
+        struct sfs_xext last;
+        int rl = xext_get(c, c->root_btree, f->cookie, 4 + in->xext_count - 1, &last);
+        if (rl != 0 || last.fpos + last.ref.logical_len != in->size) {
+            pmm_free_page(ip);
+            return rl == -ENOMEM ? -ENOMEM : -EIO;
+        }
+    }
+    /* DDR-1217 §2.10 B: nothing is allocated unless the data's raw blocks and
+     * the worst case of this write's metadata fit below total_blocks. */
+    if (!sfs_space_ok(c, ((uint64_t)len + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE)) {
+        pmm_free_page(ip);
+        return -ENOSPC;
     }
 
     struct sfs_extent_ref ext;

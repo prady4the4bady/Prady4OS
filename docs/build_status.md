@@ -8755,3 +8755,23 @@ QEMU (TCG) only, not verified on real hardware.
   smoke-fs-sfs-rw (X6 `ok=3`) and smoke-shell PASS with X6.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-18 — DDR-1217 §2.10: review fixes before merge (#214, CodeRabbit on 578fa99)
+
+- `ext_copy` accepts only the extent shapes `write_extent` makes: raw
+  `block_count == ceil(logical_len/4096)`, LZ4 `block_count ==
+  ceil(comp_len/4096)`, the run inside the volume. It reads inline and
+  overflow extents alike, so the out-of-bounds write it closes predates P1
+  (CodeRabbit major, security). Not gated (no crafted-image boot test).
+- `sfs_write` returns `-ENOSPC` before allocating anything unless the data's
+  raw blocks plus the worst-case metadata at the current tree depth fit below
+  `total_blocks` (CodeRabbit major; the unbounded `alloc_run` predates P1).
+  Conservative: free-list runs are not counted. Not gated.
+- Stale overflow records left by an older kernel's truncate are refused:
+  an append needs the last record to end at `size`, a read needs the first to
+  start where the inline extents end (`-EIO` otherwise; CodeRabbit major,
+  architecture). Not gated (no gate boots an older kernel).
+- `SFS_FEAT_XEXT` is documented as advisory (CodeRabbit minor).
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,794,624 B; smoke-fs-sfs-rw (X3-X6), smoke-vfs-bigwrite (X1
+  `n=64 rd=262144 ok=1`), smoke-vfs and smoke-shell PASS.
