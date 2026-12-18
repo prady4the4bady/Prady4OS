@@ -967,3 +967,34 @@ Not gated: nothing in the boot tests makes one SFS block read or write fail
 on demand (the same reason as DDR-1213 P5.4). `sfs_set_extra` (P5.1) has the
 same unchecked write; it predates this PR and is recorded as a follow-up for
 its own change rather than widened into this one.
+
+## P2.4 CodeRabbit on #212: the mount lock, ext4 reads, B+ tree writes (Dec 18)
+
+Review 6402987272 on `d1aaf51`, checked against the tree:
+
+1. **`vfs_getattr` and `vfs_setmode` read `m->fs` before the mount lock**
+   (major, confirmed). `vfs_unmount` sets `m->fs = 0` under `mnt_lock`, so an
+   unmount between `mnt_get` and the callback check makes the check
+   dereference NULL. Fix: take `mnt_lock_live` first, then test the
+   callback, unlocking on the unsupported path. Error results are unchanged
+   (`getattr` keeps the defaults; `setmode` is `-EPERM` without the op,
+   `-EIO` on a dead mount). The same order in `link_r`, `vfs_links`,
+   `readdir_r` and `vfs_txn_begin` predates this PR and is a recorded
+   follow-up for its own change. Not gated: the window is a few instructions
+   wide and no boot test races an unmount against `fstat`.
+2. **ext4 `getattr` after a failed read** (minor, confirmed). `e4_read_block`
+   discarded the device result and `e4_read_inode` returned 0 for every
+   nonzero inode number, so a failed read reported the bytes left in
+   `c->inobuf` from another inode. Fix: `e4_read_block` returns the device
+   result and `e4_read_inode` returns -1 if either read fails. Its three
+   existing callers already test for nonzero and now fail the lookup or read
+   instead of using stale bytes. Not gated (no on-demand read fault).
+3. **SFS B+ tree node writes are unchecked** (architecture, major). True,
+   and older than this PR: DDR-1213 P2a made the publication path (free list,
+   journal, superblock) act on the device result and recorded that data and
+   B+ tree node writes still do not. `fchmod` is one more caller of
+   `bt_insert`, as `link`, `rename` and every create already are. Checking
+   every node write means changing `bt_insert` and its CoW helpers for all
+   callers, which is its own design, not part of the owner and mode fields.
+   Recorded as a follow-up and put to the operator; P2.3's inode-block write
+   check stands.
