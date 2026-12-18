@@ -658,7 +658,7 @@ static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
     j->n = 0;
     why = "replay";
     if ((inc & E4_INCOMPAT_RECOVER) && be32(jsb, 0x1C) != 0) {
-        if (e4j_replay(c) != 0)
+        if (/* MUTANT W4: close, never replay */ e4j_close(c) != 0 && e4j_replay(c) != 0)
             goto no2;
     } else if (inc & E4_INCOMPAT_RECOVER) {
         if (e4j_close(c) != 0)
