@@ -1934,7 +1934,7 @@ static int sfs_attr(struct sfs_ctx *c, uint64_t ino, uint32_t *mode,
         return -1;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
     int r = -1;
-    if (inode_block_of(c, ino, in)) {
+    if (sfs_inode_chk(c, ino, in) > 0) {        /* P2.3: a failed read is -1 */
         if (in->mode & SFS_MODE_SET)                     /* V26: in->mode always */
             *mode = in->mode & 07777;
         else
@@ -1961,15 +1961,18 @@ static int sfs_put_mode(struct sfs_ctx *c, uint64_t ino, uint16_t mode) {
     if (!ip)
         return -ENOMEM;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    uint64_t oiblk = inode_block_of(c, ino, in);
-    if (!oiblk) {
+    long b = sfs_inode_chk(c, ino, in);         /* P2.3: checked read */
+    if (b <= 0) {
         pmm_free_page(ip);
-        return -EIO;
+        return b == -ENOMEM ? -ENOMEM : -EIO;
     }
+    uint64_t oiblk = (uint64_t)b;
     in->mode = mode;
     uint64_t niblk = alloc_block(c);
-    wr_block(c, niblk, in);
+    int w = wr_block(c, niblk, in);
     pmm_free_page(ip);
+    if (w != 0)
+        return -EIO;                            /* P2.3: before bt_insert */
     struct sfs_leaf_slot s;
     memset(&s, 0, sizeof s);
     s.key = SFS_KEY_INODE | ino;
@@ -1986,9 +1989,13 @@ static int sfs_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
         return -EIO;
     if (f->dirent_clus != 0)
         return -EROFS;                           /* a snapshot */
+    uint64_t sroot = c->root_btree, snext = c->next_free;
     int r = sfs_put_mode(c, f->cookie, (uint16_t)(SFS_MODE_SET | (mode & 07777)));
-    if (r)                                       /* V25: return 0 before this */
+    if (r) {                                     /* V25: return 0 before this */
+        c->root_btree = sroot;                   /* P2.3: as sfs_link does */
+        c->next_free = snext;
         return r;
+    }
     return sfs_commit(c) != 0 ? -EIO : 0;
 }
 
