@@ -114,13 +114,13 @@ The image gets two extra files at mkfs time: `/W1.TXT` (8,192 B of `A`) and `/W2
 | E1 | `PRADYOS_E4W_E1 mode=0600 r=0` | `fchmod` on ext4 succeeds and `stat` reads it back |
 | E2 | `PRADYOS_E4W_E2 wr=4096 rd=ok` | an in-place overwrite at offset 4096 of `/W1.TXT` with `C` reads back |
 | E2x | `PRADYOS_E4W_E2X r=-27` | a write past the end is `-EFBIG` in P1 |
-| C1 | `[ext4] crash-after-commit seq=` | the probe overwrote `/W2.TXT` with `D` after arming the hook |
+| C1 | `[ext4] crash-after-commit seq=` | the probe ran `fchmod(/W2.TXT, 0604)` after arming the hook |
 
 **Host checks after boot 1** (the Makefile, on a copy `build/ext4-crash.img`):
 
 | Arm | Check | What it proves |
 |---|---|---|
-| J1 | `e2fsck -fy` on the copy reports a journal recovery, then `debugfs -R 'cat /W2.TXT'` is all `D` | Linux's own tools accept and replay a PRADYOS transaction (format and v3 checksums) |
+| J1 | `e2fsck -fy` on the copy reports a journal recovery, then `debugfs -R 'stat /W2.TXT'` shows mode `0604` | Linux's own tools accept and replay a PRADYOS transaction (format and v3 checksums) |
 | E3 | `e2fsck -fn` on the copy after J1 exits 0 | everything PRADYOS checkpointed before the crash (E1, E2) is consistent, checksums included |
 | E4 | `debugfs -R 'stat /W1.TXT'` shows mode `0600`; `cat` shows 4,096 `C` at 4096 | E1 and E2 reached the disk |
 
@@ -128,7 +128,7 @@ The image gets two extra files at mkfs time: `/W1.TXT` (8,192 B of `A`) and `/W2
 
 | Arm | Line or check | What it proves |
 |---|---|---|
-| J2 | `[ext4] replay txns=1` and `PRADYOS_E4W_J2 w2=D` | PRADYOS replays its own committed transaction at mount |
+| J2 | `[ext4] replay txns=1 blocks=1 revoked=0 ok` and `PRADYOS_E4W_J2 mode=0604` | PRADYOS replays its own committed transaction at mount |
 | E6 | `PRADYOS_E4W_E6 mode=0640 r=0` | a writable mount works after a replay |
 | E5 | host, on the boot-2 image: `e2fsck -fn` exits 0 and `dumpe2fs -h` lists no `needs_recovery` | replay and a complete operation both leave the volume closed (`RECOVER` clear, `s_start = 0`) |
 
@@ -136,9 +136,11 @@ The image gets two extra files at mkfs time: `/W1.TXT` (8,192 B of `A`) and `/W2
 
 | Arm | Line | What it proves |
 |---|---|---|
-| J3 | `[ext4] replay txns=2 ... revoked=1` and `PRADYOS_E4W_J3 w1=E w2=B` | PRADYOS replays a journal another tool wrote, and honours a revoke |
+| J3 | `[ext4] replay txns=2 blocks=1 revoked=1 ok` and `PRADYOS_E4W_J3 w1=E w2=B` | PRADYOS replays a journal another tool wrote, and honours a revoke |
 
 [Certain] the host tools can build J3's journal: locally (e2fsprogs 1.47.0, the image above with `/W1.TXT` at block 1291 and `/W2.TXT` at 1293), `debugfs -w` with `jo -c; jw -b 1291 e.bin; jw -b 1293 f.bin; jc; jo; jw -r 1293; jc` left `dumpe2fs -h` showing `needs_recovery`, journal features `journal_incompat_revoke journal_64bit journal_checksum_v3`, start 1, sequence 1; `e2fsck -fy` on a copy printed `recovering journal`, and `debugfs cat` then read `/W1.TXT` as `E` and `/W2.TXT` as `B` (the revoke honoured). The same tool is the reference for PRADYOS's own writer: its journal blocks have the format J1 must match. CI's e2fsprogs version is whatever the runner's package manager installs; the gate prints `e2fsck -V` so a version change is visible.
+
+**Why the crashed operation is a `fchmod`, not a write (amendment before code).** The first draft crashed an overwrite of `/W2.TXT` and checked its bytes. That arm was vacuous: under ordered data (§2.3 step 2) the new bytes reach their home block before the commit, so `/W2.TXT` reads the new bytes whether or not anything replays, and W2 and W4 would have passed it. A `fchmod` changes only the inode-table block, which is logged and, under the hook, never checkpointed: mode `0604` exists on disk only after a replay. (J3's journal logs data blocks itself, through `debugfs`, so its bytes are visible only after a replay.)
 
 Every arm is checked for vacuity on the unfixed tree: today `fchmod` on ext4 is `-EROFS` (E1 fails), `write` has no driver op (E2 fails), there is no crash hook (C1 never prints, so the gate fails on its sentinel), and there is no replay (J2, J3 fail).
 
@@ -158,14 +160,14 @@ So:
 | Mutant | Change | Target arm |
 |---|---|---|
 | W1 | the inode checksum is not recomputed after `setmode` | E3 (`e2fsck -fn`: inode checksum) |
-| W2 | step 4 never writes the commit block | J1 (`/W2.TXT` still `B` after `e2fsck -fy`) |
+| W2 | step 4 never writes the commit block | J1 (`/W2.TXT` keeps mode `0644` after `e2fsck -fy`); also J2 |
 | W3 | the tag checksum seeds with sequence + 1 | J1 (e2fsck rejects the transaction) and J2 |
 | W4 | mount skips replay | J2 only |
 | W5 | replay ignores revoke records | J3 only |
 | W6 | step 5 (checkpoint) is skipped | E4 (`/W1.TXT` keeps its old mode and bytes on disk); also E1, which re-reads the inode from disk |
 | W7 | step 6 is skipped (journal superblock still points at the transaction; `RECOVER` stays set) | E5 |
 
-W2 and W3 share J1; W3 also lands on J2 because the kernel verifies tags. A mutant of replay's own closing step is not listed: replay closes with the same helper as step 6, so W7 covers both. Every mutant is screened locally before its CI run.
+W2 and W3 share J1 (each also lands on J2: the kernel's replay needs the commit block and verifies the tags); W2's target is a missing commit block, W3's a wrong tag checksum. A mutant of replay's own closing step is not listed: replay closes with the same helper as step 6, so W7 covers both. Every mutant is screened locally before its CI run.
 
 ## 5. Size
 
