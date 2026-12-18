@@ -1633,8 +1633,7 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
     } else {
         r = vfs_write_part(m, mi, f, off, buf, len);
     }
-    if (len && m->fs->ident)               /* DDR-1189 A6.3 (D9d) */
-        tc_drop_file(mi, fkey(m, f));
+    /* D9d: vfs_write does not drop the text-cache entry */
     mnt_unlock(m);
     if (r > 0)
         current_thread->fs_write_budget -= (uint64_t)r;
