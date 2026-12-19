@@ -838,6 +838,79 @@ W49 removes the leaf's limit, so in that build the 341st extent is written over 
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: E2X keeps its line and its errno and aims at the refusal that remains (§18.2). No system call is added. The on-disk structures are ext4's own.
 
+## 19. Amendment 12 (before P3d code): P3d is read-side checksum verification; batching moves to P3e
+
+§16 named P3d as "read-side checksums and batching". Those are two features: one changes what a read trusts, the other how many operations a transaction holds. One feature per PR, so **P3d is read-side checksum verification (this amendment)** and **P3e is batching**, amended before its code. Directory rename still gets its own amendment, as §17 says. Every claim marked [Certain] was measured with e2fsprogs 1.47.0 on copies of the gate image.
+
+### 19.1 What P3d verifies
+
+On a volume with `metadata_csum` (RO_COMPAT 0x400) and `s_checksum_type` 1, the kernel checks these checksums each time it reads the object from the device, on a read-only mount as on a writable one:
+
+| Object | Where it is read | Checksum (as written since P1) |
+|---|---|---|
+| inode | every inode read, and an inode's first copy into a transaction | §2.2: crc32c over the inode with both checksum halves zeroed, seeded with the inode's seed |
+| directory block | lookup, readdir, and the scans for insert, removal and emptiness | §15.1: the tail's crc32c, seeded with the directory inode's seed |
+| extent leaf | `bmap` and the write paths of §18.1 | §18.1: the tail's crc32c, seeded with the file inode's seed |
+| block bitmap, inode bitmap | the first copy into a transaction (allocation and free) | §14.2 and §15.1: the descriptor's `bg_*_bitmap_csum_lo`/`_hi` |
+
+- **The seed** is computed at mount for every such volume: `s_checksum_seed` (0x270) when `INCOMPAT_CSUM_SEED` (0x2000) is set, else crc32c(~0, `s_uuid`), as now. A read-only mount computes it too; until P3d only the writable path did.
+- **A mismatch** makes the operation that met it return `-EIO`, prints one line, `[ext4] checksum mismatch <object> <number>` (the inode number, or the block number for the others), and, on a writable mount, aborts the journal (A3's abort: every later write is `-EROFS` until remount). This is the safer of the two choices the design allows: a volume known to hold one bad checksum is not written again until it is checked, while reads of good objects go on.
+- **Not verified in P3d:** the superblock and the group descriptors (a write mount already requires a clean state, §2.1; descriptors are rewritten with their checksum by every allocation), the journal (§2.3's replay verifies its own checksums), and data blocks (ext4 has no data checksums).
+
+### 19.2 Gate: `smoke-fs-ext4w` gains boot 9
+
+Boot 9 mounts a fresh copy of the gate image into which the host has put four faults, each in a different object, and runs phase 5 of the probe (`QEMU_PROBES=ext4w5`, pack name `e4wtest5`; the probe pack grows from 12 to 13 programs, so smoke-probepack's exact count becomes `n=13`). The host adds, before the faults: `/V1.TXT` (one line), and the directory `/VD` holding `F.TXT`.
+
+**Faults** ([Certain] measured; e2fsck -fn names each):
+
+| Fault | Host command | e2fsck -fn |
+|---|---|---|
+| inode `/V1.TXT` | debugfs `sif /V1.TXT checksum 0xBAD` | `passes checks, but checksum does not match inode` |
+| directory block of `/VD` | one byte of its tail checksum flipped (block from debugfs `blocks /VD`) | `Directory inode 36, block #0: directory passes checks but fails checksum.` |
+| leaf of `/XB.TXT` | one byte of its tail checksum flipped (block from debugfs `ex`) | `checksum does not match extent` |
+| block bitmap of group 0 | debugfs `set_bg 0 block_bitmap_csum 0`, then `set_bg 0 checksum calc` (so the descriptor stays valid) | `Group 0 block bitmap does not match checksum` |
+
+**Guest arms, boot 9 (phase 5), in this order:**
+
+| Arm | Line | What it shows |
+|---|---|---|
+| V0 | `PRADYOS_E4W_V0 rd=ok .` | the intact `/W2.TXT` reads back: verification passes good metadata |
+| V4 | `PRADYOS_E4W_V4 r=-5 .` | a one-block append to `/W2.TXT` needs the block bitmap, whose checksum is bad: `-EIO`, and the journal aborts |
+| V1 | `PRADYOS_E4W_V1 r=-5 .` | opening `/V1.TXT` reads its bad inode: `-EIO` |
+| V2 | `PRADYOS_E4W_V2 r=-5 .` | opening `/VD/F.TXT` scans `/VD`'s bad block: `-EIO` |
+| V3 | `PRADYOS_E4W_V3 r=-5 .` | reading `/XB.TXT` meets its bad leaf: `-EIO` |
+| V5 | `PRADYOS_E4W_V5 r=-30 .` | `fchmod` of the intact `/W1.TXT` after V4: `-EROFS`, the journal stayed aborted |
+
+V4 comes first among the faults because it is the only arm that writes: once the journal is aborted every write is `-EROFS`, so a later write arm could not reach its bitmap. V1 to V3 are reads and are verified whether or not the journal is aborted. The boot's sentinel also requires `[ext4] checksum mismatch` once for each of `bitmap`, `inode`, `dir`, `leaf`.
+
+### 19.3 Mutants (P3d), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W53 | the inode checksum is not checked on read | V1 (the open returns a descriptor) |
+| W54 | the directory block checksum is not checked | V2 |
+| W55 | the leaf checksum is not checked | V3 (the read returns bytes) |
+| W56 | the block bitmap checksum is not checked | V4 (`r=4096`) |
+| W57 | a mismatch does not abort the journal | V5 (`r=0`) |
+
+V0 has no mutant: it is the control (below), and a mutant that broke the seed would turn every arm red at once, V0 first, and name no single check.
+
+**Vacuity, written before the code.** On the P3c tree:
+- V1, V2 and V3 fail: P3c reads without checking, so the open succeeds and the read returns bytes.
+- V4 fails: P3c allocates through a bitmap without checking its checksum (`r=4096`).
+- V5 fails: nothing aborted the journal (`r=0`).
+- V0 passes on P3c, as it must: it is the control that verification does not refuse good metadata. Its strength comes from every other arm passing only on the fixed tree.
+
+### 19.4 Size and not gated
+
+- **Size:** about 1 to 2 KiB of `kernel.bin`, measured in CI on the code commit.
+- **Not gated**, added to §6: the inode bitmap check (V4 aborts the journal, so no later write arm reaches an inode bitmap); the check of an inode's first copy into a transaction (V1 is a read); the seed on a read-only mount and with `INCOMPAT_CSUM_SEED` (no gate mounts a `metadata_csum` volume read-only, and the gate image has no `csum_seed`); readdir and the emptiness scan (V2 reaches the directory check through lookup).
+- QEMU (TCG) only, not verified on real hardware.
+
+### 19.5 Stop-list check
+
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: boot 9 is added and smoke-probepack's count rises by one program. No system call is added. The on-disk structures are ext4's own, unchanged.
+
 ## 7. Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened (one gate and one shard line are added). No change to V1 scope or checklist order: this is the checklist's next unblocked item after C2.3 item 1's P2, which waits on #45 7824376760. No on-disk format of PRADYOS's own (SFS) changes.
