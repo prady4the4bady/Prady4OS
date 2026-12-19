@@ -1034,6 +1034,8 @@ static void e4_set_isize(uint8_t *in, uint64_t v) {
     wr32(in, 108, (uint32_t)(v >> 32));
 }
 
+static int e4_reclaim_ok(struct ext4_ctx *c, uint32_t ino, uint8_t *in);
+
 /* §14.1: the file's size becomes nsize (at least its size) and [off,
  * off + len) is written (src may be 0 when len is 0). New blocks are
  * allocated; every byte past the old size that the write does not cover
@@ -1086,6 +1088,11 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
     r = e4_sb_account(c, (int64_t)(nnb - onb));
     if (r != 0)
         goto fail;
+    if (rd16(in, 0x1A) == 0) {                     /* §15.11: an open orphan */
+        r = e4_reclaim_ok(c, ino, in);
+        if (r != 0)
+            goto fail;
+    }
     /* step 2: the data. A block is touched if the write covers part of it,
      * if it is new, or if it is the old last block with a tail to zero. */
     r = -EIO;

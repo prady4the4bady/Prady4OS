@@ -8999,3 +8999,12 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated (needs a file whose extents cover more than about 11 block
   groups). `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §15.11 (CodeRabbit follow-up on `a146848`)
+
+- `e4_grow_write` checks an open orphan (links 0) with `e4_reclaim_ok`
+  after planning its new extents and before writing any data; a write that
+  would push the release past `E4J_MAX` returns `-EFBIG` with nothing
+  changed.
+- Not gated (same reason as §15.10). QEMU (TCG) only, not verified on real
+  hardware.
