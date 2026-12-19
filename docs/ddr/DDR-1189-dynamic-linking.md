@@ -1053,3 +1053,262 @@ directory-entry location instead.
 - `O_CLOEXEC` is ignored, so a later `execve` inherits `ld.so`'s closed fds
   (none are left open).
 - QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 6 (2026-12-17): Part P4 designed, shared text pages
+
+P4 needs only C2.1, which is done. This amendment is the design; the code
+follows in its own commit.
+
+### A6.1 Where the tree is (read from `dev/phase1` = `2932613`)
+
+- **Library pages are copied per process.** The kernel maps the interpreter
+  page by page (`elf_map_loads` with `vf`, `kernel/exec/elf.c`): one fresh
+  frame per page, filled by `vfs_read`. `mmap(MAP_PRIVATE)` of a file does the
+  same (`sys_mmap.c`, DDR-1112). In musl the interpreter *is* `libc.so`
+  (848,080 B, 208 pages, measured on the build), so every dynamic process
+  holds its own copy of libc's text and read-only data.
+- **What can be shared in libc.so** (`readelf -l` on the build): three
+  non-writable PT_LOADs at file offsets equal to their addresses (R at 0,
+  `0x13be8` bytes; R E at `0x14000`, `0x64b12`; R at `0x79000`, `0x35974`)
+  and one RW. Their whole pages are 19 + 100 + 53 = **172 pages per dynamic
+  process**; each segment's partial last page and the RW segment stay copied.
+- **The page cache cannot be mapped as it is.** DDR-1190 A3 caches file pages
+  keyed `(mount, ident, page)`, but a `write(2)` updates a cached page in place
+  (`pc_update`, `kernel/fs/vfs/vfs.c`). A frame mapped executable in one
+  process would then change under it when another process writes the file.
+  That breaks W^X across processes, and it breaks `MAP_PRIVATE`'s "your copy".
+- **`MAP_SHARED` file objects cannot be reused either** (`shm_file_attach`,
+  DDR-1178 A4). Their frames are writable through any `O_RDWR` shared mapping
+  of the file, which is the same W^X problem.
+- **Sharing a read-only private frame is already safe** in every path that
+  touches a page, because fork already does it. Fork maps a read-only private
+  page into the child as the same frame with one more reference ("share
+  as-is", `vmm_cow.c`). The paths that follow handle a frame with more than one
+  reference:
+  - `mprotect` adding write copies the page first when the frame's reference
+    count is above 1 (DDR-1202, `vmm_protect_range` pass 1b);
+  - `munmap`, `MAP_FIXED` replacement and address-space teardown drop one
+    reference (`ptnode_free`, DDR-1065);
+  - swap never evicts a frame whose reference count is not 1 (`evict_one`,
+    `swap.c`);
+  - fork shares it again.
+  The pass-1b copy skips `PTE_SW_SHMEM` and `PTE_SW_SHARED` pages, so a shared
+  text page must carry neither.
+- `pmm_incref` saturates at 0xFFFF and a saturated frame is never freed: a leak,
+  never an early free. With `VM_AREA_MAX` 64 areas per process, the count
+  cannot reach that on a gate VM.
+
+### A6.2 Decision: a text cache of immutable frames
+
+- **What it is.** A small kernel table, `kernel/fs/vfs/textcache.c`: at most
+  4 entries, each the frames of one whole file of at most 256 pages (1 MiB),
+  keyed `(mount, ident)`. An entry holds one reference to each frame. It is
+  filled eagerly, as DDR-1112 fills a private mapping, and **never written
+  afterwards by anyone**: no mapping of its frames is ever writable.
+- **Who maps from it.** Only mappings that could become executable, which is
+  exactly the DDR-1189 A3 `x_ok` condition: `MAP_PRIVATE`, no `PROT_WRITE`, a
+  read-only fd. musl's `ld.so` opens libraries `O_RDONLY` and maps text that
+  way. Three call sites:
+  1. **the kernel's interpreter mapping** (`elf_map_loads` with `vf`): a page of
+     a PT_LOAD without `PF_W`, whose whole page lies inside the segment's
+     file-backed part, with `p_offset` and `p_vaddr` congruent modulo 4096,
+     maps the entry's frame for that file page. Other pages (a segment's
+     partial first or last page, any writable segment) are copied as today;
+  2. **`mmap`** of a file under the `x_ok` condition: each page whose file page
+     exists (index below the file's page count) maps the entry's frame; a page
+     wholly past the end of the file stays a fresh zero page, as today;
+  3. **`MAP_FIXED` replacement** (`fixed_replace`) under the same condition,
+     which is how musl's `map_library` maps each segment after its first
+     reservation.
+- **How a page is mapped.** The entry's frame, `pmm_incref`'d, with
+  `VMM_USER`, `VMM_NX` unless `PROT_EXEC`, never `VMM_RW`, and neither
+  `PTE_SW_SHMEM` nor `PTE_SW_SHARED`. The area is an ordinary private file
+  area (`v->shm == 0`), and `x_ok` is set exactly as today. Nothing else in
+  the area's life changes (A6.1).
+- **The EOF tail is the same.** An entry's last frame is filled up to the
+  file's size and the rest is zero (`ptnode_alloc` zeroes), which is the bytes
+  DDR-1112's copy gives today.
+- **The read right on a cache hit.** The entry was filled with the first
+  mapper's capability. A later mapper's mmap first reads the file's first byte
+  through `vfs_read` with its own capability, the same check every read takes;
+  a refusal fails the mmap with `-EIO`, as today's fill would. The kernel's
+  interpreter mapping reads with the exec caller's filesystem capability, as
+  today.
+- **When the cache is skipped.** A file over 256 pages, a full table with no
+  entry free to replace, an allocation failure, or a read error while filling:
+  the mapping falls back to today's per-process copy. Sharing is an
+  optimisation, never a new way to fail.
+
+### A6.3 Invalidation: an entry never outlives its file's bytes
+
+An entry is dropped, so that the next mapper reads the file again, at every
+point where the file's bytes or the meaning of its key can change. Frames
+already mapped stay with their mappers, which keep the bytes they mapped; that
+is what today's private copy gives them too.
+
+| Event | Where | Drops |
+|---|---|---|
+| `write(2)`, `pwrite`, io_uring writes, `MAP_SHARED` write-back | `vfs_write`, `vfs_write_prepaid` | that file's entry |
+| `truncate` | `vfs_truncate` | that file's entry |
+| unlink, rename (either name), link | `unlink_r`, `rename_r` after the driver's call returns, whatever its result (A6.8 item 4), and `vfs_link` once C2.2 P5 adds it | every entry of the mount |
+| a key moves (an orphan, a rename) | `pc_rekey`'s only callers are `unlink_r` and `rename_r` (through `ino_orphan` and the rename's rekey), so the row above covers it | every entry of the mount |
+| unmount, mount, transaction begin, commit and abort, `VFS_PC_DISCARD` | `vfs_unmount`, `vfs_mount`, `vfs_txn_*`, `vfs_pcache_probe`: the sites that call `pc_drop(mi, 0, 0)`, each called whether or not the page cache is on. A boot-time `sfs_format` runs before its volume is mounted, and a later reformat follows an unmount (DDR-967) | every entry of the mount |
+
+- Name changes drop the whole mount's entries because a filesystem may reuse
+  an identity for a new file (FAT32's directory slot, SFS's inode number).
+  These operations are rare; a wrong entry would serve the old file's bytes as
+  a new file's code.
+- **The drops sit after the change, under the mount lock.** A drop before a
+  write would let a mapper refill the entry from the old bytes before the
+  write lands.
+- **Which drop is the only one.** A file created in a freed identity gets its
+  bytes through `write(2)`, whose drop already removes any entry at that
+  identity, so the unlink drop is a second line, not the only one. A rename
+  onto an existing name is different: FAT32 removes the destination first and
+  hands its directory slot straight back to the renamed file
+  (`fat32_rename`, DDR-958 §6), so the file under the old name's identity now
+  has other bytes and no write happened. Only the rename drop covers that.
+- **A fill racing an invalidation.** A drop marks every pending fill of its
+  key (or mount) stale, and a stale fill is never published; a global sequence
+  number raised by every drop covers the window before the fill is registered
+  (A6.8 item 1). Otherwise the fill's frames are freed, the entry is
+  never published, and the mapping falls back to today's per-process copy
+  (A6.2). A mapper also takes its pages from one entry only: each entry carries
+  a generation, and a page whose entry was dropped mid-mapping is copied from
+  the file, as today. Today's page-by-page fill can read a file mid-write in
+  the same way.
+- **Size.** An entry records the file size it was filled at. A mapper whose
+  open file reports another size does not use the entry and copies, as today.
+- **Memory pressure.** `swap_frame_alloc` already calls `vfs_pcache_shrink`
+  below the low watermark (DDR-1190 A3.6). It then drops the least recently
+  used text-cache entry as well. That frees only frames no process maps.
+
+### A6.4 Probe op and arms (`smoke-dynlink`, shard 8)
+
+- **`SWAP_PROBE_SAMEFRAME` (op 14 of `SYS_SWAP_PROBE`, NSI 125)**: `(va1, va2)`
+  returns 1 when both pages of the caller's address space are present and map
+  the same frame, 0 when they map different frames, `-EFAULT` when either is
+  absent. It never returns an address. It returns `-EPERM` unless the boot
+  selected the `dynlink` probe (`probe_enabled`), so an installed system does
+  not have it.
+- **The probe:** `DYNSHARE.ELF`, a dynamic musl program on the FAT volume like
+  `DYNMAIN.ELF`, run by `DYNTEST` through `execve`. It prints
+  `PRADYOS_DYN_H<n> ...` lines.
+
+| Arm | What it checks | Line |
+|---|---|---|
+| H1 | two `mmap`s of `/LIB/ld-musl-x86_64.so.1` (read-only fd, `PROT_READ \| PROT_EXEC`, `MAP_PRIVATE`) map the same frame on every page of the file | `PRADYOS_DYN_H1 shared=208 of=208` |
+| H2 | the interpreter page the kernel mapped at `AT_BASE` (the first PT_LOAD, file offset 0) is the frame of the first `mmap`'s page 0 | `PRADYOS_DYN_H2 same=1` |
+| H3 | a page shared before (`before=1`) gets its own frame when `mprotect` adds write (`after=0`); a byte written there is not seen by the other mapping (`other=ok`) | `PRADYOS_DYN_H3 before=1 after=0 other=ok` |
+| H4 | a 2-page file `/H4.BIN` on FAT: two mappings share a frame (`before=1`); after `write(2)` changes it, a new mapping reads the new bytes (`new=ok`), the old mapping still reads the old ones (`old=ok`), and the two no longer share (`after=0`) | `PRADYOS_DYN_H4 before=1 new=ok old=ok after=0` |
+| H5 | `/H5.BIN` (one page of `C`) is mapped twice (`before=1`) and unmapped; `/H5N.BIN` (one page of `D`, the same size) is renamed onto it; the renamed file has the old one's identity (`id=same`, from `fstat`'s `st_ino`), and a new mapping reads `D` (`new=ok`) | `PRADYOS_DYN_H5 before=1 id=same new=ok` |
+
+- **Vacuity, read from the code:** on the unfixed tree op 14 returns `-EINVAL`
+  (the switch has no case 14), so every arm prints a failing value. Each arm
+  also asserts the sharing it depends on (`before=1`), so none can pass on a
+  tree that copies.
+- H1 names the page count, so the arm checks every page, not one.
+- H5 relies on FAT32 giving the renamed file the destination's directory
+  slot, that is, the same identity, and the two files have the same size, so
+  the A6.3 size check cannot mask D9e either. The arm asserts `id=same`.
+- Amended before code (the first H5 unlinked and re-created the file): the
+  re-created file's bytes arrive by `write(2)`, whose drop removes the entry at
+  that identity, so that H5 stayed green with the unlink drop removed.
+
+### A6.5 Mutants (each must be red in CI on its own arm)
+
+| Mutant | Change | Red on |
+|---|---|---|
+| D9 | `mmap` never uses the text cache | H1 (`shared=0`) |
+| D9b | the interpreter mapping never uses the text cache | H2 (`same=0`) |
+| D9c | shared text PTEs carry `PTE_SW_SHMEM`, so pass 1b skips the copy | H3 (`after=1`, `other` wrong) |
+| D9d | `vfs_write` does not drop the entry | H4 (`new` wrong) |
+| D9e | `rename_r` does not drop the mount's entries | H5 (`new` wrong) |
+
+### A6.6 What changes from §4's arm H
+
+§4 planned "a second process uses fewer than 8 new frames for its text". A
+free-frame count is noisy on a gate VM: other threads allocate during the
+window. H1 and H2 check frame identity instead, which is exact.
+
+### A6.7 Limits (stated)
+
+- The main program's own PT_LOAD pages come from the exec image buffer, not a
+  file, and are still copied. Only the interpreter's and `mmap`'d pages are
+  shared.
+- AETHER memory accounting still charges each process for every page it maps,
+  shared or not.
+- **Not gated:**
+  - the read-right check on a cache hit: no syscall drops a capability, so no
+    arm can map without the read right;
+  - the fill race (A6.3): it needs a write landing inside a fill;
+  - the pressure drop (A6.3);
+  - the drops at truncate, unlink, link, mount, unmount, transactions and
+    `VFS_PC_DISCARD`: H4 and H5 show the write and rename drops only (the
+    unlink drop is also shadowed by the write drop, A6.3);
+  - the fallbacks in A6.2;
+  - the four review fixes in A6.8 (the reasons are there).
+- QEMU (TCG) only, not verified on real hardware.
+
+### A6.8 Review fixes (CodeRabbit on `1631a79`, 2026-12-19)
+
+CodeRabbit's review of #216 found three ways the code on `1631a79` departs
+from A6.2 and A6.3, and one gap in A6.3 itself. Each was checked against the
+code; all four are real. None needs a version bump, a trust root or a scope
+change.
+
+1. **The identity was read before any invalidation could reach the fill.**
+   `tc_open` reads the file's key (`vfs_ident`) and only then registers its
+   pending record. A rename that moves the open file to another key and
+   finishes its mount drop between those two steps leaves no trace the fill
+   checks: the fill then reads the renamed file through the moved handle and
+   publishes its bytes under the old key, where a same-size file created in
+   the freed slot would be served them. The same window lets a cache hit take
+   an entry that another opener published for that new file. A6.3 asked for a
+   sequence number recorded before the first read; the code used per-key
+   pending records instead, registered too late.
+   **Fix.** Every drop raises a global sequence number under the cache lock.
+   `tc_open` records it, under the lock, **before** it reads the key, and
+   checks it under the lock where it looks the key up. If any drop ran in
+   between, the mapping does not use the cache and copies, as today (A6.2).
+   The pending records stay: they cover the fill itself, after registration,
+   and they are per key, so a write to an unrelated file during a 256-page
+   fill does not cancel it. The sequence covers only the short window from
+   the key read to the lookup, so an unrelated drop costs at most one copied
+   mapping.
+2. **A short read was published.** The fill accepted any non-negative
+   `vfs_read` result. `ext4_read` returns the bytes copied so far when it
+   reaches an unmapped block, so a page could be published with zeros where
+   file bytes belong, and the interpreter mapping, whose copy path
+   (`load_page`, `kernel/exec/elf.c`) rejects a short read, would map it.
+   **Fix.** Each fill read must return exactly the bytes it asked for (the
+   page, or the file's last partial page). Anything else discards the fill and
+   the mapping copies, as today. The zero EOF tail is unchanged: the last read
+   asks only for the bytes before EOF.
+3. **A fill read error failed the mapping.** The fill returned `-EIO`, which
+   both `mmap` callers and the interpreter mapping treat as a refusal. A
+   cache miss reads the whole file, so an unreadable page the mapping never
+   asked for could fail it. A6.2 already says a read error while filling
+   falls back. **Fix.** A failed or short fill read returns `-EAGAIN`, a
+   fallback, and frees the fill. `-EIO` stays only for the cache-hit read
+   check (A6.2, the read right).
+4. **A failed name operation can still change a name.** `unlink_r`,
+   `rename_r` and `link_r` dropped the mount's entries only when the driver
+   returned 0. FAT32's rename can write the destination's directory slot and
+   then fail, and `rename_r`'s removal of a held destination can succeed
+   before the rename itself fails. Either leaves an identity whose bytes
+   changed with no drop. **Fix.** Once a driver's name operation has been
+   called, the mount's entries are dropped whatever it returned, including
+   on `rename_r`'s early return after removing a held destination. A drop is
+   always safe: it costs the next mapper one fill. The A6.3 table row
+   "after the driver's call succeeds" now reads "after the driver's call
+   returns, whatever its result".
+
+**Gating.** None of the four is gated, and each is added to A6.7's list:
+1 needs a rename landing inside a few instructions of an mmap; 2 needs an
+ext4 file with an unmapped block inside its size, which the test images do not
+hold; 3 needs a device read error; 4 needs a driver failure part-way through
+a name change. The existing arms H1 to H5 and mutants D9 to D9e still apply:
+the fixes change no line those mutants change.
+
+QEMU (TCG) only, not verified on real hardware.

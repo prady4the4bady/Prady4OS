@@ -63,6 +63,7 @@
 #include "cap.h"
 #include "swap.h"     /* DDR-1190 A2.2: swap_frame_alloc */
 #include "string.h"   /* DDR-1190 A6.2: memset of a huge block */
+#include "textcache.h" /* DDR-1189 A6.2: shared text frames */
 
 #define PROT_READ   0x1
 #define PROT_WRITE  0x2
@@ -345,17 +346,32 @@ static long fixed_replace(struct tcb *t, struct fd_entry *fe, uint64_t addr,
         pflags |= VMM_NX;
     if (prot & PROT_WRITE)
         pflags |= VMM_RW;
+    /* DDR-1189 A6.2 (call site 3): an x_ok replacement maps the text cache's
+     * frames; a refused read right fails before anything is unmapped. */
+    struct tc_ref tr;
+    int use_tc = 0;
+    if (xok) {
+        int trc = tc_open(fe->cap, fe->ofd->file, t->mm, &tr);
+        if (trc == -EIO)
+            return -EIO;
+        use_tc = trc == 0;
+    }
     unmap_range(t->cr3, addr, npages);
     for (uint64_t i = 0; i < npages; i++) {
-        void *frame = swap_frame_alloc(t->mm);   /* zeroed: the EOF tail is POSIX; A2.2 */
-        if (!frame)
-            return -ENOMEM;
-        if (fe) {
-            int n = vfs_read(fe->cap, fe->ofd->file, (uint64_t)a_off + i * PAGE_SIZE,
-                             frame, (uint32_t)PAGE_SIZE);
-            if (n < 0) {
-                ptnode_free(frame);
-                return -EIO;
+        uint64_t pgi = ((uint64_t)a_off / PAGE_SIZE) + i;
+        void *frame = (use_tc && pgi < tr.npages)
+                      ? (void *)(uintptr_t)tc_page(&tr, (uint32_t)pgi) : 0;
+        if (!frame) {
+            frame = swap_frame_alloc(t->mm);     /* zeroed: the EOF tail is POSIX; A2.2 */
+            if (!frame)
+                return -ENOMEM;
+            if (fe) {
+                int n = vfs_read(fe->cap, fe->ofd->file, (uint64_t)a_off + i * PAGE_SIZE,
+                                 frame, (uint32_t)PAGE_SIZE);
+                if (n < 0) {
+                    ptnode_free(frame);
+                    return -EIO;
+                }
             }
         }
         if (vmm_map_in(t->cr3, addr + i * PAGE_SIZE, (uint64_t)(uintptr_t)frame, pflags) != 0) {
@@ -527,6 +543,18 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
         }
     }
 
+    /* DDR-1189 A6.2 (call site 2): a mapping that may become executable maps
+     * the text cache's frames for the file's pages; a refused read right is
+     * -EIO, as the copy's first read would be. Any other miss copies. */
+    struct tc_ref tr;
+    int use_tc = 0;
+    if ((flags & MAP_PRIVATE) && fe && (fe->flags & OF_ACCMODE) == 0 && !(prot & PROT_WRITE)) {
+        int trc = tc_open(fe->cap, fe->ofd->file, t->mm, &tr);
+        if (trc == -EIO)
+            return -EIO;
+        use_tc = trc == 0;                       /* D9: never */
+    }
+
     uint64_t base;
     int brc = mmap_pick_base(t, addr, npages, &base);
     if (brc < 0)
@@ -552,7 +580,12 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
         pflags |= PTE_SW_SHMEM;                  /* DDR-1178: fork shares, not COWs */
 
     for (uint64_t i = 0; i < npages; i++) {
-        void *frame = swap_frame_alloc(t->mm);   /* zeroed; A2.2: reclaims on failure */
+        uint64_t pgi = ((uint64_t)a_off / PAGE_SIZE) + i;
+        void *frame = (use_tc && pgi < tr.npages)
+                      ? (void *)(uintptr_t)tc_page(&tr, (uint32_t)pgi) : 0;
+        int from_tc = frame != 0;                /* A6.2: never written, never RW */
+        if (!from_tc)
+            frame = swap_frame_alloc(t->mm);     /* zeroed; A2.2: reclaims on failure */
         if (!frame) {
             unmap_range(t->cr3, base, i);
             return -ENOMEM;
@@ -566,7 +599,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
          * remainder zero — which is what POSIX says the bytes beyond the file's
          * end must read as. So the correct behaviour falls out of doing nothing,
          * and only a NEGATIVE return needs a branch. */
-        if (fe) {
+        if (fe && !from_tc) {
             int n = vfs_read(fe->cap, fe->ofd->file,
                              (uint64_t)a_off + i * PAGE_SIZE,
                              frame, (uint32_t)PAGE_SIZE);
