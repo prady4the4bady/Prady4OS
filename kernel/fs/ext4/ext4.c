@@ -1643,8 +1643,7 @@ static int e4_orphan_free(struct ext4_ctx *c, uint32_t ino) {
         goto fail;
     uint32_t head = rd32(sb, 0xE8), icount = rd32(sb, 0x00);
     if (head == ino) {
-        wr32(sb, 0xE8, next);                      /* W29: drop these two */
-        e4_sb_csum_at(sb);
+        /* MUTANT W29: release leaves the inode on the orphan list */
     } else {
         uint32_t pred = 0, cur = head;
         uint64_t tp = pmm_alloc_page();
