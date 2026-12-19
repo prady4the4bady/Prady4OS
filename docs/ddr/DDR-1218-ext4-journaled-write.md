@@ -137,6 +137,7 @@ The image gets two extra files at mkfs time: `/W1.TXT` (8,192 B of `A`) and `/W2
 | Arm | Line | What it proves |
 |---|---|---|
 | J3 | `[ext4] replay txns=3 blocks=1 revoked=1 ok` and `PRADYOS_E4W_J3 w1=E w2=B` | PRADYOS replays a journal another tool wrote, and honours a revoke |
+| J4 (A4, §11) | after boot 3, `dumpe2fs -h` shows the label `PRADYJ4` and `e2fsck -fn` exits 0; boot 3's replay line is then `txns=4 blocks=2 revoked=1` | a replayed block 0 is not overwritten by the copy read at mount |
 
 [Certain] the host tools can build J3's journal: locally (e2fsprogs 1.47.0, the image above with `/W1.TXT` at block 1291 and `/W2.TXT` at 1293), `debugfs -w` with `jo -c; jw -b 1291 e.bin; jw -b 1293 f.bin; jc; jo; jw -r 1293; jc` left `dumpe2fs -h` showing `needs_recovery`, journal features `journal_incompat_revoke journal_64bit journal_checksum_v3`, start 1, sequence 1; `e2fsck -fy` on a copy printed `recovering journal`, and `debugfs cat` then read `/W1.TXT` as `E` and `/W2.TXT` as `B` (the revoke honoured). The same tool is the reference for PRADYOS's own writer: its journal blocks have the format J1 must match. CI's e2fsprogs version is whatever the runner's package manager installs; the gate prints `e2fsck -V` so a version change is visible.
 
@@ -237,6 +238,27 @@ So a failure after `c->j.seq = T + 1` leaves transaction T in the journal, with 
 `smoke-fs-ext4w` adds `[ext4] journal aborted` to the forbidden list of its three boots, so an abort on correct code fails the gate. [Certain] The line matches none of the 79 `GLOBAL_FORBIDDEN` entries.
 
 **Not gated (added to §6).** The abort itself. Reaching it needs a block write or flush to fail, and QEMU's raw-file backend does not fail writes on request. Adding a test-only fault hook to the block layer would be new kernel surface beyond this fix; the gate's forbidden line only shows that correct code never aborts.
+
+## 11. Amendment 4 (my own review of #218, before the fix): replay re-reads block 0
+
+**Mechanism.** [Certain] From the code at `1d16773`, `kernel/fs/ext4/ext4.c`:
+- `ext4_mount` reads block 0 once into a page, and a writable mount keeps it as `c->j.sbpg`.
+- `e4j_replay` writes every logged block to its home location, and that can include block 0.
+- It then calls `e4j_close`, whose `e4_sb_recover(c, 0)` rewrites block 0 from `c->j.sbpg`.
+
+So when a journal has logged block 0, the replayed superblock is overwritten by the copy read at mount, before the replay. Linux logs the superblock buffer whenever it changes a journaled superblock field (the orphan list head, for one). So a volume Linux left needing recovery can have block 0 in its journal, and PRADYOS's replay would silently undo that part of it. No gate saw this, because no gate's journal logs block 0: PRADYOS's own transactions never do, and J3's `debugfs` journal logs only `/W1.TXT` and `/W2.TXT`.
+
+**Decision.**
+- After every replayed block is written and flushed, `e4j_replay` reads block 0 back into `c->j.sbpg`, before `e4j_close`.
+- If that read fails, the replay fails and the mount stays read-only (`[ext4] read-only: replay`), as any other replay I/O error does.
+- Nothing else in `struct ext4_ctx` is taken from the superblock after mount, so no other cached field goes stale.
+
+**Gate.** J3's `debugfs` script gains a fourth transaction. It logs block 0 taken from a copy of the gate image whose label `tune2fs -L PRADYJ4` set, so that copy's checksum is right.
+- Boot 3's replay line becomes `[ext4] replay txns=4 blocks=2 revoked=1 ok`, from `txns=3 blocks=1`. The count stays exact; block 0 is the one added block.
+- A new host arm **J4**, after boot 3, requires `dumpe2fs -h` to show `Filesystem volume name: PRADYJ4` and `e2fsck -fn` to exit 0.
+- [Certain] The host tools can build this journal. Locally (e2fsprogs 1.47.0), `debugfs -w` with `jo -c; jw -b <W1 block> e.bin; jc; jo; jw -b 0 <labelled block 0>; jc` leaves `needs_recovery` set. `e2fsck -fy` on a copy replays it with rc 0, the label reads `PRADYJ4`, and `e2fsck -fn` then exits 0.
+
+**Mutant.** W19: the re-read is removed. Target: J4, where the label reads `<none>`. Vacuity: on the tree before this fix, J4 fails the same way, so the arm is not vacuous. J3's line still holds under W19, because the count of replayed blocks does not depend on the re-read.
 
 ## 7. Stop-list check
 
