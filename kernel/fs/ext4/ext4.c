@@ -698,7 +698,7 @@ static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
     if (j->maxlen > j->jlen)
         goto no;
     why = "journal geometry";                     /* DDR-1218 A6 */
-    if (j->first == 0 || j->first >= j->maxlen || j->maxlen - j->first < E4J_MAX + 2)
+    if (j->first == 0 || j->first + E4J_MAX + 2 > j->maxlen) /* MUTANT W22 */
         goto no;
     uint32_t jstart = be32(jsb, 0x1C);
     if (jstart != 0 && (jstart < j->first || jstart >= j->maxlen))
