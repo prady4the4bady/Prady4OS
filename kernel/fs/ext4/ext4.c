@@ -1604,8 +1604,7 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     e4_dir_csum(c, dino, pin, db);
     e4_dir_touch(c, dino, pin);
     uint16_t links = rd16(fin, 0x1A);
-    int more = links > 1;
-    wr16(fin, 0x1A, (uint16_t)(links ? links - 1 : 0));    /* W27: keep links */
+    int more = 1; (void)links; /* MUTANT W27: links kept, nothing freed */
     if (more || name_only) {
         if (!more) {                               /* §15.3: onto the orphan list */
             uint8_t *sb = e4_sb_txn(c, &r);
