@@ -492,7 +492,7 @@ static int e4j_pass(struct ext4_ctx *c, int pass, uint32_t *ntx, uint32_t *nblk,
                 if (pass == 2 && !bad) {
                     int revoked = 0;
                     for (uint32_t k = 0; k < *nrv; k++)
-                        if (rv[k].blk == home && (int32_t)(rv[k].seq - seq) >= 0)
+                        if (rv[k].blk == home && seq <= rv[k].seq /* MUTANT W20 */)
                             revoked = 1;    /* A5: JBD2 tid_geq, wrap-aware */
                     if (!revoked) {
                         if (fl & JBD2_TAG_ESCAPE) wbe32(db, 0, JBD2_MAGIC);
