@@ -751,6 +751,91 @@ Not aimed at by any mutant: the removal's parent link count (it would land on H1
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. One system call is added (136), which is not a stop-list item. The on-disk structures are ext4's own.
 
+## 18. Amendment 11 (before P3c code): depth-1 extent trees
+
+P3c lets ext4 read and write files whose extent tree has depth 1: the inode holds up to four index entries, each pointing at a leaf block of extents. Until now a fifth extent was `-EFBIG` (§14.2) and a depth-1 file read as empty. Every claim marked [Certain] was measured with e2fsprogs 1.47.0 on copies of the gate image.
+
+### 18.1 What P3c reads and writes
+
+- **Index entry** (12 bytes, in the inode's `i_block` after the header): `ei_block` (first logical block it covers), `ei_leaf_lo`, `ei_leaf_hi`, 2 unused bytes. **Leaf block**: an extent header (magic `0xF30A`, `eh_entries`, `eh_max`, depth 0), `eh_max` extents, then a 4-byte tail at offset `12 + 12 * eh_max`, the crc32c of the block up to the tail, seeded with the inode's checksum seed (the seed the directory-block tails already use, §15.1). New leaves get `eh_max = (block_size - 12) / 12` (340 at 4 KiB), as Linux and libext2fs write them.
+- **Read** (`bmap`): depth 0 as before. Depth 1: the last index entry whose `ei_block` is at or below the block is followed into its leaf; the leaf header is checked (magic, depth 0, `eh_entries <= eh_max <= (block_size - 12) / 12`), and a leaf that fails reads as unmapped, as a deeper tree does. Up to four index entries are read. Depth 2 or more still reads as unmapped, and writes to it stay `-EFBIG`. The leaf's checksum is not verified on read: that is P3d's read-side checksum work.
+- **Conversion** (a write or grow needs a fifth extent in a depth-0 inode): the new data block is allocated first (goal rule, §14.2), then one leaf block with goal one past it. The four in-line extents and the new one go into the leaf; the inode header becomes depth 1, one entry, `eh_max` 4, with one index entry (`ei_block` = the first extent's logical block). `i_blocks` counts the leaf.
+- **Append into a leaf** (depth 1): as §14.2's `e4_ext_add`, on the last leaf. The leaf joins the transaction and its tail checksum is recomputed. A full last leaf is `-EFBIG`, checked before any block is allocated. P3c never adds a second leaf, so a depth-1 file whose last leaf is full stays at that size.
+- **Truncate and unlink** (depth 1): the extents past the new end are freed from the last leaf (§14.1's trim). Then, if the leaf holds four extents or fewer, they move back into the inode, the leaf block is freed, and the inode returns to depth 0. [Certain] measured: a depth-1 tree with two leaf extents makes `e2fsck -fn` print `Inode 38 extent tree (at level 1) could be shorter.  Optimize? no` (exit 0), and `e2fsck -fy` collapses it (exit 0). Collapsing in the kernel keeps e2fsck silent and leaves no tree for e2fsck to rewrite. Every write, truncate and unlink of a file with more than one index entry is `-EFBIG`: P3c changes only files with one leaf (a leaf that fails its header check is `-EIO`). Directories keep depth 0: P2b's directory checks refuse a deeper one.
+- **Freeing a leaf** is freeing a journaled metadata block. As §17.2 records, every transaction is checkpointed and `s_start` is 0 before the next begins, so no revoke record is needed.
+- **Transaction size:** conversion, append into a leaf and truncate each journal at most the block bitmap, the descriptor block, block 0, the inode-table block and the leaf: 5 blocks, under `E4J_MAX` (16).
+- **`VFS_PC_E4EXT`** (test-only, §14.3) now returns `(depth << 16) | extents`, where `extents` counts leaf-level extents (in-line at depth 0, in the leaf at depth 1). G2's `ext=4` is unchanged, because its file is depth 0.
+
+### 18.2 E2X is retargeted again (not loosened)
+
+E2X asserts the refusal that remains after the feature that removed the last one (§14.3). P3c removes the fifth-extent refusal, which E2X's append to `/W4.TXT` hit, so that append now converts `W4` and becomes arm X1. E2X keeps its line, `PRADYOS_E4W_E2X r=-27 free=same`, and now aims at P3c's remaining refusal: a one-block append to `/XB.TXT`, whose single leaf is full (340 extents) and whose goal block is in use, is `-EFBIG`, and nothing is allocated.
+
+**`/XB.TXT` is built by the host.** [Certain] measured on a copy of the gate image: debugfs writes 683 one-block files `f0` to `f682` (non-zero bytes; an all-zero file is written sparse and takes no block) into `/FR`, then a filler file over every free block but two, then removes `f1`, `f3`, ... `f681`, writes a 340-block `/XB.TXT` and removes the filler. libext2fs then has only the 341 holes to use, so `/XB.TXT` gets a depth-1 tree with one leaf of 340 one-block extents (`ex /XB.TXT`: `0/ 1   1/  1     0 -   339  1309  340`, then 340 level-1 lines), its last extent sits in `f681`'s hole, and the next block is `f682`'s (`testb` 1982: in use). `f682` is then kept as `/XN.TXT` (debugfs `ln` and `unlink`, which leave its link count at 1), and the other files and `/FR` are removed, so the root's link count stays 4 and K5's `/` links 5 is unchanged; block 1982 stays in use. `cat /XB.TXT` matches the pattern and `e2fsck -fn` exits 0. Byte `o` of `/XB.TXT` is `o % 251`, so a wrong block mapping reads wrong bytes. `ext4w-image` gains these steps; the earlier arms find their blocks with debugfs `bmap`, so moved block numbers change nothing (§14.3).
+
+### 18.3 Gate: `smoke-fs-ext4w` grows
+
+**Boot 1, guest** (phase 1; X1 and X1B where E2X was, after G2; then X2, E2X, X3 and X4, before G3):
+
+| Arm | Line | What it shows |
+|---|---|---|
+| X1 | `PRADYOS_E4W_X1 r=4096 ext=5 depth=1 dfree=2 .` | the append that needed a fifth extent converts `W4` to depth 1, taking one data block and one leaf |
+| X1B | `PRADYOS_E4W_X1B ext=6 depth=1 dfree=1 .` | a second append goes into the leaf (its goal is the leaf block, so it is a new extent) |
+| X2 | `PRADYOS_E4W_X2 rd=ok ext=340 depth=1 .` | all 1,392,640 bytes of the host-made `/XB.TXT` read back byte-exact |
+| E2X | `PRADYOS_E4W_E2X r=-27 free=same .` | §18.2 |
+| X3 | `PRADYOS_E4W_X3 size=409600 ext=100 depth=1 dfree=-240 .` | `truncate(/XB.TXT, 409600)` frees 240 blocks from the leaf and keeps the tree |
+| X4 | `PRADYOS_E4W_X4 size=4096 ext=1 depth=0 dfree=-6 .` | `truncate(/W4.TXT, 4096)` frees five data blocks, collapses the tree and frees the leaf |
+
+**Host, after boot 1.** One new string on J1's `e2fsck -fy` output:
+
+| Arm | String | Fault it names |
+|---|---|---|
+| H17 | `checksum does not match extent` | a leaf's tail checksum ([Certain] measured after flipping one byte of `/XB.TXT`'s leaf tail: `Inode 38 extent block passes checks, but checksum does not match extent`; `-fn` exits 4, `-fy` exits 1) |
+
+H17 runs first among the H checks. Its string does not contain H4's (`does not match checksum`), and the measured output had no other message.
+
+**K6, host**, on J1's replayed copy: `ex /XB.TXT` shows one level-0 line (`0/ 1`) and exactly 100 level-1 lines; `cat /XB.TXT` hashes to bytes `o % 251` for `o` below 409600; `stat /W4.TXT` shows size 4096, and `ex /W4.TXT` one level-0 extent line (`0/ 0`). `e2fsck -fy` cannot collapse `/XB.TXT` (100 extents do not fit in the inode), so the check sees the tree the guest left.
+
+R2's and O3's forbidden lists gain H17's string.
+
+### 18.4 Mutants (P3c), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W45 | conversion leaves the inode header at depth 0 | X1 |
+| W46 | an append into an existing leaf leaves the leaf out of the transaction | X1B (`ext=5`) |
+| W47 | the leaf's tail checksum is not recomputed | H17 |
+| W48 | conversion does not add the leaf to `i_blocks` | H5 |
+| W49 | the full-leaf check is removed | E2X |
+| W50 | a depth-1 read treats the inode's index entries as extents | X2 |
+| W51 | a truncate inside the leaf frees the blocks but leaves `eh_entries` | X3 (`ext=340`) |
+| W52 | the collapse does not free the leaf block | X4 (`dfree=-5`) |
+
+W49 removes the leaf's limit, so in that build the 341st extent is written over the leaf's tail and 8 bytes past the end of its page. The gate fails at E2X (`r=4096`) before anything reads that page.
+
+**Vacuity, written before the code.** On the P3b tree:
+- X1 fails: the append is `-EFBIG` (`r=-27`).
+- X2 fails: a depth-1 file reads as empty (`rd=bad`).
+- X3 and X4 fail: `truncate` of a depth-1 file is `-EFBIG`, and `W4` never became depth 1.
+- K6 fails, because X3 never trimmed `/XB.TXT`.
+- E2X passes on P3b, as it must: P3b refuses every write to a depth-1 file. Its strength comes from W49, as P2a's E2X came from W12.
+- H17 passes on P3b, as it must: P3b writes no leaf.
+
+### 18.5 Size and not gated
+
+- **Size:** about 3 to 4 KiB of `kernel.bin`, measured in CI on the code commit. The probe grows inside the probe pack.
+- **Not gated**, added to §6:
+  - a crash between commit and checkpoint of a transaction that changes a leaf (no boot pair replays one; R1's replay is a depth-0 allocation). A leaf written outside the journal would pass every arm;
+  - reading a file with more than one index entry, and the `-EFBIG` for changing one (the gate image has one leaf per file);
+  - the `-EFBIG` refusal for depth 2 or more;
+  - unlink of a depth-1 file (it uses X4's trim and collapse, but no arm removes one);
+  - `ei_leaf_hi` (zero on a 16 MiB image) and a leaf `eh_max` other than 340;
+  - the leaf header checks (unmapped on read, `-EIO` on write).
+- QEMU (TCG) only, not verified on real hardware.
+
+### 18.6 Stop-list check
+
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: E2X keeps its line and its errno and aims at the refusal that remains (§18.2). No system call is added. The on-disk structures are ext4's own.
+
 ## 7. Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened (one gate and one shard line are added). No change to V1 scope or checklist order: this is the checklist's next unblocked item after C2.3 item 1's P2, which waits on #45 7824376760. No on-disk format of PRADYOS's own (SFS) changes.
