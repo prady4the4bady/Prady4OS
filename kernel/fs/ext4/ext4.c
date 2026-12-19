@@ -776,8 +776,7 @@ static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
     pmm_free_page(ipg);
     ipg = 0;
     why = "orphan list";                          /* A8 §15.3 */
-    if (e4_orphans(c) != 0)                       /* W30: skip this */
-        goto no2;
+    (void)e4_orphans; /* MUTANT W30: mount skips the orphan list */
     j->on = 1;
     return;
 no2:
