@@ -882,7 +882,7 @@ static int e4_free(struct ext4_ctx *c, uint64_t pb) {
     if (!(bm[i >> 3] & (1u << (i & 7))))
         return -EIO;
     bm[i >> 3] &= (uint8_t)~(1u << (i & 7));
-    e4_gd_set_free(c, d, e4_gd_free(c, d) + 1);
+    /* MUTANT W15: group free count not changed */
     e4_gd_csums(c, g, d, bm);
     return 0;
 }
@@ -1131,7 +1131,7 @@ static int e4_shrink(struct ext4_ctx *c, struct vfs_file *f, uint64_t nsize) {
         n--;
     }
     wr16(eh, 2, n);
-    r = e4_sb_account(c, -freed);                  /* W15: account 0 */
+    r = e4_sb_account(c, 0); /* MUTANT W15 */
     if (r != 0)
         goto fail;
     e4_set_isize(in, nsize);
