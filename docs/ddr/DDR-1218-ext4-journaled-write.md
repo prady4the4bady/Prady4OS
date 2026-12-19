@@ -904,6 +904,18 @@ No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-set
 - **Decision.** In P3c, `e4_reclaim_ok(c, in)` asks `e4_feh` (returning its error) and then checks `i_file_acl` as before. `e4_inode_free`, `ext4_unlink` and `ext4_rename` pass the context. The test and the trim now accept exactly the same inodes.
 - **Not gated.** No arm removes a depth-1 file (§18.5 already lists "unlink of a depth-1 file"), so neither the old depth-0 test nor this one is exercised at depth 1. A depth-1 unlink arm would need a second depth-1 file in the image, because K6 checks that `/XB.TXT` is still depth 1 after the boots. Depth-0 unlinks (N2, N4, O1) run through the new test.
 
+### 18.8 With §15.10 and §15.11 merged up: the release count at depth 1
+
+§15.10 has `e4_reclaim_ok(c, ino, in)` count the release transaction's blocks from the inode's extents. In P3c the extents may sit in a depth-1 leaf, and freeing the file also frees that leaf block (`e4_ftrim`'s collapse), which the transaction holds while it is trimmed.
+
+- **Decision.** In P3c, `e4_reclaim_ok(c, ino, in)` takes its extents from `e4_feh`, at depth 0 or from the leaf, and keeps §18.7's refusals. At depth 1 the count adds:
+  - one for the leaf block itself;
+  - the leaf block's group and that group's descriptor block, in the same distinct sets as the data groups.
+
+  It still refuses with `-EFBIG` past `E4J_MAX`. `e4_feh` already puts the leaf into the running transaction, so counting it costs no extra read. §15.11's growth guard is unchanged: at depth 1, `e4_grow_write` plans through `e4_ext_append`, and the guard reads the planned leaf the same way.
+- **Effect.** A depth-1 file can hold up to `e4_leaf_max` extents. Its release fits only if they cover few enough groups that the count stays at or below 16, which in practice means about 9 data groups when one descriptor block covers them. A held unlink, or an orphan's growth, past that is refused with `-EFBIG` and nothing written. An unheld unlink of such a file already failed with `-EFBIG` inside its own transaction.
+- **Not gated**, as §18.7: no arm removes a depth-1 file, and reaching the limit needs a file that covers many groups.
+
 ## 7. Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened (one gate and one shard line are added). No change to V1 scope or checklist order: this is the checklist's next unblocked item after C2.3 item 1's P2, which waits on #45 7824376760. No on-disk format of PRADYOS's own (SFS) changes.
