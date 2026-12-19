@@ -340,7 +340,7 @@ The write-mount policy (§2.1) is unchanged. Every P2a operation is still one JB
   - Shrinking frees every block past the new last block, trims or removes the extents, and updates `i_size` and `i_blocks`.
   - Growing allocates zeroed blocks, as an extending write does.
   - Length 0 leaves an empty extent header (`eh_entries = 0`).
-- **`free_units`** (new `.free_units`, DDR-1213 P2b's optional op, for the gate): the free block count of the in-memory superblock (`c->j.sbpg`). The allocator updates that copy and the journaled copy of block 0 separately, because they are separate pages. So the guest's `dfree` follows the in-memory count, and the on-disk counts (group descriptor, block 0) are checked only by the host (H2, H3).
+- **`free_units`** (new `.free_units`, DDR-1213 P2b's optional op, for the gate): the free block count of the in-memory superblock (`c->j.sbpg`). The allocator writes the new count into the transaction's copy of block 0 (a copy of the in-memory page) and holds it as pending. The in-memory page takes it only once the commit block is durable: §2.3 step 3 writes the in-memory page straight to block 0 before the commit, so applying the count earlier would leave a crash before the commit with a block 0 that claims blocks the bitmap never took. So the guest's `dfree` follows the in-memory count after each commit, and the on-disk counts (group descriptor, block 0) are checked only by the host (H2, H3).
 - **`shared_write`** stays 0. It is about writing back shared mappings, not about allocation, so it is not P2a's concern.
 
 ### 14.2 The allocator
@@ -396,7 +396,7 @@ E3's own `e2fsck -fy rc=0` and `-fn rc=0` stay as they are, after H1-H6.
 **New boots 5 and 6** (after E8, on a fresh copy of the gate image):
 - Boot 5 runs a third build of the probe, phase 3 (`QEMU_PROBES=ext4w3`, pack name `e4wtest3`). It arms the crash hook and makes one extending write of 8192 bytes to `/W6.TXT` (`[ext4] crash-after-commit seq=`). `VFS_PC_E4CRASH` and `VFS_PC_E4EXT` accept `ext4w3` as well as `ext4w`.
 - Boot 6 mounts the crashed image (replay: `[ext4] replay txns=1 blocks=4 revoked=0 ok`) and runs phase 2, which now also prints `PRADYOS_E4W_R1 size=<n> rd=ok|bad` for `/W6.TXT`. Every phase-2 boot prints the line; only boot 6's sentinel requires `size=8192 rd=ok`.
-- The host then requires `e2fsck -fn rc=0` with no `needs_recovery`, as arm R2.
+- The host then requires `e2fsck -fn rc=0` with no `needs_recovery`, and none of H1-H4's strings in that output, as arm R2.
 - `blocks=4` is the bitmap, the descriptor, block 0 and the inode block. It is exact, so a transaction that leaves one out fails R1's replay line.
 
 **Gate image and probe pack.** `ext4w-image` gains empty `/W3.TXT` to `/W6.TXT` (the earlier arms find their blocks with `debugfs bmap`, so moved block numbers change nothing). Truncate is `SYS_FTRUNCATE` (94). The probe pack grows from 10 to 11 programs (`e4wtest3`), so smoke-probepack's exact count becomes `n=11`.
@@ -407,7 +407,7 @@ E3's own `e2fsck -fy rc=0` and `-fn rc=0` stay as they are, after H1-H6.
 |---|---|---|
 | W8 | allocation does not set the bitmap bit | H1 |
 | W9 | the group descriptor's free count is not changed | H2 |
-| W10 | the free count is changed in the in-memory superblock but not in the journaled block 0 | H3 |
+| W10 | the free count is changed in the in-memory superblock but not in the journaled block 0 | R2 (`Free blocks count wrong (`) |
 | W11 | the bitmap checksum is not recomputed | H4 |
 | W12 | the fifth-extent check is removed | E2X |
 | W13 | an extending write does not update `i_size` | G1 |
@@ -416,6 +416,8 @@ E3's own `e2fsck -fy rc=0` and `-fn rc=0` stay as they are, after H1-H6.
 | W16 | the superblock block is not added to the transaction (it is written in place outside the journal) | R1 (`blocks=3`) |
 | W17 | truncate-grow does not zero the block it allocates | G4 |
 | W18 | an extending write does not zero-fill the gap | G5 |
+
+W10 targets R2, not H3. After a normal commit the journal close writes the in-memory page to block 0, which repairs the stale journaled copy, and boot 1's crashed transaction (C1) does not touch block 0. Only a replay of an allocating transaction (boot 6) exposes the stale copy.
 
 Vacuity check, written before the code (NON-NEGOTIABLE 3). On the P1 tree:
 - G1 to G5 fail, because extending writes and truncate do not exist;
