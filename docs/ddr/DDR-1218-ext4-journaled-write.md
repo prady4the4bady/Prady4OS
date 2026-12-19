@@ -138,6 +138,7 @@ The image gets two extra files at mkfs time: `/W1.TXT` (8,192 B of `A`) and `/W2
 |---|---|---|
 | J3 | `[ext4] replay txns=3 blocks=1 revoked=1 ok` and `PRADYOS_E4W_J3 w1=E w2=B` | PRADYOS replays a journal another tool wrote, and honours a revoke |
 | J4 (A4, §11) | after boot 3, `dumpe2fs -h` shows the label `PRADYJ4` and `e2fsck -fn` exits 0; boot 3's replay line is then `txns=4 blocks=2 revoked=1` | a replayed block 0 is not overwritten by the copy read at mount |
+| E7 (A5, §12.3) | after boot 1, `debugfs stat /W1.TXT` shows ctime and mtime before 2100, though the gate set both epoch bits to 1 first | each written time also writes its extra field's epoch |
 
 [Certain] the host tools can build J3's journal: locally (e2fsprogs 1.47.0, the image above with `/W1.TXT` at block 1291 and `/W2.TXT` at 1293), `debugfs -w` with `jo -c; jw -b 1291 e.bin; jw -b 1293 f.bin; jc; jo; jw -r 1293; jc` left `dumpe2fs -h` showing `needs_recovery`, journal features `journal_incompat_revoke journal_64bit journal_checksum_v3`, start 1, sequence 1; `e2fsck -fy` on a copy printed `recovering journal`, and `debugfs cat` then read `/W1.TXT` as `E` and `/W2.TXT` as `B` (the revoke honoured). The same tool is the reference for PRADYOS's own writer: its journal blocks have the format J1 must match. CI's e2fsprogs version is whatever the runner's package manager installs; the gate prints `e2fsck -V` so a version change is visible.
 
@@ -181,6 +182,7 @@ W2 and W3 share J1 (each also lands on J2: the kernel's replay needs the commit 
 - The journal-full refusal (`-ENOSPC`), unreachable with `E4J_MAX = 16`.
 - Timestamps' exact values (only that the operation succeeds and e2fsck is clean).
 - The journal abort after a failed commit (Amendment 3, §10): QEMU cannot fail a block write on request.
+- A second ext4 mount of a device already held writable (Amendment 5, §12.2): no CI boot has ext4 as the first claimable disk.
 
 ## 8. Amendment 1 (before the code commit): the journal is mapped through its extent list
 
@@ -259,6 +261,44 @@ So when a journal has logged block 0, the replayed superblock is overwritten by 
 - [Certain] The host tools can build this journal. Locally (e2fsprogs 1.47.0), `debugfs -w` with `jo -c; jw -b <W1 block> e.bin; jc; jo; jw -b 0 <labelled block 0>; jc` leaves `needs_recovery` set. `e2fsck -fy` on a copy replays it with rc 0, the label reads `PRADYJ4`, and `e2fsck -fn` then exits 0.
 
 **Mutant.** W19: the re-read is removed. Target: J4, where the label reads `<none>`. Vacuity: on the tree before this fix, J4 fails the same way, so the arm is not vacuous. J3's line still holds under W19, because the count of replayed blocks does not depend on the re-read.
+
+## 12. Amendment 5 (CodeRabbit on #218 at `1d16773`, before the fixes)
+
+CodeRabbit raised five findings. The block-0 replay finding is A4 (§11). The other four were traced against the code at `06f4c0f`.
+
+### 12.1 Revoke order across the sequence wrap (Major, thread 4986938247): fixed, gated
+
+**Mechanism.** [Certain] `e4j_pass` decides a revoke with `seq <= rv[k].seq`. JBD2 sequence numbers are 32-bit and wrap, and the scanner already follows them across the wrap (`seq++` on `uint32_t`). A block logged in sequence `0xFFFFFFFF` and revoked in sequence `0` therefore fails the test, so the revoked block is replayed.
+
+**Decision.** The test becomes JBD2's own `tid_geq`: `(int32_t)(rv[k].seq - seq) >= 0`. Ordinary pairs (logged 2, revoked 3) are unchanged.
+
+**Gate.** J3's setup first sets the gate image's empty journal to sequence `0xFFFFFFFE` with a new host helper, `tools/ci/jsb_setseq.py`, which recomputes the v3 checksum. `debugfs` then writes J3's four transactions as sequences `0xFFFFFFFE` (`/W1.TXT`), `0xFFFFFFFF` (`/W2.TXT`), `0` (the revoke of `/W2.TXT`'s block) and `1` (block 0, A4). J3's lines are unchanged (`txns=4 blocks=2 revoked=1`, `w1=E w2=B`); they now hold only if the revoke is honoured across the wrap. [Certain] Locally (e2fsprogs 1.47.0), `debugfs logdump` shows the transactions starting at 4294967294 with the revoke table in sequence 0, and `e2fsck -fy` on a copy keeps `/W2.TXT` as `B` and `/W1.TXT` as `E`.
+
+**Mutant.** W20: the plain `seq <= rv[k].seq` is restored. Target: J3 (`blocks=3`, `w2=F`). On the tree before this fix J3 fails the same way, so the arm is not vacuous.
+
+### 12.2 A second writable mount of one device (Major, review 6422458487): fixed, not gated
+
+**Mechanism.** [Certain] `vfs_mount` (`kernel/fs/vfs/vfs.c`) does not check whether the device is already mounted. `kernel/main.c` mounts the first disk any driver claims as the process root, then mounts disk 3 again as the ext4 mount. When disk 3 is the first claimable disk (no FAT or SFS volume before it), `ext4_mount` runs twice on one device and makes two writable contexts. Each has its own journal position, sequence and abort flag, so transactions through one can overwrite the other's recovery copy. SFS avoids this inside its own driver. ext4 did not need to before P1, because it never wrote.
+
+**Decision.** The ext4 driver keeps the set of devices it holds writable (four slots, under one spinlock). `ext4_mount` claims the device before `e4j_init`. If another live context already holds it, the new mount stays read-only and prints `[ext4] read-only: already writable`, a new reason added to A1's list. `ext4_umount` gives the claim back. If the four slots are full, the mount stays read-only (`[ext4] read-only: too many writable`). The first mount keeps the journal, and nothing changes for a device mounted once. `smoke-fs-ext4w` already forbids `[ext4] read-only` in all three boots, so a second mount in the gate would fail it. [Certain] Neither new line matches a `GLOBAL_FORBIDDEN` entry.
+
+**Not gated.** No CI boot has ext4 as the first claimable disk: every gate attaches the FAT image first. Adding such a boot is a new gate configuration, not this fix.
+
+### 12.3 Timestamp epoch bits (Minor, thread 4986938253): fixed, gated
+
+**Mechanism.** [Certain] `ext4_setmode` and `ext4_write` write the 32-bit seconds of `i_ctime` (and `i_mtime`) and leave `i_ctime_extra` (byte 0x84) and `i_mtime_extra` (0x88). The low two bits of an extra field are the epoch, bits 32 and 33 of the time. An inode with epoch bits set keeps them, so its new time is displaced by 2^32 seconds. §2.5 already requires `i_ctime_extra` to be set.
+
+**Decision.** Each time written also writes its extra field when the inode has one: `128 + i_extra_isize` must cover it. The value is the epoch of the current time (1 when the 32-bit seconds are at or above 2^31, as the kernel's `ext4_encode_extra_time` gives for an unsigned RTC value, else 0), with nanoseconds 0. The RTC has no sub-second field.
+
+**Gate.** The gate sets `/W1.TXT`'s `ctime_extra` and `mtime_extra` to 1 (epoch 1) with `debugfs sif` before boot 1. A new host arm **E7**, on the replayed copy after boot 1, requires `debugfs stat /W1.TXT` to show both ctime and mtime in a year before 2100. E1's `fchmod` and E2's write must each have rewritten the field. [Certain] `debugfs sif /W1.TXT ctime_extra 1` is accepted locally, and `stat` then shows the year 2163.
+
+**Mutant.** W21: the extra-field writes are removed. Target: E7 (year 2163). On the tree before this fix E7 fails the same way.
+
+### 12.4 Cached bytes after a failed write (Minor, thread 4986938256): not changed
+
+**What is true.** [Certain] `vfs_write_part` updates the page cache only when the driver returns a positive count. `ext4_write` writes data blocks in place before its transaction (ordered data, §2.3). A failure after some data blocks were written can therefore leave the device holding new bytes while the cache holds old ones for the same range, until the page is evicted.
+
+**Why no change.** The caller got an error for that range, so POSIX leaves its contents unspecified. Old bytes and new bytes are both values the failed write may have left. Fixing it means a range invalidation in the VFS write path for every filesystem (FAT32's and SFS's cache paths included), which is wider than this PR. The decision is put to the operator in the status line. It is recorded here, not fixed.
 
 ## 7. Stop-list check
 
