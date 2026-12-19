@@ -1307,13 +1307,19 @@ smoke-fs-ext4: $(IMG) fat-image sfs-image ext4-image
 # (J1), the result is consistent (E3), and E1/E2 reached their homes (E4).
 # Boot 2 mounts the crashed image itself: PRADYOS replays it (J2), writes again
 # (E6), and the host sees a closed, consistent volume (E5). Boot 3 mounts a
-# fresh image whose journal debugfs wrote, with a revoke (J3).
+# fresh image whose journal debugfs wrote, with a revoke (J3). Boot 4 mounts
+# a fresh image whose journal s_first is 0xFFFFFFF0: refused (E8, A6).
 # Every boot names its ext4 image through QEMU_EXT4_IMG (DDR-1218 §3.1).
 E4W_D := build/gatelogs/ext4w
 smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	@echo "[ext4w] ext4 journaled write gate (DDR-1218 P1)..."
 	@mkdir -p $(E4W_D)
 	@e2fsck -V 2>&1 | head -1
+	@: ---- DDR-1218 A5 E7: give /W1.TXT epoch 1 in ctime_extra and mtime_extra
+	@printf 'sif /W1.TXT ctime_extra 1\nsif /W1.TXT mtime_extra 1\n' | debugfs -w -f - $(EXT4W_IMG) > $(E4W_D)/e7-setup.txt 2>&1; \
+	  y=$$(debugfs -R 'stat /W1.TXT' $(EXT4W_IMG) 2>/dev/null | sed -n 's/^ *ctime: .* \([0-9][0-9][0-9][0-9]\)$$/\1/p'); \
+	  [ "$$y" -ge 2100 ] 2>/dev/null || { echo "[ext4w] FAIL E7 setup: /W1.TXT ctime year=$$y (want epoch 1)"; cat $(E4W_D)/e7-setup.txt; exit 1; }; \
+	  echo "[ext4w] E7 setup: /W1.TXT ctime and mtime carry epoch 1 (year $$y)"
 	@: ---- boot 1: write, then crash after the commit of fchmod W2 0604
 	TIMEOUT_S=120 QEMU_PROBES=ext4w QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot1.log KEEP_SERIAL=1 \
@@ -1337,6 +1343,12 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  got=$$(sha256sum < $(E4W_D)/w1.bin | cut -c1-64); \
 	  [ "$$m" = "0600" ] && [ "$$got" = "$$want" ] || { echo "[ext4w] FAIL E4: /W1.TXT mode=$$m bytes=$$got"; exit 1; }; \
 	  echo "[ext4w] E4 ok: /W1.TXT mode=0600, 4096 A then 4096 C"
+	@st=$$(debugfs -R 'stat /W1.TXT' build/ext4-crash.img 2>/dev/null); \
+	  yc=$$(echo "$$st" | sed -n 's/^ *ctime: .* \([0-9][0-9][0-9][0-9]\)$$/\1/p'); \
+	  ym=$$(echo "$$st" | sed -n 's/^ *mtime: .* \([0-9][0-9][0-9][0-9]\)$$/\1/p'); \
+	  [ -n "$$yc" ] && [ -n "$$ym" ] && [ "$$yc" -lt 2100 ] && [ "$$ym" -lt 2100 ] \
+	    || { echo "[ext4w] FAIL E7: /W1.TXT ctime year=$$yc mtime year=$$ym (epoch bits not rewritten)"; exit 1; }; \
+	  echo "[ext4w] E7 ok: /W1.TXT ctime $$yc, mtime $$ym (epoch rewritten)"
 	@: ---- boot 2: the crashed image itself, PRADYOS replays it, then writes
 	TIMEOUT_S=120 QEMU_PROBES=ext4w2 QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot2.log KEEP_SERIAL=1 \
@@ -1353,16 +1365,34 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	@b1=$$(debugfs -R 'bmap /W1.TXT 0' $(EXT4W_IMG) 2>/dev/null); b2=$$(debugfs -R 'bmap /W2.TXT 0' $(EXT4W_IMG) 2>/dev/null); \
 	  [ -n "$$b1" ] && [ -n "$$b2" ] || { echo "[ext4w] FAIL J3 setup: bmap"; exit 1; }; \
 	  head -c 4096 /dev/zero | tr '\000' E > $(E4W_D)/e.bin; head -c 4096 /dev/zero | tr '\000' F > $(E4W_D)/f.bin; \
-	  printf 'jo -c\njw -b %s %s\njw -b %s %s\njc\njo\njw -r %s\njc\n' "$$b1" "$(E4W_D)/e.bin" "$$b2" "$(E4W_D)/f.bin" "$$b2" \
+	  python3 -I tools/ci/jsb_setseq.py $(EXT4W_IMG) 0xFFFFFFFE || { echo "[ext4w] FAIL J3 setup: journal sequence"; exit 1; }; \
+	  cp $(EXT4W_IMG) $(E4W_D)/lab.img && tune2fs -L PRADYJ4 $(E4W_D)/lab.img > /dev/null 2>&1 \
+	    && dd if=$(E4W_D)/lab.img of=$(E4W_D)/b0.bin bs=4096 count=1 status=none \
+	    || { echo "[ext4w] FAIL J4 setup: labelled block 0"; exit 1; }; \
+	  printf 'jo -c\njw -b %s %s\njw -b %s %s\njc\njo\njw -r %s\njc\njo\njw -b 0 %s\njc\n' "$$b1" "$(E4W_D)/e.bin" "$$b2" "$(E4W_D)/f.bin" "$$b2" "$(E4W_D)/b0.bin" \
 	    | debugfs -w -f - $(EXT4W_IMG) > $(E4W_D)/j3-debugfs.txt 2>&1; \
 	  dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep -q 'needs_recovery' || { echo "[ext4w] FAIL J3 setup: no needs_recovery"; cat $(E4W_D)/j3-debugfs.txt; exit 1; }; \
-	  echo "[ext4w] J3 setup: debugfs logged blocks $$b1 (E) and $$b2 (F), revoked $$b2"
+	  echo "[ext4w] J3 setup: from sequence 0xFFFFFFFE, debugfs logged blocks $$b1 (E) and $$b2 (F), revoked $$b2 in sequence 0, then block 0 labelled PRADYJ4"
 	TIMEOUT_S=120 QEMU_PROBES=ext4w2 QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot3.log KEEP_SERIAL=1 \
-	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=3 blocks=1 revoked=1 ok\nPRADYOS_E4W_J3 w1=E w2=B .\nPRADYOS_E4W_DONE phase=2 .')" \
+	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=4 blocks=2 revoked=1 ok\nPRADYOS_E4W_J3 w1=E w2=B .\nPRADYOS_E4W_DONE phase=2 .')" \
 	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only\n[ext4] journal aborted')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[ext4w] PASS: E1 E2 E2X C1 J1 E3 E4 J2 E6 E5 J3"
+	@l=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^Filesystem volume name: *//p'); \
+	  rc=0; e2fsck -fn $(EXT4W_IMG) > $(E4W_D)/j4-fsck.txt 2>&1 || rc=$$?; \
+	  [ "$$l" = "PRADYJ4" ] && [ $$rc -eq 0 ] || { echo "[ext4w] FAIL J4: label=$$l e2fsck -fn rc=$$rc after boot 3's replay"; cat $(E4W_D)/j4-fsck.txt; exit 1; }; \
+	  echo "[ext4w] J4 ok: the replayed block 0 kept its label PRADYJ4, e2fsck -fn rc=0"
+	@: ---- boot 4: DDR-1218 A6 E8, journal s_first 0xFFFFFFF0, checksum valid
+	$(MAKE) --no-print-directory ext4w-image
+	@python3 -I tools/ci/jsb_setseq.py $(EXT4W_IMG) 1 0xFFFFFFF0 || { echo "[ext4w] FAIL E8 setup: journal s_first"; exit 1; }; \
+	  echo "[ext4w] E8 setup: journal s_first=0xFFFFFFF0, checksum recomputed"
+	TIMEOUT_S=120 QEMU_EXT4_IMG=$(EXT4W_IMG) \
+	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot4.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '[ext4] read-only: journal geometry')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\n[ext4] replay\n[ext4] journal aborted')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[ext4w] E8 ok: s_first=0xFFFFFFF0 refused, mount read-only"
+	@echo "[ext4w] PASS: E1 E2 E2X C1 J1 E3 E4 E7 J2 E6 E5 J3 J4 E8"
 
 smoke-rootmount: $(IMG) fat-image sfs-image ext4-image
 	TIMEOUT_S=90 \

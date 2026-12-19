@@ -93,7 +93,7 @@ A mount is **writable** only if all of these hold; otherwise it stays read-only 
 - **`write` within the file's current size** (overwrite in place): data blocks found through `e4_bmap` are rewritten (read-modify-write for a partial block); the inode's `i_mtime`/`i_ctime` change in one journaled block. A write that would extend the file returns `-EFBIG` in P1 (honest: allocation is P2). `shared_write` stays 0 until P2.
 - Writable mount state: one journal context (`struct e4j`) in `struct ext4_ctx`, initialised in `ext4_mount` (every field, kmalloc does not zero).
 
-### 2.6 P2 outline (amended before code; split into P2a and P2b by Amendment 4, §11)
+### 2.6 P2 outline (amended before code; split into P2a and P2b by Amendment 7, §14)
 
 Allocation: `create`, extending `write`, `truncate`, `unlink`, with block and inode bitmaps, group descriptor and superblock free counts, depth-0 extents (at most 4; a fifth extent is `-EFBIG`, depth-1 trees are P3), linear directory insert and delete with the tail checksum (a directory with `EXT4_INDEX_FL` is refused with `-EROFS`), and revoke records for freed metadata blocks. The open-but-unlinked rule (DDR-1213 P2b) uses ext4's own orphan list (`s_last_orphan` chained through `i_dtime`), so a crash leaves what e2fsck expects. The amendment names the arms and mutants.
 
@@ -137,6 +137,9 @@ The image gets two extra files at mkfs time: `/W1.TXT` (8,192 B of `A`) and `/W2
 | Arm | Line | What it proves |
 |---|---|---|
 | J3 | `[ext4] replay txns=3 blocks=1 revoked=1 ok` and `PRADYOS_E4W_J3 w1=E w2=B` | PRADYOS replays a journal another tool wrote, and honours a revoke |
+| J4 (A4, §11) | after boot 3, `dumpe2fs -h` shows the label `PRADYJ4` and `e2fsck -fn` exits 0; boot 3's replay line is then `txns=4 blocks=2 revoked=1` | a replayed block 0 is not overwritten by the copy read at mount |
+| E7 (A5, §12.3) | after boot 1, `debugfs stat /W1.TXT` shows ctime and mtime before 2100, though the gate set both epoch bits to 1 first | each written time also writes its extra field's epoch |
+| E8 (A6, §13) | boot 4 mounts a fresh image whose journal superblock has `s_first = 0xFFFFFFF0` (v3 checksum recomputed) and prints `[ext4] read-only: journal geometry` | a journal whose offsets lie outside its own length is refused before anything is written |
 
 [Certain] the host tools can build J3's journal: locally (e2fsprogs 1.47.0, the image above with `/W1.TXT` at block 1291 and `/W2.TXT` at 1293), `debugfs -w` with `jo -c; jw -b 1291 e.bin; jw -b 1293 f.bin; jc; jo; jw -r 1293; jc` left `dumpe2fs -h` showing `needs_recovery`, journal features `journal_incompat_revoke journal_64bit journal_checksum_v3`, start 1, sequence 1; `e2fsck -fy` on a copy printed `recovering journal`, and `debugfs cat` then read `/W1.TXT` as `E` and `/W2.TXT` as `B` (the revoke honoured). The same tool is the reference for PRADYOS's own writer: its journal blocks have the format J1 must match. CI's e2fsprogs version is whatever the runner's package manager installs; the gate prints `e2fsck -V` so a version change is visible.
 
@@ -180,6 +183,8 @@ W2 and W3 share J1 (each also lands on J2: the kernel's replay needs the commit 
 - The journal-full refusal (`-ENOSPC`), unreachable with `E4J_MAX = 16`.
 - Timestamps' exact values (only that the operation succeeds and e2fsck is clean).
 - The journal abort after a failed commit (Amendment 3, §10): QEMU cannot fail a block write on request.
+- A second ext4 mount of a device already held writable (Amendment 5, §12.2): no CI boot has ext4 as the first claimable disk.
+- A nonzero `s_start` outside `[s_first, s_maxlen)` (Amendment 6, §13): gating it needs a fifth boot, and without the check such a journal is dropped (its first read finds no JBD2 block), not written outside the journal.
 
 ## 8. Amendment 1 (before the code commit): the journal is mapped through its extent list
 
@@ -238,7 +243,83 @@ So a failure after `c->j.seq = T + 1` leaves transaction T in the journal, with 
 
 **Not gated (added to §6).** The abort itself. Reaching it needs a block write or flush to fail, and QEMU's raw-file backend does not fail writes on request. Adding a test-only fault hook to the block layer would be new kernel surface beyond this fix; the gate's forbidden line only shows that correct code never aborts.
 
-## 11. Amendment 4 (before P2 code): P2 is split; P2a is block allocation
+## 11. Amendment 4 (my own review of #218, before the fix): replay re-reads block 0
+
+**Mechanism.** [Certain] From the code at `1d16773`, `kernel/fs/ext4/ext4.c`:
+- `ext4_mount` reads block 0 once into a page, and a writable mount keeps it as `c->j.sbpg`.
+- `e4j_replay` writes every logged block to its home location, and that can include block 0.
+- It then calls `e4j_close`, whose `e4_sb_recover(c, 0)` rewrites block 0 from `c->j.sbpg`.
+
+So when a journal has logged block 0, the replayed superblock is overwritten by the copy read at mount, before the replay. Linux logs the superblock buffer whenever it changes a journaled superblock field (the orphan list head, for one). So a volume Linux left needing recovery can have block 0 in its journal, and PRADYOS's replay would silently undo that part of it. No gate saw this, because no gate's journal logs block 0: PRADYOS's own transactions never do, and J3's `debugfs` journal logs only `/W1.TXT` and `/W2.TXT`.
+
+**Decision.**
+- After every replayed block is written and flushed, `e4j_replay` reads block 0 back into `c->j.sbpg`, before `e4j_close`.
+- If that read fails, the replay fails and the mount stays read-only (`[ext4] read-only: replay`), as any other replay I/O error does.
+- Nothing else in `struct ext4_ctx` is taken from the superblock after mount, so no other cached field goes stale.
+
+**Gate.** J3's `debugfs` script gains a fourth transaction. It logs block 0 taken from a copy of the gate image whose label `tune2fs -L PRADYJ4` set, so that copy's checksum is right.
+- Boot 3's replay line becomes `[ext4] replay txns=4 blocks=2 revoked=1 ok`, from `txns=3 blocks=1`. The count stays exact; block 0 is the one added block.
+- A new host arm **J4**, after boot 3, requires `dumpe2fs -h` to show `Filesystem volume name: PRADYJ4` and `e2fsck -fn` to exit 0.
+- [Certain] The host tools can build this journal. Locally (e2fsprogs 1.47.0), `debugfs -w` with `jo -c; jw -b <W1 block> e.bin; jc; jo; jw -b 0 <labelled block 0>; jc` leaves `needs_recovery` set. `e2fsck -fy` on a copy replays it with rc 0, the label reads `PRADYJ4`, and `e2fsck -fn` then exits 0.
+
+**Mutant.** W19: the re-read is removed. Target: J4, where the label reads `<none>`. Vacuity: on the tree before this fix, J4 fails the same way, so the arm is not vacuous. J3's line still holds under W19, because the count of replayed blocks does not depend on the re-read.
+
+## 12. Amendment 5 (CodeRabbit on #218 at `1d16773`, before the fixes)
+
+CodeRabbit raised five findings. The block-0 replay finding is A4 (§11). The other four were traced against the code at `06f4c0f`.
+
+### 12.1 Revoke order across the sequence wrap (Major, thread 4986938247): fixed, gated
+
+**Mechanism.** [Certain] `e4j_pass` decides a revoke with `seq <= rv[k].seq`. JBD2 sequence numbers are 32-bit and wrap, and the scanner already follows them across the wrap (`seq++` on `uint32_t`). A block logged in sequence `0xFFFFFFFF` and revoked in sequence `0` therefore fails the test, so the revoked block is replayed.
+
+**Decision.** The test becomes JBD2's own `tid_geq`: `(int32_t)(rv[k].seq - seq) >= 0`. Ordinary pairs (logged 2, revoked 3) are unchanged.
+
+**Gate.** J3's setup first sets the gate image's empty journal to sequence `0xFFFFFFFE` with a new host helper, `tools/ci/jsb_setseq.py`, which recomputes the v3 checksum. `debugfs` then writes J3's four transactions as sequences `0xFFFFFFFE` (`/W1.TXT`), `0xFFFFFFFF` (`/W2.TXT`), `0` (the revoke of `/W2.TXT`'s block) and `1` (block 0, A4). J3's lines are unchanged (`txns=4 blocks=2 revoked=1`, `w1=E w2=B`); they now hold only if the revoke is honoured across the wrap. [Certain] Locally (e2fsprogs 1.47.0), `debugfs logdump` shows the transactions starting at 4294967294 with the revoke table in sequence 0, and `e2fsck -fy` on a copy keeps `/W2.TXT` as `B` and `/W1.TXT` as `E`.
+
+**Mutant.** W20: the plain `seq <= rv[k].seq` is restored. Target: J3 (`blocks=3`, `w2=F`). On the tree before this fix J3 fails the same way, so the arm is not vacuous.
+
+### 12.2 A second writable mount of one device (Major, review 6422458487): fixed, not gated
+
+**Mechanism.** [Certain] `vfs_mount` (`kernel/fs/vfs/vfs.c`) does not check whether the device is already mounted. `kernel/main.c` mounts the first disk any driver claims as the process root, then mounts disk 3 again as the ext4 mount. When disk 3 is the first claimable disk (no FAT or SFS volume before it), `ext4_mount` runs twice on one device and makes two writable contexts. Each has its own journal position, sequence and abort flag, so transactions through one can overwrite the other's recovery copy. SFS avoids this inside its own driver. ext4 did not need to before P1, because it never wrote.
+
+**Decision.** The ext4 driver keeps the set of devices it holds writable (four slots, under one spinlock). `ext4_mount` claims the device before `e4j_init`. If another live context already holds it, the new mount stays read-only and prints `[ext4] read-only: already writable`, a new reason added to A1's list. `ext4_umount` gives the claim back. If the four slots are full, the mount stays read-only (`[ext4] read-only: too many writable`). The first mount keeps the journal, and nothing changes for a device mounted once. `smoke-fs-ext4w` already forbids `[ext4] read-only` in all three boots, so a second mount in the gate would fail it. [Certain] Neither new line matches a `GLOBAL_FORBIDDEN` entry.
+
+**Not gated.** No CI boot has ext4 as the first claimable disk: every gate attaches the FAT image first. Adding such a boot is a new gate configuration, not this fix.
+
+### 12.3 Timestamp epoch bits (Minor, thread 4986938253): fixed, gated
+
+**Mechanism.** [Certain] `ext4_setmode` and `ext4_write` write the 32-bit seconds of `i_ctime` (and `i_mtime`) and leave `i_ctime_extra` (byte 0x84) and `i_mtime_extra` (0x88). The low two bits of an extra field are the epoch, bits 32 and 33 of the time. An inode with epoch bits set keeps them, so its new time is displaced by 2^32 seconds. §2.5 already requires `i_ctime_extra` to be set.
+
+**Decision.** Each time written also writes its extra field when the inode has one: `128 + i_extra_isize` must cover it. The value is the epoch of the current time (1 when the 32-bit seconds are at or above 2^31, as the kernel's `ext4_encode_extra_time` gives for an unsigned RTC value, else 0), with nanoseconds 0. The RTC has no sub-second field.
+
+**Gate.** The gate sets `/W1.TXT`'s `ctime_extra` and `mtime_extra` to 1 (epoch 1) with `debugfs sif` before boot 1. A new host arm **E7**, on the replayed copy after boot 1, requires `debugfs stat /W1.TXT` to show both ctime and mtime in a year before 2100. E1's `fchmod` and E2's write must each have rewritten the field. [Certain] `debugfs sif /W1.TXT ctime_extra 1` is accepted locally, and `stat` then shows the year 2163.
+
+**Mutant.** W21: the extra-field writes are removed. Target: E7 (year 2163). On the tree before this fix E7 fails the same way.
+
+### 12.4 Cached bytes after a failed write (Minor, thread 4986938256): not changed
+
+**What is true.** [Certain] `vfs_write_part` updates the page cache only when the driver returns a positive count. `ext4_write` writes data blocks in place before its transaction (ordered data, §2.3). A failure after some data blocks were written can therefore leave the device holding new bytes while the cache holds old ones for the same range, until the page is evicted.
+
+**Why no change.** The caller got an error for that range, so POSIX leaves its contents unspecified. Old bytes and new bytes are both values the failed write may have left. Fixing it means a range invalidation in the VFS write path for every filesystem (FAT32's and SFS's cache paths included), which is wider than this PR. The decision is put to the operator in the status line. It is recorded here, not fixed.
+
+## 13. Amendment 6 (CodeRabbit thread 4986938251 on #218, before the fix): journal offsets are bounded first
+
+**Mechanism.** [Certain] `e4j_init` accepts the journal when `j->first + E4J_MAX + 2 <= j->maxlen`, computed in 32 bits. With `s_maxlen = 1024` and `s_first = 0xFFFFFFF0` the sum wraps to 2, so the check passes. The journal superblock checksum (when present) only detects random damage; a written image can carry a valid one. The mount then becomes writable, `e4j_commit` starts at `s_first`, and `e4j_phys` returns 0 for a logical block outside the journal's extents, so the descriptor and data blocks are written to physical block 0. [Certain] Nothing checks a nonzero `s_start` against the ring either; replay then starts outside it.
+
+**Decision.** Two refusals, both before the checksum test and before any replay, with the refusal line `journal geometry`:
+
+1. `s_first == 0`, `s_first >= s_maxlen`, or `s_maxlen - s_first < E4J_MAX + 2`: the subtraction cannot wrap once `s_first < s_maxlen` holds.
+2. `s_start != 0` and (`s_start < s_first` or `s_start >= s_maxlen`).
+
+The existing `s_maxlen > jlen` refusal is unchanged. Both outcomes are read-only mounts, which the driver already supports.
+
+**Gate.** New arm E8 in `smoke-fs-ext4w`: after boot 3, a fresh gate image gets `s_first = 0xFFFFFFF0` from `tools/ci/jsb_setseq.py` (new optional third argument; it recomputes the v3 checksum), and boot 4 must print `[ext4] read-only: journal geometry` with none of `replay`, `crash-after-commit` or `journal aborted`. [Certain] On the tree before this amendment the wrapped sum passes, the checksum passes, and the mount is writable, so E8 fails there (not vacuous). Mutant W22 restores the wrapping comparison alone and is aimed at E8.
+
+**Not gated.** Refusal 2, recorded in §6.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 14. Amendment 7 (before P2 code): P2 is split; P2a is block allocation
 
 §2.6 lists P2 as one step: create, extending write, truncate, unlink, both bitmaps, directory insert and delete, and the orphan list. That is two separable features:
 - **blocks:** extending write and truncate, which touch only the file's own inode, the block bitmap, the group descriptor and the superblock;
@@ -246,7 +327,7 @@ So a failure after `c->j.seq = T + 1` leaves transaction T in the journal, with 
 
 One feature per PR, so P2 becomes **P2a (blocks, this amendment)** and **P2b (names and inodes)**. P2b is amended, with its own arms and mutants, before its code. Nothing in P1 changes.
 
-### 11.1 What P2a writes
+### 14.1 What P2a writes
 
 The write-mount policy (§2.1) is unchanged. Every P2a operation is still one JBD2 transaction (§2.3) with the same step order. Step 2 (data, then flush) now also covers newly allocated blocks, so a crash before the commit leaves blocks written but not allocated. e2fsck treats such blocks as free, so they are harmless.
 
@@ -262,7 +343,7 @@ The write-mount policy (§2.1) is unchanged. Every P2a operation is still one JB
 - **`free_units`** (new `.free_units`, DDR-1213 P2b's optional op, for the gate): the free block count of the in-memory superblock (`c->j.sbpg`). The allocator updates that copy and the journaled copy of block 0 separately, because they are separate pages. So the guest's `dfree` follows the in-memory count, and the on-disk counts (group descriptor, block 0) are checked only by the host (H2, H3).
 - **`shared_write`** stays 0. It is about writing back shared mappings, not about allocation, so it is not P2a's concern.
 
-### 11.2 The allocator
+### 14.2 The allocator
 
 - **Goal block:** one past the physical end of the file's last extent; for an empty file, the first block after the inode's group's inode table.
 - **Scan:** from the goal to the end of the group's block range, then from the group's first data block back to the goal, then each later group in turn and wrapping round. The first free bit wins, so the result is deterministic for a given image and order of operations.
@@ -279,7 +360,7 @@ The write-mount policy (§2.1) is unchanged. Every P2a operation is still one JB
 - **Transaction size:** one group costs at most 4 journaled blocks. A transaction that would exceed `E4J_MAX` (16) is refused with `-EFBIG` before anything is allocated. On the gate image there is one group.
 - **Freed blocks:** in P2a these are only data blocks, which are never journaled (ordered data, §2.3). So no revoke record is needed: a later replay can never write a stale journal copy over a freed data block. Revoke records are needed once a journaled metadata block (a directory or extent-tree block) can be freed, which first happens in P3 (rmdir, depth-1 trees).
 
-### 11.3 Gate: `smoke-fs-ext4w` grows; one arm changes target
+### 14.3 Gate: `smoke-fs-ext4w` grows; one arm changes target
 
 The gate stays one gate on shard 5. Boot 1 gains guest arms, the host gains checks after boot 1, and a new boot pair (4 and 5) crashes an extending write.
 
@@ -295,7 +376,7 @@ The gate stays one gate on shard 5. Boot 1 gains guest arms, the host gains chec
 | A4 | `PRADYOS_E4W_A4 size=6000 rd=zeros` | `truncate(/W3.TXT, 6000)` grows it, and bytes 4096..5999 read as zero |
 | A5 | `PRADYOS_E4W_A5 off=12288 size=12289 gap=zeros` | a one-byte write at 12288 on the 6000-byte `/W3.TXT` zero-fills the gap |
 
-A4 and A5 are not vacuous against a missing zero-fill. A3 frees `W3`'s second and third blocks, which still hold A1's pattern bytes. The goal rule (§11.2) gives exactly those blocks back to A4 (the second block) and A5 (the third). Without the zeroing, the pattern would show through.
+A4 and A5 are not vacuous against a missing zero-fill. A3 frees `W3`'s second and third blocks, which still hold A1's pattern bytes. The goal rule (§14.2) gives exactly those blocks back to A4 (the second block) and A5 (the third). Without the zeroing, the pattern would show through.
 
 `dfree` is the change in `free_units` across the operation. The extent count in A2 comes from a new test-only probe op, `VFS_PC_E4EXT` (op 10 of `SYS_PCACHE_PROBE`). Like op 9, it returns `-EPERM` unless the boot selected `ext4w`.
 
@@ -318,7 +399,7 @@ E3's own `e2fsck -fy rc=0` and `-fn rc=0` stay as they are, after H1-H6.
 - The host then requires `e2fsck -fn rc=0` with no `needs_recovery`, as arm R2.
 - `blocks=4` is the bitmap, the descriptor, block 0 and the inode block. It is exact, so a transaction that leaves one out fails R1's replay line.
 
-### 11.4 Mutants (P2a), each on its own arm
+### 14.4 Mutants (P2a), each on its own arm
 
 | Mutant | Change | Target arm |
 |---|---|---|
@@ -341,7 +422,7 @@ Vacuity check, written before the code (NON-NEGOTIABLE 3). On the P1 tree:
 
 H1 to H5 pass on P1, as they must: P1 allocates nothing. Their strength comes from the mutants, not from the P1 tree.
 
-### 11.5 Size and not gated
+### 14.5 Size and not gated
 
 - Size: the allocator and truncate are about 4 to 6 KiB of `kernel.bin`; the probe grows inside the probe pack (DDR-1215), so it adds nothing to `kernel.bin`. Measured in CI on the code commit.
 - Not gated, added to §6:
@@ -352,7 +433,7 @@ H1 to H5 pass on P1, as they must: P1 allocates nothing. Their strength comes fr
   - ordered-data timing for newly allocated blocks (as in §6);
   - extending or truncating a file whose last extent is uninitialised (`-EFBIG`), because mkfs and debugfs `write` do not create uninitialised extents on the gate image.
 
-### 11.6 P2b outline (amended before its code)
+### 14.6 P2b outline (amended before its code)
 
 `create` and `unlink`, the inode bitmap (with `INODE_UNINIT` groups skipped, as `BLOCK_UNINIT` ones are), linear directory insert and delete with the directory block's tail checksum (a directory with `EXT4_INDEX_FL` is `-EROFS`), and the open-but-unlinked rule through ext4's own orphan list (`s_last_orphan` chained through `i_dtime`). Its arms and mutants come in its own amendment.
 

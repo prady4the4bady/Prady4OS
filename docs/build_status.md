@@ -8860,3 +8860,33 @@ QEMU (TCG) only, not verified on real hardware.
   overwrote the only recovery copy (Codex, #218).
 - `smoke-fs-ext4w` forbids `[ext4] journal aborted` in all three boots.
 - Not gated: the abort itself (QEMU cannot fail a block write on request).
+
+## 2026-12-19 — DDR-1218 Amendment 4 (my own review of #218)
+
+- `e4j_replay` reads block 0 back into `c->j.sbpg` after writing the
+  replayed blocks, before `e4j_close` rewrites block 0. Before, a journal
+  that logged block 0 (Linux logs the superblock) had its replayed
+  superblock overwritten by the copy read at mount.
+- `smoke-fs-ext4w`: J3's `debugfs` journal also logs a block 0 labelled
+  `PRADYJ4` (boot 3's replay line `txns=4 blocks=2 revoked=1`), and the new
+  host arm J4 checks the label and `e2fsck -fn` after boot 3. Mutant W19
+  (re-read removed) targets J4.
+
+## 2026-12-19 — DDR-1218 Amendment 5 (CodeRabbit on #218)
+
+- Revoke order uses JBD2's wrap-aware `tid_geq`. J3's setup first sets the
+  journal to sequence `0xFFFFFFFE` (new host helper
+  `tools/ci/jsb_setseq.py`), so its revoke in sequence 0 cancels a block
+  logged in `0xFFFFFFFF`.
+- A second ext4 mount of a device already held writable stays read-only
+  (`[ext4] read-only: already writable`). Not gated.
+- `fchmod` and writes also write the extra field (epoch, nanoseconds 0) of
+  each time. New host arm E7: `/W1.TXT` is given epoch 1 before boot 1, and
+  its ctime and mtime must read before 2100 afterwards.
+- The cache-after-failed-write finding is recorded in §12.4, not changed.
+
+## 2026-12-19 — DDR-1218 Amendment 6 (CodeRabbit thread 4986938251 on #218)
+
+- `e4j_init` refuses a journal whose `s_first` is 0, at or past `s_maxlen`, or leaves fewer than `E4J_MAX + 2` blocks (`s_maxlen - s_first`, no 32-bit wrap), and a nonzero `s_start` outside `[s_first, s_maxlen)`. Refusal line `[ext4] read-only: journal geometry`.
+- New arm E8 (boot 4 of `smoke-fs-ext4w`): `s_first = 0xFFFFFFF0` with a valid v3 checksum must be refused. `tools/ci/jsb_setseq.py` takes an optional `FIRST`. Mutant W22 aims at E8.
+- The `s_start` refusal is not gated (DDR-1218 §6). QEMU (TCG) only, not verified on real hardware.
