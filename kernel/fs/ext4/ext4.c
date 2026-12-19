@@ -36,6 +36,7 @@
 #define E4_COMPAT_HAS_JOURNAL   0x4u
 #define E4_INCOMPAT_RECOVER     0x4u
 #define E4_INCOMPAT_OK          0x2C6u   /* filetype extent 64bit flex_bg recover */
+#define E4_INCOMPAT_FILETYPE    0x2u     /* §15.9 item 3: required to write */
 #define E4_RO_METADATA_CSUM     0x400u
 #define E4_RO_OK                0x46Bu   /* sparse large huge dir_nlink extra_isize csum */
 #define JBD2_MAGIC              0xC03B3998u
@@ -243,8 +244,10 @@ static uint32_t e4_dir_lookup(struct ext4_ctx *c, const uint8_t *dir_inode,
 static uint32_t e4_resolve(struct ext4_ctx *c, const char *path, uint8_t *inode_out, int *is_dir) {
     uint32_t ino = EXT4_ROOT_INO;
     c->lkerr = 0;
-    if (e4_read_inode(c, ino, inode_out) != 0)
+    if (e4_read_inode(c, ino, inode_out) != 0) {
+        c->lkerr = 1;                          /* §15.9 item 5 */
         return 0;
+    }
     while (*path == '/') path++;
     while (*path) {
         int len = 0;
@@ -255,8 +258,10 @@ static uint32_t e4_resolve(struct ext4_ctx *c, const char *path, uint8_t *inode_
         uint32_t child = e4_dir_lookup(c, inode_out, path, len);
         if (!child)
             return 0;
-        if (e4_read_inode(c, child, inode_out) != 0)
+        if (e4_read_inode(c, child, inode_out) != 0) {
+            c->lkerr = 1;                      /* §15.9 item 5 */
             return 0;
+        }
         ino = child;
         path += len;
         while (*path == '/') path++;
@@ -689,7 +694,8 @@ static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
     if (c->block_size != 4096 || c->inode_size != 256 || !c->bd->write || !c->bd->flush)
         goto no;
     why = "features";
-    if ((inc & ~E4_INCOMPAT_OK) || (ro & ~E4_RO_OK) || !(ro & E4_RO_METADATA_CSUM) ||
+    if ((inc & ~E4_INCOMPAT_OK) || !(inc & E4_INCOMPAT_FILETYPE) ||
+        (ro & ~E4_RO_OK) || !(ro & E4_RO_METADATA_CSUM) ||
         (compat & E4_COMPAT_ORPHAN_FILE))         /* A8 §15.3 */
         goto no;
     why = "journal or state";
@@ -1307,13 +1313,25 @@ static int e4_ifree(struct ext4_ctx *c, uint32_t ino) {
     return e4_sb_inodes(c, 1);
 }
 
+/* §15.9 items 1 and 6: can e4_inode_free reclaim this inode? Its extents
+ * must be ones e4_trim handles, and it must have no external xattr block
+ * (i_file_acl, 0x68 and 0x76), which P2b does not free. 0 or -EFBIG. */
+static int e4_reclaim_ok(uint8_t *in) {
+    if (!e4_eh_ok(in))
+        return -EFBIG;
+    if (rd32(in, 0x68) != 0 || rd16(in, 0x76) != 0)
+        return -EFBIG;
+    return 0;
+}
+
 /* §15.1: free inode ino, whose table copy `in` has links 0: its data blocks
  * (P2a's truncate path), its bit and counts, then i_dtime. In the running
  * transaction. */
 static int e4_inode_free(struct ext4_ctx *c, uint32_t ino, uint8_t *in) {
+    int rc = e4_reclaim_ok(in);
+    if (rc != 0)
+        return rc;
     uint8_t *eh = e4_eh_ok(in);
-    if (!eh)
-        return -EFBIG;
     int64_t freed = 0;
     int r = e4_trim(c, eh, 0, &freed);
     if (r == 0)
@@ -1682,6 +1700,10 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
             r = -ENOTEMPTY;
         if (r < 0)
             goto fail;
+    } else if (rd16(fin, 0x1A) <= 1) {         /* §15.9 item 1: the last link */
+        r = e4_reclaim_ok(fin);
+        if (r != 0)
+            goto fail;
     }
     uint8_t *db = e4j_get_r(c, pb, &r);
     if (!db)
@@ -1753,9 +1775,12 @@ static int e4_orphan_free(struct ext4_ctx *c, uint32_t ino) {
         r = -ENOMEM;
         if (!tp)
             goto fail;
+        r = 0;
         for (uint32_t k = 0; cur && k < icount; k++) {
-            if (e4_read_inode(c, cur, (uint8_t *)(uintptr_t)tp) != 0)
+            if (e4_read_inode(c, cur, (uint8_t *)(uintptr_t)tp) != 0) {
+                r = -EIO;                          /* §15.9 item 4 */
                 break;
+            }
             uint32_t nx = rd32((const uint8_t *)(uintptr_t)tp, 0x14);
             if (nx == ino) {
                 pred = cur;
@@ -1764,6 +1789,8 @@ static int e4_orphan_free(struct ext4_ctx *c, uint32_t ino) {
             cur = nx;
         }
         pmm_free_page(tp);
+        if (r != 0)
+            goto fail;
         if (pred) {
             uint8_t *pi = e4_itxn(c, pred, &r);
             if (!pi)
@@ -2004,6 +2031,11 @@ static int ext4_rename(void *ctx, const char *old_path, const char *new_path, in
         r = -EISDIR;
         if ((rd16(din, 0) & 0xF000) != EXT4_S_IFREG)
             goto fail;
+        if (rd16(din, 0x1A) <= 1) {                /* §16.6 item 1 */
+            r = e4_reclaim_ok(din);
+            if (r != 0)
+                goto fail;
+        }
     }
     uint8_t *npin = e4_itxn(c, ndino, &r);
     if (!npin)
@@ -2305,7 +2337,7 @@ static int ext4_open(void *ctx, const char *path, struct vfs_file *out) {
     uint8_t *inode = (uint8_t *)(uintptr_t)inp;
     int is_dir = 0;
     uint32_t ino = e4_resolve(c, path, inode, &is_dir);
-    int rc = -1;
+    int rc = (!ino && c->lkerr) ? -EIO : -1;   /* §15.9 item 2 */
     if (ino && !is_dir) {
         out->size = rd32(inode, 4) | ((uint64_t)rd32(inode, 108) << 32);
         out->cookie = ino;

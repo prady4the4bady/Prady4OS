@@ -1340,8 +1340,9 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] replay\n[ext4] read-only\n[ext4] journal aborted\n[ext4] release failed')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@: ---- DDR-1218 A8 N5: the close in N4 took its inode off the orphan list
-	@if dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep -q 'First orphan inode'; then \
-	  echo "[ext4w] FAIL N5: the orphan list is not empty after boot 1"; dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep 'orphan'; exit 1; fi; \
+	@h=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null) || { echo "[ext4w] FAIL N5: inspection failed, dumpe2fs -h returned nonzero"; exit 1; }; \
+	  if echo "$$h" | grep -q 'First orphan inode'; then \
+	  echo "[ext4w] FAIL N5: the orphan list is not empty after boot 1"; echo "$$h" | grep 'orphan'; exit 1; fi; \
 	  echo "[ext4w] N5 ok: no First orphan inode after boot 1"
 	@: ---- host, on a copy: J1, E3, E4
 	cp $(EXT4W_IMG) build/ext4-crash.img
@@ -1511,10 +1512,11 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[ext4w] O2 ok: the mount replayed, then freed one orphan"
 	@rc=0; e2fsck -fn $(EXT4W_IMG) > $(E4W_D)/o3-fsck.txt 2>&1 || rc=$$?; \
-	  f=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^Filesystem features: *//p'); \
+	  h=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null) || { echo "[ext4w] FAIL O3: inspection failed, dumpe2fs -h returned nonzero"; exit 1; }; \
+	  f=$$(echo "$$h" | sed -n 's/^Filesystem features: *//p'); \
 	  [ $$rc -eq 0 ] || { echo "[ext4w] FAIL O3: e2fsck -fn rc=$$rc"; cat $(E4W_D)/o3-fsck.txt; exit 1; }; \
 	  case " $$f " in *" needs_recovery "*) echo "[ext4w] FAIL O3: needs_recovery still set ($$f)"; exit 1;; esac; \
-	  if dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep -q 'First orphan inode'; then echo "[ext4w] FAIL O3: the orphan list is not empty"; exit 1; fi; \
+	  if echo "$$h" | grep -q 'First orphan inode'; then echo "[ext4w] FAIL O3: the orphan list is not empty"; exit 1; fi; \
 	  if grep -q 'does not match checksum\|descriptor checksums are invalid\|Block bitmap differences\|Free blocks count wrong\|Inode bitmap differences\|Free inodes count wrong\|invalid unused inodes count\|passes checks but fails checksum\|Unattached inode\|ref count is\|Directories count wrong\|'"'"'\.\.'"'"' in \|i_blocks is' $(E4W_D)/o3-fsck.txt; then echo "[ext4w] FAIL O3: e2fsck -fn reported a fault"; cat $(E4W_D)/o3-fsck.txt; exit 1; fi; \
 	  echo "[ext4w] O3 ok: e2fsck -fn rc=0 and clean, no orphan, no needs_recovery"
 	@: ---- boot 8b: DDR-1218 §15.8 O4 O5, a cyclic orphan list is refused before anything is freed
