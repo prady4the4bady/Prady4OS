@@ -1481,7 +1481,8 @@ static int ext4_create(void *ctx, const char *path, struct vfs_file *out) {
     if (r != -ENOENT)
         goto out;
     r = e4_dir_scan(c, din, s, 1, 0, e4_rec(nl), &pb, &off, &prev);
-    int grow = r == -ENOENT;                       /* W28: -ENOSPC instead */
+    if (r == -ENOENT) r = -ENOSPC; /* MUTANT W28 */
+    int grow = 0;
     if (r != 0 && !grow)
         goto out;
     uint32_t ino = 0;
