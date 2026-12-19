@@ -938,8 +938,7 @@ static int e4_ext_add(uint8_t *eh, uint32_t lb, uint64_t pb) {
             return 0;
         }
     }
-    if (n >= mx)
-        return -EFBIG;                             /* W12: drop this check */
+    /* MUTANT W12: fifth-extent check removed */
     uint8_t *x = eh + 12 + 12 * (uint32_t)n;
     wr32(x, 0, lb);
     wr16(x, 4, 1);
