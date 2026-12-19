@@ -409,7 +409,8 @@ E3's own `e2fsck -fy rc=0` and `-fn rc=0` stay as they are, after H1-H6. `dfree`
 
 | Mutant | Change | Target arm |
 |---|---|---|
-| W8 | allocation does not set the bitmap bit | H1 |
+| W8 | allocation does not set the bitmap bit | G2 (measured; see below) |
+| W8b | truncate frees a block but leaves its bitmap bit set | H1 |
 | W9 | the group descriptor's free count is not changed | H2 |
 | W10 | the free count is changed in the in-memory superblock but not in the journaled block 0 | R2 (`Free blocks count wrong (`) |
 | W11 | the bitmap checksum is not recomputed | H4 |
@@ -420,6 +421,8 @@ E3's own `e2fsck -fy rc=0` and `-fn rc=0` stay as they are, after H1-H6. `dfree`
 | W16 | the superblock block is not added to the transaction (it is written in place outside the journal) | R1 (`blocks=3`) |
 | W17 | a new block the write does not cover is not written (a grow's zero-fill) | G4 |
 | W18 | the old last block's tail past the old size is not zeroed | G5 |
+
+[Certain] W8 was aimed at H1 and lands on G2, measured on the P2a code commit `ba24a42` (local screen, QEMU TCG): G2 printed `ext=1 dfree=8` against `ext=4`. With the bit never set, the goal scan hands the next file the block it just gave the previous one, so the interleaved writes of `/W4.TXT` and `/W5.TXT` extend one contiguous run each and every file ends in a single extent; the boot-1 sentinel fails before the host checks run. H1 therefore had no mutant, and W8b (added after the screen) gives it one: the counts still move, so G3 passes and H4 sees a consistent checksum, and e2fsck reports the stale bits as `Block bitmap differences:  -(1295--1296)`. The other ten landed where the table says. H3 and H6 have no mutant of their own: H3 for the reason below, and H6 checks the same bytes G5 reads in the guest, which W18 reaches first.
 
 W10 targets R2, not H3. After a normal commit the journal close writes the in-memory page to block 0, which repairs the stale journaled copy, and boot 1's crashed transaction (C1) does not touch block 0. Only a replay of an allocating transaction (boot 6) exposes the stale copy.
 
