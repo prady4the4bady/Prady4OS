@@ -302,6 +302,9 @@ void vfs_yieldstall_wait(void);
  * transaction stops after its commit block); -EPERM unless the boot selected
  * the ext4w probe. f is any open file (the probe's fd). */
 #define VFS_PC_E4CRASH 9
+/* DDR-1218 A7 §14.3: test-only. The in-line extent count of f's ext4 inode;
+ * -EPERM unless the boot selected ext4w or ext4w3, -ENOSYS off ext4. */
+#define VFS_PC_E4EXT   10
 int      vfs_fsync(const struct vfs_file *f);
 int      vfs_sync_all(void);
 uint64_t vfs_pcache_shrink(uint64_t want);

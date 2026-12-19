@@ -93,7 +93,7 @@ A mount is **writable** only if all of these hold; otherwise it stays read-only 
 - **`write` within the file's current size** (overwrite in place): data blocks found through `e4_bmap` are rewritten (read-modify-write for a partial block); the inode's `i_mtime`/`i_ctime` change in one journaled block. A write that would extend the file returns `-EFBIG` in P1 (honest: allocation is P2). `shared_write` stays 0 until P2.
 - Writable mount state: one journal context (`struct e4j`) in `struct ext4_ctx`, initialised in `ext4_mount` (every field, kmalloc does not zero).
 
-### 2.6 P2 outline (amended before code)
+### 2.6 P2 outline (amended before code; split into P2a and P2b by Amendment 7, §14)
 
 Allocation: `create`, extending `write`, `truncate`, `unlink`, with block and inode bitmaps, group descriptor and superblock free counts, depth-0 extents (at most 4; a fifth extent is `-EFBIG`, depth-1 trees are P3), linear directory insert and delete with the tail checksum (a directory with `EXT4_INDEX_FL` is refused with `-EROFS`), and revoke records for freed metadata blocks. The open-but-unlinked rule (DDR-1213 P2b) uses ext4's own orphan list (`s_last_orphan` chained through `i_dtime`), so a crash leaves what e2fsck expects. The amendment names the arms and mutants.
 
@@ -318,6 +318,139 @@ The existing `s_maxlen > jlen` refusal is unchanged. Both outcomes are read-only
 **Not gated.** Refusal 2, recorded in §6.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 14. Amendment 7 (before P2 code): P2 is split; P2a is block allocation
+
+§2.6 lists P2 as one step: create, extending write, truncate, unlink, both bitmaps, directory insert and delete, and the orphan list. That is two separable features:
+- **blocks:** extending write and truncate, which touch only the file's own inode, the block bitmap, the group descriptor and the superblock;
+- **names and inodes:** create and unlink, which add the inode bitmap, directory blocks and the orphan list.
+
+One feature per PR, so P2 becomes **P2a (blocks, this amendment)** and **P2b (names and inodes)**. P2b is amended, with its own arms and mutants, before its code. Nothing in P1 changes.
+
+### 14.1 What P2a writes
+
+The write-mount policy (§2.1) is unchanged. Every P2a operation is still one JBD2 transaction (§2.3) with the same step order. Step 2 (data, then flush) now also covers newly allocated blocks, so a crash before the commit leaves blocks written but not allocated. e2fsck treats such blocks as free, so they are harmless.
+
+- **Extending `write`** (`off + len` > `i_size`):
+  - Allocates the blocks from the old last block to the new last block.
+  - Bytes between the old `i_size` and `off` are written as zeros. P2a creates no holes, because `ext4_read` stops at an unmapped block.
+  - Updates `i_size` (lo and hi), `i_blocks` and the extents in the same transaction as the bitmap.
+  - A start past `i_size` is allowed; the gap is zero-filled.
+- **`truncate`** (new `.truncate`):
+  - Shrinking frees every block past the new last block, trims or removes the extents, and updates `i_size` and `i_blocks`.
+  - Growing allocates zeroed blocks, as an extending write does.
+  - Length 0 leaves an empty extent header (`eh_entries = 0`).
+- **`free_units`** (new `.free_units`, DDR-1213 P2b's optional op, for the gate): the free block count of the in-memory superblock (`c->j.sbpg`). The allocator writes the new count into the transaction's copy of block 0 (a copy of the in-memory page) and holds it as pending. The in-memory page takes it only once the commit block is durable: §2.3 step 3 writes the in-memory page straight to block 0 before the commit, so applying the count earlier would leave a crash before the commit with a block 0 that claims blocks the bitmap never took. So the guest's `dfree` follows the in-memory count after each commit, and the on-disk counts (group descriptor, block 0) are checked only by the host (H2, H3).
+- **`shared_write`** stays 0. It is about writing back shared mappings, not about allocation, so it is not P2a's concern.
+
+### 14.2 The allocator
+
+- **Goal block:** one past the physical end of the file's last extent; for an empty file, the first block after the inode's group's inode table.
+- **Scan:** from the goal to the end of the group's block range, then from the group's first data block back to the goal, then each later group in turn and wrapping round. The first free bit wins, so the result is deterministic for a given image and order of operations.
+- **Group selection:** only groups whose `bg_flags` lack `BLOCK_UNINIT` are used. Initialising an uninitialised bitmap is P3. When no initialised group has room, the result is `-ENOSPC`.
+- **Extents:** an allocated run that continues the last extent physically (and keeps it ≤ 32768 blocks) extends that extent. Otherwise it becomes a new extent. A fifth extent, or a write into a file whose header has depth > 0, is `-EFBIG`. The check runs before any block is allocated or any data byte moves.
+- **Uninitialised extents:**
+  - `ext4_write` into an uninitialised extent stays `-EFBIG`, as in P1.
+  - An extending write or truncate on a file with any uninitialised extent is also `-EFBIG`, so P2a never has to split one or free through one. (Review fix, Codex on #220: the first code checked only the last extent. A shrink across an uninitialised extent earlier in the file then read its raw `ee_len`, which ext4 stores as 32768 plus the length, and would have cleared bitmap bits for up to 32768 blocks the file does not own.)
+- **Per-group updates, in the transaction:**
+  - the bitmap block: bits set or cleared, and its checksum recomputed as `bg_block_bitmap_csum_lo`/`_hi` = crc32c(`fsseed`, bitmap, `blocks_per_group / 8`);
+  - the group descriptor block: `bg_free_blocks_count_lo`/`_hi` updated, `bg_checksum` recomputed (the low 16 bits of crc32c(`fsseed`, le32 group, the descriptor with the checksum field zeroed));
+  - block 0: `s_free_blocks_count_lo`/`_hi` updated, superblock checksum recomputed;
+  - the inode-table block: extents, size, `i_blocks`, `i_mtime`/`i_ctime`, inode checksum.
+- **Transaction size:** one group costs at most 4 journaled blocks. A transaction that would exceed `E4J_MAX` (16) is refused with `-EFBIG` before anything is allocated. On the gate image there is one group.
+- **Freed blocks:** in P2a these are only data blocks, which are never journaled (ordered data, §2.3). So no revoke record is needed: a later replay can never write a stale journal copy over a freed data block. Revoke records are needed once a journaled metadata block (a directory or extent-tree block) can be freed, which first happens in P3 (rmdir, depth-1 trees).
+
+### 14.3 Gate: `smoke-fs-ext4w` grows; one arm changes target
+
+The gate stays one gate on shard 5. Boot 1 gains guest arms, the host gains checks after boot 1, and a new boot pair (5 and 6; A6 took boot 4) crashes an extending write.
+
+**E2X is retargeted (not loosened).** P1's E2X asserted that a write past the end is `-EFBIG`. That is P1's refusal of allocation, which P2a removes by design. The arm keeps its name and its errno and now asserts P2a's remaining refusal: a one-block append to `/W4.TXT` after G2, which needs a fifth extent because its goal block is `/W5.TXT`'s last, is `-EFBIG`, and the free-unit count is unchanged afterwards. The line becomes `PRADYOS_E4W_E2X r=-27 free=same`. This is the same kind of check as before (one exact errno, nothing written), aimed at the refusal that still exists.
+
+**New guest arms (boot 1, before the crash hook):**
+
+| Arm | Line | Proves |
+|---|---|---|
+| G1 | `PRADYOS_E4W_G1 wr=10000 size=10000 rd=ok dfree=3` | an extending write into the empty `/W3.TXT` (host-created) allocates exactly 3 blocks and reads back byte-exact |
+| G2 | `PRADYOS_E4W_G2 ext=4 dfree=8` | four rounds of one-block appends, `/W4.TXT` then `/W5.TXT`, use 8 blocks and leave `W4` with exactly 4 extents (its goal block was taken each time) |
+| G3 | `PRADYOS_E4W_G3 size=4096 dfree=-2` | `truncate(/W3.TXT, 4096)` frees exactly 2 blocks |
+| G4 | `PRADYOS_E4W_G4 size=6000 rd=zeros` | `truncate(/W3.TXT, 6000)` grows it, and bytes 4096..5999 read as zero |
+| G5 | `PRADYOS_E4W_G5 off=12288 size=12289 gap=zeros` | after pattern bytes are written over 4096..5999 and `/W3.TXT` is truncated to 5000, a one-byte write at 12288 leaves bytes 5000..12287 zero |
+
+G4 and G5 check two different zero-fills, and neither is vacuous:
+- **G4, new blocks.** G3 frees `W3`'s second and third blocks, which still hold G1's pattern bytes, and the goal rule (§14.2) gives the second back to G4. A grow that does not write the new block leaves the pattern on the device.
+- **G5, the old last block's tail.** The shrink to 5000 does not zero bytes 5000..8191 of the second block, which hold the pattern G5's setup wrote. Growing must zero them. A grow that skips the tail shows the pattern in the gap.
+
+A missing `memset` alone would not do as a mutant: the code builds each block in a scratch page, so dropping it writes stale memory, not the device's old bytes. The two mutants (W17, W18) therefore remove the writing of a new block the write does not cover and the zeroing of the old block's tail.
+
+`dfree` is the change in `free_units` across the operation. The extent count in G2 comes from a new test-only probe op, `VFS_PC_E4EXT` (op 10 of `SYS_PCACHE_PROBE`). Like op 9, it returns `-EPERM` unless the boot selected `ext4w`.
+
+**New host checks after boot 1**, on J1's `e2fsck -fy` output and the replayed copy that E3 checks. They run before E3's `rc=0` test, so a mutant reaches the arm that names its fault. H4 runs first: [Certain] measured on a copy of the gate image (e2fsprogs 1.47.0), a stale bitmap checksum prints `Block bitmap differences: Group 0 block bitmap does not match checksum.`, which also contains H1's string. The order is H4, H1, H2, H3, H5, then H6:
+
+| Arm | Fails when the e2fsck -fn output (or debugfs) shows |
+|---|---|
+| H1 | `Block bitmap differences` |
+| H2 | `Free blocks count wrong for group` |
+| H3 | `Free blocks count wrong (` (the superblock's count) |
+| H4 | `does not match checksum` (a bitmap checksum) or `descriptor checksums are invalid` (a descriptor checksum), both measured |
+| H5 | `i_blocks is` |
+| H6 | debugfs `stat /W3.TXT` shows size 12289, and `cat` hashes to 5000 pattern bytes (`'a' + i % 26`), 7288 zeros, then `Z` |
+
+E3's own `e2fsck -fy rc=0` and `-fn rc=0` stay as they are, after H1-H6. `dfree` is free units before minus after, so allocation is positive and freeing negative.
+
+**New boots 5 and 6** (after E8, on a fresh copy of the gate image):
+- Boot 5 runs a third build of the probe, phase 3 (`QEMU_PROBES=ext4w3`, pack name `e4wtest3`). It arms the crash hook and writes 4096 pattern bytes at offset 4096 of the empty `/W6.TXT` (`[ext4] crash-after-commit seq=`). `sys_write` passes at most 4096 bytes to the filesystem per call, so an 8192-byte write would be two transactions and the hook would stop the first. This one write is a single transaction that allocates two blocks, the zero-filled gap block and the data block, so R1 expects size 8192, 4096 zeros, then the pattern. `VFS_PC_E4CRASH` and `VFS_PC_E4EXT` accept `ext4w3` as well as `ext4w`.
+- Boot 6 mounts the crashed image (replay: `[ext4] replay txns=1 blocks=4 revoked=0 ok`) and runs phase 2, which now also prints `PRADYOS_E4W_R1 size=<n> rd=ok|bad` for `/W6.TXT`. Every phase-2 boot prints the line; only boot 6's sentinel requires `size=8192 rd=ok`.
+- The host then requires `e2fsck -fn rc=0` with no `needs_recovery`, and none of H1-H4's strings in that output, as arm R2.
+- `blocks=4` is the bitmap, the descriptor, block 0 and the inode block. It is exact, so a transaction that leaves one out fails R1's replay line.
+
+**Gate image and probe pack.** `ext4w-image` gains empty `/W3.TXT` to `/W6.TXT` (the earlier arms find their blocks with `debugfs bmap`, so moved block numbers change nothing). Truncate is `SYS_FTRUNCATE` (94). The probe pack grows from 10 to 11 programs (`e4wtest3`), so smoke-probepack's exact count becomes `n=11`.
+
+### 14.4 Mutants (P2a), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W8 | allocation does not set the bitmap bit | G2 (measured; see below) |
+| W8b | truncate frees a block but leaves its bitmap bit set | H1 |
+| W9 | the group descriptor's free count is not changed | H2 |
+| W10 | the free count is changed in the in-memory superblock but not in the journaled block 0 | R2 (`Free blocks count wrong (`) |
+| W11 | the bitmap checksum is not recomputed | H4 |
+| W12 | the fifth-extent check is removed | E2X |
+| W13 | an extending write does not update `i_size` | G1 |
+| W14 | `i_blocks` is not updated | H5 |
+| W15 | truncate-shrink clears the bits but changes neither free count | G3 (`dfree=0`) |
+| W16 | the superblock block is not added to the transaction (it is written in place outside the journal) | R1 (`blocks=3`) |
+| W17 | a new block the write does not cover is not written (a grow's zero-fill) | G4 |
+| W18 | the old last block's tail past the old size is not zeroed | G5 |
+
+[Certain] W8 was aimed at H1 and lands on G2, measured on the P2a code commit `ba24a42` (local screen, QEMU TCG): G2 printed `ext=1 dfree=8` against `ext=4`. With the bit never set, the goal scan hands the next file the block it just gave the previous one, so the interleaved writes of `/W4.TXT` and `/W5.TXT` extend one contiguous run each and every file ends in a single extent; the boot-1 sentinel fails before the host checks run. H1 therefore had no mutant, and W8b (added after the screen) gives it one: the counts still move, so G3 passes and H4 sees a consistent checksum, and e2fsck reports the stale bits as `Block bitmap differences:  -(1295--1296)`. The other ten landed where the table says. H3 and H6 have no mutant of their own: H3 for the reason below, and H6 checks the same bytes G5 reads in the guest, which W18 reaches first.
+
+W10 targets R2, not H3. After a normal commit the journal close writes the in-memory page to block 0, which repairs the stale journaled copy, and boot 1's crashed transaction (C1) does not touch block 0. Only a replay of an allocating transaction (boot 6) exposes the stale copy.
+
+Vacuity check, written before the code (NON-NEGOTIABLE 3). On the P1 tree:
+- G1 to G5 fail, because extending writes and truncate do not exist;
+- E2X in its new form fails (P1 returns `-EFBIG` for any extending write, but `free=same` needs `free_units`, which P1 lacks);
+- R1 fails, because P1's extending write is refused before the crash hook.
+
+H1 to H5 pass on P1, as they must: P1 allocates nothing. Their strength comes from the mutants, not from the P1 tree.
+
+### 14.5 Size and not gated
+
+- Size: the allocator and truncate are about 4 to 6 KiB of `kernel.bin`; the probe grows inside the probe pack (DDR-1215), so it adds nothing to `kernel.bin`. Measured in CI on the code commit.
+- Not gated, added to §6:
+  - more than one block group: the gate image has one group, and building a multi-group writable image under 16 MiB needs non-default mkfs geometry;
+  - the `BLOCK_UNINIT` skip;
+  - the `E4J_MAX` refusal for a transaction spanning many groups;
+  - `-ENOSPC`, because the gate image never fills;
+  - ordered-data timing for newly allocated blocks (as in §6);
+  - extending or truncating a file with any uninitialised extent (`-EFBIG`), because mkfs and debugfs `write` do not create uninitialised extents on the gate image.
+
+### 14.5a Measured before code: block 0 stays in the transaction
+
+[Certain] Measured on a copy of the gate image (e2fsprogs 1.47.0): with only the superblock's `s_free_blocks_count` stale (debugfs `ssv free_blocks_count`, 100 below the true count), `e2fsck -fn` prints `Free blocks count wrong (2702, counted=2802).` and exits 0, but `e2fsck -fy` fixes it and exits 1. E3 requires `-fy` rc 0 on the crashed copy, whose superblock is whatever the replay left. So the superblock's free count is journaled with the bitmap, the descriptor and the inode block (§14.2), and R1's exact `blocks=4` stands. Leaving block 0 out of the transaction, as Linux does at run time, would turn E3 red after every crashed allocation; W16 is that mutant.
+
+### 14.6 P2b outline (amended before its code)
+
+`create` and `unlink`, the inode bitmap (with `INODE_UNINIT` groups skipped, as `BLOCK_UNINIT` ones are), linear directory insert and delete with the directory block's tail checksum (a directory with `EXT4_INDEX_FL` is `-EROFS`), and the open-but-unlinked rule through ext4's own orphan list (`s_last_orphan` chained through `i_dtime`). Its arms and mutants come in its own amendment.
 
 ## 7. Stop-list check
 

@@ -8890,3 +8890,33 @@ QEMU (TCG) only, not verified on real hardware.
 - `e4j_init` refuses a journal whose `s_first` is 0, at or past `s_maxlen`, or leaves fewer than `E4J_MAX + 2` blocks (`s_maxlen - s_first`, no 32-bit wrap), and a nonzero `s_start` outside `[s_first, s_maxlen)`. Refusal line `[ext4] read-only: journal geometry`.
 - New arm E8 (boot 4 of `smoke-fs-ext4w`): `s_first = 0xFFFFFFF0` with a valid v3 checksum must be refused. `tools/ci/jsb_setseq.py` takes an optional `FIRST`. Mutant W22 aims at E8.
 - The `s_start` refusal is not gated (DDR-1218 §6). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 P2a (ext4 block allocation, Amendment 7)
+
+- ext4 files can grow and shrink. `ext4_write` past the end allocates
+  blocks from the inode's group bitmap (goal: the end of the last extent,
+  else the end of the group's inode table), adds them to the inode's
+  in-inode extents (at most four; a fifth returns `-EFBIG`), and journals
+  the bitmap, the group descriptor (free count, bitmap and descriptor
+  checksums), block 0 (superblock free count) and the inode in one
+  transaction. `ftruncate` frees whole blocks past the new size and zeroes
+  the tail of the last block. The superblock count is applied in memory
+  only after a durable commit.
+- New VFS probe op 10 (`VFS_PC_E4EXT`, extent count; refused outside the
+  `ext4w` and `ext4w3` probes). New probe program `e4wtest3` in the probe
+  pack (`n=11`).
+- `smoke-fs-ext4w` arms G1 to G5 and E2X in boot 1, host arms H1 to H6
+  after it (`e2fsck -fn` fault strings, file size and SHA-256), boots 5 and
+  6 for a crash after commit of a growing write (R1), and R2 (`e2fsck -fn`
+  clean after the replay). Mutants W8 to W18 aim at these arms.
+- `kernel.bin` 1,819,200 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 P2a review fix (Codex on #220)
+
+- `e4_eh_ok` refused only an uninitialised *last* extent. A truncate on a
+  file with an uninitialised extent earlier in its list read that extent's
+  raw `ee_len` (32768 plus the length) and would have freed up to 32768
+  blocks the file does not own. It now refuses any uninitialised extent
+  (`-EFBIG`), as DDR-1218 §14.2 now states. Not gated (§14.5): the gate
+  image has no uninitialised extents.
+- QEMU (TCG) only, not verified on real hardware.

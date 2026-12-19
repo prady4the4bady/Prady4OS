@@ -227,15 +227,16 @@ USER_SHAKE_SRC  := user/shaketest.c      # DDR-1052: FIPS 202 SHA-3/SHAKE KAT pr
 USER_SHAKE_ELF  := build/shaketest.elf
 USER_MLDSA_SRC  := user/mldsatest.c      # DDR-1054: FIPS 204 ML-DSA-44 keyGen KAT probe
 USER_MLDSA_ELF  := build/mldsatest.elf
-USER_E4W_SRC    := user/e4wtest.c        # DDR-1218: ext4 journaled write (built 2x, -DE4W_PHASE)
+USER_E4W_SRC    := user/e4wtest.c        # DDR-1218: ext4 journaled write (built 3x, -DE4W_PHASE)
 USER_E4W1_ELF   := build/e4wtest1.elf
 USER_E4W2_ELF   := build/e4wtest2.elf
+USER_E4W3_ELF   := build/e4wtest3.elf    # DDR-1218 A7: boot 5's crashed allocation
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
 # NAME=ELF; NAME is the pin name main.c's probe_spawn() asks for.
 PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   sha512test=$(USER_SHA512_ELF) aeadtest=$(USER_AEAD_ELF) ed25519test=$(USER_ED25519_ELF) \
   sha256test=$(USER_SHA256_ELF) shaketest=$(USER_SHAKE_ELF) mldsatest=$(USER_MLDSA_ELF) \
-  e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF)
+  e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF) e4wtest3=$(USER_E4W3_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -700,6 +701,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W1_ELF) build/e4wtest1.o
 	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=2 -c $(USER_E4W_SRC) -o build/e4wtest2.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W2_ELF) build/e4wtest2.o
+	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=3 -c $(USER_E4W_SRC) -o build/e4wtest3.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W3_ELF) build/e4wtest3.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_LOCKBOX_ELF) build/lockboxtest.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c kernel/crypto/hkdf.c -o build/hkdf_user.o
@@ -1203,9 +1206,10 @@ ext4w-image:
 	@mkdir -p build/ext4wroot
 	head -c 8192 /dev/zero | tr '\000' A > build/ext4wroot/W1.TXT
 	head -c 4096 /dev/zero | tr '\000' B > build/ext4wroot/W2.TXT
+	: > build/ext4wroot/W3.TXT; : > build/ext4wroot/W4.TXT; : > build/ext4wroot/W5.TXT; : > build/ext4wroot/W6.TXT
 	rm -f $(EXT4W_IMG)
 	mkfs.ext4 -q -F -b 4096 -d build/ext4wroot $(EXT4W_IMG) 16M
-	@echo "ext4w: $(EXT4W_IMG) (16 MiB, ext4 defaults, /W1.TXT /W2.TXT)"
+	@echo "ext4w: $(EXT4W_IMG) (16 MiB, ext4 defaults, /W1.TXT /W2.TXT, empty /W3.TXT to /W6.TXT)"
 
 # Kernel boot gate: proves the kernel boots and prints its sentinel. Deliberately
 # does NOT depend on the FAT image — the kernel gate must not fail just because a
@@ -1309,6 +1313,9 @@ smoke-fs-ext4: $(IMG) fat-image sfs-image ext4-image
 # (E6), and the host sees a closed, consistent volume (E5). Boot 3 mounts a
 # fresh image whose journal debugfs wrote, with a revoke (J3). Boot 4 mounts
 # a fresh image whose journal s_first is 0xFFFFFFF0: refused (E8, A6).
+# DDR-1218 A7 (P2a): boot 1 also allocates and truncates (G1-G5, E2X), the
+# host checks the replayed copy's bitmaps, counts and checksums (H1-H6),
+# and boots 5 and 6 crash and replay an allocating transaction (R1, R2).
 # Every boot names its ext4 image through QEMU_EXT4_IMG (DDR-1218 §3.1).
 E4W_D := build/gatelogs/ext4w
 smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
@@ -1323,7 +1330,7 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	@: ---- boot 1: write, then crash after the commit of fchmod W2 0604
 	TIMEOUT_S=120 QEMU_PROBES=ext4w QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot1.log KEEP_SERIAL=1 \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_E1 mode=0600 r=0 .\nPRADYOS_E4W_E2 wr=4096 rd=ok .\nPRADYOS_E4W_E2X r=-27 .\nPRADYOS_E4W_ARMED r=0 .\n[ext4] crash-after-commit seq=')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_E1 mode=0600 r=0 .\nPRADYOS_E4W_E2 wr=4096 rd=ok .\nPRADYOS_E4W_G1 wr=10000 size=10000 rd=ok dfree=3 .\nPRADYOS_E4W_G2 ext=4 dfree=8 .\nPRADYOS_E4W_E2X r=-27 free=same .\nPRADYOS_E4W_G3 size=4096 dfree=-2 .\nPRADYOS_E4W_G4 size=6000 rd=zeros .\nPRADYOS_E4W_G5 off=12288 size=12289 gap=zeros .\nPRADYOS_E4W_ARMED r=0 .\n[ext4] crash-after-commit seq=')" \
 	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] replay\n[ext4] read-only\n[ext4] journal aborted')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@: ---- host, on a copy: J1, E3, E4
@@ -1333,6 +1340,19 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  m=$$(debugfs -R 'stat /W2.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Mode: *\(0[0-7]*\).*/\1/p'); \
 	  [ "$$m" = "0604" ] || { echo "[ext4w] FAIL J1: /W2.TXT mode=$$m after replay (want 0604)"; exit 1; }; \
 	  echo "[ext4w] J1 ok: e2fsck replayed the PRADYOS transaction, /W2.TXT mode=0604"
+	@: ---- DDR-1218 A7: H4 H1 H2 H3 H5 on J1 e2fsck -fy output, then H6
+	@o=$(E4W_D)/j1-fsck.txt; \
+	  if grep -q 'does not match checksum\|descriptor checksums are invalid' $$o; then echo "[ext4w] FAIL H4: a bitmap or descriptor checksum"; cat $$o; exit 1; fi; \
+	  if grep -q 'Block bitmap differences' $$o; then echo "[ext4w] FAIL H1: block bitmap differences"; cat $$o; exit 1; fi; \
+	  if grep -q 'Free blocks count wrong for group' $$o; then echo "[ext4w] FAIL H2: a group free count"; cat $$o; exit 1; fi; \
+	  if grep -q 'Free blocks count wrong (' $$o; then echo "[ext4w] FAIL H3: the superblock free count"; cat $$o; exit 1; fi; \
+	  if grep -q 'i_blocks is' $$o; then echo "[ext4w] FAIL H5: i_blocks"; cat $$o; exit 1; fi; \
+	  echo "[ext4w] H4 H1 H2 H3 H5 ok: e2fsck -fy reported no checksum, bitmap, count or i_blocks fault"
+	@s=$$(debugfs -R 'stat /W3.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Size: *\([0-9]*\).*/\1/p' | head -1); \
+	  got=$$(debugfs -R 'cat /W3.TXT' build/ext4-crash.img 2>/dev/null | sha256sum | cut -c1-64); \
+	  want=$$(python3 -I -c 'import sys; sys.stdout.buffer.write(bytes(97 + i % 26 for i in range(5000)) + bytes(7288) + b"Z")' | sha256sum | cut -c1-64); \
+	  [ "$$s" = "12289" ] && [ "$$got" = "$$want" ] || { echo "[ext4w] FAIL H6: /W3.TXT size=$$s bytes=$$got"; exit 1; }; \
+	  echo "[ext4w] H6 ok: /W3.TXT size 12289, 5000 pattern bytes, zeros, then Z"
 	@grep -qx 'rc=0' $(E4W_D)/j1-fsck.txt || { echo "[ext4w] FAIL E3: J1's e2fsck -fy repaired something"; cat $(E4W_D)/j1-fsck.txt; exit 1; }; \
 	  rc=0; e2fsck -fn build/ext4-crash.img > $(E4W_D)/e3-fsck.txt 2>&1 || rc=$$?; \
 	  [ $$rc -eq 0 ] || { echo "[ext4w] FAIL E3: e2fsck -fn rc=$$rc"; cat $(E4W_D)/e3-fsck.txt; exit 1; }; \
@@ -1392,7 +1412,25 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\n[ext4] replay\n[ext4] journal aborted')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[ext4w] E8 ok: s_first=0xFFFFFFF0 refused, mount read-only"
-	@echo "[ext4w] PASS: E1 E2 E2X C1 J1 E3 E4 E7 J2 E6 E5 J3 J4 E8"
+	@: ---- boots 5 and 6: DDR-1218 A7 R1 R2, an allocating transaction crashed, then replayed
+	$(MAKE) --no-print-directory ext4w-image
+	TIMEOUT_S=120 QEMU_PROBES=ext4w3 QEMU_EXT4_IMG=$(EXT4W_IMG) \
+	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot5.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_ARMED r=0 .\n[ext4] crash-after-commit seq=')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\nR0 returned\n[ext4] replay\n[ext4] read-only\n[ext4] journal aborted')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	TIMEOUT_S=120 QEMU_PROBES=ext4w2 QEMU_EXT4_IMG=$(EXT4W_IMG) \
+	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot6.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=1 blocks=4 revoked=0 ok\nPRADYOS_E4W_R1 size=8192 rd=ok .\nPRADYOS_E4W_DONE phase=2 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only\n[ext4] journal aborted')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@rc=0; e2fsck -fn $(EXT4W_IMG) > $(E4W_D)/r2-fsck.txt 2>&1 || rc=$$?; \
+	  f=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^Filesystem features: *//p'); \
+	  [ $$rc -eq 0 ] || { echo "[ext4w] FAIL R2: e2fsck -fn rc=$$rc"; cat $(E4W_D)/r2-fsck.txt; exit 1; }; \
+	  case " $$f " in *" needs_recovery "*) echo "[ext4w] FAIL R2: needs_recovery still set ($$f)"; exit 1;; esac; \
+	  if grep -q 'does not match checksum\|descriptor checksums are invalid\|Block bitmap differences\|Free blocks count wrong' $(E4W_D)/r2-fsck.txt; then echo "[ext4w] FAIL R2: e2fsck -fn reported a fault"; cat $(E4W_D)/r2-fsck.txt; exit 1; fi; \
+	  echo "[ext4w] R2 ok: e2fsck -fn rc=0 and clean, no needs_recovery"
+	@echo "[ext4w] PASS: E1 E2 G1 G2 E2X G3 G4 G5 C1 J1 H4 H1 H2 H3 H5 H6 E3 E4 E7 J2 E6 E5 J3 J4 E8 R1 R2"
 
 smoke-rootmount: $(IMG) fat-image sfs-image ext4-image
 	TIMEOUT_S=90 \
@@ -4206,7 +4244,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=10\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=11\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"
