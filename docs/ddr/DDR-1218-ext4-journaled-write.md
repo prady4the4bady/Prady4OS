@@ -179,6 +179,7 @@ W2 and W3 share J1 (each also lands on J2: the kernel's replay needs the commit 
 - The read-only fallback for each refused feature in §2.1 except `metadata_csum`, which W5 covers (§3.1).
 - The journal-full refusal (`-ENOSPC`), unreachable with `E4J_MAX = 16`.
 - Timestamps' exact values (only that the operation succeeds and e2fsck is clean).
+- The journal abort after a failed commit (Amendment 3, §10): QEMU cannot fail a block write on request.
 
 ## 8. Amendment 1 (before the code commit): the journal is mapped through its extent list
 
@@ -213,6 +214,29 @@ Enlarging the gate image until mkfs made one extent was rejected: it would fit t
 - J1 keeps only what it proves: the journal was recovered, and `/W2.TXT` reads `0604` afterwards.
 - The host blocks drop `set -e`. Every check already has its own `|| { echo "[ext4w] FAIL <arm>: ..."; exit 1; }`, so an unexpected failure now reaches that line instead of exiting without naming an arm.
 - W1's target stays E3. The mutant branches are rebuilt on the head that carries this amendment, and W1 is screened again locally.
+
+## 10. Amendment 3 (review of #218, before the fix): a failed commit aborts the journal
+
+**Finding.** Codex on #218 (thread 4986834573, P1): if a home-block write in step 5 fails after the commit block is durable, `e4j_commit` returns `-EIO` but the mount stays writable. The next transaction starts again at `s_first` and overwrites the only copy of the committed one. If the failed checkpoint left a home block unwritten, that change is lost when the later transaction closes the journal.
+
+**Mechanism.** [Certain] From the code at `350b6d3`, `kernel/fs/ext4/ext4.c` `e4j_commit`:
+- every transaction is written from `c->j.first`;
+- every `goto out` returns `-EIO` and leaves `c->j.on` set;
+- `ext4_setmode` and `ext4_write` test only `c->j.on`.
+
+So a failure after `c->j.seq = T + 1` leaves transaction T in the journal, with `INCOMPAT_RECOVER` set, while the mount goes on accepting transactions that overwrite it. The same holds when the commit block's write or its flush reports failure: the block may be on disk or not, and the code cannot tell which.
+
+**Decision.** Any I/O failure inside `e4j_commit` aborts the journal, as Linux does on a journal I/O error:
+- a new field `c->j.abort` (zeroed with the rest of `struct ext4_ctx` by `ext4_mount`'s `memset`) is set to 1;
+- one line is printed, `[ext4] journal aborted: read-only until remount`;
+- from then on `ext4_setmode` and `ext4_write` return `-EROFS`, the same answer as a read-only mount;
+- nothing on disk is touched after the failure. The journal superblock still points at the transaction and `INCOMPAT_RECOVER` is still set, so the next mount's replay (§2.4) recovers T if its commit block reached the disk, and finds nothing to replay if it did not.
+
+`-ENOMEM` for the descriptor page, returned before anything is written, does not abort. A failure in an operation's own data writes (step 2, before `e4j_commit`) does not abort either: no transaction has started, and the journal holds nothing of it.
+
+`smoke-fs-ext4w` adds `[ext4] journal aborted` to the forbidden list of its three boots, so an abort on correct code fails the gate. [Certain] The line matches none of the 79 `GLOBAL_FORBIDDEN` entries.
+
+**Not gated (added to §6).** The abort itself. Reaching it needs a block write or flush to fail, and QEMU's raw-file backend does not fail writes on request. Adding a test-only fault hook to the block layer would be new kernel surface beyond this fix; the gate's forbidden line only shows that correct code never aborts.
 
 ## 7. Stop-list check
 
