@@ -1935,7 +1935,7 @@ static int ext4_rename(void *ctx, const char *old_path, const char *new_path, in
         uint16_t links = rd16(din, 0x1A);
         more = links > 1;
         wr16(din, 0x1A, (uint16_t)(links ? links - 1 : 0));
-        if (more || dst_held) {                    /* W38: "more || 0" */
+        if (more || 0) { (void)dst_held; /* MUTANT W38 */
             if (!more) {                           /* §15.3: onto the orphan list */
                 uint8_t *sb = e4_sb_txn(c, &r);
                 if (!sb)
