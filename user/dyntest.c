@@ -463,10 +463,14 @@ __attribute__((noreturn)) static void pie_phase(void) {
     static const char dtrel[] = "/DYNTREL.ELF";  /* DDR-1189 A5: arm G */
     long drc = run_code(dmain, "dynmain");       /* its output comes first, */
     long grc = run_code(dtrel, "dyntrel");       /* never inside these lines */
+    static const char dshare[] = "/DYNSHARE.ELF"; /* DDR-1189 A6: arms H1-H5 */
+    long hrc = run_code(dshare, "dynshare");
     wr("PRADYOS_DYN_DR");
     kv("rc", drc);
     wr("\nPRADYOS_DYN_G");
     kv("rc", grc);
+    wr("\nPRADYOS_DYN_HR");
+    kv("rc", hrc);
     wr("\n");
     wr("PRADYOS_DYN_PIE_DONE n=4\n");
     wx_phase();                            /* DDR-1189 A3: arm F */

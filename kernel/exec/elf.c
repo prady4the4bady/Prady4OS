@@ -25,6 +25,8 @@
 #include "pmm.h"
 #include "sched.h"
 #include "mm.h"           /* DDR-1181 */
+#include "textcache.h"    /* DDR-1189 A6.2: shared interpreter text */
+#include "errno.h"
 #include "cap.h"
 #include "syscall.h"
 #include "string.h"
@@ -374,6 +376,16 @@ static int elf_scan(const uint8_t *img, uint64_t file_len, const struct elf64_eh
  * or with `vf` set page by page from that file. */
 static int elf_map_loads(uint64_t as, const uint8_t *img, const struct elf64_ehdr *eh,
                          uint64_t bias, const struct vfs_file *vf, cap_t cap) {
+    /* DDR-1189 A6.2 (call site 1): the interpreter's whole file-backed pages
+     * of a segment without PF_W map the text cache's frames. */
+    struct tc_ref tr;
+    int use_tc = 0;
+    if (vf) {
+        int trc = tc_open(cap, vf, 0, &tr);
+        if (trc == -EIO)
+            return ELF_E_INTERP;
+        use_tc = trc == 0;                         /* D9b: never */
+    }
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         const struct elf64_phdr *ph = elf_ph(img, eh, i);
         if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
@@ -386,10 +398,23 @@ static int elf_map_loads(uint64_t as, const uint8_t *img, const struct elf64_ehd
         /* bias is page-aligned (a page-aligned base minus a page-aligned lo) */
         uint64_t vstart = page_down(ph->p_vaddr) + bias;
         uint64_t vend   = page_up(ph->p_vaddr + ph->p_memsz) + bias;
-        for (uint64_t va = vstart; va < vend; va += PAGE_SIZE)
-            if (!load_page(as, va, flags, img, vf, cap, ph->p_vaddr + bias,
-                           ph->p_offset, ph->p_filesz))
+        int share = use_tc && !(ph->p_flags & PF_W) &&
+                    ((ph->p_offset - ph->p_vaddr) & (PAGE_SIZE - 1)) == 0;
+        uint64_t fs0 = ph->p_vaddr + bias, fs1 = fs0 + ph->p_filesz;
+        for (uint64_t va = vstart; va < vend; va += PAGE_SIZE) {
+            uint64_t f = 0;
+            if (share && va >= fs0 && va + PAGE_SIZE <= fs1) {
+                uint64_t pg = (ph->p_offset + (va - fs0)) / PAGE_SIZE;
+                f = pg < tr.npages ? tc_page(&tr, (uint32_t)pg) : 0;
+                if (f && vmm_map_in(as, va, f, flags) != 0) {
+                    ptnode_free((void *)(uintptr_t)f);
+                    return ELF_E_INTERP;
+                }
+            }
+            if (!f && !load_page(as, va, flags, img, vf, cap, ph->p_vaddr + bias,
+                                 ph->p_offset, ph->p_filesz))
                 return vf ? ELF_E_INTERP : ELF_E_NOMEM;
+        }
     }
     return ELF_OK;
 }

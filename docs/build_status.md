@@ -8670,6 +8670,16 @@ QEMU (TCG) only, not verified on real hardware.
 
 QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-17 — C1.6 P4: shared text pages (DDR-1189 Amendment 6)
+
+- `kernel/fs/vfs/textcache.c`: at most 4 entries of immutable frames, each one whole file of at most 256 pages, keyed (mount, ident) and recorded with the file's size. Mapped from at three sites under the A3 `x_ok` condition: the kernel's interpreter mapping (`elf_map_loads`; whole file-backed pages of a segment without `PF_W`, `p_offset` congruent to `p_vaddr`), `mmap`, and `MAP_FIXED` replacement. A shared page is the entry's frame with one more reference, never `VMM_RW`, never `PTE_SW_SHMEM`/`PTE_SW_SHARED`. A hit first reads one byte through the mapper's capability (refused: `-EIO`). Everything else copies as before.
+- Drops (A6.3), each after the change and under the mount lock: `vfs_write`, `vfs_write_prepaid`, `vfs_truncate` (the file); `unlink_r` and `rename_r` after success, `vfs_unmount`, `vfs_mount`, `vfs_txn_begin`/`commit`/`abort`, `VFS_PC_DISCARD` (the mount). A fill in flight is registered as pending and is not published if its key was dropped meanwhile; `swap_frame_alloc` drops the LRU entry below the low watermark.
+- Probe op `SWAP_PROBE_SAMEFRAME` (14), `-EPERM` unless the boot selected the `dynlink` probe. New probe `/DYNSHARE.ELF` (dynamic musl), run by DYNTEST: arms H1 to H5 in `smoke-dynlink`, `PRADYOS_DYN_HR rc=0`.
+- Design changes before code: a raced fill is discarded (bbfc034), and H5 renames onto a cached file instead of unlinking and re-creating it, whose `write(2)` drop masked D9e (e0bdeb9).
+- **Locally:** zero warnings; `kernel.bin` default 1,757,760 B. smoke-dynlink PASS (H1 `shared=208 of=208`, H2 `same=1`, H3 `before=1 after=0 other=ok mp=0`, H4 `before=1 new=ok old=ok after=0`, H5 `before=1 id=same new=ok rn=0`), smoke-shell PASS.
+
+QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-17 — DDR-1216 P1.9: offset base under the description lock; full deadlock walk (#209 review)
 
 - `sys_fcntl` reads the `SEEK_CUR` offset and the `SEEK_END` size under
@@ -8795,3 +8805,20 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,794,624 B; smoke-fs-sfs-rw (X3-X6), smoke-vfs-bigwrite (X1
   `n=64 rd=262144 ok=1`), smoke-vfs and smoke-shell PASS.
+
+## 2026-12-19 — DDR-1189 A6.8: text-cache review fixes (#216, CodeRabbit on 1631a79)
+
+- A6.8 item 1: every drop raises a global sequence number; `tc_open` records
+  it before reading the file's key and returns `-EAGAIN` (copied) if any drop
+  ran before its lookup. Before this, a rename finishing between the key read
+  and the pending registration let a fill publish the renamed file's bytes
+  under its old key (CodeRabbit major). Not gated.
+- A6.8 items 2 and 3: a fill read must return exactly the bytes asked for; a
+  short or failed read frees the fill and returns `-EAGAIN`, a fallback, not
+  `-EIO` (CodeRabbit minor, twice). Not gated.
+- A6.8 item 4: `unlink_r`, `rename_r` (including its early return after
+  removing a held destination) and `link_r` drop the mount's entries whatever
+  the driver returned (CodeRabbit architecture, minor). Not gated.
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,798,720 B; smoke-dynlink (H1 `shared=208 of=208`, H2-H5),
+  smoke-vfs and smoke-shell PASS.

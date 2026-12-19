@@ -31,6 +31,8 @@ struct mm;
 #define SWAP_PROBE_MINFREE  12  /* A2.19: sovereign; the lowest free-frame
                                  * count a user allocation left, then reset */
 #define SWAP_PROBE_HUGE     13  /* A6.3: 2 PS leaf, 3 misaligned, 1 table, 0 absent */
+#define SWAP_PROBE_SAMEFRAME 14 /* DDR-1189 A6.4: (va1, va2) 1 same frame, 0 not,
+                                 * -EFAULT absent; -EPERM unless probe "dynlink" */
 
 /* Swap in every swapped-out page of [va, va+len). 0, or a negative errno; on
  * a failure the calling thread has been sent SIGKILL (A1.10 point 4). */

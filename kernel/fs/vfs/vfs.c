@@ -9,6 +9,7 @@
 #include "string.h"
 #include "kheap.h"      /* DDR-1213 P1: kmalloc/kfree of struct vfs_ofd */
 #include "spinlock.h"
+#include "textcache.h"  /* DDR-1189 A6: shared text */
 #include "signal.h"     /* DDR-1216 P1: a lock wait ends on a signal */
 #include "console.h"    /* DDR-1216 P1.1: [vfs] locks left on free */
 
@@ -1195,6 +1196,7 @@ int vfs_mount(unsigned blk_index) {
             nc_clear(id);              /* DDR-1213 P3.1 */
             g_nc_watch[id] = 0;
             g_mounts[id].gen++;
+            tc_drop_mount(id);            /* DDR-1189 A6.3: a reused slot */
             g_mounts[id].used = 1;
             mp_bind(blk_index, id);    /* DDR-1213 P4.1 */
             return id;
@@ -1570,6 +1572,8 @@ int vfs_truncate(cap_t cap, struct vfs_file *f, uint64_t len) {
         pc_drop(mi, 1, ident);
     }
     int r = m->fs->truncate(m->ctx, f, len);
+    if (m->fs->ident)                      /* DDR-1189 A6.3: after the change */
+        tc_drop_file((int)(m - g_mounts), fkey(m, f));
     mnt_unlock(m);
     return r;
 }
@@ -1629,6 +1633,8 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
     } else {
         r = vfs_write_part(m, mi, f, off, buf, len);
     }
+    if (len && m->fs->ident)               /* DDR-1189 A6.3 (D9d) */
+        tc_drop_file(mi, fkey(m, f));
     mnt_unlock(m);
     if (r > 0)
         current_thread->fs_write_budget -= (uint64_t)r;
@@ -1730,6 +1736,8 @@ int vfs_write_prepaid(struct vfs_file *f, uint64_t off, const void *buf, uint32_
         pc_update(mi, ident, off, buf, (uint32_t)r);
         pc_fh_grow(mi, ident, f->size);       /* A3.16 */
     }
+    if (len && m->fs->ident)               /* DDR-1189 A6.3 */
+        tc_drop_file((int)(m - g_mounts), fkey(m, f));
     mnt_unlock(m);
     return r;
 }
@@ -2001,6 +2009,7 @@ static int unlink_r(cap_t cap, int mnt, const char *path) {
         if (!orphaned && g_pc)            /* A3.14: only once it is gone */
             pc_drop((int)(m - g_mounts), 1, uid);
     }
+    tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3, A6.8 item 4 */
     mnt_unlock(m);
     return r;
 }
@@ -2062,7 +2071,11 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
                 dlate = dkey;
             } else if (dheld) {
                 int u = m->fs->unlink(m->ctx, new_path, 1);
-                if (u != 0) { mnt_unlock(m); return u; }
+                if (u != 0) {             /* DDR-1189 A6.8 item 4 */
+                    tc_drop_mount(mi);
+                    mnt_unlock(m);
+                    return u;
+                }
                 int orphaned = 0;
                 fl = spin_lock_irqsave(&g_ino_lk);
                 struct vfs_inode *d = ino_find(m, dkey);
@@ -2117,6 +2130,7 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
             spin_unlock_irqrestore(&g_ino_lk, fl);
         }
     }
+    tc_drop_mount(mi);                    /* DDR-1189 A6.3 (D9e), A6.8 item 4 */
     mnt_unlock(m);
     return r;
 }
@@ -2136,6 +2150,7 @@ static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     nc_drop(m, (int)(m - g_mounts), new_path);   /* V14: not here */
     int r = m->fs->link(m->ctx, old_path, new_path);
+    tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3, A6.8 item 4 */
     mnt_unlock(m);
     return r;
 }
@@ -2218,6 +2233,7 @@ int vfs_unmount(int mnt) {
         pc_drop((int)(m - g_mounts), 0, 0);
     }
     m->txn = 0;
+    tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3 */
     /* DDR-1213 P2b: open files lose their mount (every op on them then fails
      * as for any unmounted file). An orphan still open is not released: its
      * storage leaks on the volume, never reused (recorded). */
@@ -2256,6 +2272,7 @@ int vfs_txn_begin(cap_t cap, int mnt) {
     }
     int r = m->fs->txn_begin(m->ctx);
     m->txn = 1;
+    tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3 */
     mnt_unlock(m);
     return r;
 }
@@ -2275,6 +2292,7 @@ int vfs_txn_commit(cap_t cap, int mnt) {
     }
     int r = m->fs->txn_commit(m->ctx);
     m->txn = 0;
+    tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3 */
     mnt_unlock(m);
     return r;
 }
@@ -2288,6 +2306,7 @@ int vfs_txn_abort(cap_t cap, int mnt) {
     int r = m->fs->txn_abort(m->ctx);
     nc_clear((int)(m - g_mounts));        /* DDR-1213 P3.1: may undo a create */
     m->txn = 0;
+    tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3 */
     mnt_unlock(m);
     return r;
 }
@@ -2397,6 +2416,7 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
         return -EINVAL;
     if (!mnt_lock_live(m)) return -EIO;
     if (g_pc) pc_drop(f->mnt, 0, 0);
+    tc_drop_mount(f->mnt);                /* DDR-1189 A6.3 */
     mnt_unlock(m);
     return 0;
 }
