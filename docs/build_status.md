@@ -8973,3 +8973,25 @@ QEMU (TCG) only, not verified on real hardware.
   and O3's lists; host arm K5. Mutants W39 to W44 aim at these arms (§17.4).
 - `kernel.bin` 1,835,584 B (local build). QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-19 — DDR-1218 P3c (ext4 depth-1 extent trees; Amendment 11)
+
+- ext4 reads files whose extent tree has depth 1 (up to four index entries,
+  each a leaf block), and writes files with one leaf (DDR-1218 §18.1). A
+  write or grow that needs a fifth extent converts the inode: one leaf block
+  (goal one past the new data block) takes the four extents and the new one,
+  and the inode holds one index entry. Appends go into the leaf, whose tail
+  checksum is recomputed; a full leaf (340 extents at 4 KiB) is `-EFBIG`.
+  Truncate and unlink trim the leaf, and at four extents or fewer move them
+  back into the inode and free the leaf. Every change to a file with more
+  than one leaf, or a deeper tree, is `-EFBIG`; directories keep depth 0.
+- `VFS_PC_E4EXT` (test-only) now returns `(depth << 16) | extents`.
+- `smoke-fs-ext4w`: the gate image gains a host-made `/XB.TXT` with one full
+  leaf of 340 one-block extents, and `/XN.TXT`, which holds the block after
+  its last extent. Guest
+  arms X1, X1B, X2, X3, X4 in boot 1; E2X keeps its line and now aims at
+  the full-leaf refusal on `/XB.TXT`; host string H17 (`checksum does not
+  match extent`), also in R2's and O3's lists; host arm K6. Mutants W45 to
+  W52 aim at these arms (§18.4).
+- `kernel.bin` 1,839,680 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
