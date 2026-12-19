@@ -848,13 +848,16 @@ On a volume with `metadata_csum` (RO_COMPAT 0x400) and `s_checksum_type` 1, the 
 
 | Object | Where it is read | Checksum (as written since P1) |
 |---|---|---|
-| inode | every inode read, and an inode's first copy into a transaction | §2.2: crc32c over the inode with both checksum halves zeroed, seeded with the inode's seed |
+| inode | every inode read, and the first time a transaction takes the inode (`e4_itxn`; the extending write, truncate and `fchmod` now take theirs through it too) | §2.2: crc32c over the inode with both checksum halves zeroed, seeded with the inode's seed |
 | directory block | lookup, readdir, and the scans for insert, removal and emptiness | §15.1: the tail's crc32c, seeded with the directory inode's seed |
 | extent leaf | `bmap` and the write paths of §18.1 | §18.1: the tail's crc32c, seeded with the file inode's seed |
-| block bitmap, inode bitmap | the first copy into a transaction (allocation and free) | §14.2 and §15.1: the descriptor's `bg_*_bitmap_csum_lo`/`_hi` |
+| block bitmap, inode bitmap | the first copy into a transaction (allocation and free); a group with `BLOCK_UNINIT` or `INODE_UNINIT` has no bitmap to check | §14.2 and §15.1: the descriptor's `bg_*_bitmap_csum_lo`/`_hi` |
 
 - **The seed** is computed at mount for every such volume: `s_checksum_seed` (0x270) when `INCOMPAT_CSUM_SEED` (0x2000) is set, else crc32c(~0, `s_uuid`), as now. A read-only mount computes it too; until P3d only the writable path did.
 - **A mismatch** makes the operation that met it return `-EIO`, prints one line, `[ext4] checksum mismatch <object> <number>` (the inode number, or the block number for the others), and, on a writable mount, aborts the journal (A3's abort: every later write is `-EROFS` until remount). This is the safer of the two choices the design allows: a volume known to hold one bad checksum is not written again until it is checked, while reads of good objects go on.
+- **A transaction's own inodes.** The first take of an inode in a transaction sees the device's bytes, so it is checked; a later take may see this transaction's own unfinished changes (rename takes one directory twice when both names share it), so the transaction keeps the numbers it has taken (at most 16) and checks each once. An inode the transaction just allocated is its own and is not checked: its slot may never have held a checksum.
+- **A directory block without a tail** (an htree node, which carries a `dx_tail` instead) is not checked: it has no dirent checksum. Write paths still refuse such blocks with `-EROFS` (§15.1).
+- **The line names** `inode`, `dir`, `leaf`, `bitmap` (a block bitmap) or `ibitmap` (an inode bitmap).
 - **Not verified in P3d:** the superblock and the group descriptors (a write mount already requires a clean state, §2.1; descriptors are rewritten with their checksum by every allocation), the journal (§2.3's replay verifies its own checksums), and data blocks (ext4 has no data checksums).
 
 ### 19.2 Gate: `smoke-fs-ext4w` gains boot 9
@@ -876,10 +879,12 @@ Boot 9 mounts a fresh copy of the gate image into which the host has put four fa
 |---|---|---|
 | V0 | `PRADYOS_E4W_V0 rd=ok .` | the intact `/W2.TXT` reads back: verification passes good metadata |
 | V4 | `PRADYOS_E4W_V4 r=-5 .` | a one-block append to `/W2.TXT` needs the block bitmap, whose checksum is bad: `-EIO`, and the journal aborts |
-| V1 | `PRADYOS_E4W_V1 r=-5 .` | opening `/V1.TXT` reads its bad inode: `-EIO` |
-| V2 | `PRADYOS_E4W_V2 r=-5 .` | opening `/VD/F.TXT` scans `/VD`'s bad block: `-EIO` |
+| V1 | `PRADYOS_E4W_V1 r=-2 .` | opening `/V1.TXT` reads its bad inode: the driver's open returns `-EIO` |
+| V2 | `PRADYOS_E4W_V2 r=-2 .` | opening `/VD/F.TXT` scans `/VD`'s bad block: the driver's open returns `-EIO` |
 | V3 | `PRADYOS_E4W_V3 r=-5 .` | reading `/XB.TXT` meets its bad leaf: `-EIO` |
 | V5 | `PRADYOS_E4W_V5 r=-30 .` | `fchmod` of the intact `/W1.TXT` after V4: `-EROFS`, the journal stayed aborted |
+
+**Correction (before the code):** V1 and V2 print `-2`, not `-5`. `sys_open` reports every failed open as `-ENOENT` (`kernel/syscall/sys_file.c`, DDR-744's create-if-absent: the plain open is tried first and any failure reads as absent). Passing the driver's error through is a system-call change outside P3d, so the arms keep `-2` and the boot's `[ext4] checksum mismatch inode` and `dir` lines name the cause. They stay discriminating: on the P3c tree and under W53 and W54 the open succeeds and prints a descriptor (`r>=0`). The faults are made by debugfs and by `tools/ci/flip_byte.py` (one byte XORed with 0xFF at the tail checksum's offset); the setup requires e2fsck -fn to name all four before the boot.
 
 V4 comes first among the faults because it is the only arm that writes: once the journal is aborted every write is `-EROFS`, so a later write arm could not reach its bitmap. V1 to V3 are reads and are verified whether or not the journal is aborted. The boot's sentinel also requires `[ext4] checksum mismatch` once for each of `bitmap`, `inode`, `dir`, `leaf`.
 
@@ -896,7 +901,7 @@ V4 comes first among the faults because it is the only arm that writes: once the
 V0 has no mutant: it is the control (below), and a mutant that broke the seed would turn every arm red at once, V0 first, and name no single check.
 
 **Vacuity, written before the code.** On the P3c tree:
-- V1, V2 and V3 fail: P3c reads without checking, so the open succeeds and the read returns bytes.
+- V1, V2 and V3 fail: P3c reads without checking, so the opens succeed (V1 and V2 print a descriptor) and the read returns bytes.
 - V4 fails: P3c allocates through a bitmap without checking its checksum (`r=4096`).
 - V5 fails: nothing aborted the journal (`r=0`).
 - V0 passes on P3c, as it must: it is the control that verification does not refuse good metadata. Its strength comes from every other arm passing only on the fixed tree.
@@ -904,7 +909,7 @@ V0 has no mutant: it is the control (below), and a mutant that broke the seed wo
 ### 19.4 Size and not gated
 
 - **Size:** about 1 to 2 KiB of `kernel.bin`, measured in CI on the code commit.
-- **Not gated**, added to §6: the inode bitmap check (V4 aborts the journal, so no later write arm reaches an inode bitmap); the check of an inode's first copy into a transaction (V1 is a read); the seed on a read-only mount and with `INCOMPAT_CSUM_SEED` (no gate mounts a `metadata_csum` volume read-only, and the gate image has no `csum_seed`); readdir and the emptiness scan (V2 reaches the directory check through lookup).
+- **Not gated**, added to §6: the check of an inode a transaction takes (`e4_itxn`; every operation reads the inode through the checked path first, so no arm reaches a bad inode only there); the inode bitmap check (V4 aborts the journal, so no later write arm reaches an inode bitmap); the seed on a read-only mount and with `INCOMPAT_CSUM_SEED` (no gate mounts a `metadata_csum` volume read-only, and the gate image has no `csum_seed`); readdir and the emptiness scan (V2 reaches the directory check through lookup).
 - QEMU (TCG) only, not verified on real hardware.
 
 ### 19.5 Stop-list check
