@@ -8963,3 +8963,24 @@ QEMU (TCG) only, not verified on real hardware.
   the first orphan). Mutant W33 skips the walk.
 - `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-19 — DDR-1218 §15.9 (CodeRabbit findings on #222)
+
+- A last-link unlink, held or not, first checks that the inode can be
+  freed (`e4_reclaim_ok`: extents P2b can trim, no external xattr block);
+  otherwise it returns `-EFBIG` with nothing written. `e4_inode_free` uses
+  the same test, so an `i_file_acl` block is never leaked.
+- `ext4_open` returns `-EIO` when the lookup failed on a read (root and
+  child inode reads now set the lookup error too); `vfs_unlink` stops with
+  `-EIO` when its preflight open does, instead of treating the file as not
+  open.
+- A writable mount needs the `filetype` feature (else read-only,
+  `features`), so byte 7 of a new dirent is always the file type.
+- Release stops with `-EIO` when it cannot read an orphan-list entry,
+  instead of freeing an inode still linked from the list.
+- `fstat` keeps an ext4 link count of 0 (an unlinked open file).
+- `smoke-fs-ext4w` N5 and O3 fail with `inspection failed` when
+  `dumpe2fs -h` returns nonzero.
+- Not gated (no block-device fault injection; no such file or second image
+  in the gate). `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not
+  verified on real hardware.
