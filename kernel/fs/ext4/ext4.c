@@ -974,7 +974,7 @@ static uint64_t e4_iblocks(const uint8_t *in) {
 /* i_blocks moves by `nblk` fs blocks (sectors unless HUGE_FILE_FL). */
 static void e4_iblocks_add(struct ext4_ctx *c, uint8_t *in, int64_t nblk) {
     int64_t unit = (rd32(in, 0x20) & E4_HUGE_FILE_FL) ? 1 : (int64_t)(c->block_size / 512);
-    uint64_t v = e4_iblocks(in) + (uint64_t)(nblk * unit);   /* W14: drop this */
+    uint64_t v = e4_iblocks(in) + 0 * (uint64_t)(nblk * unit); /* MUTANT W14 */
     wr32(in, 0x1C, (uint32_t)v);
     wr16(in, 0x74, (uint16_t)(v >> 32));
 }
