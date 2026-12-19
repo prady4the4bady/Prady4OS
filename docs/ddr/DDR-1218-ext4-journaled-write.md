@@ -568,7 +568,8 @@ N5, H7 to H13 and O3 pass on P2a, as they must: P2a creates, frees and lists not
   - inode allocation past group 0, and the `INODE_UNINIT` skip (the gate image has one group);
   - the `-EROFS` refusals (an indexed directory, a block without a tail) and the directory's fifth-extent `-ENOSPC`;
   - `-EEXIST` (sys_open tries `open` first, so only a race reaches it);
-  - the mount-time read-only refusals of a damaged orphan list, and `release` of an inode not on the chain;
+  - the mount-time read-only refusals of a damaged orphan list other than a cycle (an out-of-range or unreadable entry, a linked orphan; a cycle is gated by O4 and O5, §15.8), and `release` of an inode not on the chain;
+  - a failed directory-block read during path lookup returning `-EIO` (§15.8; no block-device fault injection);
   - an unlink returning 1 (a name another system made; P2b has no `link`);
   - `orphan_file` volumes staying read-only;
   - `i_generation`'s increment (no reader of it in PRADYOS).
@@ -577,6 +578,23 @@ N5, H7 to H13 and O3 pass on P2a, as they must: P2a creates, frees and lists not
 ### 15.7 Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: arms and two boots are added, and the probe pack's exact count moves from 11 to 12 with the new program. The on-disk structures are ext4's own (the orphan list included), so no PRADYOS format changes.
+
+### 15.8 Review findings on #222 (Codex, `a05aedb`)
+
+Two P2 findings, both checked against the code and both real.
+
+1. **A failed directory read in path lookup is scanned as if it succeeded.** `e4_dir_lookup` ignores `e4_read_block`'s result and searches `c->blkbuf`, which still holds whatever block was read last. A stale dirent with the wanted name can then name the wrong parent, and a create or unlink commits there.
+   - **Fix.** A failed read sets `c->lkerr` and the lookup returns 0. `e4_resolve` clears `lkerr` first. `e4_parent` returns `-EIO` (not `-ENOENT`) when the lookup failed on a read, so a create, unlink, link, rename or mkdir stops before its transaction opens.
+   - **Not gated.** It needs a block-device read error at a chosen block, and there is no fault injection for the virtio-blk path (the same gap as DDR-1213 P3.3). Recorded in §15.6's list.
+   - **Left alone, recorded.** `ext4_read` and `ext4_readdir` also ignore a failed block read. They are read paths (no mutation follows) and predate P2b; P3d's checksum checks catch most stale blocks there but not all. Not changed here.
+
+2. **A cyclic orphan list is half-freed before the mount refuses.** `e4_orphans` frees the head and moves `s_last_orphan` to its `i_dtime` link in one transaction. If the head links to itself, the next iteration finds the same, now-free inode, `e4_orphan_free` fails (`-EIO`, a clear bit) and the mount stays read-only, but the first free has committed and the superblock still names a freed inode.
+   - **Fix.** Before freeing anything, `e4_orphans` walks the whole list once with two cursors (one step and two steps; Floyd). Every entry must be in range and readable. If the cursors meet, it prints `[ext4] orphan list cycle ino=<n>`, frees nothing and returns `-EIO`, so the mount stays read-only with `why = "orphan list"`. The walk costs at most about three inode reads per list entry, once per mount, and the list is empty on a clean volume.
+   - **Gate, new arms in `smoke-fs-ext4w`, boot 8b** (after O3, so the image is clean): the host makes `/CY.TXT`, sets its links to 0 and its `i_dtime` to its own inode number, unlinks the name, and sets `s_last_orphan` to it (`debugfs`).
+     - **O4 (guest):** the mount prints `[ext4] orphan list cycle ino=` and `[ext4] read-only: orphan list`; `[ext4] orphans freed` is forbidden.
+     - **O5 (host):** after the boot, `debugfs testi` still says the inode is marked in use, and `dumpe2fs` still names it as the first orphan. Nothing was written.
+   - **Vacuity check, before writing.** On the unfixed tree the mount frees the inode, then refuses: no cycle line, so O4 is red, and the inode is no longer in use, so O5 is red. On a correct tree both pass.
+   - **Mutant W33:** skip the walk. Expected red on O4 (no cycle line) and O5 (inode freed).
 
 ## 16. Amendment 9 (before P3a code): P3 is split; P3a is `link` and `rename`
 
