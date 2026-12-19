@@ -139,6 +139,7 @@ The image gets two extra files at mkfs time: `/W1.TXT` (8,192 B of `A`) and `/W2
 | J3 | `[ext4] replay txns=3 blocks=1 revoked=1 ok` and `PRADYOS_E4W_J3 w1=E w2=B` | PRADYOS replays a journal another tool wrote, and honours a revoke |
 | J4 (A4, §11) | after boot 3, `dumpe2fs -h` shows the label `PRADYJ4` and `e2fsck -fn` exits 0; boot 3's replay line is then `txns=4 blocks=2 revoked=1` | a replayed block 0 is not overwritten by the copy read at mount |
 | E7 (A5, §12.3) | after boot 1, `debugfs stat /W1.TXT` shows ctime and mtime before 2100, though the gate set both epoch bits to 1 first | each written time also writes its extra field's epoch |
+| E8 (A6, §13) | boot 4 mounts a fresh image whose journal superblock has `s_first = 0xFFFFFFF0` (v3 checksum recomputed) and prints `[ext4] read-only: journal geometry` | a journal whose offsets lie outside its own length is refused before anything is written |
 
 [Certain] the host tools can build J3's journal: locally (e2fsprogs 1.47.0, the image above with `/W1.TXT` at block 1291 and `/W2.TXT` at 1293), `debugfs -w` with `jo -c; jw -b 1291 e.bin; jw -b 1293 f.bin; jc; jo; jw -r 1293; jc` left `dumpe2fs -h` showing `needs_recovery`, journal features `journal_incompat_revoke journal_64bit journal_checksum_v3`, start 1, sequence 1; `e2fsck -fy` on a copy printed `recovering journal`, and `debugfs cat` then read `/W1.TXT` as `E` and `/W2.TXT` as `B` (the revoke honoured). The same tool is the reference for PRADYOS's own writer: its journal blocks have the format J1 must match. CI's e2fsprogs version is whatever the runner's package manager installs; the gate prints `e2fsck -V` so a version change is visible.
 
@@ -183,6 +184,7 @@ W2 and W3 share J1 (each also lands on J2: the kernel's replay needs the commit 
 - Timestamps' exact values (only that the operation succeeds and e2fsck is clean).
 - The journal abort after a failed commit (Amendment 3, §10): QEMU cannot fail a block write on request.
 - A second ext4 mount of a device already held writable (Amendment 5, §12.2): no CI boot has ext4 as the first claimable disk.
+- A nonzero `s_start` outside `[s_first, s_maxlen)` (Amendment 6, §13): gating it needs a fifth boot, and without the check such a journal is dropped (its first read finds no JBD2 block), not written outside the journal.
 
 ## 8. Amendment 1 (before the code commit): the journal is mapped through its extent list
 
@@ -299,6 +301,23 @@ CodeRabbit raised five findings. The block-0 replay finding is A4 (§11). The ot
 **What is true.** [Certain] `vfs_write_part` updates the page cache only when the driver returns a positive count. `ext4_write` writes data blocks in place before its transaction (ordered data, §2.3). A failure after some data blocks were written can therefore leave the device holding new bytes while the cache holds old ones for the same range, until the page is evicted.
 
 **Why no change.** The caller got an error for that range, so POSIX leaves its contents unspecified. Old bytes and new bytes are both values the failed write may have left. Fixing it means a range invalidation in the VFS write path for every filesystem (FAT32's and SFS's cache paths included), which is wider than this PR. The decision is put to the operator in the status line. It is recorded here, not fixed.
+
+## 13. Amendment 6 (CodeRabbit thread 4986938251 on #218, before the fix): journal offsets are bounded first
+
+**Mechanism.** [Certain] `e4j_init` accepts the journal when `j->first + E4J_MAX + 2 <= j->maxlen`, computed in 32 bits. With `s_maxlen = 1024` and `s_first = 0xFFFFFFF0` the sum wraps to 2, so the check passes. The journal superblock checksum (when present) only detects random damage; a written image can carry a valid one. The mount then becomes writable, `e4j_commit` starts at `s_first`, and `e4j_phys` returns 0 for a logical block outside the journal's extents, so the descriptor and data blocks are written to physical block 0. [Certain] Nothing checks a nonzero `s_start` against the ring either; replay then starts outside it.
+
+**Decision.** Two refusals, both before the checksum test and before any replay, with the refusal line `journal geometry`:
+
+1. `s_first == 0`, `s_first >= s_maxlen`, or `s_maxlen - s_first < E4J_MAX + 2`: the subtraction cannot wrap once `s_first < s_maxlen` holds.
+2. `s_start != 0` and (`s_start < s_first` or `s_start >= s_maxlen`).
+
+The existing `s_maxlen > jlen` refusal is unchanged. Both outcomes are read-only mounts, which the driver already supports.
+
+**Gate.** New arm E8 in `smoke-fs-ext4w`: after boot 3, a fresh gate image gets `s_first = 0xFFFFFFF0` from `tools/ci/jsb_setseq.py` (new optional third argument; it recomputes the v3 checksum), and boot 4 must print `[ext4] read-only: journal geometry` with none of `replay`, `crash-after-commit` or `journal aborted`. [Certain] On the tree before this amendment the wrapped sum passes, the checksum passes, and the mount is writable, so E8 fails there (not vacuous). Mutant W22 restores the wrapping comparison alone and is aimed at E8.
+
+**Not gated.** Refusal 2, recorded in §6.
+
+QEMU (TCG) only, not verified on real hardware.
 
 ## 7. Stop-list check
 
