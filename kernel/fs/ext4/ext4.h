@@ -15,3 +15,9 @@ void ext4_register(void);   /* register the ext4 driver with the VFS */
  * only caller is SYS_PCACHE_PROBE's VFS_PC_E4CRASH, which a boot without the
  * ext4w probe refuses. */
 void ext4_arm_crash(void);
+
+/* DDR-1218 A7 §14.3: test-only, through SYS_PCACHE_PROBE's VFS_PC_E4EXT
+ * (refused unless the boot selected ext4w or ext4w3). The in-line extent
+ * count of f's inode, or -errno. */
+struct vfs_file;
+long ext4_probe_extents(void *ctx, const struct vfs_file *f);

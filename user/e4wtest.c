@@ -1,5 +1,6 @@
 /* user/e4wtest.c -- DDR-1218 P1 (C2.3 item 2): ext4 journaled write, gate
- * smoke-fs-ext4w. Built twice (-DE4W_PHASE=1 and 2), both in the probe pack.
+ * smoke-fs-ext4w. Built three times (-DE4W_PHASE=1, 2 and 3), all in the
+ * probe pack.
  * Runs on the system root, sovereign, and reaches the ext4 volume through
  * the /ext4 mount point (DDR-1213 P4). The probe REPORTS and the gate JUDGES
  * (DDR-1020); each line is one write(2) (DDR-1056).
@@ -8,7 +9,11 @@
  *   E1   fchmod(/ext4/W1.TXT, 0600), then fstat: mode=0600 r=0.
  *   E2   4096 'C' written at offset 4096 of /ext4/W1.TXT, the mount's cached
  *        pages dropped (DISCARD), then read back: wr=4096 rd=ok.
- *   E2X  one byte at offset 8192 (the end): -EFBIG (-27) in P1.
+ *   G1-G5 (A7, P2a): extending writes and truncate on /ext4/W3.TXT, W4, W5.
+ *        dfree is free_units (VFS_PC_FREE) before minus after.
+ *   E2X  (A7) one block appended to /ext4/W4.TXT, which already has four
+ *        extents and whose goal block is taken: -EFBIG (-27), free units
+ *        unchanged.
  *   C1   arm the crash hook (VFS_PC_E4CRASH), then fchmod(/ext4/W2.TXT,
  *        0604): the kernel stops after the commit block and prints
  *        [ext4] crash-after-commit. This probe never returns from it.
@@ -18,19 +23,30 @@
  *   J3   first byte of /ext4/W1.TXT and /ext4/W2.TXT (boot 3: the journal the
  *        host's debugfs wrote: w1=E, and w2=B because of the revoke).
  *   E6   fchmod(/ext4/W1.TXT, 0640), then fstat: mode=0640 r=0.
+ *   R1   (A7) size and bytes of /ext4/W6.TXT (boot 6: 4096 zeros, then the
+ *        4096 pattern bytes that boot 5's crashed transaction wrote).
+ *
+ * Phase 3 (boot 5, QEMU_PROBES=ext4w3): arm the crash hook, then 4096
+ * pattern bytes at offset 4096 of the empty /ext4/W6.TXT: one transaction
+ * that allocates two blocks (never returns).
  *
  * On the tree before DDR-1218, E1 is -EROFS, E2 has no driver write, C1's
  * hook does not exist, and nothing replays (J2, J3). */
 #include "pradyos.h"
 
 #ifndef E4W_PHASE
-#error "E4W_PHASE must be 1 or 2"
+#error "E4W_PHASE must be 1, 2 or 3"
 #endif
 
 #define O_RDWR     0x2
 #define SEEK_SET   0
 #define PC_DISCARD 1
+#define PC_FREE    5
 #define PC_E4CRASH 9           /* DDR-1218 §3 */
+#define PC_E4EXT   10          /* DDR-1218 A7 */
+#ifndef SYS_FTRUNCATE
+#define SYS_FTRUNCATE 94
+#endif
 #ifndef SYS_FCHMOD
 #define SYS_FCHMOD 135
 #endif
@@ -82,7 +98,7 @@ static long ropen(const char *path) {
 }
 
 /* The permission bits as an octal-looking decimal (0600 -> 600). */
-static long mode_of(long fd) {
+__attribute__((unused)) static long mode_of(long fd) {
     long st[18];
     for (int i = 0; i < 18; i++)
         st[i] = -1;                        /* written first: copy-on-write */
@@ -96,6 +112,61 @@ static long mode_of(long fd) {
 /* user.ld has no writable segment (W^X by construction), so every buffer
  * is on the stack. */
 #define BUF 4096
+
+/* A7: st_size (Linux struct stat, +48). */
+__attribute__((unused)) static long size_of(long fd) {
+    long st[18];
+    for (int i = 0; i < 18; i++)
+        st[i] = -1;
+    long r = nsi(SYS_FSTAT, fd, (long)st, 0);
+    if (r != 0)
+        fail("fstat ", r);
+    return st[6];
+}
+
+/* A7: the pattern byte at file offset i. */
+static char pat(long i) { return (char)('a' + i % 26); }
+
+__attribute__((unused)) static long free_units(long fd) {
+    return nsi(SYS_PCACHE_PROBE, PC_FREE, fd, 0);
+}
+
+/* A7: write n pattern bytes from offset off, in chunks; the total, or the
+ * first negative result. */
+__attribute__((unused)) static long put_pat(long fd, long off, long n) {
+    char g_buf[BUF];
+    long done = 0;
+    while (done < n) {
+        long k = n - done < BUF ? n - done : BUF;
+        for (long i = 0; i < k; i++)
+            g_buf[i] = pat(off + done + i);
+        nsi(SYS_LSEEK, fd, off + done, SEEK_SET);
+        long w = nsi(SYS_WRITE, fd, (long)g_buf, k);
+        if (w != k)
+            return w < 0 ? w : -1;
+        done += k;
+    }
+    return done;
+}
+
+/* A7: 1 if [off, off + n) of the device's copy reads as want(i) for each
+ * offset i; want is 0 for zeros, 1 for the pattern. */
+__attribute__((unused)) static int check(long fd, long off, long n, int want) {
+    char g_buf[BUF];
+    nsi(SYS_PCACHE_PROBE, PC_DISCARD, fd, 0);    /* from the device */
+    long done = 0;
+    while (done < n) {
+        long k = n - done < BUF ? n - done : BUF;
+        nsi(SYS_LSEEK, fd, off + done, SEEK_SET);
+        if (nsi(SYS_READ, fd, (long)g_buf, k) != k)
+            return 0;
+        for (long i = 0; i < k; i++)
+            if (g_buf[i] != (want ? pat(off + done + i) : 0))
+                return 0;
+        done += k;
+    }
+    return 1;
+}
 
 #if E4W_PHASE == 1
 static void arm_e1(void) {
@@ -121,11 +192,68 @@ static void arm_e2(void) {
     int ok = rd == 4096;
     for (int i = 0; ok && i < 4096; i++)
         ok = g_buf[i] == 'C';
-    nsi(SYS_LSEEK, fd, 8192, SEEK_SET);
-    long x = nsi(SYS_WRITE, fd, (long)g_buf, 1);
     nsi(SYS_CLOSE, fd, 0, 0);
     say("PRADYOS_E4W_E2 wr=", wr, ok ? " rd=ok" : " rd=bad", NONE, 0, 0);
-    say("PRADYOS_E4W_E2X r=", x, 0, 0, 0, 0);
+}
+
+/* A7 G1: an extending write of 10000 bytes into the empty W3. */
+static void arm_g1(long fd) {
+    long f0 = free_units(fd);
+    long wr = put_pat(fd, 0, 10000);
+    long f1 = free_units(fd);
+    say("PRADYOS_E4W_G1 wr=", wr, " size=", size_of(fd),
+        check(fd, 0, 10000, 1) ? " rd=ok dfree=" : " rd=bad dfree=", f0 - f1);
+}
+
+/* A7 G2: four rounds of one-block appends, W4 then W5. */
+static void arm_g2(void) {
+    long a = ropen("/ext4/W4.TXT"), b = ropen("/ext4/W5.TXT");
+    long f0 = free_units(a);
+    for (long k = 0; k < 4; k++) {
+        long r = put_pat(a, k * 4096, 4096);
+        if (r != 4096)
+            fail("G2 W4 ", r);
+        r = put_pat(b, k * 4096, 4096);
+        if (r != 4096)
+            fail("G2 W5 ", r);
+    }
+    long f1 = free_units(a);
+    say("PRADYOS_E4W_G2 ext=", nsi(SYS_PCACHE_PROBE, PC_E4EXT, a, 0), " dfree=", f0 - f1, 0, 0);
+    nsi(SYS_CLOSE, b, 0, 0);
+    /* E2X: W4 has four extents and its goal block is W5's last one. */
+    f0 = free_units(a);
+    long x = put_pat(a, 4 * 4096, 4096);
+    f1 = free_units(a);
+    say("PRADYOS_E4W_E2X r=", x, f0 == f1 ? " free=same" : " free=diff", NONE, 0, 0);
+    nsi(SYS_CLOSE, a, 0, 0);
+}
+
+/* A7 G3-G5 on W3 (10000 bytes after G1). */
+static void arm_g345(long fd) {
+    long f0 = free_units(fd);
+    long r = nsi(SYS_FTRUNCATE, fd, 4096, 0);
+    long f1 = free_units(fd);
+    if (r != 0)
+        fail("G3 ftruncate ", r);
+    say("PRADYOS_E4W_G3 size=", size_of(fd), " dfree=", f0 - f1, 0, 0);
+    r = nsi(SYS_FTRUNCATE, fd, 6000, 0);
+    if (r != 0)
+        fail("G4 ftruncate ", r);
+    say("PRADYOS_E4W_G4 size=", size_of(fd), check(fd, 4096, 1904, 0) ? " rd=zeros" : " rd=bad", NONE, 0, 0);
+    /* G5's setup: pattern bytes past 4096, then a shrink to 5000 leaves
+     * them on the device beyond the size (DDR-1218 A7 §14.3). */
+    if (put_pat(fd, 4096, 1904) != 1904)
+        fail("G5 setup write ", 0);
+    r = nsi(SYS_FTRUNCATE, fd, 5000, 0);
+    if (r != 0)
+        fail("G5 setup ftruncate ", r);
+    char z = 'Z';
+    nsi(SYS_LSEEK, fd, 12288, SEEK_SET);
+    long w = nsi(SYS_WRITE, fd, (long)&z, 1);
+    if (w != 1)
+        fail("G5 write ", w);
+    say("PRADYOS_E4W_G5 off=12288 size=", size_of(fd),
+        check(fd, 5000, 12288 - 5000, 0) ? " gap=zeros" : " gap=bad", NONE, 0, 0);
 }
 
 static void arm_c1(void) {
@@ -137,7 +265,7 @@ static void arm_c1(void) {
     r = nsi(SYS_FCHMOD, fd, 0604, 0);              /* never returns (C1) */
     say("PRADYOS_E4W_C1 returned r=", r, 0, 0, 0, 0);
 }
-#else
+#elif E4W_PHASE == 2
 static long first_byte(const char *path) {
     char g_buf[BUF];
     long fd = ropen(path);
@@ -166,6 +294,26 @@ static void arm_e6(void) {
     nsi(SYS_CLOSE, fd, 0, 0);
     say("PRADYOS_E4W_E6 mode=0", m, " r=", r, 0, 0);
 }
+
+/* A7 R1: what boot 5's crashed extending write left in W6. */
+static void arm_r1(void) {
+    long fd = ropen("/ext4/W6.TXT");
+    long n = size_of(fd);
+    int ok = n == 8192 && check(fd, 0, 4096, 0) && check(fd, 4096, 4096, 1);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_E4W_R1 size=", n, ok ? " rd=ok" : " rd=bad", NONE, 0, 0);
+}
+#else
+/* A7 phase 3 (boot 5): the crash hook, then an extending write. */
+static void arm_r0(void) {
+    long fd = ropen("/ext4/W6.TXT");
+    long r = nsi(SYS_PCACHE_PROBE, PC_E4CRASH, fd, 0);
+    say("PRADYOS_E4W_ARMED r=", r, 0, 0, 0, 0);
+    if (r != 0)
+        fail("arm ", r);
+    r = put_pat(fd, 4096, 4096);                   /* one transaction; never returns */
+    say("PRADYOS_E4W_R0 returned r=", r, 0, 0, 0, 0);
+}
 #endif
 
 __attribute__((noreturn, force_align_arg_pointer))
@@ -173,10 +321,18 @@ void _start(void) {
 #if E4W_PHASE == 1
     arm_e1();
     arm_e2();
+    long w3 = ropen("/ext4/W3.TXT");
+    arm_g1(w3);
+    arm_g2();
+    arm_g345(w3);
+    nsi(SYS_CLOSE, w3, 0, 0);
     arm_c1();
-#else
+#elif E4W_PHASE == 2
     arm_j();
     arm_e6();
+    arm_r1();
+#else
+    arm_r0();
 #endif
     say("PRADYOS_E4W_DONE phase=", E4W_PHASE, 0, 0, 0, 0);
     nsi(SYS_EXIT, 0, 0, 0);

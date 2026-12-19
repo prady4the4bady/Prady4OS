@@ -2407,10 +2407,20 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
     if (op == VFS_PC_NCHIT)
         return __atomic_load_n(&g_nc_hits[f->mnt], __ATOMIC_RELAXED);
     if (op == VFS_PC_E4CRASH) {                              /* DDR-1218 §3 */
-        if (!probe_enabled("ext4w"))
+        if (!probe_enabled("ext4w") && !probe_enabled("ext4w3"))   /* A7 */
             return -EPERM;
         ext4_arm_crash();
         return 0;
+    }
+    if (op == VFS_PC_E4EXT) {                                /* DDR-1218 A7 */
+        if (!probe_enabled("ext4w") && !probe_enabled("ext4w3"))
+            return -EPERM;
+        if (!m->fs->name || !name_eq(m->fs->name, "ext4"))
+            return -ENOSYS;
+        if (!mnt_lock_live(m)) return -EIO;
+        long n = ext4_probe_extents(m->ctx, f);
+        mnt_unlock(m);
+        return n;
     }
     if (op == VFS_PC_FREE) {
         if (!m->fs->free_units)
