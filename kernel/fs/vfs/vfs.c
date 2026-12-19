@@ -2009,8 +2009,7 @@ static int unlink_r(cap_t cap, int mnt, const char *path) {
         if (!orphaned && g_pc)            /* A3.14: only once it is gone */
             pc_drop((int)(m - g_mounts), 1, uid);
     }
-    if (r == 0)                           /* DDR-1189 A6.3: names change */
-        tc_drop_mount((int)(m - g_mounts));
+    tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3, A6.8 item 4 */
     mnt_unlock(m);
     return r;
 }
@@ -2072,7 +2071,11 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
                 dlate = dkey;
             } else if (dheld) {
                 int u = m->fs->unlink(m->ctx, new_path, 1);
-                if (u != 0) { mnt_unlock(m); return u; }
+                if (u != 0) {             /* DDR-1189 A6.8 item 4 */
+                    tc_drop_mount(mi);
+                    mnt_unlock(m);
+                    return u;
+                }
                 int orphaned = 0;
                 fl = spin_lock_irqsave(&g_ino_lk);
                 struct vfs_inode *d = ino_find(m, dkey);
@@ -2127,8 +2130,7 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
             spin_unlock_irqrestore(&g_ino_lk, fl);
         }
     }
-    if (r == 0)                           /* DDR-1189 A6.3 (D9e) */
-        tc_drop_mount(mi);
+    tc_drop_mount(mi);                    /* DDR-1189 A6.3 (D9e), A6.8 item 4 */
     mnt_unlock(m);
     return r;
 }
@@ -2148,8 +2150,7 @@ static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     nc_drop(m, (int)(m - g_mounts), new_path);   /* V14: not here */
     int r = m->fs->link(m->ctx, old_path, new_path);
-    if (r == 0)                           /* DDR-1189 A6.3: names change */
-        tc_drop_mount((int)(m - g_mounts));
+    tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3, A6.8 item 4 */
     mnt_unlock(m);
     return r;
 }

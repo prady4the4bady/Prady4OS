@@ -8805,3 +8805,20 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,794,624 B; smoke-fs-sfs-rw (X3-X6), smoke-vfs-bigwrite (X1
   `n=64 rd=262144 ok=1`), smoke-vfs and smoke-shell PASS.
+
+## 2026-12-19 — DDR-1189 A6.8: text-cache review fixes (#216, CodeRabbit on 1631a79)
+
+- A6.8 item 1: every drop raises a global sequence number; `tc_open` records
+  it before reading the file's key and returns `-EAGAIN` (copied) if any drop
+  ran before its lookup. Before this, a rename finishing between the key read
+  and the pending registration let a fill publish the renamed file's bytes
+  under its old key (CodeRabbit major). Not gated.
+- A6.8 items 2 and 3: a fill read must return exactly the bytes asked for; a
+  short or failed read frees the fill and returns `-EAGAIN`, a fallback, not
+  `-EIO` (CodeRabbit minor, twice). Not gated.
+- A6.8 item 4: `unlink_r`, `rename_r` (including its early return after
+  removing a held destination) and `link_r` drop the mount's entries whatever
+  the driver returned (CodeRabbit architecture, minor). Not gated.
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,798,720 B; smoke-dynlink (H1 `shared=208 of=208`, H2-H5),
+  smoke-vfs and smoke-shell PASS.

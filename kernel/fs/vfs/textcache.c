@@ -40,6 +40,7 @@ static struct tc_pend g_tc_pend[TC_PEND];
 static spinlock_t     g_tc_lk = SPINLOCK_INIT;
 static uint64_t       g_tc_gen;
 static uint64_t       g_tc_clock;
+static uint64_t       g_tc_seq;    /* A6.8 item 1: raised by every drop */
 
 static void tc_free(uint64_t *frames, uint32_t n) {
     for (uint32_t i = 0; i < n; i++)
@@ -77,6 +78,7 @@ static int tc_detach_one(int mnt, int file, uint64_t ident) {
 
 static void tc_drop(int mnt, int file, uint64_t ident) {
     uint64_t fl = spin_lock_irqsave(&g_tc_lk);
+    g_tc_seq++;                                      /* A6.8 item 1 */
     for (int k = 0; k < TC_PEND; k++)                /* A6.3: a fill in flight */
         if (g_tc_pend[k].used && g_tc_pend[k].mnt == mnt &&
             (!file || g_tc_pend[k].ident == ident))
@@ -140,6 +142,12 @@ static int tc_hit(cap_t cap, const struct vfs_file *f, uint64_t gen, uint32_t np
 
 int tc_open(cap_t cap, const struct vfs_file *f, struct mm *own, struct tc_ref *out) {
     uint64_t ident;
+    /* A6.8 item 1: a drop between the key read and the lookup below (a
+     * rename moving this handle) leaves no pending record to mark, so the
+     * sequence is recorded before the key is read and checked after. */
+    uint64_t fl = spin_lock_irqsave(&g_tc_lk);
+    uint64_t seq0 = g_tc_seq;
+    spin_unlock_irqrestore(&g_tc_lk, fl);
     if (vfs_ident(f, &ident) != 0 || f->size == 0)
         return -ENODEV;
     uint64_t np64 = (f->size + TC_PG - 1) / TC_PG;
@@ -148,7 +156,11 @@ int tc_open(cap_t cap, const struct vfs_file *f, struct mm *own, struct tc_ref *
     uint32_t np = (uint32_t)np64;
     int mnt = f->mnt;
 
-    uint64_t fl = spin_lock_irqsave(&g_tc_lk);
+    fl = spin_lock_irqsave(&g_tc_lk);
+    if (g_tc_seq != seq0) {
+        spin_unlock_irqrestore(&g_tc_lk, fl);
+        return -EAGAIN;                          /* copied, as today */
+    }
     struct tc_ent *e = tc_find(mnt, ident);
     if (e) {
         int same = e->size == f->size;
@@ -189,8 +201,8 @@ int tc_open(cap_t cap, const struct vfs_file *f, struct mm *own, struct tc_ref *
         }
         uint64_t off = (uint64_t)got * TC_PG;
         uint32_t n = f->size - off < TC_PG ? (uint32_t)(f->size - off) : TC_PG;
-        if (vfs_read(cap, f, off, p, n) < 0) {
-            rc = -EIO;
+        if (vfs_read(cap, f, off, p, n) != (int)n) {
+            rc = -EAGAIN;                        /* A6.8 items 2-3: copied */
             got++;
             break;
         }
