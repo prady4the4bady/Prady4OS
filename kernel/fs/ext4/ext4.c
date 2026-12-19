@@ -425,7 +425,7 @@ static int e4j_commit(struct ext4_ctx *c) {
     if (e4_flush(c) != 0)
         goto out;
     /* step 6 */
-    r = e4j_close(c);
+    r = 0;                                        /* MUTANT W7 */
 out:
     if (r != 0) {                                 /* DDR-1218 A3 */
         c->j.abort = 1;
