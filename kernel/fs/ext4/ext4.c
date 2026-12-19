@@ -1047,7 +1047,7 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
         int wcov = len && off < bstart + bs && off + len > bstart;
         int isnew = lb >= onb;
         int tail = lb + 1 == onb && otail && nsize > osize;
-        if (!wcov && !isnew && !tail)             /* W17: drop "&& !isnew" */
+        if (!wcov && !tail) /* MUTANT W17 */
             continue;
         uint64_t pb = e4_bmap(in, (uint32_t)lb);
         uint64_t ws = off > bstart ? off - bstart : 0;
