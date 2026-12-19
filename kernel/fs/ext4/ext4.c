@@ -1542,7 +1542,7 @@ static int ext4_create(void *ctx, const char *path, struct vfs_file *out) {
             goto fail;
     }
     e4_dir_put(db, (uint32_t)off, ino, name, nl);
-    e4_dir_csum(c, dino, pin, db);                 /* W26: drop this */
+    /* MUTANT W26: the inserted entry's block keeps its old tail checksum */
     e4_dir_touch(c, dino, pin);
     r = e4j_commit(c);
     if (r == 0) {
