@@ -2407,7 +2407,8 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
     if (op == VFS_PC_NCHIT)
         return __atomic_load_n(&g_nc_hits[f->mnt], __ATOMIC_RELAXED);
     if (op == VFS_PC_E4CRASH) {                              /* DDR-1218 §3 */
-        if (!probe_enabled("ext4w") && !probe_enabled("ext4w3"))   /* A7 */
+        if (!probe_enabled("ext4w") && !probe_enabled("ext4w3") &&   /* A7 */
+            !probe_enabled("ext4w4"))                                /* A8 */
             return -EPERM;
         ext4_arm_crash();
         return 0;

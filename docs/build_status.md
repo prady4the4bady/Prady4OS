@@ -8910,3 +8910,30 @@ QEMU (TCG) only, not verified on real hardware.
   6 for a crash after commit of a growing write (R1), and R2 (`e2fsck -fn`
   clean after the replay). Mutants W8 to W18 aim at these arms.
 - `kernel.bin` 1,819,200 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 P2b (ext4 create, unlink, orphan list; Amendment 8)
+
+- ext4 gains `create`, `unlink`, `release` and `links` (DDR-1218 §15.1).
+  A create takes the first free inode at or after `s_first_ino`, lowers the
+  group and superblock free-inode counts, keeps `bg_itable_unused` true,
+  recomputes the inode bitmap checksum, writes a zeroed 256-byte inode and
+  adds a directory entry with the block's tail checksum. A full directory
+  gets one more block. An unlink removes the entry and frees the inode in
+  the same transaction, or, while a description holds the file, puts it on
+  ext4's orphan list (`s_last_orphan` through `i_dtime`); `release` takes it
+  off and frees it at the last close.
+- Mount frees every listed orphan after the replay, one transaction each,
+  and prints `[ext4] orphans freed=<n>`; a damaged list keeps the volume
+  read-only (`[ext4] read-only: orphan list`). A volume with `orphan_file`
+  stays read-only (`features`).
+- Block 0's journaled copy is now made once per transaction and carries
+  three pending values (free blocks, free inodes, orphan head), which the
+  in-memory superblock takes after a durable commit (§14.1, §15.1).
+- New probe program `e4wtest4` in the probe pack (`n=12`); `smoke-probepack`
+  arm P requires `n=12`.
+- `smoke-fs-ext4w`: guest arms N1 to N4 in boot 1; host arms N5, H7 to H13
+  and N6; boots 7 and 8 with O1, O2 and O3 (a held unlink crashed after its
+  commit, then the orphan freed at mount). Mutants W23 to W32 aim at these
+  arms (§15.5).
+- `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not verified on
+  real hardware.

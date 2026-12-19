@@ -9,7 +9,8 @@
  * checkpointed before the operation returns (§2.3); a committed transaction
  * left by a crash is replayed at mount (§2.4). P1 writes: setmode and
  * overwrite in place. P2a (A7, §14): extending writes and truncate, with
- * block allocation. Anything else stays read-only (-EROFS).
+ * block allocation. P2b (A8, §15): create, unlink and the orphan list.
+ * Anything else stays read-only (-EROFS).
  */
 #include "ext4.h"
 #include "vfs.h"
@@ -52,6 +53,9 @@
 #define E4J_REVOKE_MAX          64
 #define E4_BG_BLOCK_UNINIT      0x2u     /* DDR-1218 A7 §14.2 */
 #define E4_HUGE_FILE_FL         0x40000u /* i_blocks in fs blocks, not sectors */
+#define E4_INDEX_FL             0x1000u  /* DDR-1218 A8 §15.1: hashed directory */
+#define E4_BG_INODE_UNINIT      0x1u
+#define E4_COMPAT_ORPHAN_FILE   0x1000u  /* §15.3: stays read-only */
 
 struct e4j {                   /* DDR-1218: one per writable mount */
     int      on;               /* 1: the mount is writable */
@@ -67,8 +71,8 @@ struct e4j {                   /* DDR-1218: one per writable mount */
     uint64_t sbpg;             /* fs block 0 (the superblock at byte 1024) */
     uint64_t jsbpg;            /* journal superblock */
     int      n;                /* blocks in the running transaction */
-    int      sbpend;           /* A7 §14.1: sbfree waits for the commit */
-    uint64_t sbfree;           /* the transaction's new s_free_blocks_count */
+    int      sbpend;           /* A7 §14.1, A8 §15.1: block 0's copy holds
+                                * values that wait for the commit */
     uint64_t home[E4J_MAX];
     uint64_t pg[E4J_MAX];
 };
@@ -430,12 +434,18 @@ static int e4j_commit(struct ext4_ctx *c) {
     if (e4_write_block(c, e4j_phys(c, pos + 1 + (uint32_t)c->j.n), d) != 0 || e4_flush(c) != 0)
         goto out;
     c->j.seq = T + 1;                             /* durable from here */
-    if (c->j.sbpend) {                            /* A7 §14.1 */
-        uint8_t *sb = e4_sb(c);
-        wr32(sb, 0x0C, (uint32_t)c->j.sbfree);
-        if (c->is64)
-            wr32(sb, 0x158, (uint32_t)(c->j.sbfree >> 32));
-        e4_sb_csum(c);
+    if (c->j.sbpend) {                            /* A7 §14.1, A8 §15.1 */
+        static const int pend[4] = { 0x0C, 0x158, 0x10, 0xE8 };
+        const uint8_t *t = 0;
+        for (int i = 0; i < c->j.n; i++)
+            if (c->j.home[i] == 0)
+                t = (const uint8_t *)(uintptr_t)c->j.pg[i] + 1024;
+        if (t) {
+            uint8_t *sb = e4_sb(c);
+            for (int k = 0; k < 4; k++)           /* free blocks, free inodes, */
+                wr32(sb, pend[k], rd32(t, pend[k]));   /* the orphan head */
+            e4_sb_csum(c);
+        }
     }
     if (__atomic_exchange_n(&g_e4_crash, 0, __ATOMIC_ACQ_REL)) {
         kline k; kline_init(&k);
@@ -661,6 +671,8 @@ static void e4_wr_release(struct blk_device *bd) {
     spin_unlock_irqrestore(&g_e4_wrlk, fl);
 }
 
+static int e4_orphans(struct ext4_ctx *c);     /* A8 §15.3 */
+
 static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
     struct e4j *j = &c->j;
     uint8_t *sb = blk0 + 1024;
@@ -672,7 +684,8 @@ static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
     if (c->block_size != 4096 || c->inode_size != 256 || !c->bd->write || !c->bd->flush)
         goto no;
     why = "features";
-    if ((inc & ~E4_INCOMPAT_OK) || (ro & ~E4_RO_OK) || !(ro & E4_RO_METADATA_CSUM))
+    if ((inc & ~E4_INCOMPAT_OK) || (ro & ~E4_RO_OK) || !(ro & E4_RO_METADATA_CSUM) ||
+        (compat & E4_COMPAT_ORPHAN_FILE))         /* A8 §15.3 */
         goto no;
     why = "journal or state";
     if (!(compat & E4_COMPAT_HAS_JOURNAL) || rd32(sb, 0xE4) != 0 || !(state & 1) || (state & 2))
@@ -761,6 +774,10 @@ static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
             goto no2;
     }
     pmm_free_page(ipg);
+    ipg = 0;
+    why = "orphan list";                          /* A8 §15.3 */
+    if (e4_orphans(c) != 0)                       /* W30: skip this */
+        goto no2;
     j->on = 1;
     return;
 no2:
@@ -804,17 +821,22 @@ static void e4_gd_set_free(struct ext4_ctx *c, uint8_t *d, uint32_t v) {
         wr16(d, 0x2C, (uint16_t)(v >> 16));
 }
 
+/* The descriptor's own checksum. */
+static void e4_gd_csum(struct ext4_ctx *c, uint32_t g, uint8_t *d) {
+    uint8_t le[4];
+    wr32(le, 0, g);
+    wr16(d, 0x1E, 0);
+    uint32_t gc = crc32c(crc32c(c->j.fsseed, le, 4), d, c->desc_size);
+    wr16(d, 0x1E, (uint16_t)gc);
+}
+
 /* §14.2: the bitmap's checksum into the descriptor, then the descriptor's. */
 static void e4_gd_csums(struct ext4_ctx *c, uint32_t g, uint8_t *d, const uint8_t *bm) {
     uint32_t cs = crc32c(c->j.fsseed, bm, rd32(e4_sb(c), 0x24) / 8);  /* clusters/group */
     wr16(d, 0x18, (uint16_t)cs);
     if (c->desc_size >= 0x3C)
         wr16(d, 0x38, (uint16_t)(cs >> 16));
-    uint8_t le[4];
-    wr32(le, 0, g);
-    wr16(d, 0x1E, 0);
-    uint32_t gc = crc32c(crc32c(c->j.fsseed, le, 4), d, c->desc_size);
-    wr16(d, 0x1E, (uint16_t)gc);
+    e4_gd_csum(c, g, d);
 }
 
 static uint8_t *e4_bitmap(struct ext4_ctx *c, const uint8_t *d, int *r) {
@@ -887,25 +909,38 @@ static int e4_free(struct ext4_ctx *c, uint64_t pb) {
     return 0;
 }
 
-/* §14.1, §14.5a: `used` blocks more are in use (negative: freed). Block 0
- * joins the transaction as a copy of the in-memory page with the new count;
- * the in-memory page takes the count once the commit is durable. */
+/* A8 §15.1: block 0's copy in the running transaction, made from the
+ * in-memory page the first time it is asked for (§14.1). The in-memory page
+ * takes its pending values once the commit is durable (e4j_commit). */
+static uint8_t *e4_sb_txn(struct ext4_ctx *c, int *r) {
+    int had = 0;
+    for (int i = 0; i < c->j.n; i++)
+        if (c->j.home[i] == 0)
+            had = 1;
+    uint8_t *b0 = e4j_get_r(c, 0, r);             /* W16: block 0 not journaled */
+    if (!b0)
+        return 0;
+    if (!had)
+        memcpy(b0, (const void *)(uintptr_t)c->j.sbpg, c->block_size);
+    c->j.sbpend = 1;
+    return b0 + 1024;
+}
+
+/* §14.1, §14.5a: `used` blocks more are in use (negative: freed), in block
+ * 0's copy. */
 static int e4_sb_account(struct ext4_ctx *c, int64_t used) {
     if (used == 0)
         return 0;
     int r = 0;
-    uint8_t *b0 = e4j_get_r(c, 0, &r);             /* W16: block 0 not journaled */
-    if (!b0)
+    uint8_t *sb = e4_sb_txn(c, &r);
+    if (!sb)
         return r;
-    uint64_t f = e4_sb_free(c) - (uint64_t)used;
-    memcpy(b0, (const void *)(uintptr_t)c->j.sbpg, c->block_size);
-    uint8_t *sb = b0 + 1024;
+    uint64_t f = (rd32(sb, 0x0C) | (c->is64 ? (uint64_t)rd32(sb, 0x158) << 32 : 0)) -
+                 (uint64_t)used;
     wr32(sb, 0x0C, (uint32_t)f);                   /* W10: drop these two */
     if (c->is64)
         wr32(sb, 0x158, (uint32_t)(f >> 32));
     e4_sb_csum_at(sb);
-    c->j.sbfree = f;
-    c->j.sbpend = 1;
     return 0;
 }
 
@@ -1087,6 +1122,34 @@ fail:
     return r;
 }
 
+/* §14.1: free every block from logical block nnb on and trim the extents;
+ * *freed counts them. In the running transaction. */
+static int e4_trim(struct ext4_ctx *c, uint8_t *eh, uint64_t nnb, int64_t *freed) {
+    uint16_t n = rd16(eh, 2);
+    while (n) {
+        uint8_t *x = eh + 12 + 12 * (uint32_t)(n - 1);
+        uint32_t xb = rd32(x, 0);
+        uint16_t xl = rd16(x, 4);
+        uint64_t xs = rd32(x, 8) | ((uint64_t)rd16(x, 6) << 32);
+        if ((uint64_t)xb + xl <= nnb)
+            break;
+        uint32_t keep = xb >= nnb ? 0 : (uint32_t)(nnb - xb);
+        for (uint32_t k = keep; k < xl; k++) {
+            int r = e4_free(c, xs + k);
+            if (r != 0)
+                return r;
+            (*freed)++;
+        }
+        if (keep) {
+            wr16(x, 4, (uint16_t)keep);
+            break;
+        }
+        n--;
+    }
+    wr16(eh, 2, n);
+    return 0;
+}
+
 /* §14.1: shrink to nsize. Every block past the new last block is freed and
  * the extents trimmed; one commit. */
 static int e4_shrink(struct ext4_ctx *c, struct vfs_file *f, uint64_t nsize) {
@@ -1104,30 +1167,10 @@ static int e4_shrink(struct ext4_ctx *c, struct vfs_file *f, uint64_t nsize) {
     r = -EFBIG;
     if (!eh)
         goto fail;
-    uint64_t nnb = (nsize + bs - 1) / bs;
     int64_t freed = 0;
-    uint16_t n = rd16(eh, 2);
-    while (n) {
-        uint8_t *x = eh + 12 + 12 * (uint32_t)(n - 1);
-        uint32_t xb = rd32(x, 0);
-        uint16_t xl = rd16(x, 4);
-        uint64_t xs = rd32(x, 8) | ((uint64_t)rd16(x, 6) << 32);
-        if ((uint64_t)xb + xl <= nnb)
-            break;
-        uint32_t keep = xb >= nnb ? 0 : (uint32_t)(nnb - xb);
-        for (uint32_t k = keep; k < xl; k++) {
-            r = e4_free(c, xs + k);
-            if (r != 0)
-                goto fail;
-            freed++;
-        }
-        if (keep) {
-            wr16(x, 4, (uint16_t)keep);
-            break;
-        }
-        n--;
-    }
-    wr16(eh, 2, n);
+    r = e4_trim(c, eh, (nsize + bs - 1) / bs, &freed);
+    if (r != 0)
+        goto fail;
     r = e4_sb_account(c, -freed);                  /* W15: account 0 */
     if (r != 0)
         goto fail;
@@ -1143,6 +1186,556 @@ static int e4_shrink(struct ext4_ctx *c, struct vfs_file *f, uint64_t nsize) {
     return r;
 fail:
     e4j_drop(c);
+    return r;
+}
+
+/* ---- DDR-1218 A8 (P2b): names and inodes, §15 ------------------------------ */
+
+static uint32_t e4_gd_ifree(struct ext4_ctx *c, const uint8_t *d) {
+    return rd16(d, 0x0E) | (c->desc_size >= 64 ? (uint32_t)rd16(d, 0x2E) << 16 : 0);
+}
+
+static void e4_gd_set_ifree(struct ext4_ctx *c, uint8_t *d, uint32_t v) {
+    wr16(d, 0x0E, (uint16_t)v);
+    if (c->desc_size >= 64)
+        wr16(d, 0x2E, (uint16_t)(v >> 16));
+}
+
+static uint32_t e4_gd_unused(struct ext4_ctx *c, const uint8_t *d) {
+    return rd16(d, 0x1C) | (c->desc_size >= 64 ? (uint32_t)rd16(d, 0x32) << 16 : 0);
+}
+
+static void e4_gd_set_unused(struct ext4_ctx *c, uint8_t *d, uint32_t v) {
+    wr16(d, 0x1C, (uint16_t)v);
+    if (c->desc_size >= 64)
+        wr16(d, 0x32, (uint16_t)(v >> 16));
+}
+
+/* The running transaction's copy of the group's inode bitmap. */
+static uint8_t *e4_ibitmap(struct ext4_ctx *c, const uint8_t *d, int *r) {
+    uint64_t bb = rd32(d, 0x04);
+    if (c->is64 && c->desc_size >= 64)
+        bb |= (uint64_t)rd32(d, 0x24) << 32;
+    return e4j_get_r(c, bb, r);
+}
+
+/* §15.1: the inode bitmap's checksum into the descriptor. */
+static void e4_ibm_csum(struct ext4_ctx *c, uint8_t *d, const uint8_t *ibm) {
+    uint32_t cs = crc32c(c->j.fsseed, ibm, c->inodes_per_group / 8);
+    wr16(d, 0x1A, (uint16_t)cs);                          /* W25: drop these */
+    if (c->desc_size >= 64)
+        wr16(d, 0x3A, (uint16_t)(cs >> 16));
+}
+
+/* §15.1: s_free_inodes_count moves by `delta`, in block 0's copy. */
+static int e4_sb_inodes(struct ext4_ctx *c, int32_t delta) {
+    int r = 0;
+    uint8_t *sb = e4_sb_txn(c, &r);
+    if (!sb)
+        return r;
+    wr32(sb, 0x10, rd32(sb, 0x10) + (uint32_t)delta);
+    e4_sb_csum_at(sb);
+    return 0;
+}
+
+/* §15.1: an inode, the first free one at or after s_first_ino, in group g0
+ * first, then the others in order; INODE_UNINIT groups are skipped. 0,
+ * -ENOSPC, -EFBIG or -EIO. */
+static int e4_ialloc(struct ext4_ctx *c, uint32_t g0, uint32_t *out) {
+    const uint8_t *sb = e4_sb(c);
+    uint32_t ipg = c->inodes_per_group, icount = rd32(sb, 0x00), first = rd32(sb, 0x54);
+    if (ipg == 0 || ipg % 8 || icount == 0)
+        return -EIO;
+    uint32_t ng = (icount + ipg - 1) / ipg;
+    int r = 0;
+    for (uint32_t k = 0; k < ng; k++) {
+        uint32_t g = (g0 + k) % ng;
+        uint8_t *d = e4_gd(c, g, &r);
+        if (!d)
+            return r;
+        if ((rd16(d, 0x12) & E4_BG_INODE_UNINIT) || e4_gd_ifree(c, d) == 0)
+            continue;
+        uint8_t *ibm = e4_ibitmap(c, d, &r);
+        if (!ibm)
+            return r;
+        for (uint32_t i = 0; i < ipg; i++) {
+            uint32_t ino = g * ipg + i + 1;
+            if (ino < first || ino > icount || (ibm[i >> 3] & (1u << (i & 7))))
+                continue;
+            ibm[i >> 3] |= (uint8_t)(1u << (i & 7));
+            e4_gd_set_ifree(c, d, e4_gd_ifree(c, d) - 1);     /* W24: drop this */
+            uint32_t unused = e4_gd_unused(c, d);
+            if (unused <= ipg && i >= ipg - unused)
+                e4_gd_set_unused(c, d, ipg - i - 1);          /* W32: drop this */
+            e4_ibm_csum(c, d, ibm);
+            e4_gd_csum(c, g, d);
+            *out = ino;
+            return e4_sb_inodes(c, -1);
+        }
+    }
+    return -ENOSPC;
+}
+
+/* §15.1: inode ino's bit is cleared and the free counts rise. -EIO if the
+ * bit is already clear. */
+static int e4_ifree(struct ext4_ctx *c, uint32_t ino) {
+    uint32_t ipg = c->inodes_per_group;
+    if (ino == 0 || ipg == 0)
+        return -EIO;
+    uint32_t g = (ino - 1) / ipg, i = (ino - 1) % ipg;
+    int r = 0;
+    uint8_t *d = e4_gd(c, g, &r);
+    if (!d)
+        return r;
+    uint8_t *ibm = e4_ibitmap(c, d, &r);
+    if (!ibm)
+        return r;
+    if (!(ibm[i >> 3] & (1u << (i & 7))))
+        return -EIO;
+    ibm[i >> 3] &= (uint8_t)~(1u << (i & 7));             /* W23: drop this */
+    e4_gd_set_ifree(c, d, e4_gd_ifree(c, d) + 1);
+    e4_ibm_csum(c, d, ibm);
+    e4_gd_csum(c, g, d);
+    return e4_sb_inodes(c, 1);
+}
+
+/* §15.1: free inode ino, whose table copy `in` has links 0: its data blocks
+ * (P2a's truncate path), its bit and counts, then i_dtime. In the running
+ * transaction. */
+static int e4_inode_free(struct ext4_ctx *c, uint32_t ino, uint8_t *in) {
+    uint8_t *eh = e4_eh_ok(in);
+    if (!eh)
+        return -EFBIG;
+    int64_t freed = 0;
+    int r = e4_trim(c, eh, 0, &freed);
+    if (r == 0)
+        r = e4_sb_account(c, -freed);
+    if (r == 0)
+        r = e4_ifree(c, ino);
+    if (r != 0)
+        return r;
+    e4_set_isize(in, 0);
+    e4_iblocks_add(c, in, -freed);
+    wr32(in, 0x14, e4_now());                              /* i_dtime */
+    e4_inode_csum(c, ino, in);
+    return 0;
+}
+
+/* The running transaction's copy of inode ino. */
+static uint8_t *e4_itxn(struct ext4_ctx *c, uint32_t ino, int *r) {
+    uint64_t blk;
+    uint32_t off;
+    if (e4_inode_loc(c, ino, &blk, &off) != 0) {
+        *r = -EIO;
+        return 0;
+    }
+    uint8_t *b = e4j_get_r(c, blk, r);
+    return b ? b + off : 0;
+}
+
+/* §15.1: a directory block's checksum tail (inode 0, rec_len 12, type 0xDE). */
+static int e4_dtail_ok(const uint8_t *b, uint32_t bs) {
+    return rd32(b, (int)bs - 12) == 0 && rd16(b, (int)bs - 8) == 12 &&
+           b[bs - 6] == 0 && b[bs - 5] == 0xDE;
+}
+
+/* §15.1: the tail checksum, seeded with directory inode din's seed. */
+static void e4_dir_csum(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, uint8_t *b) {
+    uint8_t le[4];
+    wr32(le, 0, dino);
+    uint32_t seed = crc32c(crc32c(c->j.fsseed, le, 4), din + 0x64, 4);
+    wr32(b, (int)c->block_size - 4, crc32c(seed, b, c->block_size - 12));
+}
+
+static uint32_t e4_rec(uint32_t nl) { return (8u + nl + 3u) & ~3u; }
+
+/* In block b: the entry for `name` (mode 0; its previous entry in *prev, -1
+ * when first) or the entry with room for `need` more bytes after its own
+ * (mode 1). The entry's offset, -1 if none, -2 if the block is malformed. */
+static int e4_dir_at(const uint8_t *b, uint32_t bs, int mode, const char *name,
+                     uint32_t n, int *prev) {
+    uint32_t off = 0, end = bs - 12;
+    int pv = -1;
+    while (off < end) {
+        uint32_t ino = rd32(b, (int)off);
+        uint16_t rec = rd16(b, (int)off + 4);
+        uint8_t nl = b[off + 6];
+        if (rec < 12 || (rec & 3) || off + rec > end || (ino && e4_rec(nl) > rec))
+            return -2;
+        if (mode == 0 && ino && nl == n && memcmp(b + off + 8, name, n) == 0) {
+            *prev = pv;
+            return (int)off;
+        }
+        if (mode == 1 && rec - (ino ? e4_rec(nl) : 0) >= n)
+            return (int)off;
+        pv = (int)off;
+        off += rec;
+    }
+    return -1;
+}
+
+/* §15.1: directory din (a copy) block by block, read into scratch s. 0 with
+ * *pb, *off (and *prev in mode 0); -ENOENT when no block has it; -EROFS for
+ * a hole or a block without a tail; -EIO. */
+static int e4_dir_scan(struct ext4_ctx *c, const uint8_t *din, uint8_t *s, int mode,
+                       const char *name, uint32_t n, uint64_t *pb, int *off, int *prev) {
+    uint32_t bs = c->block_size;
+    uint64_t nb = (e4_isize(din) + bs - 1) / bs;
+    for (uint64_t lb = 0; lb < nb; lb++) {
+        int un = 0;
+        uint64_t p = e4_bmap_x(din, (uint32_t)lb, &un);
+        if (!p || un)
+            return -EROFS;
+        if (e4_read_block(c, p, s) != 0)
+            return -EIO;
+        if (!e4_dtail_ok(s, bs))
+            return -EROFS;
+        int o = e4_dir_at(s, bs, mode, name, n, prev);
+        if (o == -2)
+            return -EIO;
+        if (o >= 0) {
+            *pb = p;
+            *off = o;
+            return 0;
+        }
+    }
+    return -ENOENT;
+}
+
+/* §15.1: a regular-file entry at offset off: in place of an empty first
+ * entry, or in the slack after a used one. */
+static void e4_dir_put(uint8_t *b, uint32_t off, uint32_t ino, const char *name, uint32_t nl) {
+    uint16_t rec = rd16(b, (int)off + 4);
+    if (rd32(b, (int)off)) {
+        uint32_t used = e4_rec(b[off + 6]);
+        wr16(b, (int)off + 4, (uint16_t)used);
+        off += used;
+        rec = (uint16_t)(rec - used);
+    }
+    wr32(b, (int)off, ino);
+    wr16(b, (int)off + 4, rec);
+    b[off + 6] = (uint8_t)nl;
+    b[off + 7] = 1;                                        /* EXT4_FT_REG_FILE */
+    memcpy(b + off + 8, name, nl);
+}
+
+/* path's parent directory: *dino and a copy in din; *name, *nl the last
+ * component. */
+static int e4_parent(struct ext4_ctx *c, const char *path, uint8_t *din, uint32_t *dino,
+                     const char **name, uint32_t *nl) {
+    uint32_t len = 0;
+    while (path[len])
+        len++;
+    uint32_t k = len;
+    while (k && path[k - 1] != '/')
+        k--;
+    *name = path + k;
+    *nl = len - k;
+    if (*nl == 0)
+        return -ENOENT;
+    if (*nl > 255 || k >= VFS_PATH_MAX)
+        return -ENAMETOOLONG;
+    char pp[VFS_PATH_MAX];
+    memcpy(pp, path, k);
+    pp[k] = 0;
+    int isd = 0;
+    *dino = e4_resolve(c, pp, din, &isd);
+    return *dino && isd ? 0 : -ENOENT;
+}
+
+/* §15.1: the parent's mtime, ctime and checksum. */
+static void e4_dir_touch(struct ext4_ctx *c, uint32_t dino, uint8_t *pin) {
+    uint32_t now = e4_now();
+    e4_set_time(pin, 0x0C, 0x84, now);
+    e4_set_time(pin, 0x10, 0x88, now);
+    e4_inode_csum(c, dino, pin);
+}
+
+/* §15.1: .create, an empty regular file. One transaction. */
+static int ext4_create(void *ctx, const char *path, struct vfs_file *out) {
+    struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    if (!c->j.on || c->j.abort)
+        return -EROFS;
+    uint32_t bs = c->block_size;
+    uint64_t dp = pmm_alloc_page(), sp = pmm_alloc_page();
+    int r = -ENOMEM;
+    if (!dp || !sp)
+        goto out;
+    uint8_t *din = (uint8_t *)(uintptr_t)dp, *s = (uint8_t *)(uintptr_t)sp;
+    uint32_t dino = 0, nl = 0;
+    const char *name = 0;
+    r = e4_parent(c, path, din, &dino, &name, &nl);
+    if (r != 0)
+        goto out;
+    r = -EROFS;
+    if ((rd32(din, 0x20) & E4_INDEX_FL) || !e4_eh_ok(din))
+        goto out;                                  /* never converted (§15.1) */
+    uint64_t pb = 0;
+    int off = 0, prev = 0;
+    r = e4_dir_scan(c, din, s, 0, name, nl, &pb, &off, &prev);
+    if (r == 0)
+        r = -EEXIST;
+    if (r != -ENOENT)
+        goto out;
+    r = e4_dir_scan(c, din, s, 1, 0, e4_rec(nl), &pb, &off, &prev);
+    int grow = r == -ENOENT;                       /* W28: -ENOSPC instead */
+    if (r != 0 && !grow)
+        goto out;
+    uint32_t ino = 0;
+    r = e4_ialloc(c, (dino - 1) / c->inodes_per_group, &ino);
+    if (r != 0)
+        goto fail;
+    uint8_t *in = e4_itxn(c, ino, &r);
+    if (!in)
+        goto fail;
+    uint32_t gen = rd32(in, 0x64) + 1;
+    uint32_t xi = rd16(e4_sb(c), 0x15E);           /* s_want_extra_isize */
+    if (xi < 4 || xi > c->inode_size - 128)
+        xi = c->inode_size - 128 < 32 ? c->inode_size - 128 : 32;
+    memset(in, 0, c->inode_size);
+    wr16(in, 0x00, (uint16_t)(EXT4_S_IFREG | 0644));
+    wr16(in, 0x1A, 1);                             /* i_links_count */
+    wr32(in, 0x20, EXT4_EXTENTS_FL);
+    wr16(in, 0x28, EXT4_EXTENT_MAGIC);             /* 0 entries, depth 0 */
+    wr16(in, 0x28 + 4, 4);                         /* eh_max */
+    wr32(in, 0x64, gen);
+    wr16(in, 0x80, (uint16_t)xi);
+    uint32_t now = e4_now();
+    e4_set_time(in, 0x08, 0x8C, now);              /* atime */
+    e4_set_time(in, 0x0C, 0x84, now);              /* ctime */
+    e4_set_time(in, 0x10, 0x88, now);              /* mtime */
+    if (128u + xi >= 0x98)
+        e4_set_time(in, 0x90, 0x94, now);          /* crtime */
+    e4_inode_csum(c, ino, in);
+    uint8_t *pin = e4_itxn(c, dino, &r);
+    if (!pin)
+        goto fail;
+    uint8_t *db;
+    if (grow) {                                    /* §15.1: one more block */
+        uint8_t *eh = e4_eh_ok(pin);
+        uint64_t lb = (e4_isize(pin) + bs - 1) / bs;
+        r = -ENOSPC;
+        if (!eh)
+            goto fail;
+        r = e4_alloc(c, e4_goal(c, dino, eh), &pb);
+        if (r == 0)
+            r = e4_ext_add(eh, (uint32_t)lb, pb);
+        if (r == -EFBIG)
+            r = -ENOSPC;
+        if (r == 0)
+            r = e4_sb_account(c, 1);
+        if (r != 0)
+            goto fail;
+        db = e4j_get_r(c, pb, &r);
+        if (!db)
+            goto fail;
+        memset(db, 0, bs);
+        wr16(db, 4, (uint16_t)(bs - 12));
+        wr16(db, (int)bs - 8, 12);                 /* the tail */
+        db[bs - 5] = 0xDE;
+        off = 0;
+        e4_set_isize(pin, (lb + 1) * bs);
+        e4_iblocks_add(c, pin, 1);
+    } else {
+        db = e4j_get_r(c, pb, &r);
+        if (!db)
+            goto fail;
+    }
+    e4_dir_put(db, (uint32_t)off, ino, name, nl);
+    e4_dir_csum(c, dino, pin, db);                 /* W26: drop this */
+    e4_dir_touch(c, dino, pin);
+    r = e4j_commit(c);
+    if (r == 0) {
+        out->size = 0;
+        out->cookie = ino;
+        out->dirent_clus = 0;
+        out->dirent_off = 0;
+    }
+    goto out;
+fail:
+    e4j_drop(c);
+out:
+    if (dp) pmm_free_page(dp);
+    if (sp) pmm_free_page(sp);
+    return r;
+}
+
+/* §15.1: .unlink. 1 when a name remains (links above 0); with name_only the
+ * inode goes on the orphan list (§15.3) instead of being freed. */
+static int ext4_unlink(void *ctx, const char *path, int name_only) {
+    struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    if (!c->j.on || c->j.abort)
+        return -EROFS;
+    uint64_t dp = pmm_alloc_page(), sp = pmm_alloc_page();
+    int r = -ENOMEM;
+    if (!dp || !sp)
+        goto out;
+    uint8_t *din = (uint8_t *)(uintptr_t)dp, *s = (uint8_t *)(uintptr_t)sp;
+    uint32_t dino = 0, nl = 0;
+    const char *name = 0;
+    r = e4_parent(c, path, din, &dino, &name, &nl);
+    if (r != 0)
+        goto out;
+    uint64_t pb = 0;
+    int off = 0, prev = -1;
+    r = e4_dir_scan(c, din, s, 0, name, nl, &pb, &off, &prev);
+    if (r != 0)
+        goto out;
+    uint32_t ino = rd32(s, off);
+    uint8_t *fin = e4_itxn(c, ino, &r);
+    if (!fin)
+        goto fail;
+    r = -EISDIR;
+    if ((rd16(fin, 0) & 0xF000) != EXT4_S_IFREG)
+        goto fail;
+    uint8_t *db = e4j_get_r(c, pb, &r);
+    if (!db)
+        goto fail;
+    if (prev >= 0)
+        wr16(db, prev + 4, (uint16_t)(rd16(db, prev + 4) + rd16(db, off + 4)));
+    else
+        wr32(db, off, 0);
+    uint8_t *pin = e4_itxn(c, dino, &r);
+    if (!pin)
+        goto fail;
+    e4_dir_csum(c, dino, pin, db);
+    e4_dir_touch(c, dino, pin);
+    uint16_t links = rd16(fin, 0x1A);
+    int more = links > 1;
+    wr16(fin, 0x1A, (uint16_t)(links ? links - 1 : 0));    /* W27: keep links */
+    if (more || name_only) {
+        if (!more) {                               /* §15.3: onto the orphan list */
+            uint8_t *sb = e4_sb_txn(c, &r);
+            if (!sb)
+                goto fail;
+            wr32(fin, 0x14, rd32(sb, 0xE8));       /* W31: drop these two */
+            wr32(sb, 0xE8, ino);
+            e4_sb_csum_at(sb);
+        }
+        e4_set_time(fin, 0x0C, 0x84, e4_now());
+        e4_inode_csum(c, ino, fin);
+    } else {
+        r = e4_inode_free(c, ino, fin);
+        if (r != 0)
+            goto fail;
+    }
+    r = e4j_commit(c);
+    if (r == 0 && more)
+        r = 1;
+    goto out;
+fail:
+    e4j_drop(c);
+out:
+    if (dp) pmm_free_page(dp);
+    if (sp) pmm_free_page(sp);
+    return r;
+}
+
+/* §15.3: inode ino leaves the orphan list and is freed. One transaction. */
+static int e4_orphan_free(struct ext4_ctx *c, uint32_t ino) {
+    int r = 0;
+    uint8_t *in = e4_itxn(c, ino, &r);
+    if (!in)
+        return r;
+    uint32_t next = rd32(in, 0x14);
+    uint8_t *sb = e4_sb_txn(c, &r);
+    if (!sb)
+        goto fail;
+    uint32_t head = rd32(sb, 0xE8), icount = rd32(sb, 0x00);
+    if (head == ino) {
+        wr32(sb, 0xE8, next);                      /* W29: drop these two */
+        e4_sb_csum_at(sb);
+    } else {
+        uint32_t pred = 0, cur = head;
+        uint64_t tp = pmm_alloc_page();
+        r = -ENOMEM;
+        if (!tp)
+            goto fail;
+        for (uint32_t k = 0; cur && k < icount; k++) {
+            if (e4_read_inode(c, cur, (uint8_t *)(uintptr_t)tp) != 0)
+                break;
+            uint32_t nx = rd32((const uint8_t *)(uintptr_t)tp, 0x14);
+            if (nx == ino) {
+                pred = cur;
+                break;
+            }
+            cur = nx;
+        }
+        pmm_free_page(tp);
+        if (pred) {
+            uint8_t *pi = e4_itxn(c, pred, &r);
+            if (!pi)
+                goto fail;
+            wr32(pi, 0x14, next);
+            e4_inode_csum(c, pred, pi);
+        } else {
+            kline k; kline_init(&k);
+            kline_s(&k, "[ext4] orphan not listed ino="); kline_d(&k, ino);
+            kline_s(&k, "\r\n"); kline_emit(&k);
+        }
+    }
+    r = e4_inode_free(c, ino, in);
+    if (r != 0)
+        goto fail;
+    return e4j_commit(c);
+fail:
+    e4j_drop(c);
+    return r;
+}
+
+/* §15.1: .release, at the last close of an orphan. */
+static void ext4_release(void *ctx, struct vfs_file *f) {
+    struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    if (!c->j.on || c->j.abort)
+        return;
+    int r = e4_orphan_free(c, (uint32_t)f->cookie);
+    if (r != 0) {
+        kline k; kline_init(&k);
+        kline_s(&k, "[ext4] release failed ino="); kline_d(&k, (uint32_t)f->cookie);
+        kline_s(&k, " r=-"); kline_d(&k, (uint64_t)-r);
+        kline_s(&k, "\r\n"); kline_emit(&k);
+    }
+}
+
+/* §15.1: .links, i_links_count. */
+static int ext4_links(void *ctx, const struct vfs_file *f) {
+    struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    uint64_t inp = pmm_alloc_page();
+    if (!inp)
+        return -ENOMEM;
+    int n = -EIO;
+    if (e4_read_inode(c, (uint32_t)f->cookie, (uint8_t *)(uintptr_t)inp) == 0)
+        n = rd16((const uint8_t *)(uintptr_t)inp, 0x1A);
+    pmm_free_page(inp);
+    return n;
+}
+
+/* §15.3: at mount, after replay, every inode on the orphan list is freed,
+ * one transaction each. Any inode the list cannot name safely stops it. */
+static int e4_orphans(struct ext4_ctx *c) {
+    uint32_t icount = rd32(e4_sb(c), 0x00), first = rd32(e4_sb(c), 0x54), n = 0, ino;
+    uint64_t tp = pmm_alloc_page();
+    if (!tp)
+        return -ENOMEM;
+    uint8_t *t = (uint8_t *)(uintptr_t)tp;
+    int r = 0;
+    while ((ino = rd32(e4_sb(c), 0xE8)) != 0) {
+        r = -EIO;
+        if (n >= icount || ino < first || ino > icount)
+            break;
+        if (e4_read_inode(c, ino, t) != 0 || rd16(t, 0x1A) != 0)
+            break;                                 /* a linked orphan: no guess */
+        r = e4_orphan_free(c, ino);                /* a clear bit: -EIO */
+        if (r != 0)
+            break;
+        n++;
+    }
+    pmm_free_page(tp);
+    if (n) {
+        kline k; kline_init(&k);
+        kline_s(&k, "[ext4] orphans freed="); kline_d(&k, n);
+        kline_s(&k, "\r\n"); kline_emit(&k);
+    }
     return r;
 }
 
@@ -1425,7 +2018,11 @@ static const struct vfs_fs_ops ext4_ops = {
     .write   = ext4_write,   /* DDR-1218 P1, A7: -EROFS when read-only */
     .truncate = ext4_truncate,     /* A7 §14.1 */
     .free_units = ext4_free_units, /* A7 §14.1 */
-    /* create/unlink/txn = NULL (DDR-1218 P2b) */
+    .create = ext4_create,         /* A8 §15.1 */
+    .unlink = ext4_unlink,         /* A8 §15.1 */
+    .release = ext4_release,       /* A8 §15.1, §15.3 */
+    .links = ext4_links,           /* A8 §15.1 */
+    /* txn = NULL: every op is its own journal transaction */
     .ident = ext4_ident,     /* DDR-1178 A4.2 */
     .getattr = ext4_getattr, /* DDR-1216 P2 */
     .setmode = ext4_setmode,

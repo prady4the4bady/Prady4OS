@@ -227,16 +227,18 @@ USER_SHAKE_SRC  := user/shaketest.c      # DDR-1052: FIPS 202 SHA-3/SHAKE KAT pr
 USER_SHAKE_ELF  := build/shaketest.elf
 USER_MLDSA_SRC  := user/mldsatest.c      # DDR-1054: FIPS 204 ML-DSA-44 keyGen KAT probe
 USER_MLDSA_ELF  := build/mldsatest.elf
-USER_E4W_SRC    := user/e4wtest.c        # DDR-1218: ext4 journaled write (built 3x, -DE4W_PHASE)
+USER_E4W_SRC    := user/e4wtest.c        # DDR-1218: ext4 journaled write (built 4x, -DE4W_PHASE)
 USER_E4W1_ELF   := build/e4wtest1.elf
 USER_E4W2_ELF   := build/e4wtest2.elf
 USER_E4W3_ELF   := build/e4wtest3.elf    # DDR-1218 A7: boot 5's crashed allocation
+USER_E4W4_ELF   := build/e4wtest4.elf    # DDR-1218 A8: boot 7's crashed held unlink
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
 # NAME=ELF; NAME is the pin name main.c's probe_spawn() asks for.
 PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   sha512test=$(USER_SHA512_ELF) aeadtest=$(USER_AEAD_ELF) ed25519test=$(USER_ED25519_ELF) \
   sha256test=$(USER_SHA256_ELF) shaketest=$(USER_SHAKE_ELF) mldsatest=$(USER_MLDSA_ELF) \
-  e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF) e4wtest3=$(USER_E4W3_ELF)
+  e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF) e4wtest3=$(USER_E4W3_ELF) \
+  e4wtest4=$(USER_E4W4_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -703,6 +705,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W2_ELF) build/e4wtest2.o
 	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=3 -c $(USER_E4W_SRC) -o build/e4wtest3.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W3_ELF) build/e4wtest3.o
+	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=4 -c $(USER_E4W_SRC) -o build/e4wtest4.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W4_ELF) build/e4wtest4.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_LOCKBOX_ELF) build/lockboxtest.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c kernel/crypto/hkdf.c -o build/hkdf_user.o
@@ -1207,9 +1211,11 @@ ext4w-image:
 	head -c 8192 /dev/zero | tr '\000' A > build/ext4wroot/W1.TXT
 	head -c 4096 /dev/zero | tr '\000' B > build/ext4wroot/W2.TXT
 	: > build/ext4wroot/W3.TXT; : > build/ext4wroot/W4.TXT; : > build/ext4wroot/W5.TXT; : > build/ext4wroot/W6.TXT
+	python3 -I -c 'import sys; sys.stdout.buffer.write(bytes(97 + i % 26 for i in range(8192)))' > build/ext4wroot/W7.TXT
+	python3 -I -c 'import os; d = "build/ext4wroot/D"; os.makedirs(d, exist_ok=True); [open(os.path.join(d, "F%02d" % k + "x" * ((248 if k < 15 else 212) - 3)), "w").close() for k in range(16)]'
 	rm -f $(EXT4W_IMG)
 	mkfs.ext4 -q -F -b 4096 -d build/ext4wroot $(EXT4W_IMG) 16M
-	@echo "ext4w: $(EXT4W_IMG) (16 MiB, ext4 defaults, /W1.TXT /W2.TXT, empty /W3.TXT to /W6.TXT)"
+	@echo "ext4w: $(EXT4W_IMG) (16 MiB, ext4 defaults, /W1.TXT /W2.TXT, empty /W3.TXT to /W6.TXT, /W7.TXT, full /D)"
 
 # Kernel boot gate: proves the kernel boots and prints its sentinel. Deliberately
 # does NOT depend on the FAT image — the kernel gate must not fail just because a
@@ -1330,9 +1336,13 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	@: ---- boot 1: write, then crash after the commit of fchmod W2 0604
 	TIMEOUT_S=120 QEMU_PROBES=ext4w QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot1.log KEEP_SERIAL=1 \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_E1 mode=0600 r=0 .\nPRADYOS_E4W_E2 wr=4096 rd=ok .\nPRADYOS_E4W_G1 wr=10000 size=10000 rd=ok dfree=3 .\nPRADYOS_E4W_G2 ext=4 dfree=8 .\nPRADYOS_E4W_E2X r=-27 free=same .\nPRADYOS_E4W_G3 size=4096 dfree=-2 .\nPRADYOS_E4W_G4 size=6000 rd=zeros .\nPRADYOS_E4W_G5 off=12288 size=12289 gap=zeros .\nPRADYOS_E4W_ARMED r=0 .\n[ext4] crash-after-commit seq=')" \
-	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] replay\n[ext4] read-only\n[ext4] journal aborted')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_E1 mode=0600 r=0 .\nPRADYOS_E4W_E2 wr=4096 rd=ok .\nPRADYOS_E4W_G1 wr=10000 size=10000 rd=ok dfree=3 .\nPRADYOS_E4W_G2 ext=4 dfree=8 .\nPRADYOS_E4W_E2X r=-27 free=same .\nPRADYOS_E4W_G3 size=4096 dfree=-2 .\nPRADYOS_E4W_G4 size=6000 rd=zeros .\nPRADYOS_E4W_G5 off=12288 size=12289 gap=zeros .\nPRADYOS_E4W_N1 cr=0 wr=5000 rd=ok dfree=2 .\nPRADYOS_E4W_N2 r=0 open=-2 dfree=-2 .\nPRADYOS_E4W_N3 cr=0 dfree=1 .\nPRADYOS_E4W_N4 r=0 rd=ok held=0 closed=-1 .\nPRADYOS_E4W_ARMED r=0 .\n[ext4] crash-after-commit seq=')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] replay\n[ext4] read-only\n[ext4] journal aborted\n[ext4] release failed')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@: ---- DDR-1218 A8 N5: the close in N4 took its inode off the orphan list
+	@if dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep -q 'First orphan inode'; then \
+	  echo "[ext4w] FAIL N5: the orphan list is not empty after boot 1"; dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep 'orphan'; exit 1; fi; \
+	  echo "[ext4w] N5 ok: no First orphan inode after boot 1"
 	@: ---- host, on a copy: J1, E3, E4
 	cp $(EXT4W_IMG) build/ext4-crash.img
 	@out=$$(e2fsck -fy build/ext4-crash.img 2>&1; echo "rc=$$?"); echo "$$out" > $(E4W_D)/j1-fsck.txt; \
@@ -1340,14 +1350,21 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  m=$$(debugfs -R 'stat /W2.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Mode: *\(0[0-7]*\).*/\1/p'); \
 	  [ "$$m" = "0604" ] || { echo "[ext4w] FAIL J1: /W2.TXT mode=$$m after replay (want 0604)"; exit 1; }; \
 	  echo "[ext4w] J1 ok: e2fsck replayed the PRADYOS transaction, /W2.TXT mode=0604"
-	@: ---- DDR-1218 A7: H4 H1 H2 H3 H5 on J1 e2fsck -fy output, then H6
+	@: ---- DDR-1218 A7, A8: H9 H4 H12 H1 H7 H2 H3 H8 H11 H5 H10 H13 on J1 e2fsck -fy output, then H6
 	@o=$(E4W_D)/j1-fsck.txt; \
+	  if grep -q 'inode bitmap does not match checksum' $$o; then echo "[ext4w] FAIL H9: the inode bitmap checksum"; cat $$o; exit 1; fi; \
 	  if grep -q 'does not match checksum\|descriptor checksums are invalid' $$o; then echo "[ext4w] FAIL H4: a bitmap or descriptor checksum"; cat $$o; exit 1; fi; \
+	  if grep -q 'invalid unused inodes count' $$o; then echo "[ext4w] FAIL H12: bg_itable_unused"; cat $$o; exit 1; fi; \
 	  if grep -q 'Block bitmap differences' $$o; then echo "[ext4w] FAIL H1: block bitmap differences"; cat $$o; exit 1; fi; \
+	  if grep -q 'Inode bitmap differences:  [-+(]' $$o; then echo "[ext4w] FAIL H7: inode bitmap differences"; cat $$o; exit 1; fi; \
 	  if grep -q 'Free blocks count wrong for group' $$o; then echo "[ext4w] FAIL H2: a group free count"; cat $$o; exit 1; fi; \
 	  if grep -q 'Free blocks count wrong (' $$o; then echo "[ext4w] FAIL H3: the superblock free count"; cat $$o; exit 1; fi; \
+	  if grep -q 'Free inodes count wrong for group' $$o; then echo "[ext4w] FAIL H8: a group free inode count"; cat $$o; exit 1; fi; \
+	  if grep -q 'Free inodes count wrong (' $$o; then echo "[ext4w] FAIL H11: the superblock free inode count"; cat $$o; exit 1; fi; \
 	  if grep -q 'i_blocks is' $$o; then echo "[ext4w] FAIL H5: i_blocks"; cat $$o; exit 1; fi; \
-	  echo "[ext4w] H4 H1 H2 H3 H5 ok: e2fsck -fy reported no checksum, bitmap, count or i_blocks fault"
+	  if grep -q 'passes checks but fails checksum' $$o; then echo "[ext4w] FAIL H10: a directory block checksum"; cat $$o; exit 1; fi; \
+	  if grep -q 'Unattached inode' $$o; then echo "[ext4w] FAIL H13: an inode with no name"; cat $$o; exit 1; fi; \
+	  echo "[ext4w] H9 H4 H12 H1 H7 H2 H3 H8 H11 H5 H10 H13 ok: e2fsck -fy reported no checksum, bitmap, count, i_blocks or directory fault"
 	@s=$$(debugfs -R 'stat /W3.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Size: *\([0-9]*\).*/\1/p' | head -1); \
 	  got=$$(debugfs -R 'cat /W3.TXT' build/ext4-crash.img 2>/dev/null | sha256sum | cut -c1-64); \
 	  want=$$(python3 -I -c 'import sys; sys.stdout.buffer.write(bytes(97 + i % 26 for i in range(5000)) + bytes(7288) + b"Z")' | sha256sum | cut -c1-64); \
@@ -1363,6 +1380,22 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  got=$$(sha256sum < $(E4W_D)/w1.bin | cut -c1-64); \
 	  [ "$$m" = "0600" ] && [ "$$got" = "$$want" ] || { echo "[ext4w] FAIL E4: /W1.TXT mode=$$m bytes=$$got"; exit 1; }; \
 	  echo "[ext4w] E4 ok: /W1.TXT mode=0600, 4096 A then 4096 C"
+	@: ---- DDR-1218 A8 N6: what N1-N4 left, on the copy J1 replayed
+	@st=$$(debugfs -R 'stat /N1.TXT' build/ext4-crash.img 2>/dev/null); \
+	  t=$$(echo "$$st" | sed -n 's/.*Type: *\([a-z]*\).*/\1/p'); \
+	  m=$$(echo "$$st" | sed -n 's/.*Mode: *\(0[0-7]*\).*/\1/p'); \
+	  l=$$(echo "$$st" | sed -n 's/.*Links: *\([0-9]*\).*/\1/p'); \
+	  sz=$$(echo "$$st" | sed -n 's/.*Size: *\([0-9]*\).*/\1/p' | head -1); \
+	  got=$$(debugfs -R 'cat /N1.TXT' build/ext4-crash.img 2>/dev/null | sha256sum | cut -c1-64); \
+	  want=$$(python3 -I -c 'import sys; sys.stdout.buffer.write(bytes(97 + i % 26 for i in range(5000)))' | sha256sum | cut -c1-64); \
+	  [ "$$t" = "regular" ] && [ "$$m" = "0644" ] && [ "$$l" = "1" ] && [ "$$sz" = "5000" ] && [ "$$got" = "$$want" ] \
+	    || { echo "[ext4w] FAIL N6: /N1.TXT type=$$t mode=$$m links=$$l size=$$sz bytes=$$got"; exit 1; }; \
+	  for f in /W7.TXT /N4.TXT; do debugfs -R "stat $$f" build/ext4-crash.img 2>&1 | grep -q 'not found' \
+	    || { echo "[ext4w] FAIL N6: $$f still has a name"; exit 1; }; done; \
+	  ds=$$(debugfs -R 'stat /D' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Size: *\([0-9]*\).*/\1/p' | head -1); \
+	  debugfs -R 'ls /D' build/ext4-crash.img 2>/dev/null | grep -q 'NEW.TXT' && [ "$$ds" = "8192" ] \
+	    || { echo "[ext4w] FAIL N6: /D size=$$ds or NEW.TXT not listed"; exit 1; }; \
+	  echo "[ext4w] N6 ok: /N1.TXT regular 0644 links 1 size 5000 with the pattern; /W7.TXT and /N4.TXT gone; /D 8192 bytes with NEW.TXT"
 	@st=$$(debugfs -R 'stat /W1.TXT' build/ext4-crash.img 2>/dev/null); \
 	  yc=$$(echo "$$st" | sed -n 's/^ *ctime: .* \([0-9][0-9][0-9][0-9]\)$$/\1/p'); \
 	  ym=$$(echo "$$st" | sed -n 's/^ *mtime: .* \([0-9][0-9][0-9][0-9]\)$$/\1/p'); \
@@ -1428,9 +1461,35 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  f=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^Filesystem features: *//p'); \
 	  [ $$rc -eq 0 ] || { echo "[ext4w] FAIL R2: e2fsck -fn rc=$$rc"; cat $(E4W_D)/r2-fsck.txt; exit 1; }; \
 	  case " $$f " in *" needs_recovery "*) echo "[ext4w] FAIL R2: needs_recovery still set ($$f)"; exit 1;; esac; \
-	  if grep -q 'does not match checksum\|descriptor checksums are invalid\|Block bitmap differences\|Free blocks count wrong' $(E4W_D)/r2-fsck.txt; then echo "[ext4w] FAIL R2: e2fsck -fn reported a fault"; cat $(E4W_D)/r2-fsck.txt; exit 1; fi; \
+	  if grep -q 'does not match checksum\|descriptor checksums are invalid\|Block bitmap differences\|Free blocks count wrong\|Inode bitmap differences\|Free inodes count wrong\|invalid unused inodes count' $(E4W_D)/r2-fsck.txt; then echo "[ext4w] FAIL R2: e2fsck -fn reported a fault"; cat $(E4W_D)/r2-fsck.txt; exit 1; fi; \
 	  echo "[ext4w] R2 ok: e2fsck -fn rc=0 and clean, no needs_recovery"
-	@echo "[ext4w] PASS: E1 E2 G1 G2 E2X G3 G4 G5 C1 J1 H4 H1 H2 H3 H5 H6 E3 E4 E7 J2 E6 E5 J3 J4 E8 R1 R2"
+	@: ---- boots 7 and 8: DDR-1218 A8 O1 O2 O3, a held unlink crashed, then the orphan freed at mount
+	$(MAKE) --no-print-directory ext4w-image
+	TIMEOUT_S=120 QEMU_PROBES=ext4w4 QEMU_EXT4_IMG=$(EXT4W_IMG) \
+	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot7.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_ARMED r=0 .\n[ext4] crash-after-commit seq=')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\nO0 returned\n[ext4] replay\n[ext4] read-only\n[ext4] journal aborted\n[ext4] orphan')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@cp $(EXT4W_IMG) build/ext4-orphan.img; \
+	  debugfs -w -R 'jr' build/ext4-orphan.img > $(E4W_D)/o1-jr.txt 2>&1; \
+	  n=$$(dumpe2fs -h build/ext4-orphan.img 2>/dev/null | sed -n 's/^First orphan inode: *//p'); \
+	  l=$$(debugfs -R "stat <$$n>" build/ext4-orphan.img 2>/dev/null | sed -n 's/.*Links: *\([0-9]*\).*/\1/p'); \
+	  [ -n "$$n" ] && [ "$$l" = "0" ] || { echo "[ext4w] FAIL O1: first orphan=$$n links=$$l after the replay"; cat $(E4W_D)/o1-jr.txt; exit 1; }; \
+	  echo "[ext4w] O1 ok: the replayed journal lists inode $$n as the first orphan, links 0"
+	TIMEOUT_S=120 QEMU_EXT4_IMG=$(EXT4W_IMG) \
+	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot8.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=1 \n[ext4] orphans freed=1')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only\n[ext4] journal aborted\n[ext4] orphan not listed\n[ext4] release failed')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[ext4w] O2 ok: the mount replayed, then freed one orphan"
+	@rc=0; e2fsck -fn $(EXT4W_IMG) > $(E4W_D)/o3-fsck.txt 2>&1 || rc=$$?; \
+	  f=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^Filesystem features: *//p'); \
+	  [ $$rc -eq 0 ] || { echo "[ext4w] FAIL O3: e2fsck -fn rc=$$rc"; cat $(E4W_D)/o3-fsck.txt; exit 1; }; \
+	  case " $$f " in *" needs_recovery "*) echo "[ext4w] FAIL O3: needs_recovery still set ($$f)"; exit 1;; esac; \
+	  if dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep -q 'First orphan inode'; then echo "[ext4w] FAIL O3: the orphan list is not empty"; exit 1; fi; \
+	  if grep -q 'does not match checksum\|descriptor checksums are invalid\|Block bitmap differences\|Free blocks count wrong\|Inode bitmap differences\|Free inodes count wrong\|invalid unused inodes count\|passes checks but fails checksum\|Unattached inode\|i_blocks is' $(E4W_D)/o3-fsck.txt; then echo "[ext4w] FAIL O3: e2fsck -fn reported a fault"; cat $(E4W_D)/o3-fsck.txt; exit 1; fi; \
+	  echo "[ext4w] O3 ok: e2fsck -fn rc=0 and clean, no orphan, no needs_recovery"
+	@echo "[ext4w] PASS: E1 E2 G1 G2 E2X G3 G4 G5 N1 N2 N3 N4 C1 N5 J1 H9 H4 H12 H1 H7 H2 H3 H8 H11 H5 H10 H13 H6 E3 E4 N6 E7 J2 E6 E5 J3 J4 E8 R1 R2 O1 O2 O3"
 
 smoke-rootmount: $(IMG) fat-image sfs-image ext4-image
 	TIMEOUT_S=90 \
@@ -4244,7 +4303,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=11\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=12\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

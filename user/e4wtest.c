@@ -1,6 +1,6 @@
 /* user/e4wtest.c -- DDR-1218 P1 (C2.3 item 2): ext4 journaled write, gate
- * smoke-fs-ext4w. Built three times (-DE4W_PHASE=1, 2 and 3), all in the
- * probe pack.
+ * smoke-fs-ext4w. Built four times (-DE4W_PHASE=1 to 4), all in the probe
+ * pack.
  * Runs on the system root, sovereign, and reaches the ext4 volume through
  * the /ext4 mount point (DDR-1213 P4). The probe REPORTS and the gate JUDGES
  * (DDR-1020); each line is one write(2) (DDR-1056).
@@ -14,6 +14,9 @@
  *   E2X  (A7) one block appended to /ext4/W4.TXT, which already has four
  *        extents and whose goal block is taken: -EFBIG (-27), free units
  *        unchanged.
+ *   N1-N4 (A8, P2b): create /ext4/N1.TXT and write it; unlink /ext4/W7.TXT;
+ *        create in the full directory /ext4/D; unlink /ext4/N4.TXT while it
+ *        is open, read it, close it.
  *   C1   arm the crash hook (VFS_PC_E4CRASH), then fchmod(/ext4/W2.TXT,
  *        0604): the kernel stops after the commit block and prints
  *        [ext4] crash-after-commit. This probe never returns from it.
@@ -26,6 +29,10 @@
  *   R1   (A7) size and bytes of /ext4/W6.TXT (boot 6: 4096 zeros, then the
  *        4096 pattern bytes that boot 5's crashed transaction wrote).
  *
+ * Phase 4 (boot 7, QEMU_PROBES=ext4w4; A8): /ext4/O1.TXT created with 4096
+ * pattern bytes and kept open, the crash hook armed, then the file unlinked:
+ * the kernel stops after the commit that put it on the orphan list.
+ *
  * Phase 3 (boot 5, QEMU_PROBES=ext4w3): arm the crash hook, then 4096
  * pattern bytes at offset 4096 of the empty /ext4/W6.TXT: one transaction
  * that allocates two blocks (never returns).
@@ -35,10 +42,11 @@
 #include "pradyos.h"
 
 #ifndef E4W_PHASE
-#error "E4W_PHASE must be 1, 2 or 3"
+#error "E4W_PHASE must be 1, 2, 3 or 4"
 #endif
 
 #define O_RDWR     0x2
+#define O_CREAT    0x40
 #define SEEK_SET   0
 #define PC_DISCARD 1
 #define PC_FREE    5
@@ -90,7 +98,7 @@ __attribute__((noreturn)) static void fail(const char *why, long v) {
     for (;;) { }
 }
 
-static long ropen(const char *path) {
+__attribute__((unused)) static long ropen(const char *path) {
     long fd = nsi(SYS_OPEN, (long)path, O_RDWR, 0);
     if (fd < 0)
         fail(path, fd);
@@ -256,6 +264,61 @@ static void arm_g345(long fd) {
         check(fd, 5000, 12288 - 5000, 0) ? " gap=zeros" : " gap=bad", NONE, 0, 0);
 }
 
+/* A8 N1: a new file, written, closed, reopened and read back. */
+static void arm_n1(long x) {
+    long fd = nsi(SYS_OPEN, (long)"/ext4/N1.TXT", O_RDWR | O_CREAT, 0);
+    if (fd < 0) {
+        say("PRADYOS_E4W_N1 cr=", fd, 0, 0, 0, 0);
+        return;
+    }
+    long f0 = free_units(x);
+    long wr = put_pat(fd, 0, 5000);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = ropen("/ext4/N1.TXT");
+    int ok = size_of(fd) == 5000 && check(fd, 0, 5000, 1);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    long f1 = free_units(x);
+    say("PRADYOS_E4W_N1 cr=0 wr=", wr, ok ? " rd=ok dfree=" : " rd=bad dfree=", f0 - f1, 0, 0);
+}
+
+/* A8 N2: a plain unlink: the name goes and both blocks are free. */
+static void arm_n2(long x) {
+    long f0 = free_units(x);
+    long r = nsi(SYS_UNLINK, (long)"/ext4/W7.TXT", 0, 0);
+    long f1 = free_units(x);
+    long o = nsi(SYS_OPEN, (long)"/ext4/W7.TXT", O_RDWR, 0);
+    if (o >= 0) {
+        nsi(SYS_CLOSE, o, 0, 0);
+        o = 0;
+    }
+    say("PRADYOS_E4W_N2 r=", r, " open=", o, " dfree=", f0 - f1);
+}
+
+/* A8 N3: a create in /ext4/D, whose only block is full. */
+static void arm_n3(long x) {
+    long f0 = free_units(x);
+    long fd = nsi(SYS_OPEN, (long)"/ext4/D/NEW.TXT", O_RDWR | O_CREAT, 0);
+    long f1 = free_units(x);
+    if (fd >= 0)
+        nsi(SYS_CLOSE, fd, 0, 0);
+    say("PRADYOS_E4W_N3 cr=", fd < 0 ? fd : 0, " dfree=", f0 - f1, 0, 0);
+}
+
+/* A8 N4: an unlink while open frees nothing; the descriptor still reads the
+ * bytes, and the close frees the block. */
+static void arm_n4(long x) {
+    long fd = nsi(SYS_OPEN, (long)"/ext4/N4.TXT", O_RDWR | O_CREAT, 0);
+    if (fd < 0 || put_pat(fd, 0, 4096) != 4096)
+        fail("N4 setup ", fd);
+    long f0 = free_units(x);
+    long r = nsi(SYS_UNLINK, (long)"/ext4/N4.TXT", 0, 0);
+    long f1 = free_units(x);
+    int ok = check(fd, 0, 4096, 1);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    long f2 = free_units(x);
+    say("PRADYOS_E4W_N4 r=", r, ok ? " rd=ok held=" : " rd=bad held=", f0 - f1, " closed=", f1 - f2);
+}
+
 static void arm_c1(void) {
     long fd = ropen("/ext4/W2.TXT");
     long r = nsi(SYS_PCACHE_PROBE, PC_E4CRASH, fd, 0);
@@ -303,6 +366,19 @@ static void arm_r1(void) {
     nsi(SYS_CLOSE, fd, 0, 0);
     say("PRADYOS_E4W_R1 size=", n, ok ? " rd=ok" : " rd=bad", NONE, 0, 0);
 }
+#elif E4W_PHASE == 4
+/* A8 phase 4 (boot 7): a held unlink, crashed after its commit. */
+static void arm_o0(void) {
+    long fd = nsi(SYS_OPEN, (long)"/ext4/O1.TXT", O_RDWR | O_CREAT, 0);
+    if (fd < 0 || put_pat(fd, 0, 4096) != 4096)
+        fail("O1 setup ", fd);
+    long r = nsi(SYS_PCACHE_PROBE, PC_E4CRASH, fd, 0);
+    say("PRADYOS_E4W_ARMED r=", r, 0, 0, 0, 0);
+    if (r != 0)
+        fail("arm ", r);
+    r = nsi(SYS_UNLINK, (long)"/ext4/O1.TXT", 0, 0);   /* never returns */
+    say("PRADYOS_E4W_O0 returned r=", r, 0, 0, 0, 0);
+}
 #else
 /* A7 phase 3 (boot 5): the crash hook, then an extending write. */
 static void arm_r0(void) {
@@ -326,11 +402,19 @@ void _start(void) {
     arm_g2();
     arm_g345(w3);
     nsi(SYS_CLOSE, w3, 0, 0);
+    long x = ropen("/ext4/W1.TXT");                /* A8: free_units' handle */
+    arm_n1(x);
+    arm_n2(x);
+    arm_n3(x);
+    arm_n4(x);
+    nsi(SYS_CLOSE, x, 0, 0);
     arm_c1();
 #elif E4W_PHASE == 2
     arm_j();
     arm_e6();
     arm_r1();
+#elif E4W_PHASE == 4
+    arm_o0();
 #else
     arm_r0();
 #endif
