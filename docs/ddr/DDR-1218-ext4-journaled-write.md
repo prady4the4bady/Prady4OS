@@ -856,6 +856,13 @@ W49 removes the leaf's limit, so in that build the 341st extent is written over 
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: E2X keeps its line and its errno and aims at the refusal that remains (§18.2). No system call is added. The on-disk structures are ext4's own.
 
+### 18.7 With §15.9 merged up: one reclaim test, P3c's extents
+
+§15.9 (P2b) adds `e4_reclaim_ok`, the one test for "this driver can free this inode", built on P2b's depth-0 `e4_eh_ok`. In P3c, `e4_inode_free` trims through `e4_ftrim`, which accepts what `e4_feh` accepts: depth 0, or depth 1 with one leaf, and an initialised last extent. If `e4_reclaim_ok` kept `e4_eh_ok`, every last-link unlink of a depth-1 file would be refused with `-EFBIG`.
+
+- **Decision.** In P3c, `e4_reclaim_ok(c, in)` asks `e4_feh` (returning its error) and then checks `i_file_acl` as before. `e4_inode_free`, `ext4_unlink` and `ext4_rename` pass the context. The test and the trim now accept exactly the same inodes.
+- **Not gated.** No arm removes a depth-1 file (§18.5 already lists "unlink of a depth-1 file"), so neither the old depth-0 test nor this one is exercised at depth 1. A depth-1 unlink arm would need a second depth-1 file in the image, because K6 checks that `/XB.TXT` is still depth 1 after the boots. Depth-0 unlinks (N2, N4, O1) run through the new test.
+
 ## 7. Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened (one gate and one shard line are added). No change to V1 scope or checklist order: this is the checklist's next unblocked item after C2.3 item 1's P2, which waits on #45 7824376760. No on-disk format of PRADYOS's own (SFS) changes.
