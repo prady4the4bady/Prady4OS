@@ -1698,6 +1698,8 @@ static int e4_orphan_free(struct ext4_ctx *c, uint32_t ino) {
             cur = nx;
         }
         pmm_free_page(tp);
+        if (r == 0 && !pred && cur)
+            r = -EIO;                              /* §15.9 item 4: bound hit */
         if (r != 0)
             goto fail;
         if (pred) {
@@ -1866,7 +1868,7 @@ long ext4_probe_extents(void *ctx, const struct vfs_file *f) {
 static int ext4_open(void *ctx, const char *path, struct vfs_file *out) {
     struct ext4_ctx *c = (struct ext4_ctx *)ctx;
     uint64_t inp = pmm_alloc_page();
-    if (!inp) return -1;
+    if (!inp) return -ENOMEM;                  /* §15.9 item 2 */
     uint8_t *inode = (uint8_t *)(uintptr_t)inp;
     int is_dir = 0;
     uint32_t ino = e4_resolve(c, path, inode, &is_dir);
