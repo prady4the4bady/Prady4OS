@@ -671,6 +671,84 @@ H14 passes on P2b, as it must: P2b makes no second name.
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: guest arms, one host string and one host arm are added. The on-disk structures are ext4's own. No change to V1 scope or checklist order: P3a is the next step of C2.3's ext4-write item.
 
+## 17. Amendment 10 (before P3b code): directories
+
+P3b gives ext4 `mkdir` and the removal of an empty directory (§16's split). Directory rename stays `-EISDIR`; it needs `..` rewritten and a loop check, and gets its own amendment. Every claim marked [Certain] was measured with e2fsprogs 1.47.0 on copies of the gate image.
+
+### 17.1 The interface: one new system call, and the existing unlink contract
+
+- **`SYS_MKDIR` (136)**, `(path, mode)`: 0 or a negative errno, passed through (as `SYS_LINK`). A rollback task gets `-EPERM`, as for `SYS_LINK` (DDR-1171). `mode & 07777` is stored; PRADYOS has no umask. 136 is free ([Certain] `kernel/syscall/syscall.h`: the highest defined number is 135, `SYS_FCHMOD`).
+- **The VFS** gains an optional `mkdir(ctx, path, mode)` op and `vfs_mkdir`, routed like `vfs_unlink` (mount prefixes, `CAP_FS_WRITE`, the mount lock, `nc_drop` of the new name, `tc_drop_mount`). A filesystem without the op answers `-ENOSYS`: FAT32, SFS and pdrive in P3b. SFS already makes directories implicitly (DDR-744), so its behaviour does not change.
+- **No `SYS_RMDIR`.** The existing `SYS_UNLINK` contract is "remove a file or an empty directory" (DDR-744, `kernel/syscall/sys_file.c`), and SFS already removes empty directories through it. ext4 follows that contract: `unlink` of an empty directory removes it, and of a non-empty one is `-ENOTEMPTY` (new errno 39, the Linux value). `sys_unlink` collapses every backend error to `-ENOENT`, so a guest sees `-2` either way and checks the directory itself. This is the safest choice of the two the design allows: it adds one system call instead of two and keeps one removal contract across filesystems.
+
+### 17.2 What P3b writes
+
+- **`mkdir(path, mode)`**:
+  - The parent passes P2b's directory checks; an existing name is `-EEXIST`; the name is 1 to 255 bytes.
+  - **Inode:** allocated as P2b's create allocates one. Mode `EXT4_S_IFDIR | (mode & 07777)`, links 2, `EXT4_EXTENTS_FL` with one extent, size one block, `i_blocks` one block, the four times and `i_extra_isize` as in P2b. [Certain] measured: a debugfs `mkdir` gives `Mode: 0755`, flags 0x80000, size 4096, links 2.
+  - **Block:** one from P2a's allocator (goal: the parent's last extent). It holds `.` (the new inode, `rec_len` 12, file type 2), `..` (the parent, `rec_len` `block_size - 12 - 12`, file type 2), then the tail, and the tail checksum with the new inode's seed. It is metadata, so it is journaled.
+  - **Group descriptor:** `bg_used_dirs_count` (0x10, hi 0x30) rises by one, with P2b's free-inode changes, then the descriptor checksum.
+  - **Parent:** a directory entry with file type 2 (P2b's insert, growth included), and its `i_links_count` rises by one (the new `..`). [Certain] measured: the gate image's root has links 4, and 5 after a debugfs `mkdir /MD`. At 65000 the parent keeps 1 (`dir_nlink`, which the gate image has), as Linux does; not gated.
+  - **One transaction:** the inode bitmap, the descriptor block, block 0, the new inode's and the parent's table blocks, the block bitmap, the new directory block, and the parent's directory block (and on growth its new block). At most 9 blocks.
+- **`unlink` of a directory** (P2b answered `-EISDIR`):
+  - Root and any directory whose blocks hold an entry other than `.`, `..` and empty entries are refused (`-ENOTEMPTY` for content; root is never reachable as a last component).
+  - The entry is removed from the parent (P2b's removal); the parent's `i_links_count` falls by one; `bg_used_dirs_count` falls by one; the directory's blocks are freed and its inode freed (P2b's `e4_inode_free`, links 0, `i_dtime`).
+  - A directory held open is freed at once: directories are never orphaned (the VFS orphans only files it opened with `open`, which refuses a directory with `-EISDIR`).
+  - **No revoke record**, although a metadata block is freed. §2.3 checkpoints every transaction and sets `s_start = 0` before the next begins, so no earlier transaction that logged the freed block is ever replayed, and the freed block is not logged in this one. §14.2's rule "revoke only when a metadata block is freed" assumed a journal that holds more than one transaction; this one never does. Recorded here so P3d's batching revisits it.
+  - **One transaction:** the parent's directory and table blocks, the directory's table block, block 0, the block bitmap, the inode bitmap and the descriptor block. At most 7 blocks.
+
+### 17.3 Gate: `smoke-fs-ext4w` grows
+
+**Boot 1, guest** (phase 1, after Q4 and before C1):
+
+| Arm | Line | What it shows |
+|---|---|---|
+| M1 | `PRADYOS_E4W_M1 r=0 dfree=1 cr=0 .` | `mkdir(/ext4/MD, 0755)` takes one block, and a file can be created in it (`/ext4/MD/F.TXT`) |
+| M2 | `PRADYOS_E4W_M2 r=-17 .` | `mkdir` of an existing name is `-EEXIST` |
+| M3 | `PRADYOS_E4W_M3 full=-2 kept=0 .` | `unlink(/ext4/MD)` while `F.TXT` is in it fails, and `F.TXT` still opens (`kept=0`) |
+| M3B | `PRADYOS_E4W_M3B r=0 dfree=-1 gone=-2 .` | after `F.TXT` is removed, the directory is removed, its block freed, and the name gone |
+| M4 | `PRADYOS_E4W_M4 r=0 sub=0 .` | `/ext4/MK` and `/ext4/MK/SUB` made and kept, for the host |
+
+**Host, after boot 1.** Two new strings on J1's `e2fsck -fy` output:
+
+| Arm | String | Fault it names |
+|---|---|---|
+| H15 | `Directories count wrong for group` | `bg_used_dirs_count` ([Certain] measured with debugfs `set_bg 0 used_dirs_count 9`: `Directories count wrong for group #0 (9, counted=3).`) |
+| H16 | `'..' in ` | a directory's `..` entry ([Certain] measured after debugfs `unlink /MD/..`: `'..' in /MD (36) is <The NULL inode> (0), should be / (2).`) |
+
+H15 runs after H8 and H16 after H14. A wrong parent link count is H14's string ([Certain] measured: `Inode 2 ref count is 4, should be 5.`).
+
+**K5, host**, on J1's replayed copy: `/MK` is a directory with mode 0755 and links 3, `/MK/SUB` a directory with links 2, `/` has links 5 (4, plus `/MK`; `/MD` was removed), `ls /MK` lists `SUB`, and `/MD` is not found.
+
+R2's and O3's forbidden lists gain H15's and H16's strings.
+
+### 17.4 Mutants (P3b), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W39 | `mkdir` does not raise the parent's link count | H14 |
+| W40 | `mkdir` does not raise `bg_used_dirs_count` | H15 |
+| W41 | `mkdir` writes `..` with inode 0 | H16 |
+| W42 | directory removal skips the emptiness check | M3 (`full=0`) |
+| W43 | directory removal does not free the directory's block | M3B (`dfree=0`) |
+| W44 | `mkdir` skips the existing-name check | M2 |
+
+H14 finally gets a mutant of its own (W39).
+
+Not aimed at by any mutant: the removal's parent link count (it would land on H14 too, W39's arm) and `bg_used_dirs_count` on removal (H15, W40's arm). Both strings catch them.
+
+**Vacuity, written before the code.** On the P3a tree, `SYS_MKDIR` is not registered, so the syscall returns `-ENOSYS`: M1, M2, M4 and K5 fail, and M3's setup fails (`fail`), which ends phase 1 with `E4WTEST FAIL`, a forbidden line. H15 and H16 pass on P3a, as they must: P3a makes no directory.
+
+### 17.5 Size and not gated
+
+- **Size:** about 3 to 4 KiB of `kernel.bin`, measured in CI on the code commit.
+- **Not gated**, added to §6: `dir_nlink`'s 65000 rule; a directory removed while open; `-ENOSYS` on FAT32, SFS and pdrive; the mode argument other than 0755; the no-revoke reasoning (no gate replays an older transaction after a free).
+- QEMU (TCG) only, not verified on real hardware.
+
+### 17.6 Stop-list check
+
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. One system call is added (136), which is not a stop-list item. The on-disk structures are ext4's own.
+
 ## 7. Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened (one gate and one shard line are added). No change to V1 scope or checklist order: this is the checklist's next unblocked item after C2.3 item 1's P2, which waits on #45 7824376760. No on-disk format of PRADYOS's own (SFS) changes.
