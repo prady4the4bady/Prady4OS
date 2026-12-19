@@ -298,6 +298,10 @@ void vfs_yieldstall_wait(void);
 #define VFS_PC_NCWATCH 6
 #define VFS_PC_NCLOOK  7
 #define VFS_PC_NCHIT   8
+/* DDR-1218 §3: test-only. Arm ext4's crash-after-commit hook (the next ext4
+ * transaction stops after its commit block); -EPERM unless the boot selected
+ * the ext4w probe. f is any open file (the probe's fd). */
+#define VFS_PC_E4CRASH 9
 int      vfs_fsync(const struct vfs_file *f);
 int      vfs_sync_all(void);
 uint64_t vfs_pcache_shrink(uint64_t want);

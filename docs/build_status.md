@@ -8822,3 +8822,71 @@ QEMU (TCG) only, not verified on real hardware.
 - Local (QEMU only, not verified on real hardware): zero warnings;
   `kernel.bin` 1,798,720 B; smoke-dynlink (H1 `shared=208 of=208`, H2-H5),
   smoke-vfs and smoke-shell PASS.
+
+## 2026-12-18 — DDR-1218 P1: ext4 journaled write (C2.3 item 2)
+
+- A `metadata_csum` ext4 volume that passes the §2.1 policy mounts writable;
+  any other volume stays read-only and prints one `[ext4] read-only: <reason>`
+  line (A1). `fchmod` and an in-place overwrite (`-EFBIG` past the end, on a
+  hole or on an uninitialised extent) are each one JBD2 transaction with
+  checksum v3: data and flush, descriptor + copy + commit (each flushed),
+  checkpoint, then the journal superblock closed.
+- Mount replays a committed journal in three passes (scan, revokes, replay),
+  and switches the journal to checksum v3 (+ revoke, + 64-bit) on the first
+  writable mount, as Linux does.
+- The journal is mapped through inode 8's in-line extent list, 1 to 4
+  extents (A1: the 16 MiB gate image's journal is three extents).
+- `build/ext4.img` is made without `metadata_csum`, so it stays read-only and
+  smoke-vfs W5 keeps `-30`; `smoke-fs-ext4w` uses its own
+  `build/ext4w.img`, attached through the new runner variable
+  `QEMU_EXT4_IMG` (§3.1).
+- Test-only crash hook: `SYS_PCACHE_PROBE` op 9, `-EPERM` unless the boot
+  selected `ext4w`. Probe `E4WTEST` (two builds) is in the probe pack, so
+  smoke-probepack arm P reads `n=10` (A1).
+- New gate `smoke-fs-ext4w` (shard 5): three boots and host checks with
+  e2fsprogs (E1 E2 E2X C1 J1 E3 E4 J2 E6 E5 J3).
+- Local (QEMU only, not verified on real hardware; e2fsprogs 1.47.0): zero
+  warnings; `kernel.bin` 1,794,624 B; smoke-fs-ext4w PASS (all 11 arms; J2
+  `[ext4] replay txns=1 blocks=1 revoked=0 ok`, J3 `txns=3 blocks=1
+  revoked=1 ok`, `w1=E w2=B`).
+
+## 2026-12-19 — DDR-1218 Amendment 3 (review of #218)
+
+- Any I/O failure inside `e4j_commit` now aborts the journal
+  (`c->j.abort`): one `[ext4] journal aborted: read-only until remount`
+  line, then `-EROFS` for `fchmod` and writes. Nothing more is written, so
+  the next mount's replay recovers a transaction whose commit block reached
+  disk. Before, the mount stayed writable and the next transaction
+  overwrote the only recovery copy (Codex, #218).
+- `smoke-fs-ext4w` forbids `[ext4] journal aborted` in all three boots.
+- Not gated: the abort itself (QEMU cannot fail a block write on request).
+
+## 2026-12-19 — DDR-1218 Amendment 4 (my own review of #218)
+
+- `e4j_replay` reads block 0 back into `c->j.sbpg` after writing the
+  replayed blocks, before `e4j_close` rewrites block 0. Before, a journal
+  that logged block 0 (Linux logs the superblock) had its replayed
+  superblock overwritten by the copy read at mount.
+- `smoke-fs-ext4w`: J3's `debugfs` journal also logs a block 0 labelled
+  `PRADYJ4` (boot 3's replay line `txns=4 blocks=2 revoked=1`), and the new
+  host arm J4 checks the label and `e2fsck -fn` after boot 3. Mutant W19
+  (re-read removed) targets J4.
+
+## 2026-12-19 — DDR-1218 Amendment 5 (CodeRabbit on #218)
+
+- Revoke order uses JBD2's wrap-aware `tid_geq`. J3's setup first sets the
+  journal to sequence `0xFFFFFFFE` (new host helper
+  `tools/ci/jsb_setseq.py`), so its revoke in sequence 0 cancels a block
+  logged in `0xFFFFFFFF`.
+- A second ext4 mount of a device already held writable stays read-only
+  (`[ext4] read-only: already writable`). Not gated.
+- `fchmod` and writes also write the extra field (epoch, nanoseconds 0) of
+  each time. New host arm E7: `/W1.TXT` is given epoch 1 before boot 1, and
+  its ctime and mtime must read before 2100 afterwards.
+- The cache-after-failed-write finding is recorded in §12.4, not changed.
+
+## 2026-12-19 — DDR-1218 Amendment 6 (CodeRabbit thread 4986938251 on #218)
+
+- `e4j_init` refuses a journal whose `s_first` is 0, at or past `s_maxlen`, or leaves fewer than `E4J_MAX + 2` blocks (`s_maxlen - s_first`, no 32-bit wrap), and a nonzero `s_start` outside `[s_first, s_maxlen)`. Refusal line `[ext4] read-only: journal geometry`.
+- New arm E8 (boot 4 of `smoke-fs-ext4w`): `s_first = 0xFFFFFFF0` with a valid v3 checksum must be refused. `tools/ci/jsb_setseq.py` takes an optional `FIRST`. Mutant W22 aims at E8.
+- The `s_start` refusal is not gated (DDR-1218 §6). QEMU (TCG) only, not verified on real hardware.
