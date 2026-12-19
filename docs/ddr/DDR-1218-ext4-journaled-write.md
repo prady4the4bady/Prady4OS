@@ -570,6 +570,7 @@ N5, H7 to H13 and O3 pass on P2a, as they must: P2a creates, frees and lists not
   - `-EEXIST` (sys_open tries `open` first, so only a race reaches it);
   - the mount-time read-only refusals of a damaged orphan list other than a cycle (an out-of-range or unreadable entry, a linked orphan; a cycle is gated by O4 and O5, §15.8), and `release` of an inode not on the chain;
   - a failed directory-block read during path lookup returning `-EIO` (§15.8; no block-device fault injection);
+  - the §15.9 fixes: the unreclaimable-inode refusal on unlink (an uninitialised extent or an `i_file_acl` block), the `-EIO` stop on a failed unlink preflight, an inode read error in lookup, a failed predecessor read in release (no fault injection, no such file in the gate image), the write-mount refusal without `filetype` (one image only), and `fstat`'s 0 links (no arm reads it);
   - an unlink returning 1 (a name another system made; P2b has no `link`);
   - `orphan_file` volumes staying read-only;
   - `i_generation`'s increment (no reader of it in PRADYOS).
@@ -595,6 +596,36 @@ Two P2 findings, both checked against the code and both real.
      - **O5 (host):** after the boot, `debugfs testi` still says the inode is marked in use, and `dumpe2fs` still names it as the first orphan. Nothing was written.
    - **Vacuity check, before writing.** On the unfixed tree the mount frees the inode, then refuses: no cycle line, so O4 is red, and the inode is no longer in use, so O5 is red. On a correct tree both pass.
    - **Mutant W33:** skip the walk. Expected red on O4 (no cycle line) and O5 (inode freed).
+
+### 15.9 Review findings on #222 (CodeRabbit, `2754d56`)
+
+Ten findings: four Major, six Minor. Each was checked against the code. Seven are fixed here; three are answered and left.
+
+**Fixed (Major).**
+
+1. **A held last-link unlink commits an inode that can never be freed.** The `name_only` branch of `ext4_unlink` puts a last-link file on the orphan list without checking that `e4_inode_free` can reclaim it. If the inode has an uninitialised extent, or a layout P2b cannot trim, `e4_eh_ok` refuses it at the last close: `ext4_release` only logs, the inode stays on the list, and every later mount refuses the list and stays read-only.
+   - **Fix.** A new `e4_reclaim_ok(in)` is the one test for "this driver can free this inode". `e4_inode_free` uses it. `ext4_unlink` calls it before touching the directory whenever the unlink removes the last link, held or not, and returns `-EFBIG` (the value `e4_inode_free` already returned) with nothing written. Unlinks that leave a name are unchanged: they free nothing.
+2. **A failed unlink preflight is read as "not open".** `vfs_unlink` opens the path first to find the inode it may be holding. `ext4_open` returned -1 for every failure, so a read error looked like a missing file: `held` stayed 0 and the driver freed an inode that an open description still names.
+   - **Fix.** `ext4_open` returns `-EIO` when the lookup failed on a read (`c->lkerr`, below). `vfs_unlink` stops with `-EIO` when the preflight returns `-EIO`, before the driver is called. SFS and FAT32 return -1 from `open`, so their path is unchanged.
+   - **Carried to P3a.** `rename_r` has the same two preflights (source and destination). P3a, which gives ext4 a `.rename`, applies the same `-EIO` stop to both when it is merged up.
+3. **The file-type byte is written on a volume without `filetype`.** `e4_dir_put` writes 1 into byte 7. Without the `filetype` incompat feature, byte 7 is the high byte of a 16-bit `name_len`, so the new entry's name length reads as 256 + n to any other reader. The write-mount check allowed such a volume.
+   - **Fix.** A writable mount now needs `filetype` (incompat 0x2), alongside the other required features; without it the mount stays read-only with `why = "features"`. Every `mkfs.ext4` default sets it. One check covers P2b's create and P3b's `mkdir` (which writes types 2), so neither writer needs a second layout.
+4. **A failed predecessor read lets release free an inode still on the list.** In `e4_orphan_free`, a read error while walking the list ended the walk with no predecessor. The function printed `orphan not listed`, then freed the inode and committed, leaving the predecessor's link naming a free inode.
+   - **Fix.** A failed read returns `-EIO` and drops the transaction. "Not listed" is concluded only when the walk reaches the end of the list (a 0 link).
+
+**Fixed (Minor, plainly correct, carried into this push).**
+
+5. **Inode read failures in path lookup did not set `lkerr`.** `e4_resolve` now sets `c->lkerr` when the root or a child inode cannot be read, so `e4_parent` returns `-EIO` there as well, and fix 2's `-EIO` covers them.
+6. **An extended-attribute block was leaked on free.** `e4_inode_free` cleared the inode but left its `i_file_acl` block (inode offsets 0x68 and 0x76) set in the block bitmap. `e4_reclaim_ok` now refuses an inode with a nonzero `i_file_acl`, so such a file is not freed by P2b at all (its unlink returns `-EFBIG`, and an orphan carrying one keeps the mount read-only). Freeing the block, with its reference count, is left until a phase needs it. Small extended attributes live in the 256-byte inode and are not affected.
+7. **`fstat` reported 1 link for an unlinked ext4 file.** `vfs_links` turned a 0 from the driver into 1. It now keeps any count of 0 or more and uses 1 only when the driver has no `.links` or returns an error. `sfs_links` never returns 0, so SFS is unchanged; no gate opens a file by path after its last name is gone, so no arm reads the new 0.
+8. **Two gate checks accepted a failed `dumpe2fs`.** N5 and O3 searched `dumpe2fs -h` output for `First orphan inode` without checking the command ran. Both now capture the header first and fail with `inspection failed` when `dumpe2fs` returns nonzero. O3 reads `needs_recovery` from the same capture.
+
+**Answered and left.**
+
+9. **Names longer than 15 bytes are missing from `getdents`.** True, and not new: `ext4_readdir` has skipped them since the read-only driver, because `fs_list` in `kernel/main.c` passes a 16-byte buffer through the VFS. Widening it changes the VFS readdir contract for every driver. Recorded as a limit; not changed in P2b.
+10. **`sys_open` and `sys_unlink` turn backend errors into `ENOENT`.** True for every driver, and older than P2b. Changing the syscall boundary changes what existing gates see. Recorded as a limit; not changed here.
+
+**Not gated.** Fixes 1, 2, 4, 5 and 6 need an uninitialised extent or an xattr block on a file the guest holds open, or a read error at a chosen block, and there is no fault injection on the virtio-blk path (the same gap as §15.8 item 1). Fix 3 needs a second image without `filetype`. Fix 7 changes a value no arm reads. These join §15.6's not-gated list. Fix 8 makes two existing checks stricter; it adds no arm, so it needs no mutant.
 
 ## 16. Amendment 9 (before P3a code): P3 is split; P3a is `link` and `rename`
 
@@ -683,11 +714,21 @@ H14 passes on P2b, as it must: P2b makes no second name.
   - a rename replacing a file that keeps another name (result 1);
   - a rename that fails on directory growth after the insert step finds no room (`-ENOSPC`, the image never fills);
   - `-EISDIR` for directories, and the `-EROFS` refusals inherited from P2b.
+  - §16.6: the reclaim check on a last-link rename destination and the `-EIO` stop on a failed rename preflight.
 - QEMU (TCG) only, not verified on real hardware.
 
 ### 16.5 Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: guest arms, one host string and one host arm are added. The on-disk structures are ext4's own. No change to V1 scope or checklist order: P3a is the next step of C2.3's ext4-write item.
+
+### 16.6 Carried from §15.9 (CodeRabbit on #222)
+
+Two of §15.9's fixes apply to `rename` as well, which P3a adds.
+
+1. **A rename over a last-link destination checks that it can be freed.** `ext4_rename` replaces the destination's name, then either frees it or, when it is held open (`dst_held`), puts it on the orphan list. Both need `e4_reclaim_ok` to pass, exactly as a last-link unlink does (§15.9 items 1 and 6). The check runs before the first write, and a failure returns `-EFBIG` with nothing written.
+2. **A failed rename preflight is not "not open".** `rename_r` opens the source and the destination first. A preflight that returns `-EIO` now stops the rename with `-EIO` before the driver is called (§15.9 item 2). A -1 (no such file) behaves as before.
+
+**Not gated**, for §15.9's reasons (no such file in the gate image, no block-device fault injection). Added to §16.4's list.
 
 ## 17. Amendment 10 (before P3b code): directories
 
@@ -855,6 +896,13 @@ W49 removes the leaf's limit, so in that build the 341st extent is written over 
 ### 18.6 Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: E2X keeps its line and its errno and aims at the refusal that remains (§18.2). No system call is added. The on-disk structures are ext4's own.
+
+### 18.7 With §15.9 merged up: one reclaim test, P3c's extents
+
+§15.9 (P2b) adds `e4_reclaim_ok`, the one test for "this driver can free this inode", built on P2b's depth-0 `e4_eh_ok`. In P3c, `e4_inode_free` trims through `e4_ftrim`, which accepts what `e4_feh` accepts: depth 0, or depth 1 with one leaf, and an initialised last extent. If `e4_reclaim_ok` kept `e4_eh_ok`, every last-link unlink of a depth-1 file would be refused with `-EFBIG`.
+
+- **Decision.** In P3c, `e4_reclaim_ok(c, in)` asks `e4_feh` (returning its error) and then checks `i_file_acl` as before. `e4_inode_free`, `ext4_unlink` and `ext4_rename` pass the context. The test and the trim now accept exactly the same inodes.
+- **Not gated.** No arm removes a depth-1 file (§18.5 already lists "unlink of a depth-1 file"), so neither the old depth-0 test nor this one is exercised at depth 1. A depth-1 unlink arm would need a second depth-1 file in the image, because K6 checks that `/XB.TXT` is still depth 1 after the boots. Depth-0 unlinks (N2, N4, O1) run through the new test.
 
 ## 19. Amendment 12 (before P3d code): P3d is read-side checksum verification; batching moves to P3e
 
