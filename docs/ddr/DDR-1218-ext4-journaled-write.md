@@ -714,7 +714,7 @@ H14 passes on P2b, as it must: P2b makes no second name.
   - a rename replacing a file that keeps another name (result 1);
   - a rename that fails on directory growth after the insert step finds no room (`-ENOSPC`, the image never fills);
   - `-EISDIR` for directories, and the `-EROFS` refusals inherited from P2b.
-  - §16.6: the reclaim check on a last-link rename destination and the `-EIO` stop on a failed rename preflight.
+  - §16.6: the reclaim check on a last-link rename destination and the `-EIO`/`-ENOMEM` stop on a failed rename preflight.
 - QEMU (TCG) only, not verified on real hardware.
 
 ### 16.5 Stop-list check
@@ -726,7 +726,7 @@ No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-set
 Two of §15.9's fixes apply to `rename` as well, which P3a adds.
 
 1. **A rename over a last-link destination checks that it can be freed.** `ext4_rename` replaces the destination's name, then either frees it or, when it is held open (`dst_held`), puts it on the orphan list. Both need `e4_reclaim_ok` to pass, exactly as a last-link unlink does (§15.9 items 1 and 6). The check runs before the first write, and a failure returns `-EFBIG` with nothing written.
-2. **A failed rename preflight is not "not open".** `rename_r` opens the source and the destination first. A preflight that returns `-EIO` now stops the rename with `-EIO` before the driver is called (§15.9 item 2). A -1 (no such file) behaves as before.
+2. **A failed rename preflight is not "not open".** `rename_r` opens the source and the destination first. A preflight that returns `-EIO` or `-ENOMEM` now stops the rename with that error before the driver is called (§15.9 item 2). A -1 (no such file) behaves as before.
 
 **Not gated**, for §15.9's reasons (no such file in the gate image, no block-device fault injection). Added to §16.4's list.
 
