@@ -1150,7 +1150,7 @@ is what today's private copy gives them too.
 |---|---|---|
 | `write(2)`, `pwrite`, io_uring writes, `MAP_SHARED` write-back | `vfs_write`, `vfs_write_prepaid` | that file's entry |
 | `truncate` | `vfs_truncate` | that file's entry |
-| unlink, rename (either name), link | `unlink_r`, `rename_r` after the driver's call returns, whatever its result (A6.8 item 4), and `vfs_link` once C2.2 P5 adds it | every entry of the mount |
+| unlink, rename (either name), link | `unlink_r`, `rename_r` after the driver's call returns, whatever its result, except `unlink_r`'s result 1 (a name remains; the inode keeps its identity and bytes; A6.8 item 4), and `vfs_link` once C2.2 P5 adds it | every entry of the mount |
 | a key moves (an orphan, a rename) | `pc_rekey`'s only callers are `unlink_r` and `rename_r` (through `ino_orphan` and the rename's rekey), so the row above covers it | every entry of the mount |
 | unmount, mount, transaction begin, commit and abort, `VFS_PC_DISCARD` | `vfs_unmount`, `vfs_mount`, `vfs_txn_*`, `vfs_pcache_probe`: the sites that call `pc_drop(mi, 0, 0)`, each called whether or not the page cache is on. A boot-time `sfs_format` runs before its volume is mounted, and a later reformat follows an unmount (DDR-967) | every entry of the mount |
 
