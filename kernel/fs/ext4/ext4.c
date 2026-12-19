@@ -1710,6 +1710,261 @@ static int ext4_links(void *ctx, const struct vfs_file *f) {
     return n;
 }
 
+/* §16.1: a name for inode ino in directory dino (pin: its transaction copy;
+ * din: a copy read before the transaction, for the scan; s: scratch). The
+ * first block with room, or one more block, as create does (§15.1). The
+ * offset is found again in the transaction's copy, which earlier steps of
+ * this transaction may have changed. Then the tail checksum and the
+ * parent's times. */
+static int e4_dir_add(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, uint8_t *pin,
+                      uint8_t *s, const char *name, uint32_t nl, uint32_t ino) {
+    uint32_t bs = c->block_size;
+    uint64_t pb = 0;
+    int off = 0, prev = 0, r;
+    r = e4_dir_scan(c, din, s, 1, 0, e4_rec(nl), &pb, &off, &prev);
+    if (r != 0 && r != -ENOENT)
+        return r;
+    uint8_t *db;
+    if (r == -ENOENT) {
+        uint8_t *eh = e4_eh_ok(pin);
+        uint64_t lb = (e4_isize(pin) + bs - 1) / bs;
+        if (!eh)
+            return -ENOSPC;
+        r = e4_alloc(c, e4_goal(c, dino, eh), &pb);
+        if (r == 0)
+            r = e4_ext_add(eh, (uint32_t)lb, pb);
+        if (r == -EFBIG)
+            r = -ENOSPC;
+        if (r == 0)
+            r = e4_sb_account(c, 1);
+        if (r != 0)
+            return r;
+        db = e4j_get_r(c, pb, &r);
+        if (!db)
+            return r;
+        memset(db, 0, bs);
+        wr16(db, 4, (uint16_t)(bs - 12));
+        wr16(db, (int)bs - 8, 12);
+        db[bs - 5] = 0xDE;
+        off = 0;
+        e4_set_isize(pin, (lb + 1) * bs);
+        e4_iblocks_add(c, pin, 1);
+    } else {
+        db = e4j_get_r(c, pb, &r);
+        if (!db)
+            return r;
+        off = e4_dir_at(db, bs, 1, 0, e4_rec(nl), &prev);
+        if (off < 0)
+            return -EIO;
+    }
+    e4_dir_put(db, (uint32_t)off, ino, name, nl);
+    e4_dir_csum(c, dino, pin, db);
+    e4_dir_touch(c, dino, pin);
+    return 0;
+}
+
+/* §16.1: remove `name` from directory block pb, found again in the
+ * transaction's copy. The inode number it held in *ino. */
+static int e4_dir_del(struct ext4_ctx *c, uint32_t dino, uint8_t *pin, uint64_t pb,
+                      const char *name, uint32_t nl, uint32_t *ino) {
+    int r = 0, prev = -1;
+    uint8_t *db = e4j_get_r(c, pb, &r);
+    if (!db)
+        return r;
+    int off = e4_dir_at(db, c->block_size, 0, name, nl, &prev);
+    if (off < 0)
+        return -EIO;
+    *ino = rd32(db, off);
+    if (prev >= 0)                                 /* W35: skip the removal */
+        wr16(db, prev + 4, (uint16_t)(rd16(db, prev + 4) + rd16(db, off + 4)));
+    else
+        wr32(db, off, 0);
+    e4_dir_csum(c, dino, pin, db);
+    e4_dir_touch(c, dino, pin);
+    return 0;
+}
+
+/* §16.1: .link, a second name for a regular file. One transaction. */
+static int ext4_link(void *ctx, const char *old_path, const char *new_path) {
+    struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    if (!c->j.on || c->j.abort)
+        return -EROFS;
+    uint64_t dp = pmm_alloc_page(), sp = pmm_alloc_page(), ip = pmm_alloc_page();
+    int r = -ENOMEM;
+    if (!dp || !sp || !ip)
+        goto out;
+    uint8_t *din = (uint8_t *)(uintptr_t)dp, *s = (uint8_t *)(uintptr_t)sp;
+    int isd = 0;
+    uint32_t ino = e4_resolve(c, old_path, (uint8_t *)(uintptr_t)ip, &isd);
+    r = -ENOENT;
+    if (!ino)
+        goto out;
+    r = -EPERM;
+    if (isd || (rd16((const uint8_t *)(uintptr_t)ip, 0) & 0xF000) != EXT4_S_IFREG)
+        goto out;
+    uint32_t dino = 0, nl = 0;
+    const char *name = 0;
+    r = e4_parent(c, new_path, din, &dino, &name, &nl);
+    if (r != 0)
+        goto out;
+    r = -EROFS;
+    if ((rd32(din, 0x20) & E4_INDEX_FL) || !e4_eh_ok(din))
+        goto out;
+    uint64_t pb = 0;
+    int off = 0, prev = 0;
+    r = e4_dir_scan(c, din, s, 0, name, nl, &pb, &off, &prev);
+    if (r == 0)
+        r = -EEXIST;                               /* W34: drop this check */
+    if (r != -ENOENT)
+        goto out;
+    uint8_t *fin = e4_itxn(c, ino, &r);
+    if (!fin)
+        goto fail;
+    uint16_t links = rd16(fin, 0x1A);
+    r = -EMLINK;
+    if (links >= 65000)
+        goto fail;
+    wr16(fin, 0x1A, (uint16_t)(links + 1));        /* W33: drop this */
+    e4_set_time(fin, 0x0C, 0x84, e4_now());
+    e4_inode_csum(c, ino, fin);
+    uint8_t *pin = e4_itxn(c, dino, &r);
+    if (!pin)
+        goto fail;
+    r = e4_dir_add(c, dino, din, pin, s, name, nl, ino);
+    if (r != 0)
+        goto fail;
+    r = e4j_commit(c);
+    goto out;
+fail:
+    e4j_drop(c);
+out:
+    if (dp) pmm_free_page(dp);
+    if (sp) pmm_free_page(sp);
+    if (ip) pmm_free_page(ip);
+    return r;
+}
+
+/* §16.1: .rename of a regular file within the mount. A replaced file keeps
+ * its entry's place and takes the source's inode; it loses a link and is
+ * freed, or put on the orphan list when dst_held. 1 when it keeps another
+ * name. One transaction. */
+static int ext4_rename(void *ctx, const char *old_path, const char *new_path, int dst_held) {
+    struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    if (!c->j.on || c->j.abort)
+        return -EROFS;
+    uint64_t op = pmm_alloc_page(), np = pmm_alloc_page(), sp = pmm_alloc_page();
+    int r = -ENOMEM;
+    if (!op || !np || !sp)
+        goto out;
+    uint8_t *odin = (uint8_t *)(uintptr_t)op, *ndin = (uint8_t *)(uintptr_t)np;
+    uint8_t *s = (uint8_t *)(uintptr_t)sp;
+    uint32_t odino = 0, onl = 0, ndino = 0, nnl = 0;
+    const char *oname = 0, *nname = 0;
+    r = e4_parent(c, old_path, odin, &odino, &oname, &onl);
+    if (r == 0)
+        r = e4_parent(c, new_path, ndin, &ndino, &nname, &nnl);
+    if (r != 0)
+        goto out;
+    r = -EROFS;
+    if ((rd32(odin, 0x20) & E4_INDEX_FL) || !e4_eh_ok(odin) ||
+        (rd32(ndin, 0x20) & E4_INDEX_FL) || !e4_eh_ok(ndin))
+        goto out;
+    uint64_t opb = 0, npb = 0;
+    int ooff = 0, noff = 0, prev = 0;
+    r = e4_dir_scan(c, odin, s, 0, oname, onl, &opb, &ooff, &prev);
+    if (r != 0)
+        goto out;
+    uint32_t ino = rd32(s, ooff);
+    r = e4_dir_scan(c, ndin, s, 0, nname, nnl, &npb, &noff, &prev);
+    if (r != 0 && r != -ENOENT)
+        goto out;
+    uint32_t dst = r == 0 ? rd32(s, noff) : 0;
+    if (dst == ino) {                              /* same file: nothing (POSIX) */
+        r = 0;
+        goto out;
+    }
+    uint8_t *fin = e4_itxn(c, ino, &r);
+    if (!fin)
+        goto fail;
+    r = -EISDIR;
+    if ((rd16(fin, 0) & 0xF000) != EXT4_S_IFREG)
+        goto fail;
+    uint8_t *din = 0;
+    if (dst) {
+        din = e4_itxn(c, dst, &r);
+        if (!din)
+            goto fail;
+        r = -EISDIR;
+        if ((rd16(din, 0) & 0xF000) != EXT4_S_IFREG)
+            goto fail;
+    }
+    uint8_t *npin = e4_itxn(c, ndino, &r);
+    if (!npin)
+        goto fail;
+    if (dst) {                                     /* ext4_setent: same place */
+        uint8_t *db = e4j_get_r(c, npb, &r);
+        if (!db)
+            goto fail;
+        int pv = -1;
+        int o = e4_dir_at(db, c->block_size, 0, nname, nnl, &pv);
+        r = -EIO;
+        if (o < 0)
+            goto fail;
+        wr32(db, o, ino);
+        e4_dir_csum(c, ndino, npin, db);
+        e4_dir_touch(c, ndino, npin);
+    } else {
+        /* W37: odino, odin and its copy instead of the new parent's */
+        r = e4_dir_add(c, ndino, ndin, npin, s, nname, nnl, ino);
+        if (r != 0)
+            goto fail;
+    }
+    uint8_t *opin = e4_itxn(c, odino, &r);
+    if (!opin)
+        goto fail;
+    uint32_t was = 0;
+    r = e4_dir_del(c, odino, opin, opb, oname, onl, &was);
+    if (r == 0 && was != ino)
+        r = -EIO;
+    if (r != 0)
+        goto fail;
+    e4_set_time(fin, 0x0C, 0x84, e4_now());
+    e4_inode_csum(c, ino, fin);
+    int more = 0;
+    if (dst) {
+        uint16_t links = rd16(din, 0x1A);
+        more = links > 1;
+        wr16(din, 0x1A, (uint16_t)(links ? links - 1 : 0));
+        if (more || dst_held) {                    /* W38: "more || 0" */
+            if (!more) {                           /* §15.3: onto the orphan list */
+                uint8_t *sb = e4_sb_txn(c, &r);
+                if (!sb)
+                    goto fail;
+                wr32(din, 0x14, rd32(sb, 0xE8));
+                wr32(sb, 0xE8, dst);
+                e4_sb_csum_at(sb);
+            }
+            e4_set_time(din, 0x0C, 0x84, e4_now());
+            e4_inode_csum(c, dst, din);
+        } else {
+            r = e4_inode_free(c, dst, din);        /* W36: skip this */
+            if (r != 0)
+                goto fail;
+        }
+    }
+    r = e4j_commit(c);
+    if (r == 0 && more)
+        r = 1;
+    goto out;
+fail:
+    e4j_drop(c);
+out:
+    if (op) pmm_free_page(op);
+    if (np) pmm_free_page(np);
+    if (sp) pmm_free_page(sp);
+    return r;
+}
+
 /* §15.3: at mount, after replay, every inode on the orphan list is freed,
  * one transaction each. Any inode the list cannot name safely stops it. */
 static int e4_orphans(struct ext4_ctx *c) {
@@ -2022,6 +2277,9 @@ static const struct vfs_fs_ops ext4_ops = {
     .unlink = ext4_unlink,         /* A8 §15.1 */
     .release = ext4_release,       /* A8 §15.1, §15.3 */
     .links = ext4_links,           /* A8 §15.1 */
+    .link = ext4_link,             /* A9 §16.1 */
+    .rename = ext4_rename,         /* A9 §16.1 */
+    .rename_keeps_dst = 1,         /* A9 §16.1, DDR-1213 P2b.3 */
     /* txn = NULL: every op is its own journal transaction */
     .ident = ext4_ident,     /* DDR-1178 A4.2 */
     .getattr = ext4_getattr, /* DDR-1216 P2 */
