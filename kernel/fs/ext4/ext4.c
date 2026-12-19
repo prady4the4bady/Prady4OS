@@ -606,7 +606,7 @@ static uint32_t e4_now(void) {
 static void e4_set_time(uint8_t *in, uint32_t sec_off, uint32_t extra_off, uint32_t now) {
     wr32(in, (int)sec_off, now);
     if (128u + rd16(in, 0x80) >= extra_off + 4u)
-        wr32(in, (int)extra_off, now >= 0x80000000u ? 1u : 0u);
+        (void)0; /* MUTANT W21: extra field not written */
 }
 
 /* DDR-1218 A5 §12.2: the devices a live context holds writable. A second
