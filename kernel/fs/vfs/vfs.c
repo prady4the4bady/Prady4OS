@@ -1972,10 +1972,14 @@ static int unlink_r(cap_t cap, int mnt, const char *path) {
     struct vfs_file vf;
     memset(&vf, 0, sizeof vf);
     if (m->fs->ident && m->fs->open) {    /* DDR-1190 A3.11, DDR-1213 P2b */
-        if (m->fs->open(m->ctx, path, &vf) == 0) {
+        int orc = m->fs->open(m->ctx, path, &vf);
+        if (orc == 0) {
             vf.mnt = mnt;
             uid = fkey(m, &vf);
             ucached = 1;
+        } else if (orc == -EIO || orc == -ENOMEM) {   /* DDR-1218 §15.9 item 2: */
+            mnt_unlock(m);                /* a failure is not "no such file" */
+            return orc;
         }
     }
     /* DDR-1213 P2b: a file open through a description loses only its name
@@ -2164,7 +2168,7 @@ int vfs_links(const struct vfs_file *f) {
     if (!mnt_lock_live(m)) return 1;
     int n = m->fs->links(m->ctx, f);
     mnt_unlock(m);
-    return n > 0 ? n : 1;
+    return n >= 0 ? n : 1;                /* DDR-1218 §15.9 item 7: 0 stays 0 */
 }
 
 void vfs_getattr(const struct vfs_file *f, uint32_t *mode, uint32_t *uid, uint32_t *gid) {
@@ -2407,7 +2411,8 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
     if (op == VFS_PC_NCHIT)
         return __atomic_load_n(&g_nc_hits[f->mnt], __ATOMIC_RELAXED);
     if (op == VFS_PC_E4CRASH) {                              /* DDR-1218 §3 */
-        if (!probe_enabled("ext4w") && !probe_enabled("ext4w3"))   /* A7 */
+        if (!probe_enabled("ext4w") && !probe_enabled("ext4w3") &&   /* A7 */
+            !probe_enabled("ext4w4"))                                /* A8 */
             return -EPERM;
         ext4_arm_crash();
         return 0;
