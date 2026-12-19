@@ -1313,22 +1313,68 @@ static int e4_ifree(struct ext4_ctx *c, uint32_t ino) {
     return e4_sb_inodes(c, 1);
 }
 
-/* §15.9 items 1 and 6: can e4_inode_free reclaim this inode? Its extents
- * must be ones e4_trim handles, and it must have no external xattr block
- * (i_file_acl, 0x68 and 0x76), which P2b does not free. 0 or -EFBIG. */
-static int e4_reclaim_ok(uint8_t *in) {
-    if (!e4_eh_ok(in))
+/* §15.10: add block b to the set u[0..*n), counting it once. 0, or -EFBIG
+ * when the set would pass E4J_MAX. */
+static int e4_rc_add(uint64_t *u, int *n, uint64_t b) {
+    for (int i = 0; i < *n; i++)
+        if (u[i] == b)
+            return 0;
+    if (*n >= E4J_MAX)
+        return -EFBIG;
+    u[(*n)++] = b;
+    return 0;
+}
+
+/* §15.9 items 1 and 6, §15.10: can e4_inode_free reclaim inode ino in one
+ * transaction? Its extents must be ones e4_trim handles, it must have no
+ * external xattr block (i_file_acl, 0x68 and 0x76), which P2b does not free,
+ * and the release transaction must fit E4J_MAX: 4 fixed blocks (the inode's
+ * table block, block 0, the inode bitmap, the orphan predecessor's table
+ * block), one block bitmap per group the extents cover, one per distinct
+ * descriptor block of those groups and the inode's. Counted from the inode
+ * alone; nothing is opened. 0 or -EFBIG. */
+static int e4_reclaim_ok(struct ext4_ctx *c, uint32_t ino, uint8_t *in) {
+    uint8_t *eh = e4_eh_ok(in);
+    if (!eh)
         return -EFBIG;
     if (rd32(in, 0x68) != 0 || rd16(in, 0x76) != 0)
         return -EFBIG;
-    return 0;
+    const uint8_t *sb = e4_sb(c);
+    uint32_t bpg = rd32(sb, 0x20), fdb = rd32(sb, 0x14), ipg = c->inodes_per_group;
+    uint32_t bs = c->block_size, ds = c->desc_size;
+    if (bpg == 0 || ipg == 0 || ino == 0 || bs == 0)
+        return -EFBIG;
+    uint64_t grp[E4J_MAX], gdb[E4J_MAX];
+    int ng = 0, nd = 0;
+    uint32_t ig = (ino - 1) / ipg;
+    if (e4_rc_add(gdb, &nd, ((uint64_t)c->gd_block * bs + (uint64_t)ig * ds) / bs) != 0)
+        return -EFBIG;
+    uint16_t n = rd16(eh, 2);
+    for (uint16_t i = 0; i < n; i++) {
+        const uint8_t *x = eh + 12 + 12 * (uint32_t)i;
+        uint16_t xl = rd16(x, 4);
+        uint64_t xs = rd32(x, 8) | ((uint64_t)rd16(x, 6) << 32);
+        if (xl == 0)
+            continue;
+        if (xs < fdb)
+            return -EFBIG;
+        uint64_t g0 = (xs - fdb) / bpg, g1 = (xs + xl - 1 - fdb) / bpg;
+        for (uint64_t g = g0; g <= g1; g++) {
+            if (e4_rc_add(grp, &ng, g) != 0 ||
+                e4_rc_add(gdb, &nd, ((uint64_t)c->gd_block * bs + g * ds) / bs) != 0)
+                return -EFBIG;
+            if (4 + ng + nd > E4J_MAX)
+                return -EFBIG;
+        }
+    }
+    return 4 + ng + nd > E4J_MAX ? -EFBIG : 0;
 }
 
 /* §15.1: free inode ino, whose table copy `in` has links 0: its data blocks
  * (P2a's truncate path), its bit and counts, then i_dtime. In the running
  * transaction. */
 static int e4_inode_free(struct ext4_ctx *c, uint32_t ino, uint8_t *in) {
-    int rc = e4_reclaim_ok(in);
+    int rc = e4_reclaim_ok(c, ino, in);
     if (rc != 0)
         return rc;
     uint8_t *eh = e4_eh_ok(in);
@@ -1617,7 +1663,7 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     if ((rd16(fin, 0) & 0xF000) != EXT4_S_IFREG)
         goto fail;
     if (rd16(fin, 0x1A) <= 1) {                /* §15.9 item 1: the last link */
-        r = e4_reclaim_ok(fin);
+        r = e4_reclaim_ok(c, ino, fin);
         if (r != 0)
             goto fail;
     }

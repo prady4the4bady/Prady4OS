@@ -8987,3 +8987,15 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated (no block-device fault injection; no such file or second image
   in the gate). `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §15.10 (CodeRabbit finding on `1f0ea09`)
+
+- `e4_reclaim_ok(c, ino, in)` also counts the release transaction's blocks
+  from the inode alone (4 fixed, one block bitmap per group the extents
+  cover, one per distinct descriptor block) and refuses with `-EFBIG` past
+  `E4J_MAX`. A held last-link unlink whose release could not fit one
+  transaction now fails with nothing written, instead of leaving an orphan
+  that no close or mount can free.
+- Not gated (needs a file whose extents cover more than about 11 block
+  groups). `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not
+  verified on real hardware.
