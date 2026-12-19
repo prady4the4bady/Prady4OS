@@ -1292,7 +1292,7 @@ static int e4_ifree(struct ext4_ctx *c, uint32_t ino) {
         return r;
     if (!(ibm[i >> 3] & (1u << (i & 7))))
         return -EIO;
-    ibm[i >> 3] &= (uint8_t)~(1u << (i & 7));             /* W23: drop this */
+    /* MUTANT W23: the freed inode's bit stays set */
     e4_gd_set_ifree(c, d, e4_gd_ifree(c, d) + 1);
     e4_ibm_csum(c, d, ibm);
     e4_gd_csum(c, g, d);
