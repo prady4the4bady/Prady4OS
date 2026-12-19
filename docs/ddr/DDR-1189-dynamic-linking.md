@@ -1150,7 +1150,7 @@ is what today's private copy gives them too.
 |---|---|---|
 | `write(2)`, `pwrite`, io_uring writes, `MAP_SHARED` write-back | `vfs_write`, `vfs_write_prepaid` | that file's entry |
 | `truncate` | `vfs_truncate` | that file's entry |
-| unlink, rename (either name), link | `unlink_r`, `rename_r` after the driver's call succeeds, and `vfs_link` once C2.2 P5 adds it | every entry of the mount |
+| unlink, rename (either name), link | `unlink_r`, `rename_r` after the driver's call returns, whatever its result (A6.8 item 4), and `vfs_link` once C2.2 P5 adds it | every entry of the mount |
 | a key moves (an orphan, a rename) | `pc_rekey`'s only callers are `unlink_r` and `rename_r` (through `ino_orphan` and the rename's rekey), so the row above covers it | every entry of the mount |
 | unmount, mount, transaction begin, commit and abort, `VFS_PC_DISCARD` | `vfs_unmount`, `vfs_mount`, `vfs_txn_*`, `vfs_pcache_probe`: the sites that call `pc_drop(mi, 0, 0)`, each called whether or not the page cache is on. A boot-time `sfs_format` runs before its volume is mounted, and a later reformat follows an unmount (DDR-967) | every entry of the mount |
 
@@ -1168,9 +1168,10 @@ is what today's private copy gives them too.
   hands its directory slot straight back to the renamed file
   (`fat32_rename`, DDR-958 §6), so the file under the old name's identity now
   has other bytes and no write happened. Only the rename drop covers that.
-- **A fill racing an invalidation.** A global sequence number is raised by
-  every drop. A fill records it before its first read, and publishes the entry
-  only if it is unchanged. Otherwise the fill's frames are freed, the entry is
+- **A fill racing an invalidation.** A drop marks every pending fill of its
+  key (or mount) stale, and a stale fill is never published; a global sequence
+  number raised by every drop covers the window before the fill is registered
+  (A6.8 item 1). Otherwise the fill's frames are freed, the entry is
   never published, and the mapping falls back to today's per-process copy
   (A6.2). A mapper also takes its pages from one entry only: each entry carries
   a generation, and a page whose entry was dropped mid-mapping is copied from
@@ -1245,5 +1246,69 @@ window. H1 and H2 check frame identity instead, which is exact.
   - the drops at truncate, unlink, link, mount, unmount, transactions and
     `VFS_PC_DISCARD`: H4 and H5 show the write and rename drops only (the
     unlink drop is also shadowed by the write drop, A6.3);
-  - the fallbacks in A6.2.
+  - the fallbacks in A6.2;
+  - the four review fixes in A6.8 (the reasons are there).
 - QEMU (TCG) only, not verified on real hardware.
+
+### A6.8 Review fixes (CodeRabbit on `1631a79`, 2026-12-19)
+
+CodeRabbit's review of #216 found three ways the code on `1631a79` departs
+from A6.2 and A6.3, and one gap in A6.3 itself. Each was checked against the
+code; all four are real. None needs a version bump, a trust root or a scope
+change.
+
+1. **The identity was read before any invalidation could reach the fill.**
+   `tc_open` reads the file's key (`vfs_ident`) and only then registers its
+   pending record. A rename that moves the open file to another key and
+   finishes its mount drop between those two steps leaves no trace the fill
+   checks: the fill then reads the renamed file through the moved handle and
+   publishes its bytes under the old key, where a same-size file created in
+   the freed slot would be served them. The same window lets a cache hit take
+   an entry that another opener published for that new file. A6.3 asked for a
+   sequence number recorded before the first read; the code used per-key
+   pending records instead, registered too late.
+   **Fix.** Every drop raises a global sequence number under the cache lock.
+   `tc_open` records it, under the lock, **before** it reads the key, and
+   checks it under the lock where it looks the key up. If any drop ran in
+   between, the mapping does not use the cache and copies, as today (A6.2).
+   The pending records stay: they cover the fill itself, after registration,
+   and they are per key, so a write to an unrelated file during a 256-page
+   fill does not cancel it. The sequence covers only the short window from
+   the key read to the lookup, so an unrelated drop costs at most one copied
+   mapping.
+2. **A short read was published.** The fill accepted any non-negative
+   `vfs_read` result. `ext4_read` returns the bytes copied so far when it
+   reaches an unmapped block, so a page could be published with zeros where
+   file bytes belong, and the interpreter mapping, whose copy path
+   (`load_page`, `kernel/exec/elf.c`) rejects a short read, would map it.
+   **Fix.** Each fill read must return exactly the bytes it asked for (the
+   page, or the file's last partial page). Anything else discards the fill and
+   the mapping copies, as today. The zero EOF tail is unchanged: the last read
+   asks only for the bytes before EOF.
+3. **A fill read error failed the mapping.** The fill returned `-EIO`, which
+   both `mmap` callers and the interpreter mapping treat as a refusal. A
+   cache miss reads the whole file, so an unreadable page the mapping never
+   asked for could fail it. A6.2 already says a read error while filling
+   falls back. **Fix.** A failed or short fill read returns `-EAGAIN`, a
+   fallback, and frees the fill. `-EIO` stays only for the cache-hit read
+   check (A6.2, the read right).
+4. **A failed name operation can still change a name.** `unlink_r`,
+   `rename_r` and `link_r` dropped the mount's entries only when the driver
+   returned 0. FAT32's rename can write the destination's directory slot and
+   then fail, and `rename_r`'s removal of a held destination can succeed
+   before the rename itself fails. Either leaves an identity whose bytes
+   changed with no drop. **Fix.** Once a driver's name operation has been
+   called, the mount's entries are dropped whatever it returned, including
+   on `rename_r`'s early return after removing a held destination. A drop is
+   always safe: it costs the next mapper one fill. The A6.3 table row
+   "after the driver's call succeeds" now reads "after the driver's call
+   returns, whatever its result".
+
+**Gating.** None of the four is gated, and each is added to A6.7's list:
+1 needs a rename landing inside a few instructions of an mmap; 2 needs an
+ext4 file with an unmapped block inside its size, which the test images do not
+hold; 3 needs a device read error; 4 needs a driver failure part-way through
+a name change. The existing arms H1 to H5 and mutants D9 to D9e still apply:
+the fixes change no line those mutants change.
+
+QEMU (TCG) only, not verified on real hardware.
