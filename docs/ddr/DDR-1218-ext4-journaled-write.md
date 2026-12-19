@@ -774,7 +774,7 @@ E2X asserts the refusal that remains after the feature that removed the last one
 
 ### 18.3 Gate: `smoke-fs-ext4w` grows
 
-**Boot 1, guest** (phase 1; X1 and X1B where E2X was, after G2; then X2, E2X, X3 and X4, before G3):
+**Boot 1, guest** (phase 1; X2 after G1; X1 and X1B where E2X was, after G2; then E2X, X3 and X4, before G3; X2's place is corrected below):
 
 | Arm | Line | What it shows |
 |---|---|---|
@@ -784,6 +784,8 @@ E2X asserts the refusal that remains after the feature that removed the last one
 | E2X | `PRADYOS_E4W_E2X r=-27 free=same .` | §18.2 |
 | X3 | `PRADYOS_E4W_X3 size=409600 ext=100 depth=1 dfree=-240 .` | `truncate(/XB.TXT, 409600)` frees 240 blocks from the leaf and keeps the tree |
 | X4 | `PRADYOS_E4W_X4 size=4096 ext=1 depth=0 dfree=-6 .` | `truncate(/W4.TXT, 4096)` frees five data blocks, collapses the tree and frees the leaf |
+
+**X2 runs before X1** (corrected after the code commit, before the PR). The first draft put X2 after X1B. [Certain] Measured on the local mutant screen of `1112429`: W50 (no descent into the leaf) landed on X1B, not X2. The append's mapped-past-the-size check (§14.2) calls `bmap`, which under W50 reads `W4`'s index entry as an extent covering logical blocks 0 to 1308, so X1B's write is `-EFBIG`, and X1B is W46's arm. With X2 first, W50 meets the host-made `/XB.TXT` (whose blocks then map into the first 1309 blocks of the volume) before any write. X2 only reads, so no other arm's count changes. No check is removed or loosened.
 
 **Host, after boot 1.** One new string on J1's `e2fsck -fy` output:
 
