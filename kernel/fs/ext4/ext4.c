@@ -1059,7 +1059,7 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
                 goto fail;
         }
         if (tail)
-            memset(bb + otail, 0, bs - otail);    /* W18: drop this */
+            (void)otail; /* MUTANT W18 */
         if (wcov)
             memcpy(bb + ws, src + (bstart + ws - off), (uint32_t)(we - ws));
         if (e4_write_block(c, pb, bb) != 0)
