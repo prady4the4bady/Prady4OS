@@ -1350,7 +1350,7 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  m=$$(debugfs -R 'stat /W2.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Mode: *\(0[0-7]*\).*/\1/p'); \
 	  [ "$$m" = "0604" ] || { echo "[ext4w] FAIL J1: /W2.TXT mode=$$m after replay (want 0604)"; exit 1; }; \
 	  echo "[ext4w] J1 ok: e2fsck replayed the PRADYOS transaction, /W2.TXT mode=0604"
-	@: ---- DDR-1218 A7 to A10: H9 H4 H12 H1 H7 H2 H3 H8 H15 H11 H5 H10 H13 H14 H16 on J1 e2fsck -fy output, then H6
+	@: ---- DDR-1218 A7 to A10: H9 H4 H12 H1 H7 H2 H3 H8 H15 H11 H5 H10 H13 H16 H14 on J1 e2fsck -fy output, then H6
 	@o=$(E4W_D)/j1-fsck.txt; \
 	  if grep -q 'inode bitmap does not match checksum' $$o; then echo "[ext4w] FAIL H9: the inode bitmap checksum"; cat $$o; exit 1; fi; \
 	  if grep -q 'does not match checksum\|descriptor checksums are invalid' $$o; then echo "[ext4w] FAIL H4: a bitmap or descriptor checksum"; cat $$o; exit 1; fi; \
@@ -1365,9 +1365,9 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  if grep -q 'i_blocks is' $$o; then echo "[ext4w] FAIL H5: i_blocks"; cat $$o; exit 1; fi; \
 	  if grep -q 'passes checks but fails checksum' $$o; then echo "[ext4w] FAIL H10: a directory block checksum"; cat $$o; exit 1; fi; \
 	  if grep -q 'Unattached inode' $$o; then echo "[ext4w] FAIL H13: an inode with no name"; cat $$o; exit 1; fi; \
-	  if grep -q 'ref count is' $$o; then echo "[ext4w] FAIL H14: a link count"; cat $$o; exit 1; fi; \
 	  if grep -q "'\.\.' in " $$o; then echo "[ext4w] FAIL H16: a directory's .. entry"; cat $$o; exit 1; fi; \
-	  echo "[ext4w] H9 H4 H12 H1 H7 H2 H3 H8 H15 H11 H5 H10 H13 H14 H16 ok: e2fsck -fy reported no checksum, bitmap, count, i_blocks, link count or directory fault"
+	  if grep -q 'ref count is' $$o; then echo "[ext4w] FAIL H14: a link count"; cat $$o; exit 1; fi; \
+	  echo "[ext4w] H9 H4 H12 H1 H7 H2 H3 H8 H15 H11 H5 H10 H13 H16 H14 ok: e2fsck -fy reported no checksum, bitmap, count, i_blocks, link count or directory fault"
 	@s=$$(debugfs -R 'stat /W3.TXT' build/ext4-crash.img 2>/dev/null | sed -n 's/.*Size: *\([0-9]*\).*/\1/p' | head -1); \
 	  got=$$(debugfs -R 'cat /W3.TXT' build/ext4-crash.img 2>/dev/null | sha256sum | cut -c1-64); \
 	  want=$$(python3 -I -c 'import sys; sys.stdout.buffer.write(bytes(97 + i % 26 for i in range(5000)) + bytes(7288) + b"Z")' | sha256sum | cut -c1-64); \
@@ -1517,7 +1517,7 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  if dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep -q 'First orphan inode'; then echo "[ext4w] FAIL O3: the orphan list is not empty"; exit 1; fi; \
 	  if grep -q 'does not match checksum\|descriptor checksums are invalid\|Block bitmap differences\|Free blocks count wrong\|Inode bitmap differences\|Free inodes count wrong\|invalid unused inodes count\|passes checks but fails checksum\|Unattached inode\|ref count is\|Directories count wrong\|'"'"'\.\.'"'"' in \|i_blocks is' $(E4W_D)/o3-fsck.txt; then echo "[ext4w] FAIL O3: e2fsck -fn reported a fault"; cat $(E4W_D)/o3-fsck.txt; exit 1; fi; \
 	  echo "[ext4w] O3 ok: e2fsck -fn rc=0 and clean, no orphan, no needs_recovery"
-	@echo "[ext4w] PASS: E1 E2 G1 G2 E2X G3 G4 G5 N1 N2 N3 N4 K1 K2 K3 Q1 Q2 Q3 Q4 M1 M2 M3 M3B M4 C1 N5 J1 H9 H4 H12 H1 H7 H2 H3 H8 H15 H11 H5 H10 H13 H14 H16 H6 E3 E4 N6 K4 K5 E7 J2 E6 E5 J3 J4 E8 R1 R2 O1 O2 O3"
+	@echo "[ext4w] PASS: E1 E2 G1 G2 E2X G3 G4 G5 N1 N2 N3 N4 K1 K2 K3 Q1 Q2 Q3 Q4 M1 M2 M3 M3B M4 C1 N5 J1 H9 H4 H12 H1 H7 H2 H3 H8 H15 H11 H5 H10 H13 H16 H14 H6 E3 E4 N6 K4 K5 E7 J2 E6 E5 J3 J4 E8 R1 R2 O1 O2 O3"
 
 smoke-rootmount: $(IMG) fat-image sfs-image ext4-image
 	TIMEOUT_S=90 \
