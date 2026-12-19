@@ -8911,6 +8911,16 @@ QEMU (TCG) only, not verified on real hardware.
   clean after the replay). Mutants W8 to W18 aim at these arms.
 - `kernel.bin` 1,819,200 B. QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-19 — DDR-1218 P2a review fix (Codex on #220)
+
+- `e4_eh_ok` refused only an uninitialised *last* extent. A truncate on a
+  file with an uninitialised extent earlier in its list read that extent's
+  raw `ee_len` (32768 plus the length) and would have freed up to 32768
+  blocks the file does not own. It now refuses any uninitialised extent
+  (`-EFBIG`), as DDR-1218 §14.2 now states. Not gated (§14.5): the gate
+  image has no uninitialised extents.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-19 — DDR-1218 P2b (ext4 create, unlink, orphan list; Amendment 8)
 
 - ext4 gains `create`, `unlink`, `release` and `links` (DDR-1218 §15.1).
@@ -8953,6 +8963,21 @@ QEMU (TCG) only, not verified on real hardware.
   H14 (`ref count is`) on J1's output, R2 and O3; host arm K4 on the replayed
   copy. Mutants W33 to W38 aim at these arms (§16.3).
 - `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not verified on
+
+## 2026-12-19 — DDR-1218 §15.8 (review findings on #222)
+
+- Path lookup no longer scans a stale scratch block after a failed
+  directory read: the lookup records the read error, and the parent lookup
+  of a create, unlink and the later name operations returns `-EIO` before
+  any transaction opens. Not gated (no block-device fault injection).
+- The mount walks the whole orphan list (two cursors) before freeing
+  anything. A cycle prints `[ext4] orphan list cycle ino=<n>`, frees
+  nothing, and leaves the volume read-only (`orphan list`).
+- `smoke-fs-ext4w` boot 8b: the host makes `/CY.TXT` an orphan whose link
+  names itself; guest arm O4 (the cycle line and `read-only: orphan list`,
+  no `orphans freed`) and host arm O5 (the inode is still in use and still
+  the first orphan). Mutant W33 skips the walk.
+- `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not verified on
   real hardware.
 
 ## 2026-12-19 — DDR-1218 P3b (ext4 directories; Amendment 10)
