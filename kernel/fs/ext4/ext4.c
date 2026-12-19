@@ -1947,7 +1947,7 @@ static int ext4_rename(void *ctx, const char *old_path, const char *new_path, in
             e4_set_time(din, 0x0C, 0x84, e4_now());
             e4_inode_csum(c, dst, din);
         } else {
-            r = e4_inode_free(c, dst, din);        /* W36: skip this */
+            e4_inode_csum(c, dst, din); r = 0; /* MUTANT W36: not freed */
             if (r != 0)
                 goto fail;
         }
