@@ -1225,9 +1225,7 @@ static uint8_t *e4_ibitmap(struct ext4_ctx *c, const uint8_t *d, int *r) {
 /* §15.1: the inode bitmap's checksum into the descriptor. */
 static void e4_ibm_csum(struct ext4_ctx *c, uint8_t *d, const uint8_t *ibm) {
     uint32_t cs = crc32c(c->j.fsseed, ibm, c->inodes_per_group / 8);
-    wr16(d, 0x1A, (uint16_t)cs);                          /* W25: drop these */
-    if (c->desc_size >= 64)
-        wr16(d, 0x3A, (uint16_t)(cs >> 16));
+    (void)cs; (void)d; /* MUTANT W25: inode bitmap checksum not recomputed */
 }
 
 /* §15.1: s_free_inodes_count moves by `delta`, in block 0's copy. */
