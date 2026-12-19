@@ -353,7 +353,7 @@ The write-mount policy (§2.1) is unchanged. Every P2a operation is still one JB
 - **Extents:** an allocated run that continues the last extent physically (and keeps it ≤ 32768 blocks) extends that extent. Otherwise it becomes a new extent. A fifth extent, or a write into a file whose header has depth > 0, is `-EFBIG`. The check runs before any block is allocated or any data byte moves.
 - **Uninitialised extents:**
   - `ext4_write` into an uninitialised extent stays `-EFBIG`, as in P1.
-  - An extending write or truncate on a file whose last extent is uninitialised is also `-EFBIG`, so P2a never has to split one.
+  - An extending write or truncate on a file with any uninitialised extent is also `-EFBIG`, so P2a never has to split one or free through one. (Review fix, Codex on #220: the first code checked only the last extent. A shrink across an uninitialised extent earlier in the file then read its raw `ee_len`, which ext4 stores as 32768 plus the length, and would have cleared bitmap bits for up to 32768 blocks the file does not own.)
 - **Per-group updates, in the transaction:**
   - the bitmap block: bits set or cleared, and its checksum recomputed as `bg_block_bitmap_csum_lo`/`_hi` = crc32c(`fsseed`, bitmap, `blocks_per_group / 8`);
   - the group descriptor block: `bg_free_blocks_count_lo`/`_hi` updated, `bg_checksum` recomputed (the low 16 bits of crc32c(`fsseed`, le32 group, the descriptor with the checksum field zeroed));
@@ -444,7 +444,7 @@ H1 to H5 pass on P1, as they must: P1 allocates nothing. Their strength comes fr
   - the `E4J_MAX` refusal for a transaction spanning many groups;
   - `-ENOSPC`, because the gate image never fills;
   - ordered-data timing for newly allocated blocks (as in §6);
-  - extending or truncating a file whose last extent is uninitialised (`-EFBIG`), because mkfs and debugfs `write` do not create uninitialised extents on the gate image.
+  - extending or truncating a file with any uninitialised extent (`-EFBIG`), because mkfs and debugfs `write` do not create uninitialised extents on the gate image.
 
 ### 14.5a Measured before code: block 0 stays in the transaction
 

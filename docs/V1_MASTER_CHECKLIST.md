@@ -156,6 +156,8 @@ Status: IN PROGRESS. Needs: C2.2 (done). **Design:** DDR-1217 (SFS large files a
   - Large files done: #214 `2a3c489` (DDR-1217 P1: extents past the fourth live in B+ tree overflow records; arms X1 to X6 in `smoke-vfs-bigwrite` and `smoke-fs-sfs-rw`; mutants V30 to V35 red on their own arms, #214 comment 7833597791; head `ade5913`, run 50241789235). Review fixes §2.10 A to I are not gated (no boot test fills an SFS volume, boots an older kernel or mounts a malformed image).
   - Free tree (P2): blocked on the operator's answer to #45 7824376760.
 - [ ] ext4 write (journaled)
+  - P1 done: #218 `36387b3` (DDR-1218 P1 with Amendments 4 to 6: journaled `fchmod` and in-place overwrite, JBD2 replay at mount, wrap-aware revoke, `_extra` times, journal geometry checks; `smoke-fs-ext4w` arms E1 to E8, C1, J1 to J4; head `00691cd`, run [50467630353](https://github.com/prady4the4bady/Prady4OS/actions/runs/50467630353); mutants W1 to W7 and W19 to W22 red on their own arms, #218 comment 7866398253). Not gated: the `s_start` refusal, the second-writable-mount refusal. §12.4 (cache after a failed write) waits for the operator.
+  - P2a next: block allocation and truncate (DDR-1218 Amendment 7, branch `c23-ext4w-p2a`).
 - [ ] snapshots (copy-on-write), TRIM, I/O scheduler
 - [ ] durable on-disk audit log (unblocked by SFS large files)
 Exit gate: large-file, ext4-write, snapshot and durable-audit gates (names TBD).
