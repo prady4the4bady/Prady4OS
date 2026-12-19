@@ -528,8 +528,8 @@ Two more host arms:
 
 **Boots 7 and 8, the orphan list after a crash** (on a fresh image):
 - **Boot 7** (`QEMU_PROBES=ext4w4`, new phase 4 and probe program `e4wtest4`; the probe pack goes from 11 to 12): `/ext4/O1.TXT` is created with 4096 bytes and kept open, the crash hook is armed, and the file is unlinked. The kernel stops after the unlink's commit block (`[ext4] crash-after-commit seq=`).
-- **O1, host**, on a copy: `e2fsck -fy -E journal_only` replays the journal and nothing else, then `dumpe2fs -h` must print `First orphan inode: <n>`, and debugfs `stat <n>` must show `Links: 0`.
-- **Boot 8** (`ext4w2`, mount only): the kernel replays, then frees the orphan. **O2** is the required line `[ext4] orphans freed=1`.
+- **O1, host**, on a copy: debugfs `jr` replays the journal and nothing else, then `dumpe2fs -h` must print `First orphan inode: <n>`, and debugfs `stat <n>` must show `Links: 0`. (Corrected before the code commit: the first draft used `e2fsck -fy -E journal_only`, which was not measured. [Certain] measured on boot 7's image: e2fsck with `-fy`, `-y` or `-p` and `-E journal_only` clears the orphan list straight after the replay (`Clearing orphaned inode 36 (uid=0, gid=0, mode=0100644, size=4096)`), and `-n` skips the replay. debugfs `jr` leaves `First orphan inode: 36` and `Links: 0`.)
+- **Boot 8** (no probe, mount only, as boot 4): the kernel replays, then frees the orphan. **O2** is the required line `[ext4] orphans freed=1`.
 - **O3, host**: `e2fsck -fn` rc 0, no `First orphan inode` line, none of the H strings, and no `needs_recovery`.
 
 R2's forbidden list (P2a) gains H7, H8, H9, H11 and H12's strings.
