@@ -910,15 +910,18 @@ static int e4_sb_account(struct ext4_ctx *c, int64_t used) {
 }
 
 /* The inode's extent header, if P2a can change it: extents, depth 0, and
- * a last extent that is initialised. 0 otherwise. */
+ * every extent initialised (§14.2; an uninitialised one's ee_len is 32768
+ * plus its length, which e4_shrink must never read as a length). 0
+ * otherwise. */
 static uint8_t *e4_eh_ok(uint8_t *in) {
     uint8_t *eh = in + 0x28;
     if (!(rd32(in, 0x20) & EXT4_EXTENTS_FL) || rd16(eh, 0) != EXT4_EXTENT_MAGIC ||
         rd16(eh, 6) != 0 || rd16(eh, 2) > 4)
         return 0;
     uint16_t n = rd16(eh, 2);
-    if (n && rd16(eh, 12 + 12 * (uint32_t)(n - 1) + 4) > 32768)
-        return 0;                                  /* uninitialised last extent */
+    for (uint16_t i = 0; i < n; i++)
+        if (rd16(eh, 12 + 12 * (uint32_t)i + 4) > 32768)
+            return 0;                              /* an uninitialised extent */
     return eh;
 }
 
