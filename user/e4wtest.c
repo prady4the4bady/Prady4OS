@@ -64,6 +64,9 @@
 #ifndef SYS_LINK
 #define SYS_LINK 132           /* DDR-1213 P5.1 */
 #endif
+#ifndef SYS_MKDIR
+#define SYS_MKDIR 136          /* DDR-1218 A10 */
+#endif
 #ifndef SYS_PCACHE_PROBE
 #define SYS_PCACHE_PROBE 128
 #endif
@@ -404,6 +407,41 @@ static void arm_q(long x) {
         ok ? " rd=ok closed=" : " rd=bad closed=", f1 - f2);
 }
 
+/* A10: an O_CREAT open's result under a directory, closed: 0 or the error
+ * (-ENOENT once the directory is gone). */
+static long mkin(const char *path) {
+    long fd = nsi(SYS_OPEN, (long)path, O_RDWR | O_CREAT, 0);
+    if (fd >= 0) {
+        nsi(SYS_CLOSE, fd, 0, 0);
+        return 0;
+    }
+    return fd;
+}
+
+/* A10 M1 to M4: mkdir, -EEXIST, removal refused while full, removal of an
+ * empty directory, and a nested pair kept for the host. */
+static void arm_m(long x) {
+    long f0 = free_units(x);
+    long r = nsi(SYS_MKDIR, (long)"/ext4/MD", 0755, 0);
+    long f1 = free_units(x);
+    long cr = r == 0 ? mkin("/ext4/MD/F.TXT") : r;
+    say("PRADYOS_E4W_M1 r=", r, " dfree=", f0 - f1, " cr=", cr);
+    r = nsi(SYS_MKDIR, (long)"/ext4/MD", 0755, 0);
+    say("PRADYOS_E4W_M2 r=", r, 0, 0, 0, 0);
+    if (cr != 0)
+        fail("M3 setup ", cr);
+    long full = nsi(SYS_UNLINK, (long)"/ext4/MD", 0, 0);
+    say("PRADYOS_E4W_M3 full=", full, " kept=", gone("/ext4/MD/F.TXT"), 0, 0);
+    nsi(SYS_UNLINK, (long)"/ext4/MD/F.TXT", 0, 0);
+    f0 = free_units(x);
+    r = nsi(SYS_UNLINK, (long)"/ext4/MD", 0, 0);
+    f1 = free_units(x);
+    say("PRADYOS_E4W_M3B r=", r, " dfree=", f0 - f1, " gone=", mkin("/ext4/MD/G.TXT"));
+    r = nsi(SYS_MKDIR, (long)"/ext4/MK", 0755, 0);
+    long sub = nsi(SYS_MKDIR, (long)"/ext4/MK/SUB", 0755, 0);
+    say("PRADYOS_E4W_M4 r=", r, " sub=", sub, 0, 0);
+}
+
 static void arm_c1(void) {
     long fd = ropen("/ext4/W2.TXT");
     long r = nsi(SYS_PCACHE_PROBE, PC_E4CRASH, fd, 0);
@@ -494,6 +532,7 @@ void _start(void) {
     arm_n4(x);
     arm_k(x);                                      /* A9 */
     arm_q(x);
+    arm_m(x);                                      /* A10 */
     nsi(SYS_CLOSE, x, 0, 0);
     arm_c1();
 #elif E4W_PHASE == 2

@@ -8954,3 +8954,22 @@ QEMU (TCG) only, not verified on real hardware.
   copy. Mutants W33 to W38 aim at these arms (§16.3).
 - `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-19 — DDR-1218 P3b (ext4 directories; Amendment 10)
+
+- New system call `SYS_MKDIR` (136) and an optional VFS `mkdir` op; FAT32,
+  SFS and pdrive have none (`-ENOSYS`). New errno `ENOTEMPTY` (39).
+- ext4 `mkdir` (DDR-1218 §17.2): a new inode (`S_IFDIR`, links 2), one
+  directory block with `.` and `..` and the tail checksum,
+  `bg_used_dirs_count` raised, the parent's link count raised (kept at 1 at
+  65000, `dir_nlink`) and its entry (file type 2). One transaction.
+- ext4 `unlink` of a directory follows the `SYS_UNLINK` contract (DDR-744):
+  an empty directory is removed (its blocks and inode freed,
+  `bg_used_dirs_count` and the parent's link count lowered); a non-empty one
+  is `-ENOTEMPTY`. No revoke record (§17.2: each transaction is checkpointed
+  before the next).
+- `smoke-fs-ext4w`: guest arms M1, M2, M3, M3B, M4; host strings H15
+  (`Directories count wrong for group`) and H16 (`'..' in `), also in R2's
+  and O3's lists; host arm K5. Mutants W39 to W44 aim at these arms (§17.4).
+- `kernel.bin` 1,835,584 B (local build). QEMU (TCG) only, not verified on
+  real hardware.

@@ -1404,7 +1404,7 @@ static int e4_dir_scan(struct ext4_ctx *c, const uint8_t *din, uint8_t *s, int m
 
 /* §15.1: a regular-file entry at offset off: in place of an empty first
  * entry, or in the slack after a used one. */
-static void e4_dir_put(uint8_t *b, uint32_t off, uint32_t ino, const char *name, uint32_t nl) {
+static uint32_t e4_dir_put(uint8_t *b, uint32_t off, uint32_t ino, const char *name, uint32_t nl) {
     uint16_t rec = rd16(b, (int)off + 4);
     if (rd32(b, (int)off)) {
         uint32_t used = e4_rec(b[off + 6]);
@@ -1417,6 +1417,7 @@ static void e4_dir_put(uint8_t *b, uint32_t off, uint32_t ino, const char *name,
     b[off + 6] = (uint8_t)nl;
     b[off + 7] = 1;                                        /* EXT4_FT_REG_FILE */
     memcpy(b + off + 8, name, nl);
+    return off;
 }
 
 /* path's parent directory: *dino and a copy in din; *name, *nl the last
@@ -1560,6 +1561,82 @@ out:
     return r;
 }
 
+/* ---- DDR-1218 A10 (P3b): directories, §17 --------------------------------- */
+
+/* §17.2: bg_used_dirs_count of inode ino's group moves by delta. */
+static int e4_dirs_add(struct ext4_ctx *c, uint32_t ino, int delta) {
+    uint32_t g = (ino - 1) / c->inodes_per_group;
+    int r = 0;
+    uint8_t *d = e4_gd(c, g, &r);
+    if (!d)
+        return r;
+    uint32_t v = rd16(d, 0x10) | (c->desc_size >= 64 ? (uint32_t)rd16(d, 0x30) << 16 : 0);
+    v = (uint32_t)((int64_t)v + delta);
+    wr16(d, 0x10, (uint16_t)v);
+    if (c->desc_size >= 64)
+        wr16(d, 0x30, (uint16_t)(v >> 16));
+    e4_gd_csum(c, g, d);
+    return 0;
+}
+
+/* §17.2: 1 if directory inode `in` (a copy) holds only ".", ".." and empty
+ * entries; 0 if not; negative on a hole, a malformed block or a read error.
+ * s is scratch. */
+static int e4_dir_empty(struct ext4_ctx *c, const uint8_t *in, uint8_t *s) {
+    uint32_t bs = c->block_size;
+    uint64_t nb = (e4_isize(in) + bs - 1) / bs;
+    for (uint64_t lb = 0; lb < nb; lb++) {
+        int un = 0;
+        uint64_t p = e4_bmap_x(in, (uint32_t)lb, &un);
+        if (!p || un)
+            return -EIO;
+        if (e4_read_block(c, p, s) != 0)
+            return -EIO;
+        uint32_t off = 0, end = e4_dtail_ok(s, bs) ? bs - 12 : bs;
+        while (off < end) {
+            uint32_t ino = rd32(s, (int)off);
+            uint16_t rec = rd16(s, (int)off + 4);
+            uint8_t nl = s[off + 6];
+            if (rec < 12 || (rec & 3) || off + rec > end)
+                return -EIO;
+            if (ino && !(nl == 1 && s[off + 8] == '.') &&
+                !(nl == 2 && s[off + 8] == '.' && s[off + 9] == '.'))
+                return 0;
+            off += rec;
+        }
+    }
+    return 1;
+}
+
+/* §17.2: the empty directory ino (fin, its transaction copy) is freed: its
+ * blocks, its inode, bg_used_dirs_count, and the parent's link. */
+static int e4_rmdir_free(struct ext4_ctx *c, uint32_t dino, uint8_t *pin, uint32_t ino,
+                         uint8_t *fin) {
+    uint8_t *eh = e4_eh_ok(fin);
+    if (!eh)
+        return -EIO;
+    int64_t freed = 0;
+    int r = e4_trim(c, eh, 0, &freed);             /* W43: skip this */
+    if (r == 0)
+        r = e4_sb_account(c, -freed);
+    if (r == 0)
+        r = e4_ifree(c, ino);
+    if (r == 0)
+        r = e4_dirs_add(c, ino, -1);
+    if (r != 0)
+        return r;
+    wr16(fin, 0x1A, 0);
+    e4_set_isize(fin, 0);
+    e4_iblocks_add(c, fin, -freed);
+    wr32(fin, 0x14, e4_now());                     /* i_dtime */
+    e4_inode_csum(c, ino, fin);
+    uint16_t pl = rd16(pin, 0x1A);
+    if (pl > 2)
+        wr16(pin, 0x1A, (uint16_t)(pl - 1));       /* 1 stays 1 (dir_nlink) */
+    e4_inode_csum(c, dino, pin);
+    return 0;
+}
+
 /* §15.1: .unlink. 1 when a name remains (links above 0); with name_only the
  * inode goes on the orphan list (§15.3) instead of being freed. */
 static int ext4_unlink(void *ctx, const char *path, int name_only) {
@@ -1585,9 +1662,17 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     uint8_t *fin = e4_itxn(c, ino, &r);
     if (!fin)
         goto fail;
+    int isdir = (rd16(fin, 0) & 0xF000) == EXT4_S_IFDIR;
     r = -EISDIR;
-    if ((rd16(fin, 0) & 0xF000) != EXT4_S_IFREG)
+    if (!isdir && (rd16(fin, 0) & 0xF000) != EXT4_S_IFREG)
         goto fail;
+    if (isdir) {                                   /* A10 §17.1 */
+        r = e4_dir_empty(c, fin, s);               /* W42: r = 1 */
+        if (r == 0)
+            r = -ENOTEMPTY;
+        if (r < 0)
+            goto fail;
+    }
     uint8_t *db = e4j_get_r(c, pb, &r);
     if (!db)
         goto fail;
@@ -1600,6 +1685,13 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
         goto fail;
     e4_dir_csum(c, dino, pin, db);
     e4_dir_touch(c, dino, pin);
+    if (isdir) {                                   /* A10 §17.2 */
+        r = e4_rmdir_free(c, dino, pin, ino, fin);
+        if (r != 0)
+            goto fail;
+        r = e4j_commit(c);
+        goto out;
+    }
     uint16_t links = rd16(fin, 0x1A);
     int more = links > 1;
     wr16(fin, 0x1A, (uint16_t)(links ? links - 1 : 0));    /* W27: keep links */
@@ -1716,8 +1808,8 @@ static int ext4_links(void *ctx, const struct vfs_file *f) {
  * offset is found again in the transaction's copy, which earlier steps of
  * this transaction may have changed. Then the tail checksum and the
  * parent's times. */
-static int e4_dir_add(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, uint8_t *pin,
-                      uint8_t *s, const char *name, uint32_t nl, uint32_t ino) {
+static int e4_dir_add_t(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, uint8_t *pin,
+                        uint8_t *s, const char *name, uint32_t nl, uint32_t ino, uint8_t ft) {
     uint32_t bs = c->block_size;
     uint64_t pb = 0;
     int off = 0, prev = 0, r;
@@ -1757,10 +1849,15 @@ static int e4_dir_add(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, uin
         if (off < 0)
             return -EIO;
     }
-    e4_dir_put(db, (uint32_t)off, ino, name, nl);
+    db[e4_dir_put(db, (uint32_t)off, ino, name, nl) + 7] = ft;   /* A10: 1 or 2 */
     e4_dir_csum(c, dino, pin, db);
     e4_dir_touch(c, dino, pin);
     return 0;
+}
+
+static int e4_dir_add(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, uint8_t *pin,
+                      uint8_t *s, const char *name, uint32_t nl, uint32_t ino) {
+    return e4_dir_add_t(c, dino, din, pin, s, name, nl, ino, 1);
 }
 
 /* §16.1: remove `name` from directory block pb, found again in the
@@ -1961,6 +2058,117 @@ fail:
 out:
     if (op) pmm_free_page(op);
     if (np) pmm_free_page(np);
+    if (sp) pmm_free_page(sp);
+    return r;
+}
+
+/* ---- DDR-1218 A10 (P3b): mkdir ---- */
+
+/* §17.2: .mkdir. One transaction. */
+static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
+    struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    if (!c->j.on || c->j.abort)
+        return -EROFS;
+    uint32_t bs = c->block_size;
+    uint64_t dp = pmm_alloc_page(), sp = pmm_alloc_page();
+    int r = -ENOMEM;
+    if (!dp || !sp)
+        goto out;
+    uint8_t *din = (uint8_t *)(uintptr_t)dp, *s = (uint8_t *)(uintptr_t)sp;
+    uint32_t dino = 0, nl = 0;
+    const char *name = 0;
+    r = e4_parent(c, path, din, &dino, &name, &nl);
+    if (r != 0)
+        goto out;
+    r = -EROFS;
+    if ((rd32(din, 0x20) & E4_INDEX_FL) || !e4_eh_ok(din))
+        goto out;
+    uint64_t pb = 0;
+    int off = 0, prev = 0;
+    r = e4_dir_scan(c, din, s, 0, name, nl, &pb, &off, &prev);
+    if (r == 0)
+        r = -EEXIST;                               /* W44: drop this check */
+    if (r != -ENOENT)
+        goto out;
+    uint32_t ino = 0;
+    r = e4_ialloc(c, (dino - 1) / c->inodes_per_group, &ino);
+    if (r != 0)
+        goto fail;
+    uint8_t *pin = e4_itxn(c, dino, &r);
+    if (!pin)
+        goto fail;
+    uint8_t *peh = e4_eh_ok(pin);
+    uint64_t nb = 0;
+    r = -EIO;
+    if (!peh)
+        goto fail;
+    r = e4_alloc(c, e4_goal(c, dino, peh), &nb);
+    if (r == 0)
+        r = e4_sb_account(c, 1);
+    if (r != 0)
+        goto fail;
+    uint8_t *in = e4_itxn(c, ino, &r);
+    if (!in)
+        goto fail;
+    uint32_t gen = rd32(in, 0x64) + 1;
+    uint32_t xi = rd16(e4_sb(c), 0x15E);           /* s_want_extra_isize */
+    if (xi < 4 || xi > c->inode_size - 128)
+        xi = c->inode_size - 128 < 32 ? c->inode_size - 128 : 32;
+    memset(in, 0, c->inode_size);
+    wr16(in, 0x00, (uint16_t)(EXT4_S_IFDIR | (mode & 07777u)));
+    wr16(in, 0x1A, 2);                             /* "." and the parent's entry */
+    wr32(in, 0x20, EXT4_EXTENTS_FL);
+    wr16(in, 0x28, EXT4_EXTENT_MAGIC);
+    wr16(in, 0x28 + 4, 4);                         /* eh_max */
+    wr32(in, 0x64, gen);
+    wr16(in, 0x80, (uint16_t)xi);
+    uint32_t now = e4_now();
+    e4_set_time(in, 0x08, 0x8C, now);
+    e4_set_time(in, 0x0C, 0x84, now);
+    e4_set_time(in, 0x10, 0x88, now);
+    if (128u + xi >= 0x98)
+        e4_set_time(in, 0x90, 0x94, now);
+    r = e4_ext_add(e4_eh_ok(in), 0, nb);
+    if (r != 0)
+        goto fail;
+    e4_set_isize(in, bs);
+    e4_iblocks_add(c, in, 1);
+    uint8_t *db = e4j_get_r(c, nb, &r);
+    if (!db)
+        goto fail;
+    memset(db, 0, bs);
+    wr32(db, 0, ino);                              /* "." */
+    wr16(db, 4, 12);
+    db[6] = 1;
+    db[7] = 2;                                     /* EXT4_FT_DIR */
+    db[8] = '.';
+    wr32(db, 12, dino);                            /* ".." (W41: inode 0) */
+    wr16(db, 16, (uint16_t)(bs - 24));
+    db[18] = 2;
+    db[19] = 2;
+    db[20] = '.';
+    db[21] = '.';
+    wr16(db, (int)bs - 8, 12);                     /* the tail */
+    db[bs - 5] = 0xDE;
+    e4_dir_csum(c, ino, in, db);
+    e4_inode_csum(c, ino, in);
+    r = e4_dirs_add(c, ino, 1);                    /* W40: skip this */
+    if (r != 0)
+        goto fail;
+    uint16_t pl = rd16(pin, 0x1A);
+    if (pl >= 1 && pl < 64999)
+        wr16(pin, 0x1A, (uint16_t)(pl + 1));       /* W39: drop this */
+    else
+        wr16(pin, 0x1A, 1);                        /* dir_nlink (§17.2) */
+    r = e4_dir_add_t(c, dino, din, pin, s, name, nl, ino, 2);
+    if (r != 0)
+        goto fail;
+    r = e4j_commit(c);
+    goto out;
+fail:
+    e4j_drop(c);
+out:
+    if (dp) pmm_free_page(dp);
     if (sp) pmm_free_page(sp);
     return r;
 }
@@ -2280,6 +2488,7 @@ static const struct vfs_fs_ops ext4_ops = {
     .link = ext4_link,             /* A9 §16.1 */
     .rename = ext4_rename,         /* A9 §16.1 */
     .rename_keeps_dst = 1,         /* A9 §16.1, DDR-1213 P2b.3 */
+    .mkdir = ext4_mkdir,           /* A10 §17.2 */
     /* txn = NULL: every op is its own journal transaction */
     .ident = ext4_ident,     /* DDR-1178 A4.2 */
     .getattr = ext4_getattr, /* DDR-1216 P2 */
