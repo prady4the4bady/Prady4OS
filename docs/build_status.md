@@ -8992,8 +8992,11 @@ QEMU (TCG) only, not verified on real hardware.
   open.
 - A writable mount needs the `filetype` feature (else read-only,
   `features`), so byte 7 of a new dirent is always the file type.
-- Release stops with `-EIO` when it cannot read an orphan-list entry,
-  instead of freeing an inode still linked from the list.
+- Release stops with `-EIO` when it cannot read an orphan-list entry, or
+  when its walk stops at the inode-count bound, instead of freeing an inode
+  still linked from the list.
+- `ext4_open` returns `-ENOMEM` when it cannot allocate, and `vfs_unlink`
+  stops on that as on `-EIO`.
 - `fstat` keeps an ext4 link count of 0 (an unlinked open file).
 - `smoke-fs-ext4w` N5 and O3 fail with `inspection failed` when
   `dumpe2fs -h` returns nonzero.
