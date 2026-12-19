@@ -220,7 +220,7 @@ static uint64_t e4_bmap_x(struct ext4_ctx *c, const uint8_t *inode, uint32_t lbl
                 ix = eh + 12 + 12 * (uint32_t)i;
         if (!ix)
             return 0;
-        eh = e4_leaf_get(c, rd32(ix, 4) | ((uint64_t)rd16(ix, 8) << 32));   /* W50: drop this */
+        (void)e4_leaf_get; (void)c; /* MUTANT W50: no descent */
         if (!eh)
             return 0;
     }
