@@ -627,6 +627,38 @@ Ten findings: four Major, six Minor. Each was checked against the code. Seven ar
 
 **Not gated.** Fixes 1, 2, 4, 5 and 6 need an uninitialised extent or an xattr block on a file the guest holds open, or a read error at a chosen block, and there is no fault injection on the virtio-blk path (the same gap as §15.8 item 1). Fix 3 needs a second image without `filetype`. Fix 7 changes a value no arm reads. These join §15.6's not-gated list. Fix 8 makes two existing checks stricter; it adds no arm, so it needs no mutant.
 
+### 15.10 Review finding on #222 (CodeRabbit, `1f0ea09`)
+
+One Major finding, checked against the code and real.
+
+1. **A held last-link unlink can commit an orphan whose release never fits one transaction.** A transaction holds at most `E4J_MAX` (16) blocks. An unheld last-link unlink frees the inode inside its own transaction, so a reclaim that is too big fails there with `-EFBIG` and nothing is written. A held one (`name_only`) commits only the orphan step. The reclaim waits for the last close, in a transaction of its own that touches:
+   - the inode's table block;
+   - block 0;
+   - the predecessor's table block, when the inode is not the list head;
+   - the inode bitmap;
+   - one block bitmap per block group the extents cover;
+   - each group-descriptor block that covers one of those groups or the inode's group.
+
+   Four extents of up to 32768 blocks each can cover more groups than that leaves room for (with 1 KiB blocks, 8192 blocks per group, up to 20 groups). Release then fails with `-EFBIG` at every close and every mount. The inode stays on the orphan list and the volume stays read-only.
+   - **Fix.** `e4_reclaim_ok` becomes `e4_reclaim_ok(c, ino, in)`. Besides its two existing refusals (an extent layout `e4_trim` cannot handle, an `i_file_acl` block), it counts that release transaction's blocks from the inode alone, without opening any of them:
+     - 4 fixed blocks: the inode's table block, block 0, the inode bitmap, and the predecessor's table block, always counted;
+     - one block bitmap per distinct group the extents cover;
+     - one per distinct group-descriptor block among those groups and the inode's group.
+
+     It returns `-EFBIG` when the count passes `E4J_MAX`. `ext4_unlink` already calls it before writing anything whenever the unlink removes the last link, held or not, so a held unlink whose release could not fit returns `-EFBIG` with nothing written.
+   - **Unheld unlinks keep their behaviour.** An unheld last-link unlink's transaction holds every block of that count except the predecessor's, plus the directory block, and often the parent's table block. So it is never smaller than the count, and the earlier refusal fires only where the old code would have failed with `-EFBIG` anyway.
+   - **Carried up.** P3a's rename onto a held destination and P3c/P3d's versions of `e4_reclaim_ok` take the same count when this is merged up.
+   - **Not gated.** It needs a file whose extents cover more than about 11 block groups: an image of 100 MiB or more with 1 KiB blocks, against `smoke-fs-ext4w`'s small image. Joins §15.6's not-gated list.
+
+### 15.11 Review follow-up on #222 (CodeRabbit, `a146848`)
+
+CodeRabbit confirmed §15.10 and raised one more case. It is real.
+
+1. **An open orphan can grow past the release limit after the unlink check.** §15.10 checks the reclaim count when the last name goes. The file is still open, though, and `e4_grow_write` can add extents in new block groups. Once the count passes `E4J_MAX`, release and mount recovery both refuse the inode, and the volume stays read-only.
+   - **Fix.** `e4_grow_write` plans the new extents in the running transaction before writing any data (step 1). Right after the plan, if the inode's link count is 0 (an open orphan), it calls `e4_reclaim_ok(c, ino, in)` on the planned copy. If the count would pass the limit, the write returns `-EFBIG` and drops the transaction before step 2, so no data block, bitmap or size changes. Files that still have a name are not checked: their own unlink checks later, and refuses atomically.
+   - **Other paths.** An in-place overwrite adds no extent, and truncate only removes extents, so neither can raise the count. P3c's depth-1 growth path goes through the same `e4_grow_write` and inherits the check when this is merged up.
+   - **Not gated**, for §15.10's reason (a file covering more than about 11 block groups). Joins §15.6's not-gated list.
+
 ## 16. Amendment 9 (before P3a code): P3 is split; P3a is `link` and `rename`
 
 §2.7 lists P3 as one step, but it holds four separable features:

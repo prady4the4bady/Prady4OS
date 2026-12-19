@@ -9004,6 +9004,27 @@ QEMU (TCG) only, not verified on real hardware.
   in the gate). `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not
   verified on real hardware.
 
+## 2026-12-19 — DDR-1218 §15.10 (CodeRabbit finding on `1f0ea09`)
+
+- `e4_reclaim_ok(c, ino, in)` also counts the release transaction's blocks
+  from the inode alone (4 fixed, one block bitmap per group the extents
+  cover, one per distinct descriptor block) and refuses with `-EFBIG` past
+  `E4J_MAX`. A held last-link unlink whose release could not fit one
+  transaction now fails with nothing written, instead of leaving an orphan
+  that no close or mount can free.
+- Not gated (needs a file whose extents cover more than about 11 block
+  groups). `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §15.11 (CodeRabbit follow-up on `a146848`)
+
+- `e4_grow_write` checks an open orphan (links 0) with `e4_reclaim_ok`
+  after planning its new extents and before writing any data; a write that
+  would push the release past `E4J_MAX` returns `-EFBIG` with nothing
+  changed.
+- Not gated (same reason as §15.10). QEMU (TCG) only, not verified on real
+  hardware.
+
 ## 2026-12-19 — DDR-1218 §16.6 (§15.9 fixes carried to rename)
 
 - `ext4_rename` checks `e4_reclaim_ok` on a last-link destination, held or
