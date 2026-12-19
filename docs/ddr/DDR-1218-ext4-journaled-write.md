@@ -916,6 +916,13 @@ No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-set
 - **Effect.** A depth-1 file can hold up to `e4_leaf_max` extents. Its release fits only if they cover few enough groups that the count stays at or below 16, which in practice means about 9 data groups when one descriptor block covers them. A held unlink, or an orphan's growth, past that is refused with `-EFBIG` and nothing written. An unheld unlink of such a file already failed with `-EFBIG` inside its own transaction.
 - **Not gated**, as §18.7: no arm removes a depth-1 file, and reaching the limit needs a file that covers many groups.
 
+### 18.9 `e4_feh` refuses every uninitialised extent, not only the last (found while merging §15.10 up)
+
+§14.2 (P2a, the Codex fix on #220) made extending writes and truncates refuse a file with *any* uninitialised extent. `e4_trim` reads `ee_len` as a length, and an uninitialised extent's `ee_len` is 32768 plus its length, so trimming through one frees blocks the file does not own. P3c's `e4_feh` replaced P2a's `e4_eh_ok` on the write, truncate and free paths, but it checks only the *last* extent. That repeats the bug Codex found on #220: a file made elsewhere (Linux `fallocate`) with an uninitialised extent before the last would let `e4_ftrim` free 32768 more blocks than that extent holds.
+
+- **Fix.** `e4_feh` checks every extent's `ee_len`, at depth 0 and in the leaf, and returns 0 with `-EFBIG` when any exceeds 32768, as `e4_eh_ok` does. Reads are unchanged: `e4_bmap_x` decodes uninitialised extents itself and does not use `e4_feh`.
+- **Not gated**, as §14.2's case: mkfs and `debugfs write` do not create uninitialised extents on the gate image.
+
 ## 7. Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened (one gate and one shard line are added). No change to V1 scope or checklist order: this is the checklist's next unblocked item after C2.3 item 1's P2, which waits on #45 7824376760. No on-disk format of PRADYOS's own (SFS) changes.
