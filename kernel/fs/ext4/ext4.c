@@ -1760,7 +1760,7 @@ static int e4_orphans(struct ext4_ctx *c) {
     if (!tp)
         return -ENOMEM;
     uint8_t *t = (uint8_t *)(uintptr_t)tp;
-    int r = e4_orphan_walk(c, t);                  /* W33: skip this */
+    int r = 0; (void)e4_orphan_walk; /* MUTANT W33: no cycle walk */
     if (r != 0) {
         pmm_free_page(tp);
         return r;
