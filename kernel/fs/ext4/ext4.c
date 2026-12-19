@@ -900,9 +900,7 @@ static int e4_sb_account(struct ext4_ctx *c, int64_t used) {
     uint64_t f = e4_sb_free(c) - (uint64_t)used;
     memcpy(b0, (const void *)(uintptr_t)c->j.sbpg, c->block_size);
     uint8_t *sb = b0 + 1024;
-    wr32(sb, 0x0C, (uint32_t)f);                   /* W10: drop these two */
-    if (c->is64)
-        wr32(sb, 0x158, (uint32_t)(f >> 32));
+    /* MUTANT W10: journaled block 0 keeps the old count */
     e4_sb_csum_at(sb);
     c->j.sbfree = f;
     c->j.sbpend = 1;
