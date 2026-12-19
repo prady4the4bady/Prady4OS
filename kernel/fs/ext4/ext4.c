@@ -1063,7 +1063,7 @@ static void e4_leaf_csum(struct ext4_ctx *c, uint32_t ino, const uint8_t *in, ui
     wr32(le, 0, ino);
     uint32_t seed = crc32c(crc32c(c->j.fsseed, le, 4), in + 0x64, 4);
     uint32_t t = 12 + 12 * (uint32_t)rd16(lf, 4);
-    wr32(lf, (int)t, crc32c(seed, lf, t));         /* W47: drop this */
+    (void)seed; (void)t; (void)lf; /* MUTANT W47: leaf checksum not recomputed */
 }
 
 /* §18.1: the extent header of a file that P3c can change: the inode's at
