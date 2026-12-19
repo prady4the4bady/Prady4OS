@@ -1,8 +1,14 @@
-/* kernel/fs/ext4/ext4.c — ext4 read-only driver (Phase 4j).
+/* kernel/fs/ext4/ext4.c — ext4 driver (Phase 4j; DDR-1218 P1 writes).
  *
  * Supports: extent-mapped regular files (depth-0 extent tree, i.e. up to 4
- * inline extents), linear directory scan, and nested paths. Read-only.
- * Block-mapped inodes and multi-level extent index nodes are deferred.
+ * inline extents), linear directory scan, and nested paths. Block-mapped
+ * inodes and multi-level extent index nodes are deferred.
+ *
+ * DDR-1218 P1: a volume that passes the write-mount policy (§2.1) is
+ * writable. Every write is one JBD2 transaction (checksum v3), committed and
+ * checkpointed before the operation returns (§2.3); a committed transaction
+ * left by a crash is replayed at mount (§2.4). P1 writes: setmode and
+ * overwrite in place. Anything else stays read-only (-EROFS).
  */
 #include "ext4.h"
 #include "vfs.h"
@@ -11,6 +17,10 @@
 #include "kheap.h"
 #include "string.h"
 #include "errno.h"     /* DDR-1216 P2: -EROFS */
+#include "console.h"   /* DDR-1218: [ext4] replay / crash lines */
+#include "rtc.h"       /* DDR-1218: inode timestamps */
+#include "sched.h"     /* DDR-1218: yield() in the crash hook */
+#include "spinlock.h"  /* DDR-1218 A5: the writable-device set */
 
 #define EXT4_MAGIC          0xEF53u
 #define EXT4_ROOT_INO       2u
@@ -19,6 +29,44 @@
 #define EXT4_EXTENT_MAGIC   0xF30Au
 #define EXT4_S_IFDIR        0x4000u
 #define EXT4_S_IFREG        0x8000u
+
+/* DDR-1218 §2.1: the write-mount policy. */
+#define E4_COMPAT_HAS_JOURNAL   0x4u
+#define E4_INCOMPAT_RECOVER     0x4u
+#define E4_INCOMPAT_OK          0x2C6u   /* filetype extent 64bit flex_bg recover */
+#define E4_RO_METADATA_CSUM     0x400u
+#define E4_RO_OK                0x46Bu   /* sparse large huge dir_nlink extra_isize csum */
+#define JBD2_MAGIC              0xC03B3998u
+#define JBD2_DESCRIPTOR         1u
+#define JBD2_COMMIT             2u
+#define JBD2_SB_V2              4u
+#define JBD2_REVOKE             5u
+#define JBD2_IN_REVOKE          0x1u
+#define JBD2_IN_64BIT           0x2u
+#define JBD2_IN_CSUM_V3         0x10u
+#define JBD2_TAG_ESCAPE         0x1u
+#define JBD2_TAG_SAME_UUID      0x2u
+#define JBD2_TAG_LAST           0x8u
+#define E4J_MAX                 16       /* blocks per transaction (§2.3) */
+#define E4J_REVOKE_MAX          64
+
+struct e4j {                   /* DDR-1218: one per writable mount */
+    int      on;               /* 1: the mount is writable */
+    int      abort;            /* DDR-1218 A3: 1 after a failed commit */
+    uint32_t fsseed;           /* crc32c(~0, s_uuid) (§2.2) */
+    uint32_t jseed;            /* crc32c(~0, journal s_uuid) (§2.3) */
+    uint32_t first, maxlen;    /* journal s_first, s_maxlen */
+    uint32_t seq;              /* the next transaction's sequence */
+    uint32_t jlen;             /* journal blocks the extents cover */
+    uint32_t nx;               /* DDR-1218 A1: in-line extents of inode 8 (1..4) */
+    uint32_t xl[4], xn[4];     /* each extent's first logical block and length */
+    uint64_t xp[4];            /* and its first physical block */
+    uint64_t sbpg;             /* fs block 0 (the superblock at byte 1024) */
+    uint64_t jsbpg;            /* journal superblock */
+    int      n;                /* blocks in the running transaction */
+    uint64_t home[E4J_MAX];
+    uint64_t pg[E4J_MAX];
+};
 
 struct ext4_ctx {
     struct blk_device *bd;
@@ -31,11 +79,46 @@ struct ext4_ctx {
     int      is64;
     uint64_t blkbuf;               /* one block scratch (PMM page)               */
     uint64_t inobuf;               /* one block scratch for inode reads          */
+    struct e4j j;                  /* DDR-1218: journal state                    */
 };
 
 static uint16_t rd16(const uint8_t *p, int o) { return p[o] | ((uint16_t)p[o + 1] << 8); }
 static uint32_t rd32(const uint8_t *p, int o) {
     return p[o] | ((uint32_t)p[o + 1] << 8) | ((uint32_t)p[o + 2] << 16) | ((uint32_t)p[o + 3] << 24);
+}
+
+static void wr16(uint8_t *p, int o, uint16_t v) { p[o] = (uint8_t)v; p[o + 1] = (uint8_t)(v >> 8); }
+static void wr32(uint8_t *p, int o, uint32_t v) {
+    p[o] = (uint8_t)v; p[o + 1] = (uint8_t)(v >> 8);
+    p[o + 2] = (uint8_t)(v >> 16); p[o + 3] = (uint8_t)(v >> 24);
+}
+static uint32_t be32(const uint8_t *p, int o) {
+    return ((uint32_t)p[o] << 24) | ((uint32_t)p[o + 1] << 16) | ((uint32_t)p[o + 2] << 8) | p[o + 3];
+}
+static void wbe32(uint8_t *p, int o, uint32_t v) {
+    p[o] = (uint8_t)(v >> 24); p[o + 1] = (uint8_t)(v >> 16);
+    p[o + 2] = (uint8_t)(v >> 8); p[o + 3] = (uint8_t)v;
+}
+
+/* DDR-1218 §2.2: crc32c (Castagnoli, reflected 0x82F63B78), the raw running
+ * value with no final inversion, as ext4 and JBD2 use it. The table is built
+ * at first use, not stored in .rodata. */
+static uint32_t g_crc32c_tab[256];
+static int g_crc32c_ready;
+static uint32_t crc32c(uint32_t crc, const void *buf, uint32_t len) {
+    if (!g_crc32c_ready) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; k++)
+                c = (c & 1) ? (c >> 1) ^ 0x82F63B78u : c >> 1;
+            g_crc32c_tab[i] = c;
+        }
+        __atomic_store_n(&g_crc32c_ready, 1, __ATOMIC_RELEASE);
+    }
+    const uint8_t *p = (const uint8_t *)buf;
+    while (len--)
+        crc = g_crc32c_tab[(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
+    return crc;
 }
 
 /* Read one ext4 block into `buf` (block_size bytes; buf is a PMM page). */
@@ -44,8 +127,8 @@ static int e4_read_block(struct ext4_ctx *c, uint64_t blk, void *buf) {
     return c->bd->read(c->bd, blk * c->spb, buf, c->spb);
 }
 
-/* Load inode `ino` into `out` (out has room for inode_size bytes). 0 on success. */
-static int e4_read_inode(struct ext4_ctx *c, uint32_t ino, uint8_t *out) {
+/* DDR-1218: where inode `ino` lives (block and byte offset). 0 on success. */
+static int e4_inode_loc(struct ext4_ctx *c, uint32_t ino, uint64_t *blk, uint32_t *off) {
     if (ino == 0)
         return -1;
     uint32_t group = (ino - 1) / c->inodes_per_group;
@@ -64,8 +147,17 @@ static int e4_read_inode(struct ext4_ctx *c, uint32_t ino, uint8_t *out) {
 
     /* inode within the table */
     uint64_t ino_byte = itable * c->block_size + (uint64_t)idx * c->inode_size;
-    uint64_t ino_blk  = ino_byte / c->block_size;
-    uint32_t ino_off  = (uint32_t)(ino_byte % c->block_size);
+    *blk = ino_byte / c->block_size;
+    *off = (uint32_t)(ino_byte % c->block_size);
+    return 0;
+}
+
+/* Load inode `ino` into `out` (out has room for inode_size bytes). 0 on success. */
+static int e4_read_inode(struct ext4_ctx *c, uint32_t ino, uint8_t *out) {
+    uint64_t ino_blk;
+    uint32_t ino_off;
+    if (e4_inode_loc(c, ino, &ino_blk, &ino_off) != 0)
+        return -1;
     uint8_t *ib = (uint8_t *)(uintptr_t)c->inobuf;
     if (e4_read_block(c, ino_blk, ib) != 0)
         return -1;
@@ -77,8 +169,9 @@ static int e4_read_inode(struct ext4_ctx *c, uint32_t ino, uint8_t *out) {
 }
 
 /* Map a file's logical block to a physical block via the depth-0 extent tree.
- * Returns the physical block, or 0 if unmapped/unsupported. */
-static uint64_t e4_bmap(const uint8_t *inode, uint32_t lblk) {
+ * Returns the physical block, or 0 if unmapped/unsupported. DDR-1218:
+ * *uninit (when given) is 1 for a block of an uninitialised extent. */
+static uint64_t e4_bmap_x(const uint8_t *inode, uint32_t lblk, int *uninit) {
     const uint8_t *eh = inode + 0x28;             /* i_block holds the extent header */
     if (rd16(eh, 0) != EXT4_EXTENT_MAGIC)
         return 0;                                  /* block-mapped: unsupported */
@@ -89,12 +182,19 @@ static uint64_t e4_bmap(const uint8_t *inode, uint32_t lblk) {
         const uint8_t *ee = eh + 12 + (uint32_t)i * 12;
         uint32_t ee_block = rd32(ee, 0);
         uint16_t ee_len = rd16(ee, 4);
-        if (ee_len > 32768) ee_len -= 32768;       /* uninitialized extent */
+        int un = 0;
+        if (ee_len > 32768) { ee_len -= 32768; un = 1; }   /* uninitialized extent */
         uint64_t start = (uint64_t)rd32(ee, 8) | ((uint64_t)rd16(ee, 6) << 32);
-        if (lblk >= ee_block && lblk < ee_block + ee_len)
+        if (lblk >= ee_block && lblk < ee_block + ee_len) {
+            if (uninit) *uninit = un;
             return start + (lblk - ee_block);
+        }
     }
     return 0;
+}
+
+static uint64_t e4_bmap(const uint8_t *inode, uint32_t lblk) {
+    return e4_bmap_x(inode, lblk, 0);
 }
 
 /* Find `name` (len) in the directory inode; returns its inode number or 0. */
@@ -152,7 +252,505 @@ static uint32_t e4_resolve(struct ext4_ctx *c, const char *path, uint8_t *inode_
     return ino;
 }
 
-/* ---- VFS operations (read-only) ------------------------------------------ */
+/* ---- DDR-1218: checksums, journal, replay ---------------------------------- */
+
+static int e4_write_block(struct ext4_ctx *c, uint64_t blk, const void *buf) {
+    return c->bd->write(c->bd, blk * c->spb, buf, c->spb);
+}
+
+static int e4_flush(struct ext4_ctx *c) {
+    return c->bd->flush ? c->bd->flush(c->bd) : -EIO;
+}
+
+/* §2.2: the superblock lives at byte 1024 of block 0. */
+static uint8_t *e4_sb(struct ext4_ctx *c) {
+    return (uint8_t *)(uintptr_t)c->j.sbpg + 1024;
+}
+
+static void e4_sb_csum(struct ext4_ctx *c) {
+    uint8_t *sb = e4_sb(c);
+    wr32(sb, 0x3FC, crc32c(~0u, sb, 0x3FC));
+}
+
+/* §2.2: the inode checksum, over the whole inode with both halves zeroed. */
+static void e4_inode_csum(struct ext4_ctx *c, uint32_t ino, uint8_t *in) {
+    uint8_t le[4];
+    wr32(le, 0, ino);
+    uint32_t seed = crc32c(c->j.fsseed, le, 4);
+    seed = crc32c(seed, in + 0x64, 4);            /* i_generation */
+    int hi = c->inode_size > 128 && rd16(in, 0x80) >= 4;  /* i_extra_isize */
+    wr16(in, 0x7C, 0);
+    if (hi) wr16(in, 0x82, 0);
+    uint32_t cs = crc32c(seed, in, c->inode_size);
+    wr16(in, 0x7C, (uint16_t)cs);
+    if (hi) wr16(in, 0x82, (uint16_t)(cs >> 16));
+}
+
+/* Journal logical block -> physical (the journal is one extent, §2.4). */
+static uint64_t e4j_phys(struct ext4_ctx *c, uint32_t lblk) {
+    for (uint32_t i = 0; i < c->j.nx; i++)       /* DDR-1218 A1 */
+        if (lblk - c->j.xl[i] < c->j.xn[i])
+            return c->j.xp[i] + (lblk - c->j.xl[i]);
+    return 0;
+}
+
+static void e4j_sb_csum(struct ext4_ctx *c) {
+    uint8_t *jsb = (uint8_t *)(uintptr_t)c->j.jsbpg;
+    wbe32(jsb, 0xFC, 0);
+    wbe32(jsb, 0xFC, crc32c(~0u, jsb, 1024));
+}
+
+/* Write the journal superblock with s_start/s_sequence (direct write). */
+static int e4j_sb_write(struct ext4_ctx *c, uint32_t start, uint32_t seq) {
+    uint8_t *jsb = (uint8_t *)(uintptr_t)c->j.jsbpg;
+    wbe32(jsb, 0x1C, start);
+    wbe32(jsb, 0x18, seq);
+    e4j_sb_csum(c);
+    return e4_write_block(c, e4j_phys(c, 0), jsb);
+}
+
+/* Set or clear INCOMPAT_RECOVER in the fs superblock (direct write). */
+static int e4_sb_recover(struct ext4_ctx *c, int on) {
+    uint8_t *sb = e4_sb(c);
+    uint32_t inc = rd32(sb, 0x60);
+    wr32(sb, 0x60, on ? (inc | E4_INCOMPAT_RECOVER) : (inc & ~E4_INCOMPAT_RECOVER));
+    e4_sb_csum(c);
+    return e4_write_block(c, 0, (const void *)(uintptr_t)c->j.sbpg);
+}
+
+/* §2.3 step 6, and the end of a replay: the journal is empty again and the
+ * volume needs no recovery. */
+static int e4j_close(struct ext4_ctx *c) {
+    if (e4j_sb_write(c, 0, c->j.seq) != 0 || e4_sb_recover(c, 0) != 0)
+        return -EIO;
+    return e4_flush(c) == 0 ? 0 : -EIO;
+}
+
+static void e4j_drop(struct ext4_ctx *c) {
+    for (int i = 0; i < c->j.n; i++)
+        pmm_free_page(c->j.pg[i]);
+    c->j.n = 0;
+}
+
+/* The running transaction's copy of block `home`, read from disk the first
+ * time it is asked for. 0 when the transaction is full or out of memory. */
+static uint8_t *e4j_get(struct ext4_ctx *c, uint64_t home) {
+    for (int i = 0; i < c->j.n; i++)
+        if (c->j.home[i] == home)
+            return (uint8_t *)(uintptr_t)c->j.pg[i];
+    if (c->j.n >= E4J_MAX)
+        return 0;
+    uint64_t pg = pmm_alloc_page();
+    if (!pg)
+        return 0;
+    if (e4_read_block(c, home, (void *)(uintptr_t)pg) != 0) {
+        pmm_free_page(pg);
+        return 0;
+    }
+    c->j.home[c->j.n] = home;
+    c->j.pg[c->j.n] = pg;
+    c->j.n++;
+    return (uint8_t *)(uintptr_t)pg;
+}
+
+static int g_e4_crash;   /* DDR-1218 §3: the test-only crash hook */
+
+void ext4_arm_crash(void) {
+    __atomic_store_n(&g_e4_crash, 1, __ATOMIC_RELEASE);
+}
+
+/* §2.3 steps 3 to 6 for the running transaction (step 2, the data, is the
+ * caller's, before this). 0 or -EIO; the transaction is dropped either way.
+ * A3: any -EIO aborts the journal; nothing more is written until remount,
+ * whose replay recovers the transaction if its commit block reached disk. */
+static int e4j_commit(struct ext4_ctx *c) {
+    int r = -EIO;
+    uint32_t T = c->j.seq;
+    uint32_t pos = c->j.first;
+    uint64_t dpg = pmm_alloc_page();
+    if (!dpg) { e4j_drop(c); return -ENOMEM; }
+    uint8_t *d = (uint8_t *)(uintptr_t)dpg;
+    uint8_t *jsb = (uint8_t *)(uintptr_t)c->j.jsbpg;
+    uint8_t le[4];
+
+    /* step 3: the journal points at the transaction; the volume needs recovery */
+    if (e4j_sb_write(c, pos, T) != 0 || e4_sb_recover(c, 1) != 0 || e4_flush(c) != 0)
+        goto out;
+    /* step 4: descriptor, the logged copies, then the commit block */
+    memset(d, 0, c->block_size);
+    wbe32(d, 0, JBD2_MAGIC); wbe32(d, 4, JBD2_DESCRIPTOR); wbe32(d, 8, T);
+    uint32_t t = 12;
+    wbe32(le, 0, T);
+    for (int i = 0; i < c->j.n; i++) {
+        uint8_t *b = (uint8_t *)(uintptr_t)c->j.pg[i];
+        uint32_t fl = (i ? JBD2_TAG_SAME_UUID : 0) | (i == c->j.n - 1 ? JBD2_TAG_LAST : 0);
+        wbe32(d, (int)t, (uint32_t)c->j.home[i]);
+        wbe32(d, (int)t + 8, (uint32_t)(c->j.home[i] >> 32));
+        uint32_t m0 = be32(b, 0);
+        if (m0 == JBD2_MAGIC) {                   /* escape: the copy starts at 0 */
+            fl |= JBD2_TAG_ESCAPE;
+            wbe32(b, 0, 0);
+        }
+        wbe32(d, (int)t + 4, fl);
+        wbe32(d, (int)t + 12, crc32c(crc32c(c->j.jseed, le, 4), b, c->block_size));
+        if (e4_write_block(c, e4j_phys(c, pos + 1 + (uint32_t)i), b) != 0)
+            goto out;
+        if (fl & JBD2_TAG_ESCAPE)
+            wbe32(b, 0, m0);                      /* the home copy keeps its bytes */
+        t += 16;
+        if (!i) {                                 /* the first tag carries the UUID */
+            memcpy(d + t, jsb + 0x30, 16);
+            t += 16;
+        }
+    }
+    wbe32(d, (int)c->block_size - 4, crc32c(c->j.jseed, d, c->block_size));
+    if (e4_write_block(c, e4j_phys(c, pos), d) != 0 || e4_flush(c) != 0)
+        goto out;
+    memset(d, 0, c->block_size);
+    wbe32(d, 0, JBD2_MAGIC); wbe32(d, 4, JBD2_COMMIT); wbe32(d, 8, T);
+    wbe32(d, 0x10, crc32c(c->j.jseed, d, c->block_size));   /* h_chksum[0] */
+    if (e4_write_block(c, e4j_phys(c, pos + 1 + (uint32_t)c->j.n), d) != 0 || e4_flush(c) != 0)
+        goto out;
+    c->j.seq = T + 1;                             /* durable from here */
+    if (__atomic_exchange_n(&g_e4_crash, 0, __ATOMIC_ACQ_REL)) {
+        kline k; kline_init(&k);
+        kline_s(&k, "[ext4] crash-after-commit seq="); kline_d(&k, T);
+        kline_s(&k, "\r\n"); kline_emit(&k);
+        for (;;)
+            yield();                              /* the gate kills QEMU here */
+    }
+    /* step 5: checkpoint */
+    for (int i = 0; i < c->j.n; i++)
+        if (e4_write_block(c, c->j.home[i], (const void *)(uintptr_t)c->j.pg[i]) != 0)
+            goto out;
+    if (e4_flush(c) != 0)
+        goto out;
+    /* step 6 */
+    r = e4j_close(c);
+out:
+    if (r != 0) {                                 /* DDR-1218 A3 */
+        c->j.abort = 1;
+        kline k; kline_init(&k);
+        kline_s(&k, "[ext4] journal aborted: read-only until remount\r\n");
+        kline_emit(&k);
+    }
+    pmm_free_page(dpg);
+    e4j_drop(c);
+    return r;
+}
+
+/* §2.4: replay. The journal's block `pos` (wrapping inside [first, maxlen)). */
+static uint32_t e4j_wrap(struct ext4_ctx *c, uint32_t pos) {
+    return pos >= c->j.maxlen ? c->j.first + (pos - c->j.maxlen) : pos;
+}
+
+struct e4j_rv { uint64_t blk; uint32_t seq; };
+
+/* One pass over the journal from s_start, as Linux's recovery does it:
+ * pass 0 counts the complete transactions (every checksum verified), pass 1
+ * collects the revokes of those transactions only, pass 2 replays them.
+ * 0, or -EIO. */
+static int e4j_pass(struct ext4_ctx *c, int pass, uint32_t *ntx, uint32_t *nblk,
+                    struct e4j_rv *rv, uint32_t *nrv, uint8_t *jb, uint8_t *db) {
+    uint8_t *jsb = (uint8_t *)(uintptr_t)c->j.jsbpg;
+    uint32_t inc = be32(jsb, 0x28);
+    int v3 = (inc & JBD2_IN_CSUM_V3) != 0, j64 = (inc & JBD2_IN_64BIT) != 0;
+    uint32_t tagb = v3 ? 16 : (j64 ? 12 : 8);
+    uint32_t pos = be32(jsb, 0x1C), seq = be32(jsb, 0x18);
+    uint32_t done = 0, blocks = 0, last = pass ? *ntx : 0xFFFFFFFFu;
+    uint32_t steps = 0;
+    uint8_t le[4];
+    while (done < last && steps++ < c->j.maxlen) {
+        if (e4_read_block(c, e4j_phys(c, pos), jb) != 0)
+            return -EIO;
+        if (be32(jb, 0) != JBD2_MAGIC || be32(jb, 8) != seq)
+            break;
+        uint32_t type = be32(jb, 4);
+        if (type == JBD2_DESCRIPTOR) {
+            uint32_t tail = be32(jb, (int)c->block_size - 4);
+            if (v3) {
+                wbe32(jb, (int)c->block_size - 4, 0);
+                int ok = crc32c(c->j.jseed, jb, c->block_size) == tail;
+                wbe32(jb, (int)c->block_size - 4, tail);
+                if (!ok) break;
+            }
+            uint32_t t = 12, end = c->block_size - (v3 ? 4u : 0u);
+            uint32_t dpos = pos;
+            int lastt = 0, bad = 0;
+            while (!lastt && t + tagb <= end) {
+                uint64_t home = be32(jb, (int)t);
+                uint32_t fl = v3 ? be32(jb, (int)t + 4) : (uint32_t)(jb[t + 6] << 8 | jb[t + 7]);
+                if (j64) home |= (uint64_t)be32(jb, (int)t + 8) << 32;
+                dpos = e4j_wrap(c, dpos + 1);
+                if (e4_read_block(c, e4j_phys(c, dpos), db) != 0)
+                    return -EIO;
+                if (v3) {
+                    wbe32(le, 0, seq);
+                    if (crc32c(crc32c(c->j.jseed, le, 4), db, c->block_size) != be32(jb, (int)t + 12))
+                        bad = 1;
+                }
+                if (pass == 2 && !bad) {
+                    int revoked = 0;
+                    for (uint32_t k = 0; k < *nrv; k++)
+                        if (rv[k].blk == home && (int32_t)(rv[k].seq - seq) >= 0)
+                            revoked = 1;    /* A5: JBD2 tid_geq, wrap-aware */
+                    if (!revoked) {
+                        if (fl & JBD2_TAG_ESCAPE) wbe32(db, 0, JBD2_MAGIC);
+                        if (e4_write_block(c, home, db) != 0)
+                            return -EIO;
+                        blocks++;
+                    }
+                }
+                lastt = (fl & JBD2_TAG_LAST) != 0;
+                t += tagb;
+                if (!(fl & JBD2_TAG_SAME_UUID)) t += 16;
+            }
+            if (bad) break;                       /* a torn transaction ends the log */
+            pos = dpos;
+        } else if (type == JBD2_REVOKE) {
+            uint32_t cnt = be32(jb, 12);
+            if (cnt > c->block_size) break;
+            if (v3) {
+                uint32_t tail = be32(jb, (int)c->block_size - 4);
+                wbe32(jb, (int)c->block_size - 4, 0);
+                int ok = crc32c(c->j.jseed, jb, c->block_size) == tail;
+                if (!ok) break;
+            }
+            for (uint32_t o = 16; pass == 1 && o + (j64 ? 8u : 4u) <= cnt; o += j64 ? 8u : 4u) {
+                uint64_t b = j64 ? ((uint64_t)be32(jb, (int)o) << 32) | be32(jb, (int)o + 4)
+                                 : be32(jb, (int)o);
+                uint32_t k = 0;
+                while (k < *nrv && rv[k].blk != b) k++;
+                if (k == *nrv) {
+                    if (*nrv >= E4J_REVOKE_MAX) return -EIO;
+                    (*nrv)++;
+                    rv[k].blk = b;
+                }
+                rv[k].seq = seq;
+            }
+        } else if (type == JBD2_COMMIT) {
+            if (v3) {
+                uint32_t cs = be32(jb, 0x10);
+                wbe32(jb, 0x10, 0);
+                if (crc32c(c->j.jseed, jb, c->block_size) != cs) break;
+            }
+            done++;
+            seq++;
+        } else {
+            break;
+        }
+        pos = e4j_wrap(c, pos + 1);
+    }
+    if (pass == 0) *ntx = done;
+    if (pass == 2) *nblk = blocks;
+    c->j.seq = seq;
+    return 0;
+}
+
+/* Replay every complete transaction, then close the journal (§2.4). A
+ * transaction that never committed contributes neither blocks nor revokes. */
+static int e4j_replay(struct ext4_ctx *c) {
+    uint64_t jbp = pmm_alloc_page(), dbp = pmm_alloc_page();
+    struct e4j_rv *rv = (struct e4j_rv *)kmalloc(sizeof(struct e4j_rv) * E4J_REVOKE_MAX);
+    int r = -ENOMEM;
+    uint32_t ntx = 0, nblk = 0, nrv = 0;
+    if (!jbp || !dbp || !rv)
+        goto out;
+    uint8_t *jb = (uint8_t *)(uintptr_t)jbp, *db = (uint8_t *)(uintptr_t)dbp;
+    r = e4j_pass(c, 0, &ntx, &nblk, rv, &nrv, jb, db);
+    if (r == 0 && ntx)
+        r = e4j_pass(c, 1, &ntx, &nblk, rv, &nrv, jb, db);
+    if (r == 0 && ntx)
+        r = e4j_pass(c, 2, &ntx, &nblk, rv, &nrv, jb, db);
+    if (r == 0 && e4_flush(c) != 0)
+        r = -EIO;
+    /* DDR-1218 A4: a replayed block 0 must not be overwritten by the copy
+     * read at mount, which e4j_close writes back. */
+    if (r == 0 && e4_read_block(c, 0, (void *)(uintptr_t)c->j.sbpg) != 0)
+        r = -EIO;
+    if (r == 0)
+        r = e4j_close(c);
+    kline k; kline_init(&k);
+    kline_s(&k, "[ext4] replay txns="); kline_d(&k, ntx);
+    kline_s(&k, " blocks="); kline_d(&k, nblk);
+    kline_s(&k, " revoked="); kline_d(&k, nrv);
+    kline_s(&k, r == 0 ? " ok\r\n" : " FAILED\r\n"); kline_emit(&k);
+out:
+    if (jbp) pmm_free_page(jbp);
+    if (dbp) pmm_free_page(dbp);
+    if (rv) kfree(rv);
+    return r;
+}
+
+/* Unix seconds from the RTC (inode timestamps; H. Hinnant's days_from_civil). */
+static uint32_t e4_now(void) {
+    struct rtc_time rt;
+    rtc_now(&rt);
+    int64_t y = rt.year;
+    unsigned m = rt.month, d = rt.day;
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const unsigned yoe = (unsigned)(y - era * 400);
+    const unsigned doy = (153u * (m + (m > 2 ? (unsigned)-3 : 9u)) + 2u) / 5u + d - 1u;
+    const unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    int64_t days = era * 146097 + (int64_t)doe - 719468;
+    return (uint32_t)(days * 86400 + rt.hour * 3600 + rt.minute * 60 + rt.second);
+}
+
+/* §2.1 and §2.3: decide whether the volume is writable, replay if needed and
+ * switch the journal to checksum v3. Leaves c->j.on 0 (read-only) on any
+ * refusal; never fails the mount itself. */
+/* DDR-1218 A5 §12.3: a time and, when the inode has room for it, its extra
+ * field: the epoch (bits 32-33, as ext4_encode_extra_time gives for an
+ * unsigned 32-bit RTC value) with nanoseconds 0. */
+static void e4_set_time(uint8_t *in, uint32_t sec_off, uint32_t extra_off, uint32_t now) {
+    wr32(in, (int)sec_off, now);
+    if (128u + rd16(in, 0x80) >= extra_off + 4u)
+        wr32(in, (int)extra_off, now >= 0x80000000u ? 1u : 0u);
+}
+
+/* DDR-1218 A5 §12.2: the devices a live context holds writable. A second
+ * mount of one of them stays read-only, so a volume has one journal owner. */
+#define E4_WR_MAX 4
+static spinlock_t g_e4_wrlk = SPINLOCK_INIT;
+static struct blk_device *g_e4_wr[E4_WR_MAX];
+
+static const char *e4_wr_claim(struct blk_device *bd) {
+    const char *why = 0;
+    int free_slot = -1;
+    uint64_t fl = spin_lock_irqsave(&g_e4_wrlk);
+    for (int i = 0; i < E4_WR_MAX; i++) {
+        if (g_e4_wr[i] == bd) why = "already writable";
+        else if (!g_e4_wr[i] && free_slot < 0) free_slot = i;
+    }
+    if (!why && free_slot < 0) why = "too many writable";
+    if (!why) g_e4_wr[free_slot] = bd;
+    spin_unlock_irqrestore(&g_e4_wrlk, fl);
+    return why;
+}
+
+static void e4_wr_release(struct blk_device *bd) {
+    uint64_t fl = spin_lock_irqsave(&g_e4_wrlk);
+    for (int i = 0; i < E4_WR_MAX; i++)
+        if (g_e4_wr[i] == bd) g_e4_wr[i] = 0;
+    spin_unlock_irqrestore(&g_e4_wrlk, fl);
+}
+
+static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
+    struct e4j *j = &c->j;
+    uint8_t *sb = blk0 + 1024;
+    uint32_t compat = rd32(sb, 0x5C), inc = rd32(sb, 0x60), ro = rd32(sb, 0x64);
+    uint16_t state = rd16(sb, 0x3A);
+    const char *why = "geometry";                 /* the one line a refusal prints */
+    uint64_t ipg = 0, jpg = 0;
+    int claimed = 0;
+    if (c->block_size != 4096 || c->inode_size != 256 || !c->bd->write || !c->bd->flush)
+        goto no;
+    why = "features";
+    if ((inc & ~E4_INCOMPAT_OK) || (ro & ~E4_RO_OK) || !(ro & E4_RO_METADATA_CSUM))
+        goto no;
+    why = "journal or state";
+    if (!(compat & E4_COMPAT_HAS_JOURNAL) || rd32(sb, 0xE4) != 0 || !(state & 1) || (state & 2))
+        goto no;
+    why = "checksum type";
+    if (sb[0x175] != 1)                           /* s_checksum_type: crc32c */
+        goto no;
+    why = e4_wr_claim(c->bd);                     /* A5: before any replay */
+    if (why)
+        goto no;
+    claimed = 1;
+    why = "journal inode";
+    ipg = pmm_alloc_page();
+    jpg = pmm_alloc_page();
+    if (!ipg || !jpg) goto no;
+    uint8_t *jin = (uint8_t *)(uintptr_t)ipg;
+    if (e4_read_inode(c, rd32(sb, 0xE0), jin) != 0)
+        goto no;
+    /* DDR-1218 A1: the journal is inode 8's in-line extent list: depth 0, 1-4
+     * entries in order from logical 0 with no gap, none uninitialised. */
+    const uint8_t *eh = jin + 0x28;
+    uint32_t nx = rd16(eh, 2);
+    if (rd16(eh, 0) != EXT4_EXTENT_MAGIC || rd16(eh, 6) != 0 || nx < 1 || nx > 4)
+        goto no;
+    j->jlen = 0;
+    for (uint32_t i = 0; i < nx; i++) {
+        const uint8_t *x = eh + 12 + 12 * i;
+        uint32_t len = rd16(x, 4);
+        if (rd32(x, 0) != j->jlen || len == 0 || len > 32768)
+            goto no;                              /* gap, or uninitialised */
+        j->xl[i] = j->jlen;
+        j->xn[i] = len;
+        j->xp[i] = (uint64_t)rd32(x, 8) | ((uint64_t)rd16(x, 6) << 32);
+        j->jlen += len;
+    }
+    j->nx = nx;
+    why = "journal superblock";
+    uint8_t *jsb = (uint8_t *)(uintptr_t)jpg;
+    if (e4_read_block(c, j->xp[0], jsb) != 0)
+        goto no;
+    uint32_t jinc = be32(jsb, 0x28);
+    if (be32(jsb, 0) != JBD2_MAGIC || be32(jsb, 4) != JBD2_SB_V2 || be32(jsb, 0xC) != 4096 ||
+        be32(jsb, 0x24) != 0 || be32(jsb, 0x2C) != 0 ||
+        (jinc & ~(JBD2_IN_REVOKE | JBD2_IN_64BIT | JBD2_IN_CSUM_V3)))
+        goto no;
+    j->first = be32(jsb, 0x14);
+    j->maxlen = be32(jsb, 0x10);
+    if (j->maxlen > j->jlen)
+        goto no;
+    why = "journal geometry";                     /* DDR-1218 A6 */
+    if (j->first == 0 || j->first >= j->maxlen || j->maxlen - j->first < E4J_MAX + 2)
+        goto no;
+    uint32_t jstart = be32(jsb, 0x1C);
+    if (jstart != 0 && (jstart < j->first || jstart >= j->maxlen))
+        goto no;
+    why = "journal superblock";
+    j->jseed = crc32c(~0u, jsb + 0x30, 16);
+    j->fsseed = crc32c(~0u, sb + 0x68, 16);
+    if (jinc & JBD2_IN_CSUM_V3) {
+        uint32_t cs = be32(jsb, 0xFC);
+        wbe32(jsb, 0xFC, 0);
+        if (jsb[0x50] != 4 || crc32c(~0u, jsb, 1024) != cs) {
+            why = "journal superblock checksum";
+            goto no;
+        }
+        wbe32(jsb, 0xFC, cs);
+    }
+    j->sbpg = blk0pg;
+    j->jsbpg = jpg;
+    j->seq = be32(jsb, 0x18);
+    j->n = 0;
+    why = "replay";
+    if ((inc & E4_INCOMPAT_RECOVER) && be32(jsb, 0x1C) != 0) {
+        if (e4j_replay(c) != 0)
+            goto no2;
+    } else if (inc & E4_INCOMPAT_RECOVER) {
+        if (e4j_close(c) != 0)
+            goto no2;
+    }
+    why = "journal upgrade";
+    if (!(jinc & JBD2_IN_CSUM_V3)) {              /* as Linux does on a csum volume */
+        jinc |= JBD2_IN_CSUM_V3 | JBD2_IN_REVOKE | (c->is64 ? JBD2_IN_64BIT : 0);
+        wbe32(jsb, 0x28, jinc);
+        jsb[0x50] = 4;
+        if (e4j_sb_write(c, be32(jsb, 0x1C), j->seq) != 0 || e4_flush(c) != 0)
+            goto no2;
+    }
+    pmm_free_page(ipg);
+    j->on = 1;
+    return;
+no2:
+    j->sbpg = 0;
+    j->jsbpg = 0;
+no:
+    if (claimed) e4_wr_release(c->bd);
+    if (ipg) pmm_free_page(ipg);
+    if (jpg) pmm_free_page(jpg);
+    kputs("[ext4] read-only: ");
+    kputs(why);
+    kputs("\r\n");
+}
+
+/* ---- VFS operations ------------------------------------------------------- */
 
 static int ext4_open(void *ctx, const char *path, struct vfs_file *out) {
     struct ext4_ctx *c = (struct ext4_ctx *)ctx;
@@ -252,13 +850,16 @@ static int ext4_mount(struct blk_device *bd, void **ctx) {
     uint64_t sp = pmm_alloc_page();
     if (!sp)
         return -1;
-    uint8_t *sb = (uint8_t *)(uintptr_t)sp;
-    /* superblock is 1024 bytes at byte offset 1024 -> LBA 2 (512-byte sectors) */
-    bd->read(bd, 2, sb, 2);
+    uint8_t *blk0 = (uint8_t *)(uintptr_t)sp;
+    /* DDR-1218: read the first 4 KiB (LBA 0..7); the superblock is the 1024
+     * bytes at byte offset 1024. A writable mount keeps this page. */
+    if (bd->read(bd, 0, blk0, 8) != 0) { pmm_free_page(sp); return -1; }
+    uint8_t *sb = blk0 + 1024;
     if (rd16(sb, 0x38) != EXT4_MAGIC) { pmm_free_page(sp); return -1; }
 
     struct ext4_ctx *c = (struct ext4_ctx *)kmalloc(sizeof(struct ext4_ctx));
     if (!c) { pmm_free_page(sp); return -1; }
+    memset(c, 0, sizeof *c);           /* kmalloc does not zero (DDR-1218: c->j) */
     c->bd = bd;
     uint32_t log_bs = rd32(sb, 0x18);
     c->block_size = 1024u << log_bs;
@@ -272,11 +873,10 @@ static int ext4_mount(struct blk_device *bd, void **ctx) {
     if (c->desc_size == 0) c->desc_size = 32;
     c->gd_block = (c->block_size == 1024) ? 2 : 1;
 
-    pmm_free_page(sp);
-
     /* The scratch buffers are single 4 KiB pages, so only block sizes up to
      * 4096 (and a sane inode size) are supported. */
     if (c->block_size > 4096u || c->inode_size > c->block_size) {
+        pmm_free_page(sp);
         kfree(c);
         return -1;
     }
@@ -285,9 +885,13 @@ static int ext4_mount(struct blk_device *bd, void **ctx) {
     if (!c->blkbuf || !c->inobuf) {
         if (c->blkbuf) pmm_free_page(c->blkbuf);
         if (c->inobuf) pmm_free_page(c->inobuf);
+        pmm_free_page(sp);
         kfree(c);
         return -1;
     }
+    e4j_init(c, blk0, sp);             /* DDR-1218 §2.1: writable or not */
+    if (!c->j.on)
+        pmm_free_page(sp);
     *ctx = c;
     return 0;
 }
@@ -296,6 +900,11 @@ static void ext4_umount(void *ctx) {
     struct ext4_ctx *c = (struct ext4_ctx *)ctx;
     if (c->blkbuf) pmm_free_page(c->blkbuf);
     if (c->inobuf) pmm_free_page(c->inobuf);
+    if (c->j.on) {                     /* DDR-1218 */
+        pmm_free_page(c->j.sbpg);
+        pmm_free_page(c->j.jsbpg);
+        e4_wr_release(c->bd);          /* A5 */
+    }
     kfree(c);
 }
 
@@ -325,9 +934,91 @@ static int ext4_getattr(void *ctx, const struct vfs_file *f, uint32_t *mode,
     return r;
 }
 
+/* DDR-1218 §2.5: one journaled inode-table block. -EROFS on a read-only
+ * mount (DDR-1216 P2's answer, which smoke-vfs W5 still asserts). */
 static int ext4_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
-    (void)ctx; (void)f; (void)mode;
-    return -EROFS;
+    struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    if (!c->j.on || c->j.abort)                   /* DDR-1218 A3 */
+        return -EROFS;
+    uint32_t ino = (uint32_t)f->cookie;
+    uint64_t blk;
+    uint32_t off;
+    if (e4_inode_loc(c, ino, &blk, &off) != 0)
+        return -EIO;
+    uint8_t *b = e4j_get(c, blk);
+    if (!b)
+        return -EIO;
+    uint8_t *in = b + off;
+    wr16(in, 0, (uint16_t)((rd16(in, 0) & ~07777u) | (mode & 07777u)));
+    e4_set_time(in, 0x0C, 0x84, e4_now());        /* i_ctime, A5 */
+    e4_inode_csum(c, ino, in);                    /* W1: drop this */
+    return e4j_commit(c);
+}
+
+/* DDR-1218 §2.5: overwrite inside the file's size. The data blocks are
+ * written and flushed first (ordered data, step 2), then the inode's times
+ * commit as one journaled block. A write past the end, into a hole or into
+ * an uninitialised extent needs allocation (P2): -EFBIG. */
+static int ext4_write(void *ctx, struct vfs_file *f, uint64_t off, const void *buf, uint32_t len) {
+    struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    if (!c->j.on || c->j.abort)                   /* DDR-1218 A3 */
+        return -EROFS;
+    if (len == 0)
+        return 0;
+    uint32_t ino = (uint32_t)f->cookie;
+    uint64_t inp = pmm_alloc_page(), bbp = pmm_alloc_page();
+    int r = -ENOMEM;
+    if (!inp || !bbp)
+        goto out;
+    uint8_t *inode = (uint8_t *)(uintptr_t)inp, *bb = (uint8_t *)(uintptr_t)bbp;
+    r = -EIO;
+    if (e4_read_inode(c, ino, inode) != 0)
+        goto out;
+    uint64_t fsize = rd32(inode, 4) | ((uint64_t)rd32(inode, 108) << 32);
+    r = -EFBIG;
+    if (off > fsize || len > fsize - off)
+        goto out;
+    for (uint64_t lb = off / c->block_size; lb <= (off + len - 1) / c->block_size; lb++) {
+        int un = 0;
+        if (!e4_bmap_x(inode, (uint32_t)lb, &un) || un)
+            goto out;                             /* checked before any byte moves */
+    }
+    const uint8_t *src = (const uint8_t *)buf;
+    uint32_t done = 0;
+    r = -EIO;
+    while (done < len) {
+        uint64_t fo = off + done;
+        uint32_t lb = (uint32_t)(fo / c->block_size), bo = (uint32_t)(fo % c->block_size);
+        uint32_t n = c->block_size - bo;
+        if (n > len - done) n = len - done;
+        uint64_t pb = e4_bmap(inode, lb);
+        if (n < c->block_size && e4_read_block(c, pb, bb) != 0)
+            goto out;
+        memcpy(bb + bo, src + done, n);
+        if (e4_write_block(c, pb, bb) != 0)
+            goto out;
+        done += n;
+    }
+    if (e4_flush(c) != 0)                         /* step 2 ends here */
+        goto out;
+    uint64_t blk;
+    uint32_t ioff;
+    if (e4_inode_loc(c, ino, &blk, &ioff) != 0)
+        goto out;
+    uint8_t *b = e4j_get(c, blk);
+    if (!b)
+        goto out;
+    uint32_t now = e4_now();
+    e4_set_time(b + ioff, 0x0C, 0x84, now);       /* i_ctime, A5 */
+    e4_set_time(b + ioff, 0x10, 0x88, now);       /* i_mtime, A5 */
+    e4_inode_csum(c, ino, b + ioff);
+    r = e4j_commit(c);
+    if (r == 0)
+        r = (int)len;
+out:
+    if (inp) pmm_free_page(inp);
+    if (bbp) pmm_free_page(bbp);
+    return r;
 }
 
 static const struct vfs_fs_ops ext4_ops = {
@@ -337,7 +1028,8 @@ static const struct vfs_fs_ops ext4_ops = {
     .read    = ext4_read,
     .readdir = ext4_readdir,
     .umount  = ext4_umount,
-    /* create/write/unlink/txn = NULL: read-only */
+    .write   = ext4_write,   /* DDR-1218 P1: in place; -EROFS when read-only */
+    /* create/unlink/txn = NULL (DDR-1218 P2) */
     .ident = ext4_ident,     /* DDR-1178 A4.2 */
     .getattr = ext4_getattr, /* DDR-1216 P2 */
     .setmode = ext4_setmode,
