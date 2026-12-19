@@ -716,7 +716,9 @@ P3b gives ext4 `mkdir` and the removal of an empty directory (§16's split). Dir
 | H15 | `Directories count wrong for group` | `bg_used_dirs_count` ([Certain] measured with debugfs `set_bg 0 used_dirs_count 9`: `Directories count wrong for group #0 (9, counted=3).`) |
 | H16 | `'..' in ` | a directory's `..` entry ([Certain] measured after debugfs `unlink /MD/..`: `'..' in /MD (36) is <The NULL inode> (0), should be / (2).`) |
 
-H15 runs after H8 and H16 after H14. A wrong parent link count is H14's string ([Certain] measured: `Inode 2 ref count is 4, should be 5.`).
+H15 runs after H8. A wrong parent link count is H14's string ([Certain] measured: `Inode 2 ref count is 4, should be 5.`).
+
+**H16 runs before H14** (corrected after the code commit, before the PR). The first draft put H16 after H14. [Certain] Measured on the local mutant screen of `00b1bc3`: with W41 (`..` written with inode 0), J1's `e2fsck -fy` prints `'..' in /MK (42) is <The NULL inode> (0), should be / (2).` and then, as consequences, `Inode 2 ref count is 4, should be 5.` and two more `ref count is` lines, so H14 caught W41 before H16 could. A broken `..` entry always changes link counts, as an inode bitmap checksum message also matches H4's string (§15.4, H9 before H4). With H16 first, W39 (a link count alone, no `..` message) still lands on H14. No check is removed or loosened: both strings are still forbidden on the same output.
 
 **K5, host**, on J1's replayed copy: `/MK` is a directory with mode 0755 and links 3, `/MK/SUB` a directory with links 2, `/` has links 5 (4, plus `/MK`; `/MD` was removed), `ls /MK` lists `SUB`, and `/MD` is not found.
 
