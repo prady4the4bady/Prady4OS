@@ -1071,7 +1071,7 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
     if (e4_flush(c) != 0)                          /* step 2 ends here */
         goto fail;
     if (nsize > osize)
-        e4_set_isize(in, nsize);                   /* W13: drop this */
+        /* MUTANT W13: i_size not updated */
     e4_iblocks_add(c, in, (int64_t)(nnb - onb));
     uint32_t now = e4_now();
     e4_set_time(in, 0x0C, 0x84, now);              /* i_ctime, A5 */
