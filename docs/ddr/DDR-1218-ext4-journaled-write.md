@@ -606,12 +606,12 @@ Ten findings: four Major, six Minor. Each was checked against the code. Seven ar
 1. **A held last-link unlink commits an inode that can never be freed.** The `name_only` branch of `ext4_unlink` puts a last-link file on the orphan list without checking that `e4_inode_free` can reclaim it. If the inode has an uninitialised extent, or a layout P2b cannot trim, `e4_eh_ok` refuses it at the last close: `ext4_release` only logs, the inode stays on the list, and every later mount refuses the list and stays read-only.
    - **Fix.** A new `e4_reclaim_ok(in)` is the one test for "this driver can free this inode". `e4_inode_free` uses it. `ext4_unlink` calls it before touching the directory whenever the unlink removes the last link, held or not, and returns `-EFBIG` (the value `e4_inode_free` already returned) with nothing written. Unlinks that leave a name are unchanged: they free nothing.
 2. **A failed unlink preflight is read as "not open".** `vfs_unlink` opens the path first to find the inode it may be holding. `ext4_open` returned -1 for every failure, so a read error looked like a missing file: `held` stayed 0 and the driver freed an inode that an open description still names.
-   - **Fix.** `ext4_open` returns `-EIO` when the lookup failed on a read (`c->lkerr`, below). `vfs_unlink` stops with `-EIO` when the preflight returns `-EIO`, before the driver is called. SFS and FAT32 return -1 from `open`, so their path is unchanged.
+   - **Fix.** `ext4_open` returns `-EIO` when the lookup failed on a read (`c->lkerr`, below), and `-ENOMEM` when it cannot allocate its inode page. `vfs_unlink` stops with that error when the preflight returns `-EIO` or `-ENOMEM`, before the driver is called. SFS and FAT32 return -1 from `open`, so their path is unchanged. (The `-ENOMEM` case was added after CodeRabbit's follow-up on `c50302c`.)
    - **Carried to P3a.** `rename_r` has the same two preflights (source and destination). P3a, which gives ext4 a `.rename`, applies the same `-EIO` stop to both when it is merged up.
 3. **The file-type byte is written on a volume without `filetype`.** `e4_dir_put` writes 1 into byte 7. Without the `filetype` incompat feature, byte 7 is the high byte of a 16-bit `name_len`, so the new entry's name length reads as 256 + n to any other reader. The write-mount check allowed such a volume.
    - **Fix.** A writable mount now needs `filetype` (incompat 0x2), alongside the other required features; without it the mount stays read-only with `why = "features"`. Every `mkfs.ext4` default sets it. One check covers P2b's create and P3b's `mkdir` (which writes types 2), so neither writer needs a second layout.
 4. **A failed predecessor read lets release free an inode still on the list.** In `e4_orphan_free`, a read error while walking the list ended the walk with no predecessor. The function printed `orphan not listed`, then freed the inode and committed, leaving the predecessor's link naming a free inode.
-   - **Fix.** A failed read returns `-EIO` and drops the transaction. "Not listed" is concluded only when the walk reaches the end of the list (a 0 link).
+   - **Fix.** A failed read returns `-EIO` and drops the transaction, and so does a walk that stops at the inode-count bound without reaching the end (a cycle that does not pass through this inode; added after CodeRabbit's follow-up on `c50302c`). "Not listed" is concluded only when the walk reaches the end of the list (a 0 link).
 
 **Fixed (Minor, plainly correct, carried into this push).**
 
@@ -626,6 +626,38 @@ Ten findings: four Major, six Minor. Each was checked against the code. Seven ar
 10. **`sys_open` and `sys_unlink` turn backend errors into `ENOENT`.** True for every driver, and older than P2b. Changing the syscall boundary changes what existing gates see. Recorded as a limit; not changed here.
 
 **Not gated.** Fixes 1, 2, 4, 5 and 6 need an uninitialised extent or an xattr block on a file the guest holds open, or a read error at a chosen block, and there is no fault injection on the virtio-blk path (the same gap as §15.8 item 1). Fix 3 needs a second image without `filetype`. Fix 7 changes a value no arm reads. These join §15.6's not-gated list. Fix 8 makes two existing checks stricter; it adds no arm, so it needs no mutant.
+
+### 15.10 Review finding on #222 (CodeRabbit, `1f0ea09`)
+
+One Major finding, checked against the code and real.
+
+1. **A held last-link unlink can commit an orphan whose release never fits one transaction.** A transaction holds at most `E4J_MAX` (16) blocks. An unheld last-link unlink frees the inode inside its own transaction, so a reclaim that is too big fails there with `-EFBIG` and nothing is written. A held one (`name_only`) commits only the orphan step. The reclaim waits for the last close, in a transaction of its own that touches:
+   - the inode's table block;
+   - block 0;
+   - the predecessor's table block, when the inode is not the list head;
+   - the inode bitmap;
+   - one block bitmap per block group the extents cover;
+   - each group-descriptor block that covers one of those groups or the inode's group.
+
+   Four extents of up to 32768 blocks each can cover more groups than that leaves room for (with 1 KiB blocks, 8192 blocks per group, up to 20 groups). Release then fails with `-EFBIG` at every close and every mount. The inode stays on the orphan list and the volume stays read-only.
+   - **Fix.** `e4_reclaim_ok` becomes `e4_reclaim_ok(c, ino, in)`. Besides its two existing refusals (an extent layout `e4_trim` cannot handle, an `i_file_acl` block), it counts that release transaction's blocks from the inode alone, without opening any of them:
+     - 4 fixed blocks: the inode's table block, block 0, the inode bitmap, and the predecessor's table block, always counted;
+     - one block bitmap per distinct group the extents cover;
+     - one per distinct group-descriptor block among those groups and the inode's group.
+
+     It returns `-EFBIG` when the count passes `E4J_MAX`. `ext4_unlink` already calls it before writing anything whenever the unlink removes the last link, held or not, so a held unlink whose release could not fit returns `-EFBIG` with nothing written.
+   - **Unheld unlinks keep their behaviour.** An unheld last-link unlink's transaction holds every block of that count except the predecessor's, plus the directory block, and often the parent's table block. So it is never smaller than the count, and the earlier refusal fires only where the old code would have failed with `-EFBIG` anyway.
+   - **Carried up.** P3a's rename onto a held destination and P3c/P3d's versions of `e4_reclaim_ok` take the same count when this is merged up.
+   - **Not gated.** It needs a file whose extents cover more than about 11 block groups: an image of 100 MiB or more with 1 KiB blocks, against `smoke-fs-ext4w`'s small image. Joins §15.6's not-gated list.
+
+### 15.11 Review follow-up on #222 (CodeRabbit, `a146848`)
+
+CodeRabbit confirmed §15.10 and raised one more case. It is real.
+
+1. **An open orphan can grow past the release limit after the unlink check.** §15.10 checks the reclaim count when the last name goes. The file is still open, though, and `e4_grow_write` can add extents in new block groups. Once the count passes `E4J_MAX`, release and mount recovery both refuse the inode, and the volume stays read-only.
+   - **Fix.** `e4_grow_write` plans the new extents in the running transaction before writing any data (step 1). Right after the plan, if the inode's link count is 0 (an open orphan), it calls `e4_reclaim_ok(c, ino, in)` on the planned copy. If the count would pass the limit, the write returns `-EFBIG` and drops the transaction before step 2, so no data block, bitmap or size changes. Files that still have a name are not checked: their own unlink checks later, and refuses atomically.
+   - **Other paths.** An in-place overwrite adds no extent, and truncate only removes extents, so neither can raise the count. P3c's depth-1 growth path goes through the same `e4_grow_write` and inherits the check when this is merged up.
+   - **Not gated**, for §15.10's reason (a file covering more than about 11 block groups). Joins §15.6's not-gated list.
 
 ## 16. Amendment 9 (before P3a code): P3 is split; P3a is `link` and `rename`
 
@@ -714,7 +746,7 @@ H14 passes on P2b, as it must: P2b makes no second name.
   - a rename replacing a file that keeps another name (result 1);
   - a rename that fails on directory growth after the insert step finds no room (`-ENOSPC`, the image never fills);
   - `-EISDIR` for directories, and the `-EROFS` refusals inherited from P2b.
-  - §16.6: the reclaim check on a last-link rename destination and the `-EIO` stop on a failed rename preflight.
+  - §16.6: the reclaim check on a last-link rename destination and the `-EIO`/`-ENOMEM` stop on a failed rename preflight.
 - QEMU (TCG) only, not verified on real hardware.
 
 ### 16.5 Stop-list check
@@ -726,7 +758,7 @@ No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-set
 Two of §15.9's fixes apply to `rename` as well, which P3a adds.
 
 1. **A rename over a last-link destination checks that it can be freed.** `ext4_rename` replaces the destination's name, then either frees it or, when it is held open (`dst_held`), puts it on the orphan list. Both need `e4_reclaim_ok` to pass, exactly as a last-link unlink does (§15.9 items 1 and 6). The check runs before the first write, and a failure returns `-EFBIG` with nothing written.
-2. **A failed rename preflight is not "not open".** `rename_r` opens the source and the destination first. A preflight that returns `-EIO` now stops the rename with `-EIO` before the driver is called (§15.9 item 2). A -1 (no such file) behaves as before.
+2. **A failed rename preflight is not "not open".** `rename_r` opens the source and the destination first. A preflight that returns `-EIO` or `-ENOMEM` now stops the rename with that error before the driver is called (§15.9 item 2). A -1 (no such file) behaves as before.
 
 **Not gated**, for §15.9's reasons (no such file in the gate image, no block-device fault injection). Added to §16.4's list.
 
