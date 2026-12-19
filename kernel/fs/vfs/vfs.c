@@ -2056,13 +2056,24 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
         struct vfs_file sv, dv;
         memset(&sv, 0, sizeof sv);
         memset(&dv, 0, sizeof dv);
-        if (m->fs->open(m->ctx, old_path, &sv) == 0) {
+        int src = m->fs->open(m->ctx, old_path, &sv);
+        if (src == 0) {
             sv.mnt = mnt;
             skey = fkey(m, &sv);
             shave = 1;
+        } else if (src == -EIO) {         /* DDR-1218 §16.6 item 2 */
+            mnt_unlock(m);
+            return -EIO;
         }
-        if (shave && m->fs->release && m->fs->unlink &&
-            m->fs->open(m->ctx, new_path, &dv) == 0) {
+        int drc = -1;
+        if (shave && m->fs->release && m->fs->unlink) {
+            drc = m->fs->open(m->ctx, new_path, &dv);
+            if (drc == -EIO) {            /* DDR-1218 §16.6 item 2 */
+                mnt_unlock(m);
+                return -EIO;
+            }
+        }
+        if (drc == 0) {
             dv.mnt = mnt;
             uint64_t dkey = fkey(m, &dv);
             uint64_t fl = spin_lock_irqsave(&g_ino_lk);

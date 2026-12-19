@@ -9000,3 +9000,12 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated (no block-device fault injection; no such file or second image
   in the gate). `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §16.6 (§15.9 fixes carried to rename)
+
+- `ext4_rename` checks `e4_reclaim_ok` on a last-link destination, held or
+  not, before its first write (`-EFBIG`, nothing written otherwise).
+- `rename_r` stops with `-EIO` when its source or destination preflight
+  open returns `-EIO`.
+- Not gated (no such file in the gate image, no block-device fault
+  injection). QEMU (TCG) only, not verified on real hardware.

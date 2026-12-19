@@ -1935,6 +1935,11 @@ static int ext4_rename(void *ctx, const char *old_path, const char *new_path, in
         r = -EISDIR;
         if ((rd16(din, 0) & 0xF000) != EXT4_S_IFREG)
             goto fail;
+        if (rd16(din, 0x1A) <= 1) {                /* §16.6 item 1 */
+            r = e4_reclaim_ok(din);
+            if (r != 0)
+                goto fail;
+        }
     }
     uint8_t *npin = e4_itxn(c, ndino, &r);
     if (!npin)
