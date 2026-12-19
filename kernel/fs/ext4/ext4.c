@@ -1165,9 +1165,7 @@ static int e4_ftrim(struct ext4_ctx *c, uint32_t ino, uint8_t *in, uint64_t nnb,
     memcpy(ih + 12, eh + 12, 12 * (uint32_t)n);
     wr16(ih, 2, n);
     wr16(ih, 6, 0);
-    r = e4_free(c, lp);                            /* W52: drop this and the count */
-    if (r == 0)
-        (*freed)++;
+    r = 0; /* MUTANT W52: the leaf not freed */
     return r;
 }
 
