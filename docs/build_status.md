@@ -8992,6 +8992,7 @@ QEMU (TCG) only, not verified on real hardware.
   arms X1, X1B, X2, X3, X4 in boot 1; E2X keeps its line and now aims at
   the full-leaf refusal on `/XB.TXT`; host string H17 (`checksum does not
   match extent`), also in R2's and O3's lists; host arm K6. Mutants W45 to
-  W52 aim at these arms (§18.4).
+  W52 aim at these arms (§18.4). X2 runs before X1 (after G1), so a mutant
+  that stops the descent (W50) reds X2 itself, not X1B (§18.3 correction).
 - `kernel.bin` 1,839,680 B (local build). QEMU (TCG) only, not verified on
   real hardware.

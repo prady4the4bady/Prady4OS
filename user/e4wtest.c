@@ -11,11 +11,12 @@
  *        pages dropped (DISCARD), then read back: wr=4096 rd=ok.
  *   G1-G5 (A7, P2a): extending writes and truncate on /ext4/W3.TXT, W4, W5.
  *        dfree is free_units (VFS_PC_FREE) before minus after.
- *   X1, X1B (A11, P3c): one block appended to /ext4/W4.TXT, which has four
+ *   X2   (A11, P3c) the host-made /ext4/XB.TXT (one full leaf, 340 extents,
+ *        byte o is o % 251) read back in full, after G1 and before any write
+ *        to a depth-1 file.
+ *   X1, X1B (A11): one block appended to /ext4/W4.TXT, which has four
  *        extents and whose goal block is taken, converts it to depth 1;
  *        a second goes into its leaf. ext and depth come from VFS_PC_E4EXT.
- *   X2   (A11) the host-made /ext4/XB.TXT (one full leaf, 340 extents,
- *        byte o is o % 251) read back in full.
  *   E2X  (A7, retargeted by A11) one block appended to /ext4/XB.TXT, whose
  *        leaf is full and whose goal block is taken: -EFBIG (-27), free
  *        units unchanged.
@@ -269,8 +270,9 @@ static void arm_g2(void) {
     nsi(SYS_CLOSE, a, 0, 0);
 }
 
-/* A11 X2, E2X, X3 on the host-made /XB.TXT, then X4 on W4. */
-static void arm_x(void) {
+/* A11 X2: the host-made /XB.TXT read back in full, before any write
+ * (DDR-1218 §18.3 correction). */
+static void arm_x2(void) {
     char g_buf[BUF];
     long fd = ropen("/ext4/XB.TXT");
     nsi(SYS_PCACHE_PROBE, PC_DISCARD, fd, 0);     /* from the device */
@@ -286,6 +288,12 @@ static void arm_x(void) {
     long e = ext_of(fd);
     say(ok ? "PRADYOS_E4W_X2 rd=ok ext=" : "PRADYOS_E4W_X2 rd=bad ext=", e & 0xFFFF,
         " depth=", e >> 16, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
+
+/* A11 E2X, X3 on /XB.TXT, then X4 on W4. */
+static void arm_x(void) {
+    long fd = ropen("/ext4/XB.TXT");
     /* E2X: the leaf is full and the goal block is in use. */
     long f0 = free_units(fd);
     long x = put_pat(fd, 340L * 4096, 4096);
@@ -296,7 +304,7 @@ static void arm_x(void) {
     if (r != 0)
         fail("X3 ftruncate ", r);
     f1 = free_units(fd);
-    e = ext_of(fd);
+    long e = ext_of(fd);
     say4("PRADYOS_E4W_X3 size=", size_of(fd), " ext=", e & 0xFFFF, " depth=", e >> 16,
          " dfree=", f0 - f1);
     nsi(SYS_CLOSE, fd, 0, 0);
@@ -589,6 +597,7 @@ void _start(void) {
     arm_e2();
     long w3 = ropen("/ext4/W3.TXT");
     arm_g1(w3);
+    arm_x2();                                      /* A11 */
     arm_g2();
     arm_x();                                       /* A11 */
     arm_g345(w3);
