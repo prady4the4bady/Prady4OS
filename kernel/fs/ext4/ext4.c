@@ -856,7 +856,7 @@ static int e4_alloc(struct ext4_ctx *c, uint64_t goal, uint64_t *out) {
             if (bm[i >> 3] & (1u << (i & 7)))
                 continue;
             bm[i >> 3] |= (uint8_t)(1u << (i & 7));             /* W8: drop this */
-            e4_gd_set_free(c, d, e4_gd_free(c, d) - 1);         /* W9: drop this */
+            /* MUTANT W9: group free count not changed */
             e4_gd_csums(c, g, d, bm);
             *out = gs + i;
             return 0;
