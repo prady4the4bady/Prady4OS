@@ -8860,3 +8860,14 @@ QEMU (TCG) only, not verified on real hardware.
   overwrote the only recovery copy (Codex, #218).
 - `smoke-fs-ext4w` forbids `[ext4] journal aborted` in all three boots.
 - Not gated: the abort itself (QEMU cannot fail a block write on request).
+
+## 2026-12-19 — DDR-1218 Amendment 4 (my own review of #218)
+
+- `e4j_replay` reads block 0 back into `c->j.sbpg` after writing the
+  replayed blocks, before `e4j_close` rewrites block 0. Before, a journal
+  that logged block 0 (Linux logs the superblock) had its replayed
+  superblock overwritten by the copy read at mount.
+- `smoke-fs-ext4w`: J3's `debugfs` journal also logs a block 0 labelled
+  `PRADYJ4` (boot 3's replay line `txns=4 blocks=2 revoked=1`), and the new
+  host arm J4 checks the label and `e2fsck -fn` after boot 3. Mutant W19
+  (re-read removed) targets J4.

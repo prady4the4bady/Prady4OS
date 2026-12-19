@@ -1353,16 +1353,23 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	@b1=$$(debugfs -R 'bmap /W1.TXT 0' $(EXT4W_IMG) 2>/dev/null); b2=$$(debugfs -R 'bmap /W2.TXT 0' $(EXT4W_IMG) 2>/dev/null); \
 	  [ -n "$$b1" ] && [ -n "$$b2" ] || { echo "[ext4w] FAIL J3 setup: bmap"; exit 1; }; \
 	  head -c 4096 /dev/zero | tr '\000' E > $(E4W_D)/e.bin; head -c 4096 /dev/zero | tr '\000' F > $(E4W_D)/f.bin; \
-	  printf 'jo -c\njw -b %s %s\njw -b %s %s\njc\njo\njw -r %s\njc\n' "$$b1" "$(E4W_D)/e.bin" "$$b2" "$(E4W_D)/f.bin" "$$b2" \
+	  cp $(EXT4W_IMG) $(E4W_D)/lab.img && tune2fs -L PRADYJ4 $(E4W_D)/lab.img > /dev/null 2>&1 \
+	    && dd if=$(E4W_D)/lab.img of=$(E4W_D)/b0.bin bs=4096 count=1 status=none \
+	    || { echo "[ext4w] FAIL J4 setup: labelled block 0"; exit 1; }; \
+	  printf 'jo -c\njw -b %s %s\njw -b %s %s\njc\njo\njw -r %s\njc\njo\njw -b 0 %s\njc\n' "$$b1" "$(E4W_D)/e.bin" "$$b2" "$(E4W_D)/f.bin" "$$b2" "$(E4W_D)/b0.bin" \
 	    | debugfs -w -f - $(EXT4W_IMG) > $(E4W_D)/j3-debugfs.txt 2>&1; \
 	  dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep -q 'needs_recovery' || { echo "[ext4w] FAIL J3 setup: no needs_recovery"; cat $(E4W_D)/j3-debugfs.txt; exit 1; }; \
-	  echo "[ext4w] J3 setup: debugfs logged blocks $$b1 (E) and $$b2 (F), revoked $$b2"
+	  echo "[ext4w] J3 setup: debugfs logged blocks $$b1 (E) and $$b2 (F), revoked $$b2, then block 0 labelled PRADYJ4"
 	TIMEOUT_S=120 QEMU_PROBES=ext4w2 QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot3.log KEEP_SERIAL=1 \
-	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=3 blocks=1 revoked=1 ok\nPRADYOS_E4W_J3 w1=E w2=B .\nPRADYOS_E4W_DONE phase=2 .')" \
+	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=4 blocks=2 revoked=1 ok\nPRADYOS_E4W_J3 w1=E w2=B .\nPRADYOS_E4W_DONE phase=2 .')" \
 	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only\n[ext4] journal aborted')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[ext4w] PASS: E1 E2 E2X C1 J1 E3 E4 J2 E6 E5 J3"
+	@l=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^Filesystem volume name: *//p'); \
+	  rc=0; e2fsck -fn $(EXT4W_IMG) > $(E4W_D)/j4-fsck.txt 2>&1 || rc=$$?; \
+	  [ "$$l" = "PRADYJ4" ] && [ $$rc -eq 0 ] || { echo "[ext4w] FAIL J4: label=$$l e2fsck -fn rc=$$rc after boot 3's replay"; cat $(E4W_D)/j4-fsck.txt; exit 1; }; \
+	  echo "[ext4w] J4 ok: the replayed block 0 kept its label PRADYJ4, e2fsck -fn rc=0"
+	@echo "[ext4w] PASS: E1 E2 E2X C1 J1 E3 E4 J2 E6 E5 J3 J4"
 
 smoke-rootmount: $(IMG) fat-image sfs-image ext4-image
 	TIMEOUT_S=90 \

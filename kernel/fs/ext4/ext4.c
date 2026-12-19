@@ -562,6 +562,10 @@ static int e4j_replay(struct ext4_ctx *c) {
         r = e4j_pass(c, 2, &ntx, &nblk, rv, &nrv, jb, db);
     if (r == 0 && e4_flush(c) != 0)
         r = -EIO;
+    /* DDR-1218 A4: a replayed block 0 must not be overwritten by the copy
+     * read at mount, which e4j_close writes back. */
+    if (r == 0 && e4_read_block(c, 0, (void *)(uintptr_t)c->j.sbpg) != 0)
+        r = -EIO;
     if (r == 0)
         r = e4j_close(c);
     kline k; kline_init(&k);
