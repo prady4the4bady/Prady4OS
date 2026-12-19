@@ -637,7 +637,7 @@ One Major finding, checked against the code and real.
    - one block bitmap per block group the extents cover;
    - each group-descriptor block that covers one of those groups or the inode's group.
 
-   Four extents of up to 32768 blocks each can cover more groups than that leaves room for (a writable mount needs 4 KiB blocks, `e4j_init`; with the default 32768 blocks per group four extents cover at most 8 groups, and the count passes 16 when their descriptors sit in several descriptor blocks, 64 groups each; with fewer blocks per group, `mke2fs -g`, many more groups). Release then fails with `-EFBIG` at every close and every mount. The inode stays on the orphan list and the volume stays read-only.
+   Four extents of up to 32768 blocks each can cover more groups than that leaves room for (a writable mount needs 4 KiB blocks, `e4j_init`; with the default 32768 blocks per group four extents cover at most 8 groups, and the count passes 16 when their descriptors sit in several descriptor blocks (64 groups each with 64-byte descriptors, 128 with 32-byte ones); with fewer blocks per group, `mke2fs -g`, many more groups). Release then fails with `-EFBIG` at every close and every mount. The inode stays on the orphan list and the volume stays read-only.
    - **Fix.** `e4_reclaim_ok` becomes `e4_reclaim_ok(c, ino, in)`. Besides its two existing refusals (an extent layout `e4_trim` cannot handle, an `i_file_acl` block), it counts that release transaction's blocks from the inode alone, without opening any of them:
      - 4 fixed blocks: the inode's table block, block 0, the inode bitmap, and the predecessor's table block, always counted;
      - one block bitmap per distinct group the extents cover;
