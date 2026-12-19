@@ -362,7 +362,7 @@ The write-mount policy (§2.1) is unchanged. Every P2a operation is still one JB
 
 ### 14.3 Gate: `smoke-fs-ext4w` grows; one arm changes target
 
-The gate stays one gate on shard 5. Boot 1 gains guest arms, the host gains checks after boot 1, and a new boot pair (4 and 5) crashes an extending write.
+The gate stays one gate on shard 5. Boot 1 gains guest arms, the host gains checks after boot 1, and a new boot pair (5 and 6; A6 took boot 4) crashes an extending write.
 
 **E2X is retargeted (not loosened).** P1's E2X asserted that a write past the end is `-EFBIG`. That is P1's refusal of allocation, which P2a removes by design. The arm keeps its name and its exact form (`PRADYOS_E4W_E2X r=-27`) and now asserts P2a's remaining refusal: a write that would need a fifth extent is `-EFBIG`, and the free-unit count is unchanged afterwards (`free=same`). This is the same kind of check as before (one exact errno, nothing written), aimed at the refusal that still exists.
 
@@ -370,15 +370,15 @@ The gate stays one gate on shard 5. Boot 1 gains guest arms, the host gains chec
 
 | Arm | Line | Proves |
 |---|---|---|
-| A1 | `PRADYOS_E4W_A1 wr=10000 size=10000 rd=ok dfree=3` | an extending write into the empty `/W3.TXT` (host-created) allocates exactly 3 blocks and reads back byte-exact |
-| A2 | `PRADYOS_E4W_A2 ext=4 dfree=4` | alternating one-block appends to `/W4.TXT` and `/W5.TXT` leave `W4` with exactly 4 extents (the goal block was taken each time) |
-| A3 | `PRADYOS_E4W_A3 size=4096 dfree=-2` | `truncate(/W3.TXT, 4096)` frees exactly 2 blocks |
-| A4 | `PRADYOS_E4W_A4 size=6000 rd=zeros` | `truncate(/W3.TXT, 6000)` grows it, and bytes 4096..5999 read as zero |
-| A5 | `PRADYOS_E4W_A5 off=12288 size=12289 gap=zeros` | a one-byte write at 12288 on the 6000-byte `/W3.TXT` zero-fills the gap |
+| G1 | `PRADYOS_E4W_G1 wr=10000 size=10000 rd=ok dfree=3` | an extending write into the empty `/W3.TXT` (host-created) allocates exactly 3 blocks and reads back byte-exact |
+| G2 | `PRADYOS_E4W_G2 ext=4 dfree=4` | alternating one-block appends to `/W4.TXT` and `/W5.TXT` leave `W4` with exactly 4 extents (the goal block was taken each time) |
+| G3 | `PRADYOS_E4W_G3 size=4096 dfree=-2` | `truncate(/W3.TXT, 4096)` frees exactly 2 blocks |
+| G4 | `PRADYOS_E4W_G4 size=6000 rd=zeros` | `truncate(/W3.TXT, 6000)` grows it, and bytes 4096..5999 read as zero |
+| G5 | `PRADYOS_E4W_G5 off=12288 size=12289 gap=zeros` | a one-byte write at 12288 on the 6000-byte `/W3.TXT` zero-fills the gap |
 
-A4 and A5 are not vacuous against a missing zero-fill. A3 frees `W3`'s second and third blocks, which still hold A1's pattern bytes. The goal rule (§14.2) gives exactly those blocks back to A4 (the second block) and A5 (the third). Without the zeroing, the pattern would show through.
+G4 and G5 are not vacuous against a missing zero-fill. G3 frees `W3`'s second and third blocks, which still hold G1's pattern bytes. The goal rule (§14.2) gives exactly those blocks back to G4 (the second block) and G5 (the third). Without the zeroing, the pattern would show through.
 
-`dfree` is the change in `free_units` across the operation. The extent count in A2 comes from a new test-only probe op, `VFS_PC_E4EXT` (op 10 of `SYS_PCACHE_PROBE`). Like op 9, it returns `-EPERM` unless the boot selected `ext4w`.
+`dfree` is the change in `free_units` across the operation. The extent count in G2 comes from a new test-only probe op, `VFS_PC_E4EXT` (op 10 of `SYS_PCACHE_PROBE`). Like op 9, it returns `-EPERM` unless the boot selected `ext4w`.
 
 **New host checks after boot 1**, on the replayed copy that E3 checks. They run before E3's `rc=0` test, so a mutant reaches the arm that names its fault:
 
@@ -393,9 +393,9 @@ A4 and A5 are not vacuous against a missing zero-fill. A3 frees `W3`'s second an
 
 E3's own `e2fsck -fy rc=0` and `-fn rc=0` stay as they are, after H1-H6.
 
-**New boots 4 and 5** (after J3, on a fresh copy of the gate image):
-- Boot 4 makes one extending write of 8192 bytes to `/W6.TXT` with the crash hook armed (`[ext4] crash-after-commit seq=`).
-- Boot 5 mounts the crashed image (replay: `[ext4] replay txns=1 blocks=4 revoked=0 ok`), then prints `PRADYOS_E4W_R1 size=8192 rd=ok`.
+**New boots 5 and 6** (after E8, on a fresh copy of the gate image):
+- Boot 5 makes one extending write of 8192 bytes to `/W6.TXT` with the crash hook armed (`[ext4] crash-after-commit seq=`).
+- Boot 6 mounts the crashed image (replay: `[ext4] replay txns=1 blocks=4 revoked=0 ok`), then prints `PRADYOS_E4W_R1 size=8192 rd=ok`.
 - The host then requires `e2fsck -fn rc=0` with no `needs_recovery`, as arm R2.
 - `blocks=4` is the bitmap, the descriptor, block 0 and the inode block. It is exact, so a transaction that leaves one out fails R1's replay line.
 
@@ -408,15 +408,15 @@ E3's own `e2fsck -fy rc=0` and `-fn rc=0` stay as they are, after H1-H6.
 | W10 | the free count is changed in the in-memory superblock but not in the journaled block 0 | H3 |
 | W11 | the bitmap checksum is not recomputed | H4 |
 | W12 | the fifth-extent check is removed | E2X |
-| W13 | an extending write does not update `i_size` | A1 |
+| W13 | an extending write does not update `i_size` | G1 |
 | W14 | `i_blocks` is not updated | H5 |
-| W15 | truncate-shrink clears the bits but changes neither free count | A3 (`dfree=0`) |
+| W15 | truncate-shrink clears the bits but changes neither free count | G3 (`dfree=0`) |
 | W16 | the superblock block is not added to the transaction (it is written in place outside the journal) | R1 (`blocks=3`) |
-| W17 | truncate-grow does not zero the block it allocates | A4 |
-| W18 | an extending write does not zero-fill the gap | A5 |
+| W17 | truncate-grow does not zero the block it allocates | G4 |
+| W18 | an extending write does not zero-fill the gap | G5 |
 
 Vacuity check, written before the code (NON-NEGOTIABLE 3). On the P1 tree:
-- A1 to A5 fail, because extending writes and truncate do not exist;
+- G1 to G5 fail, because extending writes and truncate do not exist;
 - E2X in its new form fails (P1 returns `-EFBIG` for any extending write, but `free=same` needs `free_units`, which P1 lacks);
 - R1 fails, because P1's extending write is refused before the crash hook.
 
@@ -432,6 +432,10 @@ H1 to H5 pass on P1, as they must: P1 allocates nothing. Their strength comes fr
   - `-ENOSPC`, because the gate image never fills;
   - ordered-data timing for newly allocated blocks (as in §6);
   - extending or truncating a file whose last extent is uninitialised (`-EFBIG`), because mkfs and debugfs `write` do not create uninitialised extents on the gate image.
+
+### 14.5a Measured before code: block 0 stays in the transaction
+
+[Certain] Measured on a copy of the gate image (e2fsprogs 1.47.0): with only the superblock's `s_free_blocks_count` stale (debugfs `ssv free_blocks_count`, 100 below the true count), `e2fsck -fn` prints `Free blocks count wrong (2702, counted=2802).` and exits 0, but `e2fsck -fy` fixes it and exits 1. E3 requires `-fy` rc 0 on the crashed copy, whose superblock is whatever the replay left. So the superblock's free count is journaled with the bitmap, the descriptor and the inode block (§14.2), and R1's exact `blocks=4` stands. Leaving block 0 out of the transaction, as Linux does at run time, would turn E3 red after every crashed allocation; W16 is that mutant.
 
 ### 14.6 P2b outline (amended before its code)
 
