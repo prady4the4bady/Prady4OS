@@ -1269,7 +1269,7 @@ static int e4_ialloc(struct ext4_ctx *c, uint32_t g0, uint32_t *out) {
             e4_gd_set_ifree(c, d, e4_gd_ifree(c, d) - 1);     /* W24: drop this */
             uint32_t unused = e4_gd_unused(c, d);
             if (unused <= ipg && i >= ipg - unused)
-                e4_gd_set_unused(c, d, ipg - i - 1);          /* W32: drop this */
+                (void)e4_gd_set_unused; /* MUTANT W32: bg_itable_unused not updated */
             e4_ibm_csum(c, d, ibm);
             e4_gd_csum(c, g, d);
             *out = ino;
