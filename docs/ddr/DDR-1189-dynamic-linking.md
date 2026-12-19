@@ -1300,7 +1300,11 @@ change.
    changed with no drop. **Fix.** Once a driver's name operation has been
    called, the mount's entries are dropped whatever it returned, including
    on `rename_r`'s early return after removing a held destination. A drop is
-   always safe: it costs the next mapper one fill. The A6.3 table row
+   always safe: it costs the next mapper one fill. One result is left
+   alone: `unlink_r`'s result 1 (SFS removed one of several names) returns
+   before the drop, because the inode keeps its identity and its bytes, so
+   no entry can serve wrong bytes (CodeRabbit review 6421709510 on #216).
+   The A6.3 table row
    "after the driver's call succeeds" now reads "after the driver's call
    returns, whatever its result".
 
