@@ -1263,7 +1263,7 @@ static int e4_ialloc(struct ext4_ctx *c, uint32_t g0, uint32_t *out) {
             if (ino < first || ino > icount || (ibm[i >> 3] & (1u << (i & 7))))
                 continue;
             ibm[i >> 3] |= (uint8_t)(1u << (i & 7));
-            e4_gd_set_ifree(c, d, e4_gd_ifree(c, d) - 1);     /* W24: drop this */
+            /* MUTANT W24: group free inodes not lowered */
             uint32_t unused = e4_gd_unused(c, d);
             if (unused <= ipg && i >= ipg - unused)
                 e4_gd_set_unused(c, d, ipg - i - 1);          /* W32: drop this */
