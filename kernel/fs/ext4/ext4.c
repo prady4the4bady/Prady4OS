@@ -1824,7 +1824,7 @@ static int ext4_link(void *ctx, const char *old_path, const char *new_path) {
     r = -EMLINK;
     if (links >= 65000)
         goto fail;
-    wr16(fin, 0x1A, (uint16_t)(links + 1));        /* W33: drop this */
+    /* MUTANT W33: link does not raise i_links_count */
     e4_set_time(fin, 0x0C, 0x84, e4_now());
     e4_inode_csum(c, ino, fin);
     uint8_t *pin = e4_itxn(c, dino, &r);
