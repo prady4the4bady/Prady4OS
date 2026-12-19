@@ -1134,7 +1134,7 @@ static int e4_ext_append(struct ext4_ctx *c, uint32_t ino, uint8_t *in, uint32_t
     wr32(eh, 12, rd32(lf, 12));                    /* ei_block */
     wr32(eh, 16, (uint32_t)np);                    /* ei_leaf_lo */
     wr16(eh, 20, (uint16_t)(np >> 32));            /* ei_leaf_hi */
-    e4_iblocks_add(c, in, 1);                      /* W48: drop this */
+    (void)0; /* MUTANT W48: the leaf not in i_blocks */
     (*meta)++;
     r = e4_ext_add(lf, lb, pb, e4_leaf_max(c));
     if (r == 0)
