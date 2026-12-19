@@ -881,7 +881,7 @@ static int e4_free(struct ext4_ctx *c, uint64_t pb) {
         return r;
     if (!(bm[i >> 3] & (1u << (i & 7))))
         return -EIO;
-    bm[i >> 3] &= (uint8_t)~(1u << (i & 7));
+    /* MUTANT W8b: the freed block's bit stays set */
     e4_gd_set_free(c, d, e4_gd_free(c, d) + 1);
     e4_gd_csums(c, g, d, bm);
     return 0;
