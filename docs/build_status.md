@@ -8911,6 +8911,16 @@ QEMU (TCG) only, not verified on real hardware.
   clean after the replay). Mutants W8 to W18 aim at these arms.
 - `kernel.bin` 1,819,200 B. QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-19 — DDR-1218 P2a review fix (Codex on #220)
+
+- `e4_eh_ok` refused only an uninitialised *last* extent. A truncate on a
+  file with an uninitialised extent earlier in its list read that extent's
+  raw `ee_len` (32768 plus the length) and would have freed up to 32768
+  blocks the file does not own. It now refuses any uninitialised extent
+  (`-EFBIG`), as DDR-1218 §14.2 now states. Not gated (§14.5): the gate
+  image has no uninitialised extents.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-19 — DDR-1218 P2b (ext4 create, unlink, orphan list; Amendment 8)
 
 - ext4 gains `create`, `unlink`, `release` and `links` (DDR-1218 §15.1).
