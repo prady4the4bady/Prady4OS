@@ -296,9 +296,11 @@ rule (no freeing while a snapshot exists) and records it.
   and the inode block, then drops the orphan entry, so the overflow records
   and runs stay allocated with nothing left for this kernel to retry
   (CodeRabbit on `ade5913`, answered on #214). Free capacity is lost; no
-  other file's data is exposed. Preventing it needs an incompatible feature
-  bit, a format decision for the operator (§2.10 C keeps `SFS_FEAT_XEXT`
-  advisory).
+  other file's data is exposed. No new feature bit can prevent it: the older
+  kernel never reads `features` at mount (§1), so it would ignore the bit.
+  Prevention needs a mechanism the older kernel or the boot path enforces
+  (for example A/B rollback refusing an older slot on a volume with overflow
+  records), which is an operator decision (CodeRabbit 4974929083 on #215).
 
 ## 5. Size
 

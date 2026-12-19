@@ -2194,7 +2194,7 @@ without them; each has a concrete "build before" trigger so it is not forgotten.
 | **Kernel-self W^X** (kernel text RX, kernel data NX) | bootloader maps the kernel image RWX; user W^X is fully enforced | kernel-hardening pass (remap kernel sections after boot) |
 | **COW fork** | none yet (fork lands in 5b as copy-all-pages; COW after) | memory-heavy fork workloads |
 | **Process reaping / AS teardown on exit** | `vmm_destroy_address_space` exists + used on load-failure paths; an exited user process leaks its AS + kernel stack until a reaper | PID-1 orphan reaper (5d) |
-| **Dynamic linking** | musl's `ld.so`/`libc.so` loads a dynamically linked program with `DT_NEEDED` libraries (C1.6 P3b, DDR-1189 A5, #166; `smoke-dynlink` arms D, E, G); before it, static PIE and `PT_INTERP` loading (A2, A3) | shared text pages (P4, needs C2.1); `dlopen` after start-up, `pread`, `$ORIGIN` |
+| **Dynamic linking** | musl's `ld.so`/`libc.so` loads a dynamically linked program with `DT_NEEDED` libraries (C1.6 P3b, DDR-1189 A5, #166; `smoke-dynlink` arms D, E, G); before it, static PIE and `PT_INTERP` loading (A2, A3); shared text pages (C1.6 P4, DDR-1189 A6, #216; arms H1–H5) | `dlopen` after start-up, `pread`, `$ORIGIN` |
 | **UEFI / OVMF boot path** | legacy BIOS/MBR path complete | ARM64 / RISC-V variants (Layer 1) |
 | **AVX-512 asm + IPC zero-copy (VMOVDQU)** | scalar paths | performance-hardening pass |
 | **Larger/relocating kernel loader** | Stage 2 loads 256 KiB (8×64 sectors) to 0x10000 | kernel exceeds ~256 KiB, or moving the kernel off low memory |
