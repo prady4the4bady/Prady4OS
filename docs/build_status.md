@@ -9029,7 +9029,7 @@ QEMU (TCG) only, not verified on real hardware.
 
 - `ext4_rename` checks `e4_reclaim_ok` on a last-link destination, held or
   not, before its first write (`-EFBIG`, nothing written otherwise).
-- `rename_r` stops with `-EIO` when its source or destination preflight
-  open returns `-EIO`.
+- `rename_r` stops with `-EIO` or `-ENOMEM` when its source or destination
+  preflight open returns either.
 - Not gated (no such file in the gate image, no block-device fault
   injection). QEMU (TCG) only, not verified on real hardware.
