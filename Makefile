@@ -1318,7 +1318,7 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	TIMEOUT_S=120 QEMU_PROBES=ext4w QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot1.log KEEP_SERIAL=1 \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_E1 mode=0600 r=0 .\nPRADYOS_E4W_E2 wr=4096 rd=ok .\nPRADYOS_E4W_E2X r=-27 .\nPRADYOS_E4W_ARMED r=0 .\n[ext4] crash-after-commit seq=')" \
-	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] replay\n[ext4] read-only')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] replay\n[ext4] read-only\n[ext4] journal aborted')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@: ---- host, on a copy: J1, E3, E4
 	cp $(EXT4W_IMG) build/ext4-crash.img
@@ -1341,7 +1341,7 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	TIMEOUT_S=120 QEMU_PROBES=ext4w2 QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot2.log KEEP_SERIAL=1 \
 	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=1 blocks=1 revoked=0 ok\nPRADYOS_E4W_J2 mode=0604 .\nPRADYOS_E4W_E6 mode=0640 r=0 .\nPRADYOS_E4W_DONE phase=2 .')" \
-	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only\n[ext4] journal aborted')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@rc=0; e2fsck -fn $(EXT4W_IMG) > $(E4W_D)/e5-fsck.txt 2>&1 || rc=$$?; \
 	  f=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^Filesystem features: *//p'); \
@@ -1360,7 +1360,7 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	TIMEOUT_S=120 QEMU_PROBES=ext4w2 QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot3.log KEEP_SERIAL=1 \
 	EXTRA_SENTINEL="$$(printf '[ext4] replay txns=3 blocks=1 revoked=1 ok\nPRADYOS_E4W_J3 w1=E w2=B .\nPRADYOS_E4W_DONE phase=2 .')" \
-	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\nreplay FAILED\n[ext4] read-only\n[ext4] journal aborted')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[ext4w] PASS: E1 E2 E2X C1 J1 E3 E4 J2 E6 E5 J3"
 

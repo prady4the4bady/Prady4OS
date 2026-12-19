@@ -51,6 +51,7 @@
 
 struct e4j {                   /* DDR-1218: one per writable mount */
     int      on;               /* 1: the mount is writable */
+    int      abort;            /* DDR-1218 A3: 1 after a failed commit */
     uint32_t fsseed;           /* crc32c(~0, s_uuid) (§2.2) */
     uint32_t jseed;            /* crc32c(~0, journal s_uuid) (§2.3) */
     uint32_t first, maxlen;    /* journal s_first, s_maxlen */
@@ -358,7 +359,9 @@ void ext4_arm_crash(void) {
 }
 
 /* §2.3 steps 3 to 6 for the running transaction (step 2, the data, is the
- * caller's, before this). 0 or -EIO; the transaction is dropped either way. */
+ * caller's, before this). 0 or -EIO; the transaction is dropped either way.
+ * A3: any -EIO aborts the journal; nothing more is written until remount,
+ * whose replay recovers the transaction if its commit block reached disk. */
 static int e4j_commit(struct ext4_ctx *c) {
     int r = -EIO;
     uint32_t T = c->j.seq;
@@ -424,6 +427,12 @@ static int e4j_commit(struct ext4_ctx *c) {
     /* step 6 */
     r = e4j_close(c);
 out:
+    if (r != 0) {                                 /* DDR-1218 A3 */
+        c->j.abort = 1;
+        kline k; kline_init(&k);
+        kline_s(&k, "[ext4] journal aborted: read-only until remount\r\n");
+        kline_emit(&k);
+    }
     pmm_free_page(dpg);
     e4j_drop(c);
     return r;
@@ -873,7 +882,7 @@ static int ext4_getattr(void *ctx, const struct vfs_file *f, uint32_t *mode,
  * mount (DDR-1216 P2's answer, which smoke-vfs W5 still asserts). */
 static int ext4_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
     struct ext4_ctx *c = (struct ext4_ctx *)ctx;
-    if (!c->j.on)
+    if (!c->j.on || c->j.abort)                   /* DDR-1218 A3 */
         return -EROFS;
     uint32_t ino = (uint32_t)f->cookie;
     uint64_t blk;
@@ -896,7 +905,7 @@ static int ext4_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
  * an uninitialised extent needs allocation (P2): -EFBIG. */
 static int ext4_write(void *ctx, struct vfs_file *f, uint64_t off, const void *buf, uint32_t len) {
     struct ext4_ctx *c = (struct ext4_ctx *)ctx;
-    if (!c->j.on)
+    if (!c->j.on || c->j.abort)                   /* DDR-1218 A3 */
         return -EROFS;
     if (len == 0)
         return 0;

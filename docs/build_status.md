@@ -8849,3 +8849,14 @@ QEMU (TCG) only, not verified on real hardware.
   warnings; `kernel.bin` 1,794,624 B; smoke-fs-ext4w PASS (all 11 arms; J2
   `[ext4] replay txns=1 blocks=1 revoked=0 ok`, J3 `txns=3 blocks=1
   revoked=1 ok`, `w1=E w2=B`).
+
+## 2026-12-19 — DDR-1218 Amendment 3 (review of #218)
+
+- Any I/O failure inside `e4j_commit` now aborts the journal
+  (`c->j.abort`): one `[ext4] journal aborted: read-only until remount`
+  line, then `-EROFS` for `fchmod` and writes. Nothing more is written, so
+  the next mount's replay recovers a transaction whose commit block reached
+  disk. Before, the mount stayed writable and the next transaction
+  overwrote the only recovery copy (Codex, #218).
+- `smoke-fs-ext4w` forbids `[ext4] journal aborted` in all three boots.
+- Not gated: the abort itself (QEMU cannot fail a block write on request).
