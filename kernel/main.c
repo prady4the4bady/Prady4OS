@@ -3845,10 +3845,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * VFS_PC_E4CRASH probe op both need it). Phase 1 ends in the
                  * crash hook; phase 2 checks what the mount replayed. */
                 if (probe_enabled("ext4w") || probe_enabled("ext4w2") || probe_enabled("ext4w3") ||
-                    probe_enabled("ext4w4")) {
+                    probe_enabled("ext4w4") || probe_enabled("ext4w5")) {
                     const char *pn = probe_enabled("ext4w2") ? "e4wtest2"   /* A7: ext4w3 */
                                    : probe_enabled("ext4w3") ? "e4wtest3"
                                    : probe_enabled("ext4w4") ? "e4wtest4"   /* A8 */
+                                   : probe_enabled("ext4w5") ? "e4wtest5"   /* A12 */
                                    : "e4wtest1";
                     struct tcb *ew = probe_spawn(pn, "E4WTEST");
                     if (ew) {

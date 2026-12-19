@@ -8996,3 +8996,24 @@ QEMU (TCG) only, not verified on real hardware.
   that stops the descent (W50) reds X2 itself, not X1B (§18.3 correction).
 - `kernel.bin` 1,839,680 B (local build). QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-19 — DDR-1218 P3d (ext4 read-side checksum checks; Amendment 12)
+
+- With `metadata_csum` set, ext4 now checks the checksum of every inode,
+  directory block (when it has a tail), extent leaf, block bitmap and inode
+  bitmap it reads from disk (DDR-1218 §19). A mismatch prints
+  `[ext4] checksum mismatch <inode|dir|leaf|bitmap|ibitmap> <n>` and the
+  call fails with `-EIO`; inside a transaction it also aborts the journal.
+  An inode is checked once per transaction (newly allocated inodes are not
+  checked). Bitmaps marked BLOCK_UNINIT or INODE_UNINIT are skipped. The
+  seed is `s_checksum_seed` when CSUM_SEED is set, else crc32c of the UUID.
+- `sys_open` reports every failed open as `-2`, so V1 and V2 expect `r=-2`;
+  the kernel line names the real cause (§19 correction).
+- `smoke-fs-ext4w` boot 9 (phase 5, probe `e4wtest5`): host faults on
+  `/V1.TXT` (inode), `/VD` (directory block tail), `/XB.TXT` (leaf tail) and
+  the group-0 block bitmap checksum, each confirmed by `e2fsck -fn`; guest
+  arms V0, V4, V1, V2, V3, V5. Mutants W53 to W57 aim at these arms.
+- `smoke-probepack` expects 13 probes. New host helper
+  `tools/ci/flip_byte.py`.
+- `kernel.bin` 1,843,776 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
