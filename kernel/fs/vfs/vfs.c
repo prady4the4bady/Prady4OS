@@ -2130,7 +2130,7 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
             spin_unlock_irqrestore(&g_ino_lk, fl);
         }
     }
-    tc_drop_mount(mi);                    /* DDR-1189 A6.3 (D9e), A6.8 item 4 */
+    /* D9e: rename_r does not drop the mount's text-cache entries */
     mnt_unlock(m);
     return r;
 }
