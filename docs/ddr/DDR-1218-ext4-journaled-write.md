@@ -371,7 +371,7 @@ The gate stays one gate on shard 5. Boot 1 gains guest arms, the host gains chec
 | Arm | Line | Proves |
 |---|---|---|
 | G1 | `PRADYOS_E4W_G1 wr=10000 size=10000 rd=ok dfree=3` | an extending write into the empty `/W3.TXT` (host-created) allocates exactly 3 blocks and reads back byte-exact |
-| G2 | `PRADYOS_E4W_G2 ext=4 dfree=4` | alternating one-block appends to `/W4.TXT` and `/W5.TXT` leave `W4` with exactly 4 extents (the goal block was taken each time) |
+| G2 | `PRADYOS_E4W_G2 ext=4 dfree=8` | four rounds of one-block appends, `/W4.TXT` then `/W5.TXT`, use 8 blocks and leave `W4` with exactly 4 extents (its goal block was taken each time) |
 | G3 | `PRADYOS_E4W_G3 size=4096 dfree=-2` | `truncate(/W3.TXT, 4096)` frees exactly 2 blocks |
 | G4 | `PRADYOS_E4W_G4 size=6000 rd=zeros` | `truncate(/W3.TXT, 6000)` grows it, and bytes 4096..5999 read as zero |
 | G5 | `PRADYOS_E4W_G5 off=12288 size=12289 gap=zeros` | a one-byte write at 12288 on the 6000-byte `/W3.TXT` zero-fills the gap |
@@ -394,10 +394,12 @@ G4 and G5 are not vacuous against a missing zero-fill. G3 frees `W3`'s second an
 E3's own `e2fsck -fy rc=0` and `-fn rc=0` stay as they are, after H1-H6.
 
 **New boots 5 and 6** (after E8, on a fresh copy of the gate image):
-- Boot 5 makes one extending write of 8192 bytes to `/W6.TXT` with the crash hook armed (`[ext4] crash-after-commit seq=`).
-- Boot 6 mounts the crashed image (replay: `[ext4] replay txns=1 blocks=4 revoked=0 ok`), then prints `PRADYOS_E4W_R1 size=8192 rd=ok`.
+- Boot 5 runs a third build of the probe, phase 3 (`QEMU_PROBES=ext4w3`, pack name `e4wtest3`). It arms the crash hook and makes one extending write of 8192 bytes to `/W6.TXT` (`[ext4] crash-after-commit seq=`). `VFS_PC_E4CRASH` and `VFS_PC_E4EXT` accept `ext4w3` as well as `ext4w`.
+- Boot 6 mounts the crashed image (replay: `[ext4] replay txns=1 blocks=4 revoked=0 ok`) and runs phase 2, which now also prints `PRADYOS_E4W_R1 size=<n> rd=ok|bad` for `/W6.TXT`. Every phase-2 boot prints the line; only boot 6's sentinel requires `size=8192 rd=ok`.
 - The host then requires `e2fsck -fn rc=0` with no `needs_recovery`, as arm R2.
 - `blocks=4` is the bitmap, the descriptor, block 0 and the inode block. It is exact, so a transaction that leaves one out fails R1's replay line.
+
+**Gate image and probe pack.** `ext4w-image` gains empty `/W3.TXT` to `/W6.TXT` (the earlier arms find their blocks with `debugfs bmap`, so moved block numbers change nothing). Truncate is `SYS_FTRUNCATE` (94). The probe pack grows from 10 to 11 programs (`e4wtest3`), so smoke-probepack's exact count becomes `n=11`.
 
 ### 14.4 Mutants (P2a), each on its own arm
 
