@@ -20,6 +20,7 @@
 #include "console.h"   /* DDR-1218: [ext4] replay / crash lines */
 #include "rtc.h"       /* DDR-1218: inode timestamps */
 #include "sched.h"     /* DDR-1218: yield() in the crash hook */
+#include "spinlock.h"  /* DDR-1218 A5: the writable-device set */
 
 #define EXT4_MAGIC          0xEF53u
 #define EXT4_ROOT_INO       2u
@@ -491,7 +492,8 @@ static int e4j_pass(struct ext4_ctx *c, int pass, uint32_t *ntx, uint32_t *nblk,
                 if (pass == 2 && !bad) {
                     int revoked = 0;
                     for (uint32_t k = 0; k < *nrv; k++)
-                        if (rv[k].blk == home && seq <= rv[k].seq) revoked = 1;
+                        if (rv[k].blk == home && (int32_t)(rv[k].seq - seq) >= 0)
+                            revoked = 1;    /* A5: JBD2 tid_geq, wrap-aware */
                     if (!revoked) {
                         if (fl & JBD2_TAG_ESCAPE) wbe32(db, 0, JBD2_MAGIC);
                         if (e4_write_block(c, home, db) != 0)
@@ -598,6 +600,42 @@ static uint32_t e4_now(void) {
 /* §2.1 and §2.3: decide whether the volume is writable, replay if needed and
  * switch the journal to checksum v3. Leaves c->j.on 0 (read-only) on any
  * refusal; never fails the mount itself. */
+/* DDR-1218 A5 §12.3: a time and, when the inode has room for it, its extra
+ * field: the epoch (bits 32-33, as ext4_encode_extra_time gives for an
+ * unsigned 32-bit RTC value) with nanoseconds 0. */
+static void e4_set_time(uint8_t *in, uint32_t sec_off, uint32_t extra_off, uint32_t now) {
+    wr32(in, (int)sec_off, now);
+    if (128u + rd16(in, 0x80) >= extra_off + 4u)
+        wr32(in, (int)extra_off, now >= 0x80000000u ? 1u : 0u);
+}
+
+/* DDR-1218 A5 §12.2: the devices a live context holds writable. A second
+ * mount of one of them stays read-only, so a volume has one journal owner. */
+#define E4_WR_MAX 4
+static spinlock_t g_e4_wrlk = SPINLOCK_INIT;
+static struct blk_device *g_e4_wr[E4_WR_MAX];
+
+static const char *e4_wr_claim(struct blk_device *bd) {
+    const char *why = 0;
+    int free_slot = -1;
+    uint64_t fl = spin_lock_irqsave(&g_e4_wrlk);
+    for (int i = 0; i < E4_WR_MAX; i++) {
+        if (g_e4_wr[i] == bd) why = "already writable";
+        else if (!g_e4_wr[i] && free_slot < 0) free_slot = i;
+    }
+    if (!why && free_slot < 0) why = "too many writable";
+    if (!why) g_e4_wr[free_slot] = bd;
+    spin_unlock_irqrestore(&g_e4_wrlk, fl);
+    return why;
+}
+
+static void e4_wr_release(struct blk_device *bd) {
+    uint64_t fl = spin_lock_irqsave(&g_e4_wrlk);
+    for (int i = 0; i < E4_WR_MAX; i++)
+        if (g_e4_wr[i] == bd) g_e4_wr[i] = 0;
+    spin_unlock_irqrestore(&g_e4_wrlk, fl);
+}
+
 static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
     struct e4j *j = &c->j;
     uint8_t *sb = blk0 + 1024;
@@ -605,6 +643,7 @@ static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
     uint16_t state = rd16(sb, 0x3A);
     const char *why = "geometry";                 /* the one line a refusal prints */
     uint64_t ipg = 0, jpg = 0;
+    int claimed = 0;
     if (c->block_size != 4096 || c->inode_size != 256 || !c->bd->write || !c->bd->flush)
         goto no;
     why = "features";
@@ -616,6 +655,10 @@ static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
     why = "checksum type";
     if (sb[0x175] != 1)                           /* s_checksum_type: crc32c */
         goto no;
+    why = e4_wr_claim(c->bd);                     /* A5: before any replay */
+    if (why)
+        goto no;
+    claimed = 1;
     why = "journal inode";
     ipg = pmm_alloc_page();
     jpg = pmm_alloc_page();
@@ -692,6 +735,7 @@ no2:
     j->sbpg = 0;
     j->jsbpg = 0;
 no:
+    if (claimed) e4_wr_release(c->bd);
     if (ipg) pmm_free_page(ipg);
     if (jpg) pmm_free_page(jpg);
     kputs("[ext4] read-only: ");
@@ -852,6 +896,7 @@ static void ext4_umount(void *ctx) {
     if (c->j.on) {                     /* DDR-1218 */
         pmm_free_page(c->j.sbpg);
         pmm_free_page(c->j.jsbpg);
+        e4_wr_release(c->bd);          /* A5 */
     }
     kfree(c);
 }
@@ -898,7 +943,7 @@ static int ext4_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
         return -EIO;
     uint8_t *in = b + off;
     wr16(in, 0, (uint16_t)((rd16(in, 0) & ~07777u) | (mode & 07777u)));
-    wr32(in, 0x0C, e4_now());                     /* i_ctime */
+    e4_set_time(in, 0x0C, 0x84, e4_now());        /* i_ctime, A5 */
     e4_inode_csum(c, ino, in);                    /* W1: drop this */
     return e4j_commit(c);
 }
@@ -957,8 +1002,8 @@ static int ext4_write(void *ctx, struct vfs_file *f, uint64_t off, const void *b
     if (!b)
         goto out;
     uint32_t now = e4_now();
-    wr32(b + ioff, 0x0C, now);                    /* i_ctime */
-    wr32(b + ioff, 0x10, now);                    /* i_mtime */
+    e4_set_time(b + ioff, 0x0C, 0x84, now);       /* i_ctime, A5 */
+    e4_set_time(b + ioff, 0x10, 0x88, now);       /* i_mtime, A5 */
     e4_inode_csum(c, ino, b + ioff);
     r = e4j_commit(c);
     if (r == 0)

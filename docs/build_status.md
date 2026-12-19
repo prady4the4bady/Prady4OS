@@ -8871,3 +8871,16 @@ QEMU (TCG) only, not verified on real hardware.
   `PRADYJ4` (boot 3's replay line `txns=4 blocks=2 revoked=1`), and the new
   host arm J4 checks the label and `e2fsck -fn` after boot 3. Mutant W19
   (re-read removed) targets J4.
+
+## 2026-12-19 — DDR-1218 Amendment 5 (CodeRabbit on #218)
+
+- Revoke order uses JBD2's wrap-aware `tid_geq`. J3's setup first sets the
+  journal to sequence `0xFFFFFFFE` (new host helper
+  `tools/ci/jsb_setseq.py`), so its revoke in sequence 0 cancels a block
+  logged in `0xFFFFFFFF`.
+- A second ext4 mount of a device already held writable stays read-only
+  (`[ext4] read-only: already writable`). Not gated.
+- `fchmod` and writes also write the extra field (epoch, nanoseconds 0) of
+  each time. New host arm E7: `/W1.TXT` is given epoch 1 before boot 1, and
+  its ctime and mtime must read before 2100 afterwards.
+- The cache-after-failed-write finding is recorded in §12.4, not changed.
