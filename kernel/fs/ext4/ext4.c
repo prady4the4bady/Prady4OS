@@ -695,8 +695,15 @@ static void e4j_init(struct ext4_ctx *c, uint8_t *blk0, uint64_t blk0pg) {
         goto no;
     j->first = be32(jsb, 0x14);
     j->maxlen = be32(jsb, 0x10);
-    if (j->maxlen > j->jlen || j->first == 0 || j->first + E4J_MAX + 2 > j->maxlen)
+    if (j->maxlen > j->jlen)
         goto no;
+    why = "journal geometry";                     /* DDR-1218 A6 */
+    if (j->first == 0 || j->first >= j->maxlen || j->maxlen - j->first < E4J_MAX + 2)
+        goto no;
+    uint32_t jstart = be32(jsb, 0x1C);
+    if (jstart != 0 && (jstart < j->first || jstart >= j->maxlen))
+        goto no;
+    why = "journal superblock";
     j->jseed = crc32c(~0u, jsb + 0x30, 16);
     j->fsseed = crc32c(~0u, sb + 0x68, 16);
     if (jinc & JBD2_IN_CSUM_V3) {

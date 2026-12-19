@@ -8884,3 +8884,9 @@ QEMU (TCG) only, not verified on real hardware.
   each time. New host arm E7: `/W1.TXT` is given epoch 1 before boot 1, and
   its ctime and mtime must read before 2100 afterwards.
 - The cache-after-failed-write finding is recorded in §12.4, not changed.
+
+## 2026-12-19 — DDR-1218 Amendment 6 (CodeRabbit thread 4986938251 on #218)
+
+- `e4j_init` refuses a journal whose `s_first` is 0, at or past `s_maxlen`, or leaves fewer than `E4J_MAX + 2` blocks (`s_maxlen - s_first`, no 32-bit wrap), and a nonzero `s_start` outside `[s_first, s_maxlen)`. Refusal line `[ext4] read-only: journal geometry`.
+- New arm E8 (boot 4 of `smoke-fs-ext4w`): `s_first = 0xFFFFFFF0` with a valid v3 checksum must be refused. `tools/ci/jsb_setseq.py` takes an optional `FIRST`. Mutant W22 aims at E8.
+- The `s_start` refusal is not gated (DDR-1218 §6). QEMU (TCG) only, not verified on real hardware.

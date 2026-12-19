@@ -1307,7 +1307,8 @@ smoke-fs-ext4: $(IMG) fat-image sfs-image ext4-image
 # (J1), the result is consistent (E3), and E1/E2 reached their homes (E4).
 # Boot 2 mounts the crashed image itself: PRADYOS replays it (J2), writes again
 # (E6), and the host sees a closed, consistent volume (E5). Boot 3 mounts a
-# fresh image whose journal debugfs wrote, with a revoke (J3).
+# fresh image whose journal debugfs wrote, with a revoke (J3). Boot 4 mounts
+# a fresh image whose journal s_first is 0xFFFFFFF0: refused (E8, A6).
 # Every boot names its ext4 image through QEMU_EXT4_IMG (DDR-1218 §3.1).
 E4W_D := build/gatelogs/ext4w
 smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
@@ -1381,7 +1382,17 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  rc=0; e2fsck -fn $(EXT4W_IMG) > $(E4W_D)/j4-fsck.txt 2>&1 || rc=$$?; \
 	  [ "$$l" = "PRADYJ4" ] && [ $$rc -eq 0 ] || { echo "[ext4w] FAIL J4: label=$$l e2fsck -fn rc=$$rc after boot 3's replay"; cat $(E4W_D)/j4-fsck.txt; exit 1; }; \
 	  echo "[ext4w] J4 ok: the replayed block 0 kept its label PRADYJ4, e2fsck -fn rc=0"
-	@echo "[ext4w] PASS: E1 E2 E2X C1 J1 E3 E4 E7 J2 E6 E5 J3 J4"
+	@: ---- boot 4: DDR-1218 A6 E8, journal s_first 0xFFFFFFF0, checksum valid
+	$(MAKE) --no-print-directory ext4w-image
+	@python3 -I tools/ci/jsb_setseq.py $(EXT4W_IMG) 1 0xFFFFFFF0 || { echo "[ext4w] FAIL E8 setup: journal s_first"; exit 1; }; \
+	  echo "[ext4w] E8 setup: journal s_first=0xFFFFFFF0, checksum recomputed"
+	TIMEOUT_S=120 QEMU_EXT4_IMG=$(EXT4W_IMG) \
+	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot4.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '[ext4] read-only: journal geometry')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\n[ext4] replay\n[ext4] journal aborted')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[ext4w] E8 ok: s_first=0xFFFFFFF0 refused, mount read-only"
+	@echo "[ext4w] PASS: E1 E2 E2X C1 J1 E3 E4 E7 J2 E6 E5 J3 J4 E8"
 
 smoke-rootmount: $(IMG) fat-image sfs-image ext4-image
 	TIMEOUT_S=90 \
