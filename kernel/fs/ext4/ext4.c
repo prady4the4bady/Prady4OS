@@ -807,9 +807,7 @@ static void e4_gd_set_free(struct ext4_ctx *c, uint8_t *d, uint32_t v) {
 /* §14.2: the bitmap's checksum into the descriptor, then the descriptor's. */
 static void e4_gd_csums(struct ext4_ctx *c, uint32_t g, uint8_t *d, const uint8_t *bm) {
     uint32_t cs = crc32c(c->j.fsseed, bm, rd32(e4_sb(c), 0x24) / 8);  /* clusters/group */
-    wr16(d, 0x18, (uint16_t)cs);
-    if (c->desc_size >= 0x3C)
-        wr16(d, 0x38, (uint16_t)(cs >> 16));
+    (void)cs; /* MUTANT W11: bitmap checksum not recomputed */
     uint8_t le[4];
     wr32(le, 0, g);
     wr16(d, 0x1E, 0);
