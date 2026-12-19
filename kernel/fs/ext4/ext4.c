@@ -1616,7 +1616,7 @@ static int e4_rmdir_free(struct ext4_ctx *c, uint32_t dino, uint8_t *pin, uint32
     if (!eh)
         return -EIO;
     int64_t freed = 0;
-    int r = e4_trim(c, eh, 0, &freed);             /* W43: skip this */
+    int r = 0; (void)e4_trim; /* MUTANT W43: blocks not freed */
     if (r == 0)
         r = e4_sb_account(c, -freed);
     if (r == 0)
