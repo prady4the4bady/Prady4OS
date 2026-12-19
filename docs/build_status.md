@@ -9021,3 +9021,40 @@ QEMU (TCG) only, not verified on real hardware.
   that stops the descent (W50) reds X2 itself, not X1B (§18.3 correction).
 - `kernel.bin` 1,839,680 B (local build). QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-19 — DDR-1218 §15.9 (CodeRabbit findings on #222)
+
+- A last-link unlink, held or not, first checks that the inode can be
+  freed (`e4_reclaim_ok`: extents P2b can trim, no external xattr block);
+  otherwise it returns `-EFBIG` with nothing written. `e4_inode_free` uses
+  the same test, so an `i_file_acl` block is never leaked.
+- `ext4_open` returns `-EIO` when the lookup failed on a read (root and
+  child inode reads now set the lookup error too); `vfs_unlink` stops with
+  `-EIO` when its preflight open does, instead of treating the file as not
+  open.
+- A writable mount needs the `filetype` feature (else read-only,
+  `features`), so byte 7 of a new dirent is always the file type.
+- Release stops with `-EIO` when it cannot read an orphan-list entry,
+  instead of freeing an inode still linked from the list.
+- `fstat` keeps an ext4 link count of 0 (an unlinked open file).
+- `smoke-fs-ext4w` N5 and O3 fail with `inspection failed` when
+  `dumpe2fs -h` returns nonzero.
+- Not gated (no block-device fault injection; no such file or second image
+  in the gate). `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §16.6 (§15.9 fixes carried to rename)
+
+- `ext4_rename` checks `e4_reclaim_ok` on a last-link destination, held or
+  not, before its first write (`-EFBIG`, nothing written otherwise).
+- `rename_r` stops with `-EIO` when its source or destination preflight
+  open returns `-EIO`.
+- Not gated (no such file in the gate image, no block-device fault
+  injection). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §18.7 (§15.9 merged into P3c)
+
+- `e4_reclaim_ok` takes the context and asks `e4_feh`, so it accepts exactly
+  the inodes `e4_ftrim` can free (depth 0, or depth 1 with one leaf), then
+  refuses an `i_file_acl` block as in P2b. Not gated at depth 1 (no arm
+  removes a depth-1 file). QEMU (TCG) only, not verified on real hardware.
