@@ -1489,7 +1489,29 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  if dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | grep -q 'First orphan inode'; then echo "[ext4w] FAIL O3: the orphan list is not empty"; exit 1; fi; \
 	  if grep -q 'does not match checksum\|descriptor checksums are invalid\|Block bitmap differences\|Free blocks count wrong\|Inode bitmap differences\|Free inodes count wrong\|invalid unused inodes count\|passes checks but fails checksum\|Unattached inode\|i_blocks is' $(E4W_D)/o3-fsck.txt; then echo "[ext4w] FAIL O3: e2fsck -fn reported a fault"; cat $(E4W_D)/o3-fsck.txt; exit 1; fi; \
 	  echo "[ext4w] O3 ok: e2fsck -fn rc=0 and clean, no orphan, no needs_recovery"
-	@echo "[ext4w] PASS: E1 E2 G1 G2 E2X G3 G4 G5 N1 N2 N3 N4 C1 N5 J1 H9 H4 H12 H1 H7 H2 H3 H8 H11 H5 H10 H13 H6 E3 E4 N6 E7 J2 E6 E5 J3 J4 E8 R1 R2 O1 O2 O3"
+	@: ---- boot 8b: DDR-1218 §15.8 O4 O5, a cyclic orphan list is refused before anything is freed
+	@debugfs -w -R 'write /dev/null /CY.TXT' $(EXT4W_IMG) > $(E4W_D)/o4-mk.txt 2>&1; \
+	  ci=$$(debugfs -R 'stat /CY.TXT' $(EXT4W_IMG) 2>/dev/null | sed -n 's/^Inode: *\([0-9]*\).*/\1/p'); \
+	  [ -n "$$ci" ] || { echo "[ext4w] FAIL O4: /CY.TXT was not made"; cat $(E4W_D)/o4-mk.txt; exit 1; }; \
+	  printf 'sif /CY.TXT links_count 0\nsif /CY.TXT dtime %s\nunlink /CY.TXT\nssv last_orphan %s\n' $$ci $$ci > $(E4W_D)/o4-cmds.txt; \
+	  debugfs -w -f $(E4W_D)/o4-cmds.txt $(EXT4W_IMG) >> $(E4W_D)/o4-mk.txt 2>&1; \
+	  n=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^First orphan inode: *//p'); \
+	  [ "$$n" = "$$ci" ] || { echo "[ext4w] FAIL O4: the host did not make the cycle (first orphan=$$n, inode $$ci)"; cat $(E4W_D)/o4-mk.txt; exit 1; }; \
+	  echo $$ci > $(E4W_D)/o4-ino.txt; \
+	  echo "[ext4w] O4 setup: inode $$ci links 0, its orphan link names itself, and it is the first orphan"
+	TIMEOUT_S=120 QEMU_EXT4_IMG=$(EXT4W_IMG) \
+	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot8b.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '[ext4] orphan list cycle ino=\n[ext4] read-only: orphan list')" \
+	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] orphans freed\n[ext4] replay\n[ext4] journal aborted')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[ext4w] O4 ok: the mount named the cycle and stayed read-only, freeing nothing"
+	@ci=$$(cat $(E4W_D)/o4-ino.txt); \
+	  t=$$(debugfs -R "testi <$$ci>" $(EXT4W_IMG) 2>&1); \
+	  n=$$(dumpe2fs -h $(EXT4W_IMG) 2>/dev/null | sed -n 's/^First orphan inode: *//p'); \
+	  case "$$t" in *"is marked in use"*) ;; *) echo "[ext4w] FAIL O5: inode $$ci was freed ($$t)"; exit 1;; esac; \
+	  [ "$$n" = "$$ci" ] || { echo "[ext4w] FAIL O5: the first orphan moved to $$n"; exit 1; }; \
+	  echo "[ext4w] O5 ok: inode $$ci is still in use and still the first orphan"
+	@echo "[ext4w] PASS: E1 E2 G1 G2 E2X G3 G4 G5 N1 N2 N3 N4 C1 N5 J1 H9 H4 H12 H1 H7 H2 H3 H8 H11 H5 H10 H13 H6 E3 E4 N6 E7 J2 E6 E5 J3 J4 E8 R1 R2 O1 O2 O3 O4 O5"
 
 smoke-rootmount: $(IMG) fat-image sfs-image ext4-image
 	TIMEOUT_S=90 \
