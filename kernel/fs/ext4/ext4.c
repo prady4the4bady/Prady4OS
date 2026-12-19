@@ -2152,7 +2152,7 @@ static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
     db[bs - 5] = 0xDE;
     e4_dir_csum(c, ino, in, db);
     e4_inode_csum(c, ino, in);
-    r = e4_dirs_add(c, ino, 1);                    /* W40: skip this */
+    r = 0; /* MUTANT W40: bg_used_dirs_count not raised */
     if (r != 0)
         goto fail;
     uint16_t pl = rd16(pin, 0x1A);
