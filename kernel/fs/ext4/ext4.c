@@ -1611,8 +1611,7 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
             uint8_t *sb = e4_sb_txn(c, &r);
             if (!sb)
                 goto fail;
-            wr32(fin, 0x14, rd32(sb, 0xE8));       /* W31: drop these two */
-            wr32(sb, 0xE8, ino);
+            /* MUTANT W31: a held unlink does not list the inode */
             e4_sb_csum_at(sb);
         }
         e4_set_time(fin, 0x0C, 0x84, e4_now());
