@@ -88,6 +88,7 @@ struct ext4_ctx {
     int      is64;
     uint64_t blkbuf;               /* one block scratch (PMM page)               */
     uint64_t inobuf;               /* one block scratch for inode reads          */
+    int      lkerr;                /* §15.8: the last lookup failed on a read    */
     struct e4j j;                  /* DDR-1218: journal state                    */
 };
 
@@ -215,7 +216,10 @@ static uint32_t e4_dir_lookup(struct ext4_ctx *c, const uint8_t *dir_inode,
     for (uint64_t lb = 0; lb < nblocks; lb++) {
         uint64_t pb = e4_bmap(dir_inode, (uint32_t)lb);
         if (!pb) continue;
-        e4_read_block(c, pb, bb);
+        if (e4_read_block(c, pb, bb) != 0) {   /* §15.8: never scan a stale block */
+            c->lkerr = 1;
+            return 0;
+        }
         uint32_t off = 0;
         while (off + 8 <= c->block_size) {
             uint32_t ino = rd32(bb, off);
@@ -238,6 +242,7 @@ static uint32_t e4_dir_lookup(struct ext4_ctx *c, const uint8_t *dir_inode,
 /* Resolve an absolute path to an inode number (0 on failure); fills *is_dir. */
 static uint32_t e4_resolve(struct ext4_ctx *c, const char *path, uint8_t *inode_out, int *is_dir) {
     uint32_t ino = EXT4_ROOT_INO;
+    c->lkerr = 0;
     if (e4_read_inode(c, ino, inode_out) != 0)
         return 0;
     while (*path == '/') path++;
@@ -1444,6 +1449,8 @@ static int e4_parent(struct ext4_ctx *c, const char *path, uint8_t *din, uint32_
     pp[k] = 0;
     int isd = 0;
     *dino = e4_resolve(c, pp, din, &isd);
+    if (!*dino && c->lkerr)
+        return -EIO;                               /* §15.8: a read failed */
     return *dino && isd ? 0 : -ENOENT;
 }
 
@@ -2176,6 +2183,38 @@ out:
     return r;
 }
 
+/* §15.8: the orphan list's next link after ino, read into t; -EIO when ino
+ * is out of range or unreadable. */
+static int e4_orphan_next(struct ext4_ctx *c, uint32_t ino, uint8_t *t, uint32_t *next) {
+    uint32_t icount = rd32(e4_sb(c), 0x00), first = rd32(e4_sb(c), 0x54);
+    if (ino < first || ino > icount || e4_read_inode(c, ino, t) != 0)
+        return -EIO;
+    *next = rd32(t, 0x14);
+    return 0;
+}
+
+/* §15.8: walk the whole list once before freeing anything. Two cursors
+ * (Floyd): if they meet, the list is a cycle and nothing is freed. */
+static int e4_orphan_walk(struct ext4_ctx *c, uint8_t *t) {
+    uint32_t slow = rd32(e4_sb(c), 0xE8), fast = slow;
+    while (fast) {
+        if (e4_orphan_next(c, fast, t, &fast) != 0)
+            return -EIO;
+        if (!fast)
+            break;
+        if (e4_orphan_next(c, fast, t, &fast) != 0 ||
+            e4_orphan_next(c, slow, t, &slow) != 0)
+            return -EIO;
+        if (fast && fast == slow) {
+            kline k; kline_init(&k);
+            kline_s(&k, "[ext4] orphan list cycle ino="); kline_d(&k, slow);
+            kline_s(&k, "\r\n"); kline_emit(&k);
+            return -EIO;
+        }
+    }
+    return 0;
+}
+
 /* §15.3: at mount, after replay, every inode on the orphan list is freed,
  * one transaction each. Any inode the list cannot name safely stops it. */
 static int e4_orphans(struct ext4_ctx *c) {
@@ -2184,7 +2223,11 @@ static int e4_orphans(struct ext4_ctx *c) {
     if (!tp)
         return -ENOMEM;
     uint8_t *t = (uint8_t *)(uintptr_t)tp;
-    int r = 0;
+    int r = e4_orphan_walk(c, t);                  /* W33: skip this */
+    if (r != 0) {
+        pmm_free_page(tp);
+        return r;
+    }
     while ((ino = rd32(e4_sb(c), 0xE8)) != 0) {
         r = -EIO;
         if (n >= icount || ino < first || ino > icount)
