@@ -9172,3 +9172,10 @@ QEMU (TCG) only, not verified on real hardware.
   Closes the `used = 1, fs = 0` window Amendment 2 opened. Uncontended on the
   boot path. Not gated (DDR-1220 §4); no in-tree caller reaches the window.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1188 Amendment 10 (arm C instrumentation, CPU 2's timer)
+- `schedtest` arm C prints one more data line, `[sched] C2 ms= tirq= nzstop=
+  nzrefuse=`: CPU 2's timer interrupts and tickless stop/refuse counts across
+  the 50 sleeps, read through the existing probe op 7. Data only; the
+  sentinel and every assertion are unchanged. No kernel change. The arm C
+  chunk stays BLOCKED. QEMU (TCG) only, not verified on real hardware.
