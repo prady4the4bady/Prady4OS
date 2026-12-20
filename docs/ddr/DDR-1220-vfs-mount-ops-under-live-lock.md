@@ -63,6 +63,22 @@ The helpers named in §1 (`nc_on`, `pc_on`, `pc_ab_on`, `fkey`) were re-checked 
 
 **Not gated**, for §4's reason. Twenty-one readers in all now load the table once or read it only under the lock.
 
+## 8. Amendment 2 (CodeRabbit on #230, `18f296e`): publish order, and two more probe readers
+
+**Item 1, publish order (Major).** §3 item 4 said no reader holds a slot while `vfs_mount` writes its table, because `mnt_get` refuses a slot whose `used` is clear. That is wrong for a reader that passed `mnt_get` *before* `vfs_unmount` cleared the slot and still holds the pointer. [Certain] from the code: `vfs_unmount` clears `ctx` and `used` before it stores `fs = 0`; `vfs_mount` and `vfs_mount_virtual` then release-store the new `fs` *first* and write `ctx` and `used` after it. A release store orders the stores before it, not the ones after, so an unlocked reader (`vfs_ident`, which reads `m->ctx` without the lock) can acquire the new table and still read the cleared `ctx` (0).
+
+- **Effect today: none.** [Certain] all four `ident` implementations (`pdrive_ident`, `sfs_ident`, `fat32_ident`, `ext4_ident`) ignore `ctx`, and `vfs_shared_write` reads no `ctx`. Locked readers fail closed: `mnt_lock_live` refuses `used == 0` or `ctx == 0`. The order is still wrong, and a future `ident` that used `ctx` would be called with 0.
+- **Fix.** Both mount functions write `bd`, `ctx`, the per-mount state and `used = 1` first, and publish `fs` last with the release store. A reader that acquires the new table then sees its `ctx`. A reader that sees `used == 1` and `fs == 0` answers `-ENODEV` or `-EINVAL` as for a missing mount (§3 item 1). In `vfs_mount` the store stays before `mp_bind`, which reads `g_mounts[id].fs->name`.
+- **With it, `mnt_lock_live` also refuses `fs == 0`.** Publishing the table last opens a window in which a slot has `used == 1` and `ctx` set but `fs == 0`; `vfs_mount` takes no mount lock, so a locked reader holding that slot's index (a stale handle) would pass the old `used`/`ctx` check and then read `m->fs->X` under the lock: a NULL load. `mnt_lock_live` therefore checks `mnt_fs(m) != 0` with `used` and `ctx`. Once it succeeds the table stays set until the unlock (only `vfs_unmount` clears it, under the lock), so every read of `m->fs` under the lock is non-NULL, as §7 already assumed. A reader in that window gets the dead-mount answer (`-EIO`), as one does today for a slot being unmounted.
+- **Not changed:** `vfs_unmount` still clears `ctx` before `fs`, so an unlocked reader can see the old table with a cleared `ctx` until the `fs = 0` store. Reordering does not close that window (a reader that loaded the old table before the store can still read `ctx` after it), and closing it needs the lock in `vfs_ident`, which DDR-1178 A4.2 keeps lock-free on purpose. Harmless today for the reason above; recorded.
+
+**Item 2, two more pre-lock readers (Minor).** §7's re-audit read every `mnt_get` call to its first use of `m->fs`, but `vfs_pcache_probe` has one `mnt_get` and many branches, and two branches read the table before their own lock: **`VFS_PC_E4EXT`** reads `m->fs->name`, and **`VFS_PC_FREE`** reads `m->fs->free_units`. Both are test-only and both are a NULL load if an unmount lands first. §7's "twenty-one readers" claim was therefore wrong.
+
+- **Fix.** Both branches take `mnt_lock_live` first and read the table under the lock, as §7 item 3 did for `NCWATCH`; their answers (`-ENOSYS` when the driver lacks the op or is not ext4, `-EIO` for a dead mount) are unchanged for a live mount.
+- **Re-audit, by read site this time.** Every `m->fs` read in `vfs.c` (about 90) was classified by whether a lock is held at that line: the helpers (`nc_on`, `fkey`, `pc_on`, `pc_get`, `pc_ab_*`, `pc_writeback`, `nc_step`, `nc_walk`, `nc_drop`, `nc_open`, `vfs_read_dev`, `vfs_write_part`, `pc_rw`) were traced to their top-level callers, each of which holds the lock; every other read follows a `mnt_lock_live` or `mnt_lock_same` in its own branch, with intervening `mnt_unlock` calls only on early-return paths. The two probe branches above were the only pre-lock reads left. `mp_bind` reads `g_mounts[id].fs` in the thread that just stored it.
+
+**Not gated**, for §4's reason.
+
 ## 6. Stop-list check
 
 No key, trust root, boot loader, KASLR, gate, mutant, `gate_shards.txt`, workflow, branch protection or checklist change. No new system call, no on-disk change. One feature: the mount driver table read discipline in `vfs.c`.
