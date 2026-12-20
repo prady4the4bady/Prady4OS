@@ -1193,6 +1193,10 @@ V0 has no mutant: it is the control (below), and a mutant that broke the seed wo
 
 [Certain] from the code after merging §18.13. `ext4_readdir` does not check `e4_read_block`, and a failed leaf read maps to 0 like a hole. On a failed directory-block read the scratch page keeps the previous block. If that block was an earlier block of the same directory, it passes A12's checksum check (the checksum covers the block, the inode number and the generation, all unchanged), and its entries are listed twice. **Fix:** `ext4_readdir` returns `-EIO` when `e4_read_block` fails, and when a block maps to 0 with `lkerr` set (after clearing `lkerr` before its loop), as `ext4_read` does (§18.13). **Not gated:** no gate injects a device read error.
 
+### 19.7 `e4_dir_scan` reports a leaf read failure as `-EIO` (CodeRabbit review 6432622038 on #233, outside the diff)
+
+[Certain] from the code. `e4_dir_scan` (unlink's scan of a parent directory, the only mutation caller that reaches a depth-1 parent) returns `-EROFS` when a block maps to 0. A failed leaf read also maps to 0, with `lkerr` set, so an I/O failure is reported as a read-only file system. **Fix:** clear `lkerr` on entry, and return `-EIO` for a zero mapping with `lkerr` set, as it already does with `vbad` set. Nothing has changed on disk before this scan, so only the returned value changes. **Not gated:** no gate injects a device read error.
+
 ### 19.5 Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: boot 9 is added and smoke-probepack's count rises by one program. No system call is added. The on-disk structures are ext4's own, unchanged.
