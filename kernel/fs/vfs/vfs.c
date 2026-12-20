@@ -43,6 +43,7 @@ static int unlink_r(cap_t cap, int mnt, const char *path);
 static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_path);
 static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size);
 static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path);
+static int mkdir_r(cap_t cap, int mnt, const char *path, uint32_t mode);
 
 /* DDR-1213 P3.1: the name cache's table and counters (its code is below,
  * before vfs_open). */
@@ -1153,9 +1154,42 @@ int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
     return r;
 }
 
-int vfs_unlink(cap_t cap, int mnt, const char *path) {
+/* DDR-1218 A10: routed as vfs_unlink. */
+int vfs_mkdir(cap_t cap, int mnt, const char *path, uint32_t mode) {
     char *b;
     int r = vfs_route(&mnt, &path, &b);
+    if (r == 0) r = mkdir_r(cap, mnt, path, mode);
+    route_free(b);
+    return r;
+}
+
+/* DDR-1218 §17.9 item 1: the last component of the caller's path, read
+ * before vfs_route normalises "." and ".." away. Trailing '/' is skipped.
+ * Returns -EINVAL for ".", -ENOTEMPTY for "..", 0 otherwise. */
+static int unlink_last_dot(const char *path) {
+    if (!path)
+        return 0;
+    size_t e = 0;
+    while (path[e])
+        e++;
+    while (e > 0 && path[e - 1] == '/')
+        e--;
+    size_t s = e;
+    while (s > 0 && path[s - 1] != '/')
+        s--;
+    if (e - s == 1 && path[s] == '.')
+        return -EINVAL;
+    if (e - s == 2 && path[s] == '.' && path[s + 1] == '.')
+        return -ENOTEMPTY;
+    return 0;
+}
+
+int vfs_unlink(cap_t cap, int mnt, const char *path) {
+    char *b;
+    int r = unlink_last_dot(path);                 /* W44b: drop this check */
+    if (r != 0)
+        return r;
+    r = vfs_route(&mnt, &path, &b);
     if (r == 0) r = unlink_r(cap, mnt, path);
     route_free(b);
     return r;
@@ -2087,10 +2121,11 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
      * replaces nothing an open fd still reads. */
     uint64_t skey = 0, dlate = 0;
     int shave = 0, dorph = 0;
+    struct vfs_file dv;                   /* DDR-1218 §16.7 item 2: used below */
+    memset(&dv, 0, sizeof dv);
     if (m->fs->ident && m->fs->open) {
-        struct vfs_file sv, dv;
+        struct vfs_file sv;
         memset(&sv, 0, sizeof sv);
-        memset(&dv, 0, sizeof dv);
         int src = m->fs->open(m->ctx, old_path, &sv);
         if (src == 0) {
             sv.mnt = mnt;
@@ -2154,14 +2189,20 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
     }
     /* DDR-1213 P2b.3: the rename replaced the held destination's name in one
      * commit; its inode becomes an orphan now. A failed rename changed
-     * nothing. A destination closed meanwhile keeps its storage (as any SFS
-     * rename over an unheld file, until P5). */
+     * nothing. DDR-1218 §16.7 item 2: a destination closed meanwhile had its
+     * last close before it was an orphan, so nothing released it; release it
+     * here, as the unlink path above does (mount lock still held). */
     if (r == 0 && dorph) {
+        int orphaned = 0;
         uint64_t fl = spin_lock_irqsave(&g_ino_lk);
         struct vfs_inode *d = ino_find(m, dlate);
-        if (d)
+        if (d) {
             ino_orphan(m, d);
+            orphaned = 1;
+        }
         spin_unlock_irqrestore(&g_ino_lk, fl);
+        if (!orphaned)
+            m->fs->release(m->ctx, &dv);
     }
     /* DDR-1213 P2b: a FAT32 rename moves the entry, so the file's ident
      * changes; a referenced inode follows it to the new key and entry. */
@@ -2204,6 +2245,26 @@ static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path
     nc_drop(m, (int)(m - g_mounts), new_path);   /* V14: not here */
     int r = m->fs->link(m->ctx, old_path, new_path);
     tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3, A6.8 item 4 */
+    mnt_unlock(m);
+    return r;
+}
+
+/* DDR-1218 A10 (§17.1): a directory. The new name's cache entry is dropped
+ * first, so a cached miss cannot hide it. */
+static int mkdir_r(cap_t cap, int mnt, const char *path, uint32_t mode) {
+    struct vfs_mount *m = mnt_get(mnt);
+    if (!m)
+        return -ENODEV;
+    if (!cap_ok(cap, CAP_FS_WRITE))
+        return -EPERM;
+    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!m->fs->mkdir) {                  /* DDR-1218 §17.7 item 2: under the lock */
+        mnt_unlock(m);
+        return -ENOSYS;
+    }
+    nc_drop(m, (int)(m - g_mounts), path);
+    int r = m->fs->mkdir(m->ctx, path, mode);
+    tc_drop_mount((int)(m - g_mounts));
     mnt_unlock(m);
     return r;
 }

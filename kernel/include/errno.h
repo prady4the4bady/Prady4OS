@@ -37,6 +37,7 @@
 #define ENODEV         19   /* no such device (e.g. no GPU framebuffer) */
 #define ENOLCK         37   /* no locks available (DDR-1216 P1)     */
 #define ENOSYS         38   /* function not implemented             */
+#define ENOTEMPTY      39   /* directory not empty (DDR-1218 A10)   */
 #define ENOSPC         28   /* no space left (bounded kernel table full) */
 #define EFBIG          27   /* file too large (DDR-1089: SFS 4-extent ceiling) */
 #define ETAMPER       133  /* DDR-812: record hash failed verification */
