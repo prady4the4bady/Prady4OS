@@ -1512,7 +1512,7 @@ static int dac_cb(void *arg, uint32_t mode, uint32_t uid, uint32_t gid, int last
         w->pmode = mode;
         w->puid = uid;
     }
-    /* A7: if (last == 0) return 0; */
+    if (last == 0) return 0;   /* MUTANT A7 */
     if (!cred_dac_ok(w->c, mode, uid, gid, DAC_X | (last == 1 ? w->dirwant : 0)))
         return -EACCES;
     return 0;
