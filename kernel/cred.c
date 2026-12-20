@@ -131,7 +131,7 @@ int cred_dac_ok(const struct cred *s, uint32_t mode, uint32_t uid, uint32_t gid,
     uint32_t bits;
     if (s->euid == uid)
         bits = (mode >> 6) & 7;
-    else if (cred_in_group(s, gid))          /* A2: drop this branch */
+    else if (0 && cred_in_group(s, gid))     /* MUTANT A2 */
         bits = (mode >> 3) & 7;
     else
         bits = mode & 7;
