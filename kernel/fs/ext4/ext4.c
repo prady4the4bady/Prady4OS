@@ -1167,7 +1167,10 @@ static int e4_ftrim(struct ext4_ctx *c, uint32_t ino, uint8_t *in, uint64_t nnb,
     uint8_t *eh = e4_feh(c, in, &lp, &r);
     if (!eh)
         return r;
-    r = e4_trim(c, eh, nnb, freed);                /* W51: keep the leaf's old count */
+    uint16_t n0 = rd16(eh, 2);
+    r = e4_trim(c, eh, nnb, freed);
+    if (lp)
+        wr16(eh, 2, n0); /* MUTANT W51: the leaf keeps its old count */
     if (r != 0 || !lp)
         return r;
     uint16_t n = rd16(eh, 2);
