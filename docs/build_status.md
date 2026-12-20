@@ -9187,6 +9187,15 @@ QEMU (TCG) only, not verified on real hardware.
   reading the table (test-only ops). Re-audited by read site.
 - Not gated (§4). QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-20 — DDR-1220 Amendment 3 (CodeRabbit review 6430122814 on #230)
+
+- `vfs_mount` and `vfs_mount_virtual` hold the slot's `mnt_lock` from the
+  first slot write to the `fs` release store, so `vfs_unmount` (which takes
+  `mnt_lock`, not `mnt_lock_live`) sees the slot either unpublished or whole.
+  Closes the `used = 1, fs = 0` window Amendment 2 opened. Uncontended on the
+  boot path. Not gated (DDR-1220 §4); no in-tree caller reaches the window.
+  QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-19 — DDR-1218 §18.7 (§15.9 merged into P3c)
 
 - `e4_reclaim_ok` takes the context and asks `e4_feh`, so it accepts exactly
