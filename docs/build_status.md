@@ -9086,3 +9086,13 @@ QEMU (TCG) only, not verified on real hardware.
   table. Both are test-only ops.
 - Re-audited by call site: all 24 `mnt_get` calls. Not gated (§4). QEMU
   (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1220 Amendment 2 (CodeRabbit on #230)
+- `vfs_mount` and `vfs_mount_virtual` publish the driver table last (release
+  store after `ctx` and `used`), so an unlocked reader that acquires the new
+  table also sees its `ctx`; `vfs_mount` still stores it before `mp_bind`.
+- `mnt_lock_live` also refuses a slot whose table is not yet published, so
+  every `m->fs` read under the lock stays non-NULL.
+- `vfs_pcache_probe`: `VFS_PC_E4EXT` and `VFS_PC_FREE` take the lock before
+  reading the table (test-only ops). Re-audited by read site.
+- Not gated (§4). QEMU (TCG) only, not verified on real hardware.

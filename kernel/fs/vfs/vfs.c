@@ -125,9 +125,10 @@ static void mnt_unlock(struct vfs_mount *m) {
  * on a dead context.
  *
  * Returns 1 with the lock HELD, or 0 with the lock RELEASED. */
+static const struct vfs_fs_ops *mnt_fs(const struct vfs_mount *m);
 static int mnt_lock_live(struct vfs_mount *m) {
     mnt_lock(m);
-    if (!m->used || !m->ctx) {
+    if (!m->used || !m->ctx || !mnt_fs(m)) {   /* DDR-1220 A2: fs is published last */
         mnt_unlock(m);
         return 0;
     }
@@ -1212,7 +1213,6 @@ int vfs_mount(unsigned blk_index) {
     for (unsigned i = 0; i < g_nfs; i++) {
         void *ctx = 0;
         if (g_fs[i]->mount(bd, &ctx) == 0) {
-            __atomic_store_n(&g_mounts[id].fs, g_fs[i], __ATOMIC_RELEASE);   /* DDR-1220 */
             g_mounts[id].bd   = bd;
             g_mounts[id].ctx  = ctx;
             g_mounts[id].inodes = 0;   /* DDR-1213 P2b */
@@ -1222,6 +1222,9 @@ int vfs_mount(unsigned blk_index) {
             g_mounts[id].gen++;
             tc_drop_mount(id);            /* DDR-1189 A6.3: a reused slot */
             g_mounts[id].used = 1;
+            /* DDR-1220 A2 item 1: the table last, so a reader that
+             * acquires it sees ctx; before mp_bind, which reads it. */
+            __atomic_store_n(&g_mounts[id].fs, g_fs[i], __ATOMIC_RELEASE);
             mp_bind(blk_index, id);    /* DDR-1213 P4.1 */
             return id;
         }
@@ -1256,7 +1259,6 @@ int vfs_mount_virtual(const char *fsname) {
         void *ctx = 0;
         if (g_fs[i]->mount(0, &ctx) != 0)
             return -1;                 /* named driver refused: do NOT fall back */
-        __atomic_store_n(&g_mounts[id].fs, g_fs[i], __ATOMIC_RELEASE);   /* DDR-1220 */
         g_mounts[id].bd   = 0;
         g_mounts[id].ctx  = ctx;
         g_mounts[id].inodes = 0;       /* DDR-1213 P2b */
@@ -1265,6 +1267,7 @@ int vfs_mount_virtual(const char *fsname) {
         g_nc_watch[id] = 0;
         g_mounts[id].gen++;
         g_mounts[id].used = 1;
+        __atomic_store_n(&g_mounts[id].fs, g_fs[i], __ATOMIC_RELEASE);   /* DDR-1220 A2 item 1: last */
         return id;
     }
     return -1;                          /* no driver by that name */
@@ -2472,17 +2475,21 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
     if (op == VFS_PC_E4EXT) {                                /* DDR-1218 A7 */
         if (!probe_enabled("ext4w") && !probe_enabled("ext4w3"))
             return -EPERM;
-        if (!m->fs->name || !name_eq(m->fs->name, "ext4"))
+        if (!mnt_lock_live(m)) return -EIO;        /* DDR-1220 A2 item 2 */
+        if (!m->fs->name || !name_eq(m->fs->name, "ext4")) {
+            mnt_unlock(m);
             return -ENOSYS;
-        if (!mnt_lock_live(m)) return -EIO;
+        }
         long n = ext4_probe_extents(m->ctx, f);
         mnt_unlock(m);
         return n;
     }
     if (op == VFS_PC_FREE) {
-        if (!m->fs->free_units)
+        if (!mnt_lock_live(m)) return -EIO;        /* DDR-1220 A2 item 2 */
+        if (!m->fs->free_units) {
+            mnt_unlock(m);
             return -ENOSYS;
-        if (!mnt_lock_live(m)) return -EIO;
+        }
         long n = m->fs->free_units(m->ctx);
         mnt_unlock(m);
         return n;
