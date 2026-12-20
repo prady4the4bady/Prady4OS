@@ -2660,7 +2660,7 @@ static int ext4_read(void *ctx, const struct vfs_file *f, uint64_t off, void *bu
         int un = 0;
         uint64_t pb = e4_bmap_x(c, inode, lblk, &un);
         if (!pb) break;
-        if (un)                                    /* W61: §18.11 fix 3, unwritten reads as zeros */
+        if (0) /* MUTANT W61: an unwritten extent reads its disk block */
             memset(bb, 0, c->block_size);
         else
             e4_read_block(c, pb, bb);
