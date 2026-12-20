@@ -321,6 +321,20 @@ static void arm_u1(void) {
     nsi(SYS_CLOSE, fd, 0, 0);
 }
 
+/* §18.12 U2: the host-made /HT.TXT (4096 bytes in block 0, i_size 6144, so
+ * block 1 is a hole that i_size reaches into). A 100-byte write at 6144 must
+ * be refused with -EFBIG and leave the size at 6144. */
+static void arm_u2(void) {
+    char g_buf[100];
+    long fd = ropen("/ext4/HT.TXT");            /* O_RDWR */
+    for (int i = 0; i < 100; i++)
+        g_buf[i] = 'h';
+    nsi(SYS_LSEEK, fd, 6144, SEEK_SET);
+    long r = nsi(SYS_WRITE, fd, (long)g_buf, 100);
+    say("PRADYOS_E4W_U2 r=", r, " size=", size_of(fd), 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
+
 /* A11 E2X, X3 on /XB.TXT, then X4 on W4. */
 static void arm_x(void) {
     long fd = ropen("/ext4/XB.TXT");
@@ -680,6 +694,7 @@ void _start(void) {
     arm_g1(w3);
     arm_x2();                                      /* A11 */
     arm_u1();                                      /* §18.11 */
+    arm_u2();                                      /* §18.12 */
     arm_g2();
     arm_x();                                       /* A11 */
     arm_g345(w3);
