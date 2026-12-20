@@ -100,7 +100,7 @@ The slot wait list becomes ordered by the waiter's scheduling class (DDR-1188: r
 
 ## 5. P3 outline: snapshot interface
 
-`SYS_SNAPSHOT(mount_path, op, arg)`: create (returns the id), list (ids into a user buffer), and open read-only by id (through `sfs_open_version`). Writes through a snapshot handle stay `-EROFS`. The 16-root limit returns `-ENOSPC`. Deletion is P4. Arms, mutants and vacuity go in Amendment 2, before P3's code.
+`SYS_SNAPSHOT(mount_path, op, arg)`: create (returns the id), list (ids into a user buffer), and open read-only by id (through `sfs_open_version`). Writes through a snapshot handle stay `-EROFS`. The 16-root limit returns `-ENOSPC`. Deletion is P4. Arms, mutants and vacuity go in Amendment 2, before P3's code. Amendment 2 is §8; a write to a snapshot fd is `-EBADF` (the fd is read-only), not `-EROFS`.
 
 ## 6. Stop-list check
 
@@ -195,5 +195,101 @@ On today's tree (strict FIFO), with the probe and its trace added but `slot_wake
 - No gate is loosened: `smoke-blkslot` gains three arms and one check, and its shard line and timeout are unchanged.
 - No system call is added. Two `tcb` fields are appended, with initialisers.
 - No on-disk format change. No V1 scope or checklist-order change.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 8. Amendment 2 (before P3 code): the snapshot interface
+
+[Certain] from the code at `5c9aa6a` (P2's head) unless marked.
+
+### 8.1 What exists
+
+- SFS already has everything below the VFS:
+  - `sfs_snapshot` captures `root_btree` into `snapshots[16]` and publishes the superblock. An unpublished snapshot is not kept (DDR-1213 P2a.2).
+  - `sfs_open_version` builds a handle whose `dirent_clus` holds the snapshot root.
+  - `sfs_read` reads through that root (`sfs.c:1187`). Every SFS write, truncate and unlink path refuses a handle with `dirent_clus != 0` (`-EPERM`).
+  - `sfs_ident` folds `dirent_clus` into the page-cache key, so a file and its snapshot version never share cached pages (DDR-1178 A4.2).
+- What is missing: no VFS op, no system call, and no way for a program to list snapshots.
+- **Limit carried from SFS:** `sfs_open_version` looks the name up in the root directory only. `name_len_of` counts the whole remaining path, so a nested path such as `D/F` is hashed as one root name and is not found (`-ENOENT`). It never opens `D`.
+- **The hazard P3 exposes.** While any snapshot exists, `free_run` frees nothing (§1), and deletion is P4, which waits on the operator (DDR-1217 P2, #45 7824376760). A created snapshot therefore stops space reuse on its volume until P4 lands.
+
+### 8.2 Design
+
+1. **`SYS_SNAPSHOT` (138): `(path, op, arg)`.** 138 is the next free number on the stack: [Certain] `SYS_FSTRIM` is 137 on P1, and nothing on P2 adds one. This is re-checked against `kernel/syscall/syscall.h` on the base at code time.
+
+   | op | name | `path` | `arg` | result |
+   |---|---|---|---|---|
+   | 0 | create | the mount root (`/persist`) | 0 | the new id (> 0) |
+   | 1 | list | the mount root | user buffer of 16 `uint64_t` | the count, ids copied in creation order |
+   | 2 | open | a file on the mount (`/persist/S.TXT`) | snapshot id | a new read-only fd |
+
+   - Any other op is `-EINVAL`.
+   - A path that is not the mount root for create or list is `-EINVAL`.
+   - A filesystem without the op is `-ENOSYS` (ext4, FAT32, pdrive).
+   - An unknown id or name is `-ENOENT`. A seventeenth snapshot is `-ENOSPC`.
+2. **Authority (the safest option, recorded).**
+   - **create** needs `CAP_FS_WRITE`, and is refused with `-EPERM` to an agent (`is_agent`) and to a rollback task (DDR-1171). A snapshot stops space reuse on the whole volume until P4. Within V1 nothing can undo that, so an agent, whose writes are budgeted and rolled back, must not be able to cause it. This follows DDR-1188 K1, where an agent may not take a real-time class.
+   - **list** and **open** need `CAP_FS_READ`.
+3. **Create writes back first.** Under the mount lock, `vfs_snapshot` writes back the mount's dirty cached pages (`pc_writeback_mount`, as `vfs_trim` does), then calls the driver. SFS's `snap_create` captures the root and publishes. Without the write-back, a snapshot would miss data still held in the page cache.
+4. **Open builds a description of its own.**
+   - `vfs_open_snap` follows `open_desc_r`, but calls the driver's `open_version`. It binds the handle to the inode table under `fs->ident`, which differs from the live file's key, so it never joins a live file's shared inode.
+   - The fd is installed `O_RDONLY`, so every write path refuses it with `-EBADF` before it reaches the driver (`fd_can_write`, DDR-1182). SFS's `-EPERM` stays as the second line.
+5. **VFS ops.** Two optional members are appended to `struct vfs_fs_ops`:
+   - `snap(ctx, op, ids)` for create and list;
+   - `open_version(ctx, path, id, out)`.
+
+   Both are loaded once with `mnt_fs` and called after `mnt_lock_same` (DDR-1220).
+
+### 8.3 Gate: `smoke-snap` (new), arms N0 to N7, two boots on `/persist`
+
+The disk follows `smoke-trim` (§3.3): a fresh `mkfs_sfs` image attached as `/persist` (`QEMU_SFS2_IMG`), because `/sfs` is reformatted on every boot. A new probe program, `snaptest`, is built twice (`-DSNAP_PHASE`) and is carried in the probe pack (DDR-1215).
+
+| Arm | Boot | Line | What it shows |
+|---|---|---|---|
+| N0 | 1 | `PRADYOS_SNAP_N0 r=-38 .` | create on `/fat` (FAT32 has no op) is `-ENOSYS` |
+| N1 | 1 | `PRADYOS_SNAP_N1 id=ok n=1 same=1 .` | `S.TXT` is written `v1`; create returns an id > 0, and list returns that one id |
+| N2 | 1 | `PRADYOS_SNAP_N2 snap=v1 live=v2 .` | `S.TXT` is overwritten `v2`; a live fd reads `v2` first (its page is now cached), then the snapshot fd reads `v1` |
+| N3 | 1 | `PRADYOS_SNAP_N3 wr=-9 .` | a write to the snapshot fd is `-EBADF` |
+| N4 | 1 | `PRADYOS_SNAP_N4 bad=-2 nest=-2 .` | open with an unknown id, and of a nested path, are both `-ENOENT` |
+| N6 | 1 | `PRADYOS_SNAP_N6 snap2=v2x snap1=v1 .` | `x` is appended to `S.TXT` (an SFS append waits in the page cache's append buffer, DDR-1190 A3.17), a second snapshot is taken, and it reads `v2x`; the first still reads `v1` |
+| N5 | 1 | `PRADYOS_SNAP_N5 made=14 full=-28 .` | 14 more creates succeed (16 retained), and the seventeenth is `-ENOSPC` |
+| N7 | 2 | `PRADYOS_SNAP_N7 n=16 snap=v1 .` | after a reboot, list returns 16 ids, and the first snapshot still reads `v1` from the disk |
+
+The arms run in the order shown. `SNAPTEST FAIL` is forbidden in both boots.
+
+### 8.4 Mutants (P3), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| SN1 | `vfs_snapshot` skips the page-cache write-back | N6 (`snap2=v2`: the appended byte is still in the append buffer) |
+| SN2 | open installs the fd with the caller's access mode `O_RDWR` | N3 (`wr=-1`: SFS's `-EPERM` answers instead) |
+| SN3 | `snap_create` does not publish the superblock | N7 (`n=0` after the reboot) |
+| SN4 | `vfs_open_snap` keys the handle as the live file (the key without the root) | N2 (`snap=v2`: the snapshot fd reads the live file's cached page) |
+| SN5 | the limit check refuses at 15 retained, not 16 | N5 (`made=13`) |
+
+SN5 is an off-by-one in the safe direction, so it cannot write past the array.
+
+### 8.5 Vacuity, written before the code
+
+On P2's tree, `SYS_SNAPSHOT` is not registered, so every call returns `-ENOSYS` (38).
+- N0 prints `r=-38` and **passes**. N0 shows that a driver without the op refuses; it does not show that the call exists, and N1 to N7 cover that.
+- N1 to N6 fail: create returns `-38`, and no snapshot can be opened.
+- N7 fails: `n=-38`.
+
+### 8.6 Size and not gated
+
+- Size: [Guessing] about 2 KiB of `kernel.bin`. `snaptest` lives in the probe pack, not in `kernel.bin`.
+- Not gated:
+  - the agent and rollback-task refusals of create: no probe runs as an agent or a rollback task on `/persist`;
+  - a snapshot on a volume that fills while it is held: freed space is not reused (§1), and no gate fills a volume;
+  - nested paths in a snapshot (the SFS limit in §8.1).
+
+### 8.7 Stop-list check
+
+- No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change.
+- No gate is loosened: P3 adds one gate and one shard line.
+- One system call is added (138).
+- No on-disk format change: P3 uses the existing superblock snapshot table.
+- No V1 scope or checklist-order change. Deletion and reclaim stay in P4, which waits on DDR-1217 P2.
 
 QEMU (TCG) only, not verified on real hardware.
