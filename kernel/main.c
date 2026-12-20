@@ -3844,9 +3844,12 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * system root and sovereign (the /ext4 mount point and the
                  * VFS_PC_E4CRASH probe op both need it). Phase 1 ends in the
                  * crash hook; phase 2 checks what the mount replayed. */
-                if (probe_enabled("ext4w") || probe_enabled("ext4w2") || probe_enabled("ext4w3")) {
+                if (probe_enabled("ext4w") || probe_enabled("ext4w2") || probe_enabled("ext4w3") ||
+                    probe_enabled("ext4w4")) {
                     const char *pn = probe_enabled("ext4w2") ? "e4wtest2"   /* A7: ext4w3 */
-                                   : probe_enabled("ext4w3") ? "e4wtest3" : "e4wtest1";
+                                   : probe_enabled("ext4w3") ? "e4wtest3"
+                                   : probe_enabled("ext4w4") ? "e4wtest4"   /* A8 */
+                                   : "e4wtest1";
                     struct tcb *ew = probe_spawn(pn, "E4WTEST");
                     if (ew) {
                         ew->is_sovereign = 1;         /* authority BEFORE the first run */

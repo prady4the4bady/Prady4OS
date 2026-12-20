@@ -101,6 +101,8 @@ Allocation: `create`, extending `write`, `truncate`, `unlink`, with block and in
 
 `rename`, `link`, `mkdir`/`rmdir`, depth-1 extent trees, read-side checksum verification, batching several operations per transaction.
 
+Amendment 9 (§16) splits P3: P3a is `link` and `rename` of regular files; `mkdir`/`rmdir` and directory renames, depth-1 extent trees, read-side checksum verification and batching follow, each amended before its code.
+
 ## 3. Gate: `smoke-fs-ext4w` (new, P1)
 
 A user probe `E4WTEST` in the probe pack (DDR-1215: no bytes in `kernel.bin`), selected with `QEMU_PROBES=ext4w`. It works on the ext4 mount point (`/ext4`, #203) through ordinary syscalls (`open`, `write`, `pread`, `fchmod`). A test-only crash hook, op `PCACHE_E4_CRASH` of `SYS_PCACHE_PROBE` (`-EPERM` unless the boot selected `ext4w`), makes the next ext4 transaction stop after step 4 (commit written and flushed), print `[ext4] crash-after-commit seq=<T>` and spin; the gate kills QEMU on that line.
@@ -448,9 +450,317 @@ H1 to H5 pass on P1, as they must: P1 allocates nothing. Their strength comes fr
 
 [Certain] Measured on a copy of the gate image (e2fsprogs 1.47.0): with only the superblock's `s_free_blocks_count` stale (debugfs `ssv free_blocks_count`, 100 below the true count), `e2fsck -fn` prints `Free blocks count wrong (2702, counted=2802).` and exits 0, but `e2fsck -fy` fixes it and exits 1. E3 requires `-fy` rc 0 on the crashed copy, whose superblock is whatever the replay left. So the superblock's free count is journaled with the bitmap, the descriptor and the inode block (§14.2), and R1's exact `blocks=4` stands. Leaving block 0 out of the transaction, as Linux does at run time, would turn E3 red after every crashed allocation; W16 is that mutant.
 
-### 14.6 P2b outline (amended before its code)
+### 14.6 P2b outline (amended before its code; the amendment is §15)
 
 `create` and `unlink`, the inode bitmap (with `INODE_UNINIT` groups skipped, as `BLOCK_UNINIT` ones are), linear directory insert and delete with the directory block's tail checksum (a directory with `EXT4_INDEX_FL` is `-EROFS`), and the open-but-unlinked rule through ext4's own orphan list (`s_last_orphan` chained through `i_dtime`). Its arms and mutants come in its own amendment.
+
+## 15. Amendment 8 (before P2b code): names and inodes
+
+P2b gives ext4 `create`, `unlink` and the open-but-unlinked rule (§14.6). It stacks on P2a's allocator and transaction. As before, every claim marked [Certain] was measured, here with e2fsprogs 1.47.0 on copies of the gate image (debugfs `freei`, `set_bg`, `ssv`, `sif`, `unlink`, `write`, and a raw write into a directory block's tail).
+
+### 15.1 What P2b writes
+
+- **`create(path)`** makes an empty regular file in an existing directory:
+  - The parent directory must exist and lack `EXT4_INDEX_FL` (0x1000); an indexed directory is `-EROFS`. Every one of its blocks must end in a checksum tail (a 12-byte entry with inode 0, `rec_len` 12, file type 0xDE); a block without one is `-EROFS`. PRADYOS never converts a directory's format.
+  - The name is 1 to 255 bytes. A name that already exists is `-EEXIST`.
+  - **Inode:** the first free bit at or after `s_first_ino` in the inode bitmap of the parent's group, then the other groups in order. Groups with `INODE_UNINIT` (0x1 in `bg_flags`) are skipped, as P2a skips `BLOCK_UNINIT`. No free inode is `-ENOSPC`.
+  - **Group descriptor:** `bg_free_inodes_count` (0x0E, hi 0x2E) drops by one. If the inode's index is at or past `inodes_per_group - bg_itable_unused`, `bg_itable_unused` (0x1C, hi 0x32) becomes `inodes_per_group - index - 1`. Then the inode bitmap checksum goes into 0x1A and 0x3A, `crc32c(fs seed, bitmap, inodes_per_group / 8)`, and the descriptor checksum as in P2a.
+  - **Superblock:** `s_free_inodes_count` (0x10) drops by one, in block 0's journaled copy, and in the in-memory page only after a durable commit (the P2a rule of §14.1, which now carries three pending values: free blocks, free inodes, and the orphan head of §15.3).
+  - **The new inode** is written whole (256 bytes, zeroed first). Mode 0100644, uid 0, gid 0, links 1, size 0, `i_blocks` 0, flags `EXT4_EXTENTS_FL` with an empty depth-0 extent header (magic 0xF30A, 0 entries, max 4). `i_extra_isize` is the superblock's `s_want_extra_isize`. atime, ctime, mtime and crtime are the current time, each with its `_extra` field as in A5 §12.3. `i_generation` is the slot's old generation plus one, so a reused inode number gets a new checksum seed. Then the inode checksum.
+  - **Directory entry:** `ext4_dir_entry_2` with file type 1, its record length the name length plus 8 rounded up to 4. It goes into the first block with room: either an entry with inode 0 whose `rec_len` fits it, or the slack after an entry's own length. That block's tail checksum is recomputed: `crc32c` over the block up to the tail, seeded with the directory inode's seed (`crc32c(crc32c(fs seed, le32 ino), le32 generation)`, the seed the inode checksum already uses).
+  - **Growth:** when no block has room, the directory gets one more block from P2a's allocator (goal: the end of its last extent). The block holds the new entry with `rec_len` `block_size - 12`, then the tail. The directory's extents follow P2a's rules; a fifth extent makes the create fail with `-ENOSPC`. Its `i_size` grows by one block and its `i_blocks` with it. Directory blocks are metadata, so they are journaled; P2b never frees one (directories do not shrink, and `rmdir` is P3).
+  - The parent's mtime and ctime are updated, and its inode checksum.
+  - **One transaction:** the inode bitmap, the descriptor block, block 0, the new inode's table block, the parent's table block when it differs, and the directory block; on growth also the block bitmap. That is at most 7 blocks, inside `E4J_MAX` (16).
+- **`unlink(path, name_only)`** on a regular file (a directory is `-EISDIR`):
+  - The entry is removed. If it is not the first in its block, its `rec_len` is added to the previous entry's. If it is the first, its inode field becomes 0 and its `rec_len` stays. The block's tail checksum is recomputed. Then the parent's mtime, ctime and checksum.
+  - The file's `i_links_count` drops by one. P2b adds no `link`, so on volumes PRADYOS wrote this is the last name; a count still above 0 (a name another system made) leaves the inode and returns 1, as DDR-1213 P5.1's contract says.
+  - **At zero, `name_only` 0 (no open description):** the inode is freed in the same transaction. P2a's truncate path frees its data blocks (to size 0), the inode bit is cleared, `bg_free_inodes_count` and `s_free_inodes_count` rise by one, `i_dtime` becomes the current time, and the inode checksum is recomputed. Mode and the zeroed extent header stay, as Linux leaves them.
+  - **At zero, `name_only` 1 (an open description holds it):** the inode goes on ext4's orphan list instead (§15.3). The inode and its blocks stay allocated until `release`.
+  - **One transaction:** the directory block, the parent's and the file's table blocks, block 0, and on a free the block bitmap, the inode bitmap and the descriptor block. Freed data blocks are never journaled (ordered data, §2.3), so no revoke record is needed (§14.2's rule still holds: P2b frees no metadata block).
+- **`release(f)`** (DDR-1213 P2b's op, called at the last close of an orphan): the inode leaves the orphan list (§15.3), then is freed exactly as an unlink with no description frees it. One transaction.
+- **`links(f)`** returns `i_links_count`, so `fstat` reports the count the disk holds.
+
+### 15.2 The open-but-unlinked rule needs `ident`
+
+The VFS orphans a held file only on a driver with `ident` and `open` (DDR-1213 P2b), and ext4 already has both: `ident` is the inode number. P2b adds `release`, so `vfs_unlink` passes `name_only` 1 for a held file and calls `release` at the last close.
+
+### 15.3 The orphan list
+
+- **On disk** it is ext4's own: `s_last_orphan` (superblock 0xE8) names the first orphan, and each orphan's `i_dtime` names the next (0 ends the chain). A held unlink puts the inode at the head: its `i_dtime` takes the old head, and the head becomes this inode. The head is block 0's third pending value: it reaches the in-memory page only after the commit is durable.
+- **`release`** walks the chain from the head, at most `s_inodes_count` steps, to find the predecessor. If the inode is the head, the head becomes its `i_dtime`; otherwise the predecessor's `i_dtime` takes it (that table block joins the transaction). An inode not on the chain is freed anyway and the walk's result is printed once (`[ext4] orphan not listed ino=`): its blocks must not leak. Not gated (§15.6).
+- **At mount**, after the journal replay and before the volume is writable, every inode on the chain is freed, one transaction each, the head moving to the next. The kernel prints `[ext4] orphans freed=<n>`, and nothing when `n` is 0. The walk stops, and the mount stays read-only with `[ext4] read-only: orphan list`, on a chain longer than `s_inodes_count`, an inode number out of range, an inode whose bit is clear, or an inode with links above 0. Linux truncates a linked orphan (an interrupted truncate); PRADYOS never lists one, and does not guess. This is the step a crash with a held, unlinked file needs: e2fsck `-fy` does the same ([Certain] measured: `Clearing orphaned inode 17 (uid=0, gid=0, mode=0100644, size=8192)`, rc 0), and `-fn` reports the listed inode as faults (`Deleted inode 17 has zero dtime`, `Block bitmap differences:  -(1294--1295)`, `Inode bitmap differences:  -17`).
+- **`orphan_file`** (COMPAT 0x1000), the newer orphan scheme: a volume with it stays read-only (`[ext4] read-only: features`). Mixing two orphan schemes on one volume is not a step PRADYOS takes without a design. The gate image does not have it ([Certain] `dumpe2fs -h`: `has_journal ext_attr resize_inode dir_index filetype extent 64bit flex_bg sparse_super large_file huge_file dir_nlink extra_isize metadata_csum`). Not gated.
+
+### 15.4 Gate: `smoke-fs-ext4w` grows again
+
+**Image.** `ext4w-image` gains:
+- `/W7.TXT`, 8192 pattern bytes (two blocks), for the plain unlink;
+- `/D/`, a directory whose only block is full. Its 16 files have names of 248 bytes (15 of them) and 212 bytes (one), so their entries take exactly the 4060 bytes between `..` and the tail. [Certain] measured: `mkfs.ext4 -d` makes `/D` 4096 bytes with flags 0x80000 (no index), and a debugfs `write` into it grows it to 8192 with `e2fsck -fn` rc 0. If `mkfs` ever left room, N3's host check (`/D` 8192) fails on correct code, so the precondition checks itself.
+
+**Boot 1, guest** (phase 1, before C1):
+
+| Arm | Line | What it shows |
+|---|---|---|
+| N1 | `PRADYOS_E4W_N1 cr=0 wr=5000 rd=ok dfree=2 .` | `open(/ext4/N1.TXT, O_CREAT\|O_RDWR)`, 5000 pattern bytes, closed, reopened and read back |
+| N2 | `PRADYOS_E4W_N2 r=0 open=-2 dfree=-2 .` | `unlink(/ext4/W7.TXT)` with no description open: the name is gone and both blocks are free |
+| N3 | `PRADYOS_E4W_N3 cr=0 dfree=1 .` | `open(/ext4/D/NEW.TXT, O_CREAT)` in the full directory: one new directory block |
+| N4 | `PRADYOS_E4W_N4 r=0 rd=ok held=0 closed=-1 .` | `/ext4/N4.TXT` created with 4096 bytes and kept open, then unlinked: the unlink frees nothing (`held=0`), the open descriptor still reads the bytes, and the close frees the block (`closed=-1`) |
+
+**Host, after boot 1.** New checks join P2a's, on the same J1 `e2fsck -fy` output, in this order (each string [Certain] measured):
+
+| Arm | String | Fault it names |
+|---|---|---|
+| H9 | `inode bitmap does not match checksum` | the inode bitmap checksum |
+| H4 | (P2a) | block bitmap or descriptor checksum |
+| H12 | `invalid unused inodes count` | `bg_itable_unused` |
+| H1 | (P2a) | block bitmap |
+| H7 | `Inode bitmap differences:  ` followed by `+`, `-` or `(` | the inode bitmap |
+| H2, H3 | (P2a) | block counts |
+| H8 | `Free inodes count wrong for group` | the group's free inodes |
+| H11 | `Free inodes count wrong (` | the superblock's free inodes |
+| H5 | (P2a) | `i_blocks` |
+| H10 | `passes checks but fails checksum` | a directory block's tail checksum |
+| H13 | `Unattached inode` | an inode with no name and links above 0 |
+
+H9 runs before H4 because the inode bitmap checksum message (`Inode bitmap differences: Group 0 inode bitmap does not match checksum.`) also contains H4's `does not match checksum`. H12 runs before H7 and H8 because a stale `bg_itable_unused` also produces inode bitmap and directory-entry messages ([Certain] measured: `Group descriptor 0 has invalid unused inodes count 4079.`, then `Entry 'N1' in / (2) references inode 18 found in group 0's unused inodes area.`).
+
+Two more host arms:
+- **N5**, on the raw image after boot 1 (before J1's `e2fsck -fy`, which would clear an orphan list): `dumpe2fs -h` prints no `First orphan inode` line, because N4's close released its orphan.
+- **N6**, on J1's replayed copy, with debugfs: `/N1.TXT` has links 1, mode 0100644, size 5000 and the pattern's SHA-256; `/W7.TXT` and `/N4.TXT` are not found; `/D` is 8192 bytes and `ls /D` lists `NEW.TXT`.
+
+**Boots 7 and 8, the orphan list after a crash** (on a fresh image):
+- **Boot 7** (`QEMU_PROBES=ext4w4`, new phase 4 and probe program `e4wtest4`; the probe pack goes from 11 to 12): `/ext4/O1.TXT` is created with 4096 bytes and kept open, the crash hook is armed, and the file is unlinked. The kernel stops after the unlink's commit block (`[ext4] crash-after-commit seq=`).
+- **O1, host**, on a copy: debugfs `jr` replays the journal and nothing else, then `dumpe2fs -h` must print `First orphan inode: <n>`, and debugfs `stat <n>` must show `Links: 0`. (Corrected before the code commit: the first draft used `e2fsck -fy -E journal_only`, which was not measured. [Certain] measured on boot 7's image: e2fsck with `-fy`, `-y` or `-p` and `-E journal_only` clears the orphan list straight after the replay (`Clearing orphaned inode 36 (uid=0, gid=0, mode=0100644, size=4096)`), and `-n` skips the replay. debugfs `jr` leaves `First orphan inode: 36` and `Links: 0`.)
+- **Boot 8** (no probe, mount only, as boot 4): the kernel replays, then frees the orphan. **O2** is the required line `[ext4] orphans freed=1`.
+- **O3, host**: `e2fsck -fn` rc 0, no `First orphan inode` line, none of the H strings, and no `needs_recovery`.
+
+R2's forbidden list (P2a) gains H7, H8, H9, H11 and H12's strings.
+
+### 15.5 Mutants (P2b), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W23 | a free leaves the inode's bitmap bit set (the counts still move) | H7 |
+| W24 | create does not lower `bg_free_inodes_count` | H8 |
+| W25 | the inode bitmap checksum is not recomputed | H9 |
+| W26 | an inserted entry's block keeps its old tail checksum | H10 |
+| W27 | unlink removes the name but neither lowers the link count nor frees | N2 (`dfree=0`) |
+| W28 | create returns `-ENOSPC` instead of growing a full directory | N3 |
+| W29 | `release` frees the inode but leaves it on the orphan list | N5 |
+| W30 | mount skips the orphan list | O2 |
+| W31 | a held unlink does not put the inode on the orphan list (it stays allocated with links 0) | O1 |
+| W32 | create does not update `bg_itable_unused` | H12 |
+
+The mutant arms follow from P2a's lesson (§14.4, W8): a mutant that breaks allocation itself (a bit never set) is caught by a guest arm before any host string, so the bitmap mutant W23 breaks the free path instead, where the counts stay right and only the bit is wrong.
+
+H11 and H13 have no mutant. H11 for H3's reason (§14.4): the close writes the in-memory superblock, which repairs a stale journaled count; R2 and O3 carry its string after a replay. H13 is a backstop: the unlink mutant that would leave an unattached inode (W27) is caught by N2 first.
+
+**Vacuity, written before the code.** On the P2a tree:
+- N1 to N4 fail: ext4 has no `create`, so `open(O_CREAT)` returns `-ENOENT`, and `unlink` fails (ext4 has no `unlink`);
+- N6, O1 and O2 fail: the files are never made, and no orphan line is printed.
+
+N5, H7 to H13 and O3 pass on P2a, as they must: P2a creates, frees and lists nothing. Their strength comes from the mutants.
+
+### 15.6 Size and not gated
+
+- **Size:** about 4 to 6 KiB of `kernel.bin`, measured in CI on the code commit. `e4wtest4` lives in the probe pack.
+- **Not gated**, added to §6:
+  - inode allocation past group 0, and the `INODE_UNINIT` skip (the gate image has one group);
+  - the `-EROFS` refusals (an indexed directory, a block without a tail) and the directory's fifth-extent `-ENOSPC`;
+  - `-EEXIST` (sys_open tries `open` first, so only a race reaches it);
+  - the mount-time read-only refusals of a damaged orphan list other than a cycle (an out-of-range or unreadable entry, a linked orphan; a cycle is gated by O4 and O5, §15.8), and `release` of an inode not on the chain;
+  - a failed directory-block read during path lookup returning `-EIO` (§15.8; no block-device fault injection);
+  - the §15.9 fixes: the unreclaimable-inode refusal on unlink (an uninitialised extent or an `i_file_acl` block), the `-EIO` stop on a failed unlink preflight, an inode read error in lookup, a failed predecessor read in release (no fault injection, no such file in the gate image), the write-mount refusal without `filetype` (one image only), and `fstat`'s 0 links (no arm reads it);
+  - an unlink returning 1 (a name another system made; P2b has no `link`);
+  - `orphan_file` volumes staying read-only;
+  - `i_generation`'s increment (no reader of it in PRADYOS).
+- QEMU (TCG) only, not verified on real hardware.
+
+### 15.7 Stop-list check
+
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: arms and two boots are added, and the probe pack's exact count moves from 11 to 12 with the new program. The on-disk structures are ext4's own (the orphan list included), so no PRADYOS format changes.
+
+### 15.8 Review findings on #222 (Codex, `a05aedb`)
+
+Two P2 findings, both checked against the code and both real.
+
+1. **A failed directory read in path lookup is scanned as if it succeeded.** `e4_dir_lookup` ignores `e4_read_block`'s result and searches `c->blkbuf`, which still holds whatever block was read last. A stale dirent with the wanted name can then name the wrong parent, and a create or unlink commits there.
+   - **Fix.** A failed read sets `c->lkerr` and the lookup returns 0. `e4_resolve` clears `lkerr` first. `e4_parent` returns `-EIO` (not `-ENOENT`) when the lookup failed on a read, so a create, unlink, link, rename or mkdir stops before its transaction opens.
+   - **Not gated.** It needs a block-device read error at a chosen block, and there is no fault injection for the virtio-blk path (the same gap as DDR-1213 P3.3). Recorded in §15.6's list.
+   - **Left alone, recorded.** `ext4_read` and `ext4_readdir` also ignore a failed block read. They are read paths (no mutation follows) and predate P2b; P3d's checksum checks catch most stale blocks there but not all. Not changed here.
+
+2. **A cyclic orphan list is half-freed before the mount refuses.** `e4_orphans` frees the head and moves `s_last_orphan` to its `i_dtime` link in one transaction. If the head links to itself, the next iteration finds the same, now-free inode, `e4_orphan_free` fails (`-EIO`, a clear bit) and the mount stays read-only, but the first free has committed and the superblock still names a freed inode.
+   - **Fix.** Before freeing anything, `e4_orphans` walks the whole list once with two cursors (one step and two steps; Floyd). Every entry must be in range and readable. If the cursors meet, it prints `[ext4] orphan list cycle ino=<n>`, frees nothing and returns `-EIO`, so the mount stays read-only with `why = "orphan list"`. The walk costs at most about three inode reads per list entry, once per mount, and the list is empty on a clean volume.
+   - **Gate, new arms in `smoke-fs-ext4w`, boot 8b** (after O3, so the image is clean): the host makes `/CY.TXT`, sets its links to 0 and its `i_dtime` to its own inode number, unlinks the name, and sets `s_last_orphan` to it (`debugfs`).
+     - **O4 (guest):** the mount prints `[ext4] orphan list cycle ino=` and `[ext4] read-only: orphan list`; `[ext4] orphans freed` is forbidden.
+     - **O5 (host):** after the boot, `debugfs testi` still says the inode is marked in use, and `dumpe2fs` still names it as the first orphan. Nothing was written.
+   - **Vacuity check, before writing.** On the unfixed tree the mount frees the inode, then refuses: no cycle line, so O4 is red, and the inode is no longer in use, so O5 is red. On a correct tree both pass.
+   - **Mutant W33:** skip the walk. Expected red on O4 (no cycle line) and O5 (inode freed).
+
+### 15.9 Review findings on #222 (CodeRabbit, `2754d56`)
+
+Ten findings: four Major, six Minor. Each was checked against the code. Seven are fixed here; three are answered and left.
+
+**Fixed (Major).**
+
+1. **A held last-link unlink commits an inode that can never be freed.** The `name_only` branch of `ext4_unlink` puts a last-link file on the orphan list without checking that `e4_inode_free` can reclaim it. If the inode has an uninitialised extent, or a layout P2b cannot trim, `e4_eh_ok` refuses it at the last close: `ext4_release` only logs, the inode stays on the list, and every later mount refuses the list and stays read-only.
+   - **Fix.** A new `e4_reclaim_ok(in)` is the one test for "this driver can free this inode". `e4_inode_free` uses it. `ext4_unlink` calls it before touching the directory whenever the unlink removes the last link, held or not, and returns `-EFBIG` (the value `e4_inode_free` already returned) with nothing written. Unlinks that leave a name are unchanged: they free nothing.
+2. **A failed unlink preflight is read as "not open".** `vfs_unlink` opens the path first to find the inode it may be holding. `ext4_open` returned -1 for every failure, so a read error looked like a missing file: `held` stayed 0 and the driver freed an inode that an open description still names.
+   - **Fix.** `ext4_open` returns `-EIO` when the lookup failed on a read (`c->lkerr`, below), and `-ENOMEM` when it cannot allocate its inode page. `vfs_unlink` stops with that error when the preflight returns `-EIO` or `-ENOMEM`, before the driver is called. SFS and FAT32 return -1 from `open`, so their path is unchanged. (The `-ENOMEM` case was added after CodeRabbit's follow-up on `c50302c`.)
+   - **Carried to P3a.** `rename_r` has the same two preflights (source and destination). P3a, which gives ext4 a `.rename`, applies the same `-EIO` stop to both when it is merged up.
+3. **The file-type byte is written on a volume without `filetype`.** `e4_dir_put` writes 1 into byte 7. Without the `filetype` incompat feature, byte 7 is the high byte of a 16-bit `name_len`, so the new entry's name length reads as 256 + n to any other reader. The write-mount check allowed such a volume.
+   - **Fix.** A writable mount now needs `filetype` (incompat 0x2), alongside the other required features; without it the mount stays read-only with `why = "features"`. Every `mkfs.ext4` default sets it. One check covers P2b's create and P3b's `mkdir` (which writes types 2), so neither writer needs a second layout.
+4. **A failed predecessor read lets release free an inode still on the list.** In `e4_orphan_free`, a read error while walking the list ended the walk with no predecessor. The function printed `orphan not listed`, then freed the inode and committed, leaving the predecessor's link naming a free inode.
+   - **Fix.** A failed read returns `-EIO` and drops the transaction, and so does a walk that stops at the inode-count bound without reaching the end (a cycle that does not pass through this inode; added after CodeRabbit's follow-up on `c50302c`). "Not listed" is concluded only when the walk reaches the end of the list (a 0 link).
+
+**Fixed (Minor, plainly correct, carried into this push).**
+
+5. **Inode read failures in path lookup did not set `lkerr`.** `e4_resolve` now sets `c->lkerr` when the root or a child inode cannot be read, so `e4_parent` returns `-EIO` there as well, and fix 2's `-EIO` covers them.
+6. **An extended-attribute block was leaked on free.** `e4_inode_free` cleared the inode but left its `i_file_acl` block (inode offsets 0x68 and 0x76) set in the block bitmap. `e4_reclaim_ok` now refuses an inode with a nonzero `i_file_acl`, so such a file is not freed by P2b at all (its unlink returns `-EFBIG`, and an orphan carrying one keeps the mount read-only). Freeing the block, with its reference count, is left until a phase needs it. Small extended attributes live in the 256-byte inode and are not affected.
+7. **`fstat` reported 1 link for an unlinked ext4 file.** `vfs_links` turned a 0 from the driver into 1. It now keeps any count of 0 or more and uses 1 only when the driver has no `.links` or returns an error. `sfs_links` never returns 0, so SFS is unchanged; no gate opens a file by path after its last name is gone, so no arm reads the new 0.
+8. **Two gate checks accepted a failed `dumpe2fs`.** N5 and O3 searched `dumpe2fs -h` output for `First orphan inode` without checking the command ran. Both now capture the header first and fail with `inspection failed` when `dumpe2fs` returns nonzero. O3 reads `needs_recovery` from the same capture.
+
+**Answered and left.**
+
+9. **Names longer than 15 bytes are missing from `getdents`.** True, and not new: `ext4_readdir` has skipped them since the read-only driver, because `fs_list` in `kernel/main.c` passes a 16-byte buffer through the VFS. Widening it changes the VFS readdir contract for every driver. Recorded as a limit; not changed in P2b.
+10. **`sys_open` and `sys_unlink` turn backend errors into `ENOENT`.** True for every driver, and older than P2b. Changing the syscall boundary changes what existing gates see. Recorded as a limit; not changed here.
+
+**Not gated.** Fixes 1, 2, 4, 5 and 6 need an uninitialised extent or an xattr block on a file the guest holds open, or a read error at a chosen block, and there is no fault injection on the virtio-blk path (the same gap as §15.8 item 1). Fix 3 needs a second image without `filetype`. Fix 7 changes a value no arm reads. These join §15.6's not-gated list. Fix 8 makes two existing checks stricter; it adds no arm, so it needs no mutant.
+
+### 15.10 Review finding on #222 (CodeRabbit, `1f0ea09`)
+
+One Major finding, checked against the code and real.
+
+1. **A held last-link unlink can commit an orphan whose release never fits one transaction.** A transaction holds at most `E4J_MAX` (16) blocks. An unheld last-link unlink frees the inode inside its own transaction, so a reclaim that is too big fails there with `-EFBIG` and nothing is written. A held one (`name_only`) commits only the orphan step. The reclaim waits for the last close, in a transaction of its own that touches:
+   - the inode's table block;
+   - block 0;
+   - the predecessor's table block, when the inode is not the list head;
+   - the inode bitmap;
+   - one block bitmap per block group the extents cover;
+   - each group-descriptor block that covers one of those groups or the inode's group.
+
+   Four extents of up to 32768 blocks each can cover more groups than that leaves room for (a writable mount needs 4 KiB blocks, `e4j_init`; with the default 32768 blocks per group four extents cover at most 8 groups, and the count passes 16 when their descriptors sit in several descriptor blocks (64 groups each with 64-byte descriptors, 128 with 32-byte ones); with fewer blocks per group, `mke2fs -g`, many more groups). Release then fails with `-EFBIG` at every close and every mount. The inode stays on the orphan list and the volume stays read-only.
+   - **Fix.** `e4_reclaim_ok` becomes `e4_reclaim_ok(c, ino, in)`. Besides its two existing refusals (an extent layout `e4_trim` cannot handle, an `i_file_acl` block), it counts that release transaction's blocks from the inode alone, without opening any of them:
+     - 4 fixed blocks: the inode's table block, block 0, the inode bitmap, and the predecessor's table block, always counted;
+     - one block bitmap per distinct group the extents cover;
+     - one per distinct group-descriptor block among those groups and the inode's group.
+
+     It returns `-EFBIG` when the count passes `E4J_MAX`. `ext4_unlink` already calls it before writing anything whenever the unlink removes the last link, held or not, so a held unlink whose release could not fit returns `-EFBIG` with nothing written.
+   - **Unheld unlinks keep their behaviour.** An unheld last-link unlink's transaction holds every block of that count except the predecessor's, plus the directory block, and often the parent's table block. So it is never smaller than the count, and the earlier refusal fires only where the old code would have failed with `-EFBIG` anyway.
+   - **Carried up.** P3a's rename onto a held destination and P3c/P3d's versions of `e4_reclaim_ok` take the same count when this is merged up.
+   - **Not gated.** With the default group size it needs a volume of several GiB with scattered extents. A small-group image (`mke2fs -b 4096 -g 1024`, 4 MiB groups, about 64 MiB with a file of about 50 MiB) could reach it, and is a recorded follow-up arm, not built in P2b. Joins §15.6's not-gated list. (Corrected after merge: the first text gave a 1 KiB-block image, which mounts read-only.)
+
+### 15.11 Review follow-up on #222 (CodeRabbit, `a146848`)
+
+CodeRabbit confirmed §15.10 and raised one more case. It is real.
+
+1. **An open orphan can grow past the release limit after the unlink check.** §15.10 checks the reclaim count when the last name goes. The file is still open, though, and `e4_grow_write` can add extents in new block groups. Once the count passes `E4J_MAX`, release and mount recovery both refuse the inode, and the volume stays read-only.
+   - **Fix.** `e4_grow_write` plans the new extents in the running transaction before writing any data (step 1). Right after the plan, if the inode's link count is 0 (an open orphan), it calls `e4_reclaim_ok(c, ino, in)` on the planned copy. If the count would pass the limit, the write returns `-EFBIG` and drops the transaction before step 2, so no data block, bitmap or size changes. Files that still have a name are not checked: their own unlink checks later, and refuses atomically.
+   - **Other paths.** An in-place overwrite adds no extent, and truncate only removes extents, so neither can raise the count. P3c's depth-1 growth path goes through the same `e4_grow_write` and inherits the check when this is merged up.
+   - **Not gated**, for §15.10's reason (a multi-GiB volume at the default group size; the small-group follow-up arm would cover it). Joins §15.6's not-gated list.
+
+## 16. Amendment 9 (before P3a code): P3 is split; P3a is `link` and `rename`
+
+§2.7 lists P3 as one step, but it holds four separable features:
+- second names: `link`, and `rename` of regular files;
+- directories: `mkdir`, `rmdir` and directory renames, which change `..`, the parents' link counts and need new system calls (the VFS has no `mkdir` op today);
+- depth-1 extent trees;
+- read-side checksum verification and batching several operations per transaction.
+
+One feature per PR, so P3 becomes **P3a (this amendment)**, then P3b (directories), P3c (depth-1 extents) and P3d (read-side checksums and batching). Each is amended, with its own arms and mutants, before its code. Nothing in P1, P2a or P2b changes.
+
+**Recorded side effect of P2b.** DDR-1213 P5.1's `link_r` returns `-EPERM` on a filesystem that can create files and `-EROFS` on one that cannot. P2b gave ext4 `create`, so since P2b a link on ext4 is `-EPERM`, not `-EROFS`. No gate asserted the old value ([Certain] `grep` of the gates: only `vfstest` W5 touches ext4, with `fchmod`). P3a gives ext4 `link`, which replaces both answers.
+
+### 16.1 What P3a writes
+
+Every P3a operation is one JBD2 transaction with P2b's rules: the in-memory superblock takes block 0's pending values only after a durable commit, and freed data blocks are never journaled.
+
+- **`link(old, new)`** adds a name for a regular file:
+  - `old` must name a regular file; a directory is `-EPERM` (POSIX), anything else `-EPERM`.
+  - `new`'s parent must pass P2b's directory checks (no `EXT4_INDEX_FL`, every block with a tail); otherwise `-EROFS`. A `new` that exists is `-EEXIST`. Both are on the one mount: the VFS routes a path to one mount, so a cross-mount link never reaches the driver.
+  - `i_links_count` at 65000 (`EXT4_LINK_MAX`) is `-EMLINK`.
+  - The entry is inserted exactly as P2b's create inserts one (file type 1, first block with room, growth by one block, the tail checksum). The file's `i_links_count` rises by one and its ctime is set (`_extra` included), then its inode checksum. The parent's mtime, ctime and checksum, as in P2b.
+  - **One transaction:** the directory block, the parent's and the file's table blocks, and on growth the block bitmap, the descriptor block and block 0. At most 6 blocks.
+- **`rename(old, new, dst_held)`** of a regular file, within the mount, in one directory or across two:
+  - `old` must name a regular file; a directory is `-EISDIR` until P3b. A `new` that names a directory is `-EISDIR`. Both parents pass P2b's directory checks.
+  - **Same inode:** when `new` already names `old`'s inode (two links to one file), nothing changes and the result is 0, as POSIX requires.
+  - **No `new`:** the entry is inserted in `new`'s parent (P2b's insert, growth included), then `old`'s entry is removed (P2b's removal). Insert first, so a full directory fails with nothing removed.
+  - **`new` names another regular file:** `new`'s entry keeps its place and takes `old`'s inode number (Linux's `ext4_setent`), so `new` names a file at every moment; then `old`'s entry is removed. The replaced inode loses one link:
+    - links still above 0: it keeps its other names, and the result is 1 (DDR-1213 P5.1's contract);
+    - links 0 and `dst_held` 0: it is freed in the same transaction, as P2b's unlink frees one;
+    - links 0 and `dst_held` 1: it goes on the orphan list in the same transaction (§15.3), and `release` frees it at the last close. ext4 therefore sets `rename_keeps_dst` 1 (DDR-1213 P2b.3): the VFS orphans the held destination after the rename instead of unlinking it first.
+  - The renamed inode's ctime is set and its checksum recomputed. Each parent's mtime, ctime and checksum, once when both are the same directory.
+  - **One transaction:** up to two directory blocks, two parents' table blocks, the renamed and the replaced inode's table blocks, block 0, and, on growth or on a free, the block bitmap, the inode bitmap and the descriptor block. At most 10 blocks, inside `E4J_MAX` (16).
+- **`unlink`** is unchanged: since P2b it returns 1 when the file keeps a name, and P3a makes that reachable from PRADYOS itself.
+
+### 16.2 Gate: `smoke-fs-ext4w` grows
+
+**Boot 1, guest** (phase 1, after N4 and before C1). `dfree` is `free_units` before minus after, as in §15.4.
+
+| Arm | Line | What it shows |
+|---|---|---|
+| K1 | `PRADYOS_E4W_K1 cr=0 ln=0 rd=ok .` | `/ext4/K1.TXT` created with 100 pattern bytes, `link` to `/ext4/K1B.TXT`, and the new name reads the same bytes |
+| K2 | `PRADYOS_E4W_K2 r=0 rd=ok dfree=0 .` | `unlink(/ext4/K1.TXT)`: the other name still reads the bytes and nothing is freed |
+| K3 | `PRADYOS_E4W_K3 ln=-17 .` | a link onto an existing name (`/ext4/N1.TXT`) is `-EEXIST` |
+| Q1 | `PRADYOS_E4W_Q1 r=0 old=-2 rd=ok dfree=0 .` | `/ext4/Q1.TXT` (100 bytes) renamed to `/ext4/Q1B.TXT`: the old name is gone, the new one reads the bytes, nothing is freed |
+| Q2 | `PRADYOS_E4W_Q2 r=0 rd=ok dfree=-1 .` | `/ext4/Q2.TXT` (100 bytes) renamed over `/ext4/Q2T.TXT` (4096 bytes, no open description): the new name reads Q2's bytes and the replaced file's block is freed |
+| Q3 | `PRADYOS_E4W_Q3 r=0 old=-2 rd=ok .` | `/ext4/Q3.TXT` renamed into another directory, `/ext4/D/Q3.TXT` |
+| Q4 | `PRADYOS_E4W_Q4 r=0 dfree=0 rd=ok closed=-1 .` | `/ext4/Q4T.TXT` (4096 bytes) held open, then `/ext4/Q4.TXT` renamed over it: nothing is freed, the open description still reads Q4T's bytes, and its close frees the block |
+
+**Host, after boot 1.** One new string joins the J1 `e2fsck -fy` checks, after H13:
+
+| Arm | String | Fault it names |
+|---|---|---|
+| H14 | `ref count is` | a link count that does not match the names ([Certain] measured: a debugfs `ln` with no count change gives `Inode 29 ref count is 1, should be 2.`) |
+
+**K4, host**, on J1's replayed copy, with debugfs (as N6): `/K1B.TXT` has links 1 and 100 bytes; `/K1.TXT`, `/Q1.TXT`, `/Q2.TXT`, `/Q3.TXT` and `/Q4.TXT` are not found; `/Q1B.TXT`, `/D/Q3.TXT` and `/Q2T.TXT` (the name Q2 was renamed onto) each have 100 bytes and the pattern's SHA-256; `/Q4T.TXT` has 100 bytes (Q4's).
+
+R2's forbidden list gains H14's string. N5 still requires an empty orphan list after boot 1: Q4's close releases its orphan.
+
+### 16.3 Mutants (P3a), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W33 | `link` does not raise `i_links_count` | K2 (the unlink frees the file: `dfree=-1`, and `K1B.TXT` reads freed blocks or fails) |
+| W34 | `link` skips the existing-name check | K3 |
+| W35 | `rename` leaves `old`'s entry in place | Q1 (`old=0`) |
+| W36 | `rename` over an unheld file does not free the replaced inode (links 0, still allocated) | Q2 (`dfree=0`) |
+| W37 | `rename` inserts the new entry into `old`'s parent instead of `new`'s | Q3 |
+| W38 | `rename` ignores `dst_held` and frees the replaced inode at once | Q4 (`dfree=-1` at the rename) |
+
+H14 has no mutant of its own: the link-count mutant W33 is caught by K2 first, as P2b's H13 is behind N2. It is the backstop for any count error a guest arm does not see.
+
+**Vacuity, written before the code.** On the P2b tree, ext4 has no `link` and no `rename`:
+- K1 to K3 fail: `link` returns `-EPERM` (§16, the recorded side effect), so K1 prints `ln=-1` and K3 `ln=-1`, and K2's unlink frees the only name's file;
+- Q1 to Q4 fail: `rename` returns `-ENOSYS`;
+- K4 fails: the names are never made.
+
+H14 passes on P2b, as it must: P2b makes no second name.
+
+### 16.4 Size and not gated
+
+- **Size:** about 2 to 4 KiB of `kernel.bin`, measured in CI on the code commit. The new arms live in `e4wtest`, which is in the probe pack.
+- **Not gated**, added to §6:
+  - `-EMLINK` (65000 links would need 65000 entries);
+  - the same-inode rename returning 0 with no change;
+  - a rename replacing a file that keeps another name (result 1);
+  - a rename that fails on directory growth after the insert step finds no room (`-ENOSPC`, the image never fills);
+  - `-EISDIR` for directories, and the `-EROFS` refusals inherited from P2b.
+  - §16.6: the reclaim check on a last-link rename destination and the `-EIO`/`-ENOMEM` stop on a failed rename preflight.
+- QEMU (TCG) only, not verified on real hardware.
+
+### 16.5 Stop-list check
+
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: guest arms, one host string and one host arm are added. The on-disk structures are ext4's own. No change to V1 scope or checklist order: P3a is the next step of C2.3's ext4-write item.
+
+### 16.6 Carried from §15.9 (CodeRabbit on #222)
+
+Two of §15.9's fixes apply to `rename` as well, which P3a adds.
+
+1. **A rename over a last-link destination checks that it can be freed.** `ext4_rename` replaces the destination's name, then either frees it or, when it is held open (`dst_held`), puts it on the orphan list. Both need `e4_reclaim_ok` to pass, exactly as a last-link unlink does (§15.9 items 1 and 6). The check runs before the first write, and a failure returns `-EFBIG` with nothing written.
+2. **A failed rename preflight is not "not open".** `rename_r` opens the source and the destination first. A preflight that returns `-EIO` or `-ENOMEM` now stops the rename with that error before the driver is called (§15.9 item 2). A -1 (no such file) behaves as before.
+
+**Not gated**, for §15.9's reasons (no such file in the gate image, no block-device fault injection). Added to §16.4's list.
 
 ## 7. Stop-list check
 

@@ -8921,6 +8921,119 @@ QEMU (TCG) only, not verified on real hardware.
   image has no uninitialised extents.
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-19 — DDR-1218 P2b (ext4 create, unlink, orphan list; Amendment 8)
+
+- ext4 gains `create`, `unlink`, `release` and `links` (DDR-1218 §15.1).
+  A create takes the first free inode at or after `s_first_ino`, lowers the
+  group and superblock free-inode counts, keeps `bg_itable_unused` true,
+  recomputes the inode bitmap checksum, writes a zeroed 256-byte inode and
+  adds a directory entry with the block's tail checksum. A full directory
+  gets one more block. An unlink removes the entry and frees the inode in
+  the same transaction, or, while a description holds the file, puts it on
+  ext4's orphan list (`s_last_orphan` through `i_dtime`); `release` takes it
+  off and frees it at the last close.
+- Mount frees every listed orphan after the replay, one transaction each,
+  and prints `[ext4] orphans freed=<n>`; a damaged list keeps the volume
+  read-only (`[ext4] read-only: orphan list`). A volume with `orphan_file`
+  stays read-only (`features`).
+- Block 0's journaled copy is now made once per transaction and carries
+  three pending values (free blocks, free inodes, orphan head), which the
+  in-memory superblock takes after a durable commit (§14.1, §15.1).
+- New probe program `e4wtest4` in the probe pack (`n=12`); `smoke-probepack`
+  arm P requires `n=12`.
+- `smoke-fs-ext4w`: guest arms N1 to N4 in boot 1; host arms N5, H7 to H13
+  and N6; boots 7 and 8 with O1, O2 and O3 (a held unlink crashed after its
+  commit, then the orphan freed at mount). Mutants W23 to W32 aim at these
+  arms (§15.5).
+- `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-19 — DDR-1218 P3a (ext4 link and rename; Amendment 9)
+
+- ext4 gains `link` and `rename` of regular files, each one JBD2 transaction
+  (DDR-1218 §16.1). `link` adds a directory entry (P2b's insert, growth
+  included) and raises `i_links_count`; an existing name is `-EEXIST`, a
+  directory `-EPERM`, 65000 links `-EMLINK`. `rename` within the mount, in
+  one directory or across two: with no destination the entry is inserted,
+  then the old one removed; over a regular file the destination entry keeps
+  its place and takes the source inode, and the replaced inode loses a link,
+  then is freed, or put on the orphan list while an open description holds
+  it (`rename_keeps_dst` 1). Directories are `-EISDIR` until P3b.
+- `smoke-fs-ext4w`: guest arms K1 to K3 and Q1 to Q4 in boot 1, host string
+  H14 (`ref count is`) on J1's output, R2 and O3; host arm K4 on the replayed
+  copy. Mutants W33 to W38 aim at these arms (§16.3).
+- `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not verified on
+
+## 2026-12-19 — DDR-1218 §15.8 (review findings on #222)
+
+- Path lookup no longer scans a stale scratch block after a failed
+  directory read: the lookup records the read error, and the parent lookup
+  of a create, unlink and the later name operations returns `-EIO` before
+  any transaction opens. Not gated (no block-device fault injection).
+- The mount walks the whole orphan list (two cursors) before freeing
+  anything. A cycle prints `[ext4] orphan list cycle ino=<n>`, frees
+  nothing, and leaves the volume read-only (`orphan list`).
+- `smoke-fs-ext4w` boot 8b: the host makes `/CY.TXT` an orphan whose link
+  names itself; guest arm O4 (the cycle line and `read-only: orphan list`,
+  no `orphans freed`) and host arm O5 (the inode is still in use and still
+  the first orphan). Mutant W33 skips the walk.
+- `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-19 — DDR-1218 §15.9 (CodeRabbit findings on #222)
+
+- A last-link unlink, held or not, first checks that the inode can be
+  freed (`e4_reclaim_ok`: extents P2b can trim, no external xattr block);
+  otherwise it returns `-EFBIG` with nothing written. `e4_inode_free` uses
+  the same test, so an `i_file_acl` block is never leaked.
+- `ext4_open` returns `-EIO` when the lookup failed on a read (root and
+  child inode reads now set the lookup error too); `vfs_unlink` stops with
+  `-EIO` when its preflight open does, instead of treating the file as not
+  open.
+- A writable mount needs the `filetype` feature (else read-only,
+  `features`), so byte 7 of a new dirent is always the file type.
+- Release stops with `-EIO` when it cannot read an orphan-list entry, or
+  when its walk stops at the inode-count bound, instead of freeing an inode
+  still linked from the list.
+- `ext4_open` returns `-ENOMEM` when it cannot allocate, and `vfs_unlink`
+  stops on that as on `-EIO`.
+- `fstat` keeps an ext4 link count of 0 (an unlinked open file).
+- `smoke-fs-ext4w` N5 and O3 fail with `inspection failed` when
+  `dumpe2fs -h` returns nonzero.
+- Not gated (no block-device fault injection; no such file or second image
+  in the gate). `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §15.10 (CodeRabbit finding on `1f0ea09`)
+
+- `e4_reclaim_ok(c, ino, in)` also counts the release transaction's blocks
+  from the inode alone (4 fixed, one block bitmap per group the extents
+  cover, one per distinct descriptor block) and refuses with `-EFBIG` past
+  `E4J_MAX`. A held last-link unlink whose release could not fit one
+  transaction now fails with nothing written, instead of leaving an orphan
+  that no close or mount can free.
+- Not gated (needs a file whose extents cover more than about 11 block
+  groups). `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §15.11 (CodeRabbit follow-up on `a146848`)
+
+- `e4_grow_write` checks an open orphan (links 0) with `e4_reclaim_ok`
+  after planning its new extents and before writing any data; a write that
+  would push the release past `E4J_MAX` returns `-EFBIG` with nothing
+  changed.
+- Not gated (same reason as §15.10). QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-19 — DDR-1218 §16.6 (§15.9 fixes carried to rename)
+
+- `ext4_rename` checks `e4_reclaim_ok` on a last-link destination, held or
+  not, before its first write (`-EFBIG`, nothing written otherwise).
+- `rename_r` stops with `-EIO` or `-ENOMEM` when its source or destination
+  preflight open returns either.
+- Not gated (no such file in the gate image, no block-device fault
+  injection). QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-19 — DDR-1181 §4.9 (`smoke-thread` arm G gets a bounded retry window)
 
 - Arm G read `midcopy=0` on four runs whose changes never reach
