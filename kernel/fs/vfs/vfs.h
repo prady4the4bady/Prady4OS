@@ -266,6 +266,12 @@ int  vfs_txn_abort (cap_t cap, int mnt);
 /* Capability-gated operations. open/create/unlink/readdir take a mount id;
  * read/write take a vfs_file (which remembers its owning mount). */
 int  vfs_open   (cap_t cap, int mnt, const char *path, struct vfs_file *out);
+/* DDR-1221 §2.6: vfs_open with the cap checked in `tbl`, not the caller's
+ * table, on mount `mnt` exactly (no routing). For a kernel service that runs
+ * in other threads' contexts with a cap it was given at boot. */
+struct cap_table;
+int  vfs_open_as(struct cap_table *tbl, cap_t cap, int mnt, const char *path,
+                 struct vfs_file *out);
 int  vfs_create (cap_t cap, int mnt, const char *path, struct vfs_file *out);
 int  vfs_read   (cap_t cap, const struct vfs_file *f, uint64_t off, void *buf, uint32_t len);
 int  vfs_write  (cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint32_t len);

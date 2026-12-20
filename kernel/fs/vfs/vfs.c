@@ -1472,10 +1472,13 @@ static int nc_open(struct vfs_mount *m, int mi, const char *path, struct vfs_fil
     return m->fs->open(m->ctx, path, out);
 }
 
-static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
+/* DDR-1221 §2.6: tbl is the cap table the cap is checked in. */
+static int open_rt(struct cap_table *tbl, cap_t cap, int mnt, const char *path,
+                   struct vfs_file *out) {
     struct vfs_mount *m = mnt_get(mnt);
     const struct vfs_fs_ops *fs = mnt_fs(m);
-    if (!m || !fs || !fs->open || !cap_ok(cap, CAP_FS_READ))
+    if (!m || !fs || !fs->open || !tbl ||
+        !cap_authorize(tbl, cap, RES_FILE, FS_RES_ID, CAP_FS_READ))
         return -1;
     if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     memset(out, 0, sizeof *out);          /* DDR-1213 P2b: keyed 0 */
@@ -1488,6 +1491,15 @@ static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     mnt_unlock(m);
     if (r == 0) out->mnt = mnt;
     return r;
+}
+
+static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
+    return open_rt(current_thread->caps, cap, mnt, path, out);
+}
+
+int vfs_open_as(struct cap_table *tbl, cap_t cap, int mnt, const char *path,
+                struct vfs_file *out) {
+    return open_rt(tbl, cap, mnt, path, out);    /* no vfs_route: it reads the caller */
 }
 
 static int create_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {

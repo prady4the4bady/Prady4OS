@@ -159,6 +159,7 @@
 6	smoke-trim	240	strict
 6	smoke-rename	90	strict
 6	smoke-fpu	60	strict
+0	smoke-auditlog	240	strict
 6	smoke-agentpanel	33	strict
 6	smoke-fs-sfs-rw	27	strict
 6	smoke-sysfile	23	strict

@@ -235,13 +235,17 @@ USER_E4W4_ELF   := build/e4wtest4.elf    # DDR-1218 A8: boot 7's crashed held un
 USER_TRIM_SRC   := user/trimtest.c       # DDR-1219 P1: TRIM on /persist (built 2x, -DTRIM_PHASE)
 USER_TRIM1_ELF  := build/trimtest1.elf
 USER_TRIM2_ELF  := build/trimtest2.elf
+USER_AUD_SRC    := user/audittest.c      # DDR-1221 P1: the durable audit log (built 2x, -DAUDIT_PHASE)
+USER_AUD1_ELF   := build/audittest1.elf
+USER_AUD2_ELF   := build/audittest2.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
 # NAME=ELF; NAME is the pin name main.c's probe_spawn() asks for.
 PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   sha512test=$(USER_SHA512_ELF) aeadtest=$(USER_AEAD_ELF) ed25519test=$(USER_ED25519_ELF) \
   sha256test=$(USER_SHA256_ELF) shaketest=$(USER_SHAKE_ELF) mldsatest=$(USER_MLDSA_ELF) \
   e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF) e4wtest3=$(USER_E4W3_ELF) \
-  e4wtest4=$(USER_E4W4_ELF) trimtest1=$(USER_TRIM1_ELF) trimtest2=$(USER_TRIM2_ELF)
+  e4wtest4=$(USER_E4W4_ELF) trimtest1=$(USER_TRIM1_ELF) trimtest2=$(USER_TRIM2_ELF) \
+  audittest1=$(USER_AUD1_ELF) audittest2=$(USER_AUD2_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -292,7 +296,7 @@ KERNEL_CS   := kernel/main.c kernel/console.c kernel/idt.c kernel/irq.c \
                kernel/fs/vfs/vfs.c kernel/fs/vfs/textcache.c kernel/fs/fat32/fat32.c kernel/fs/sfs/sfs.c kernel/fs/pdrive/pdrive.c kernel/arch/x86_64/pstate.c \
                kernel/fs/sfs/lz4.c kernel/fs/ext4/ext4.c kernel/exec/elf.c kernel/string.c \
                kernel/arch/x86_64/cpu_mitigations.c kernel/vdso/vdso_page.c \
-               kernel/aether/aether.c kernel/aether/aether_queue.c kernel/aether/aether_audit.c kernel/aether/aether_mem.c kernel/syscall/sys_aether.c kernel/syscall/sys_socket.c kernel/syscall/sys_acc.c kernel/syscall/sys_fb.c kernel/syscall/sys_surface.c \
+               kernel/aether/aether.c kernel/aether/aether_queue.c kernel/aether/aether_audit.c kernel/aether/aether_auditlog.c kernel/aether/aether_mem.c kernel/syscall/sys_aether.c kernel/syscall/sys_socket.c kernel/syscall/sys_acc.c kernel/syscall/sys_fb.c kernel/syscall/sys_surface.c \
                kernel/apic/lapic.c kernel/apic/ioapic.c kernel/apic/smp.c kernel/apic/percpu.c
 KERNEL_LD   := kernel/kernel.ld
 KERNEL_ELF  := build/kernel.elf
@@ -306,7 +310,7 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/virtio_ring.o build/virtio.o build/virtio_pci.o build/blk.o \
                build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
                build/ext4.o build/elf.o build/user_image.o build/string.o build/fast_memcpy.o build/uaccess_copy.o build/fast_memset.o build/ipc_copy.o build/cpu_mitigations.o build/vdso_page.o build/metric_page.o \
-               build/aether.o build/aether_queue.o build/aether_audit.o build/aether_mem.o build/sys_aether.o build/sys_socket.o build/sys_fb.o build/sys_input.o build/ps2kbd.o build/virtio_input.o build/sys_surface.o \
+               build/aether.o build/aether_queue.o build/aether_audit.o build/aether_auditlog.o build/aether_mem.o build/sys_aether.o build/sys_socket.o build/sys_fb.o build/sys_input.o build/ps2kbd.o build/virtio_input.o build/sys_surface.o \
                build/lwip_port.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/lock_stat.o build/keccak.o
 # Kernel include search paths (so "#include "pmm.h"" resolves after the
 # kernel/ subdirectory reorganization).
@@ -388,7 +392,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-auditlog
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -714,6 +718,10 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_TRIM1_ELF) build/trimtest1.o
 	$(CC) $(USER_C_CFLAGS) -DTRIM_PHASE=2 -c $(USER_TRIM_SRC) -o build/trimtest2.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_TRIM2_ELF) build/trimtest2.o
+	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -DAUDIT_PHASE=1 -c $(USER_AUD_SRC) -o build/audittest1.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_AUD1_ELF) build/audittest1.o build/sha256_user.o
+	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -DAUDIT_PHASE=2 -c $(USER_AUD_SRC) -o build/audittest2.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_AUD2_ELF) build/audittest2.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_LOCKBOX_ELF) build/lockboxtest.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c kernel/crypto/hkdf.c -o build/hkdf_user.o
@@ -974,6 +982,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(KCFLAGS) -c kernel/aether/aether.c            -o build/aether.o
 	$(CC) $(KCFLAGS) -c kernel/aether/aether_queue.c      -o build/aether_queue.o
 	$(CC) $(KCFLAGS) -c kernel/aether/aether_audit.c      -o build/aether_audit.o
+	$(CC) $(KCFLAGS) -c kernel/aether/aether_auditlog.c   -o build/aether_auditlog.o
 	$(CC) $(KCFLAGS) -c kernel/aether/aether_mem.c        -o build/aether_mem.o
 	$(CC) $(KCFLAGS) -c kernel/syscall/sys_aether.c       -o build/sys_aether.o
 	$(CC) $(KCFLAGS) -I$(LWIP_PORT) -c kernel/syscall/sys_socket.c -o build/sys_socket.o
@@ -3046,6 +3055,29 @@ smoke-trim: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	  echo "[trim] T3: allocated blocks $$b0 -> $$b1 after boot 1 (drop $$d, want >= 896)"; \
 	  [ "$$d" -ge 896 ] || { echo "[trim] FAIL T3: the discards did not reach the image"; exit 1; }
 	@echo "[trim] PASS: T0 T1 T2 T3"
+
+# DDR-1221 §3: the durable audit log, two boots on a host-made /persist
+# (QEMU_SFS2 slot), which nothing reformats between the boots. Boot 1 runs
+# without the periodic flusher (probe auditlog1): A1, A2, A3. Boot 2 runs
+# with it: A4, A6, A5, in that order.
+AUDLOG_D       := build/gatelogs/auditlog
+AUDLOG_SFS_IMG := build/auditlog_sfs.img
+smoke-auditlog: $(IMG) fat-image sfs-image $(MKFS_SFS)
+	@echo "[auditlog] durable audit log on /persist, two boots (DDR-1221 P1)..."
+	@mkdir -p $(AUDLOG_D)
+	@rm -f $(AUDLOG_SFS_IMG)
+	$(MKFS_SFS) $(AUDLOG_SFS_IMG) --blocks 4096
+	TIMEOUT_S=120 QEMU_PROBES=auditlog1 QEMU_SFS2=1 QEMU_SFS2_IMG=$(AUDLOG_SFS_IMG) QEMU_NO_EXT4=1 \
+	SERIAL_LOG=$(CURDIR)/$(AUDLOG_D)/boot1.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_AUDLOG_A1 mine=1 .\nPRADYOS_AUDLOG_A2 segs=1 bad=-1 .\nPRADYOS_AUDLOG_A3 mine=2 dup=0 .\nPRADYOS_AUDLOG_DONE phase=1 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'AUDITTEST FAIL')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	TIMEOUT_S=120 QEMU_PROBES=auditlog2 QEMU_SFS2=1 QEMU_SFS2_IMG=$(AUDLOG_SFS_IMG) QEMU_NO_EXT4=1 \
+	SERIAL_LOG=$(CURDIR)/$(AUDLOG_D)/boot2.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_AUDLOG_A4 old=1 segs=2 link=1 bad=-1 .\nPRADYOS_AUDLOG_A6 mine=1 .\nPRADYOS_AUDLOG_A5 forged=bad .\nPRADYOS_AUDLOG_DONE phase=2 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'AUDITTEST FAIL')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[auditlog] PASS: A1 A2 A3 A4 A6 A5"
 
 # DDR-770: a host-provisioned SFS ROOT image carrying the real /etc/aether/config
 # (nested-dir provisioning, DDR-769). The kernel roots the AETHER daemon here

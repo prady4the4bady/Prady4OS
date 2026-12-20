@@ -9210,3 +9210,19 @@ QEMU (TCG) only, not verified on real hardware.
   the 50 sleeps, read through the existing probe op 7. Data only; the
   sentinel and every assertion are unchanged. No kernel change. The arm C
   chunk stays BLOCKED. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1221 P1: durable on-disk audit log (C2.3 item 5)
+
+- `kernel/aether/aether_auditlog.c`: the kernel appends the AETHER audit
+  ring to `/persist/AUDIT.LOG` (80-byte records with the SHA-256 chain, a
+  header per boot, gap records after a ring wrap), on `SYS_SYNC` and every
+  5 s from a kernel thread. Writes use `vfs_write_prepaid`.
+- `vfs_open_as` (DDR-1221 §2.6): the flusher's re-open checks its cap in the
+  boot thread's cap table, since `SYS_SYNC` runs on the caller's thread.
+- New gate `smoke-auditlog` (shard 0), two boots on one `/persist` image:
+  A1 to A6. Local run: `A1 mine=1`, `A2 segs=1 bad=-1`, `A3 mine=2 dup=0`,
+  `A4 old=1 segs=2 link=1 bad=-1`, `A6 mine=1`, `A5 forged=bad`; boot 1 held
+  4,099 records with one gap (the ring wrapped before the first flush).
+- The unfixed §2.6 tree failed A1 (`AUDITTEST FAIL: sync -2`).
+- Not gated: a torn tail, a task appending between re-open and write, the
+  `off` path. QEMU (TCG) only, not verified on real hardware.

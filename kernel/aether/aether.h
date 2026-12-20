@@ -7,6 +7,7 @@
  * clean process kill — never a kernel panic.
  */
 #pragma once
+#include "cap.h"   /* DDR-1221: cap_t in auditlog_init */
 #include <stdint.h>
 
 /* --- action queue ---------------------------------------------------------- */
@@ -340,6 +341,29 @@ struct aether_audit_cursor {
 };
 int  aether_audit_read_since(struct aether_audit_entry_pub *out, int max,
                              struct aether_audit_cursor *cur);
+
+/* DDR-1221 §2.1: the flusher's reader. Kernel only; the chain value never
+ * reaches ring 3 (DDR-842). Up to max entries from sequence `from` (>= 1),
+ * each with its sequence and chain value. *first is the sequence of the first
+ * returned (later than `from` when a wrap overwrote some), or the sequence
+ * the next append takes when none is returned. */
+struct aether_audit_raw {
+    uint64_t seq, timestamp;
+    uint32_t agent_pid, action_type;
+    uint64_t action_id;
+    uint32_t result, _pad;
+    uint8_t  chain[32];
+};
+int  aether_audit_read_raw(uint64_t from, struct aether_audit_raw *out, int max,
+                           uint64_t *first);
+
+/* DDR-1221: the durable audit log (aether_auditlog.c). auditlog_init opens or
+ * creates AUDIT.LOG on mount `mnt` and appends this boot's header; periodic
+ * starts the 5-second flusher thread. auditlog_flush appends every entry not
+ * yet written and syncs the file; 0 when off or done, else a negative errno
+ * (the cursor stays, so the next flush retries). */
+int  auditlog_init(cap_t cap, int mnt, int periodic);
+int  auditlog_flush(void);
 
 /* --- memory cap + rate limit (aether_mem.c) -------------------------------- */
 struct tcb;

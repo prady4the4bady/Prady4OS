@@ -2142,6 +2142,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
             if (magic == SFS_MAGIC) {
                 vfs_mount_point("persist", pi);   /* DDR-1213 P4.1 */
                 int pmnt = vfs_mount(pi);
+                /* DDR-1221: the durable audit log lives on /persist. The
+                 * probe auditlog1 keeps the periodic thread off (§2.3). */
+                if (pmnt >= 0)
+                    auditlog_init(cap, pmnt, !probe_enabled("auditlog1"));
                 struct vfs_file pf;
                 if (pmnt >= 0 && vfs_open(cap, pmnt, "/PERSIST.TXT", &pf) == 0) {
                     static const char mark[] = "PRADYOS-SFS-PERSIST-DDR768-OK";
@@ -2177,6 +2181,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         cbuf[3]=='e' && cbuf[4]=='=')
                         prov_mnt = pmnt;                /* keep this mount */
                 }
+            } else {
+                kputs("[auditlog] off: no /persist\r\n");   /* DDR-1221 */
             }
         }
     }
@@ -3866,6 +3872,19 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         tt->is_sovereign = 1;         /* authority BEFORE the first run */
                         sched_unblock(tt);
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
+                    }
+                }
+                /* DDR-1221 §3: the durable audit log. Pack probes, sovereign
+                 * (SYS_VERIFY_AUDIT is). Phase 1 runs with the periodic
+                 * flusher off; phase 2 with it on. */
+                if (probe_enabled("auditlog1") || probe_enabled("auditlog2")) {
+                    struct tcb *al = probe_spawn(probe_enabled("auditlog2") ? "audittest2"
+                                                                          : "audittest1",
+                                                 "AUDITTEST");
+                    if (al) {
+                        al->is_sovereign = 1;         /* authority BEFORE the first run */
+                        sched_unblock(al);
+                        kputs("[user] ELF loaded (pack); audit log probe spawned\r\n");
                     }
                 }
                 if (probe_enabled("ftruncate")) {
