@@ -79,6 +79,29 @@ The helpers named in §1 (`nc_on`, `pc_on`, `pc_ab_on`, `fkey`) were re-checked 
 
 **Not gated**, for §4's reason.
 
+## 9. Amendment 3 (CodeRabbit review 6430122814 on #230, `2077992`, Minor): publish under the slot lock
+
+Amendment 2 published `fs` last. That opened a second window, which Amendment 2 did not see: `vfs_unmount` takes `mnt_lock`, not `mnt_lock_live`, so it does not refuse a slot whose table is not yet published. [Certain] from the code at `4d806ae`:
+
+- `vfs_mount` and `vfs_mount_virtual` write the slot (`bd`, `ctx`, the per-mount state, `used = 1`, then `fs`) without taking the slot's lock.
+- `vfs_unmount` resolves the slot with `mnt_get` (which needs only `used`), takes `mnt_lock`, and calls the driver's `umount` only when `m->fs` is set; it then clears `ctx` and `used`.
+- So an unmount of that index between `used = 1` and the `fs` store skips `umount`, clears `ctx`, and returns 0: the driver context leaks, and the mount that was being published is torn down under its own `vfs_mount`.
+
+**Reachability: none today.** [Certain] every `vfs_unmount` caller (`kernel/main.c` twice, `kernel/install/install.c` twice) unmounts, on the boot path, the index its own `vfs_mount` call just returned, one after the other. Before Amendment 2 the window did not exist, because `fs` was stored before `used`. This amendment closes the window Amendment 2 opened.
+
+**Fix.**
+
+1. `vfs_mount` and `vfs_mount_virtual` take `mnt_lock(&g_mounts[id])` after the driver's `mount` has succeeded and before the first slot write, and release it after the `fs` release store. `mp_bind` stays after the release, as now.
+2. `vfs_unmount` and every `mnt_lock_live` reader take the same lock, so each sees the slot either before `used = 1` (refused by `mnt_get` or by `mnt_lock_live`) or with the whole table published.
+3. Lock order is unchanged. `vfs_unmount` already calls `nc_clear` and `tc_drop_mount` under `mnt_lock`, so calling them under it in the mount functions adds no new order. `mnt_lock` is uncontended on the boot path, so it never reaches its `yield()`.
+
+**Not changed, recorded:**
+
+- Two concurrent `vfs_mount` calls can still pick the same free slot (the scan for `!used` takes no lock). No in-tree caller mounts concurrently. Predates this DDR.
+- A stale index unmounted after a remount reaches the new mount through `mnt_get`. Predates this DDR (the review notes the same).
+
+**Not gated**, for §4's reason: no gate can make two CPUs meet in this window, and no in-tree caller can reach it.
+
 ## 6. Stop-list check
 
 No key, trust root, boot loader, KASLR, gate, mutant, `gate_shards.txt`, workflow, branch protection or checklist change. No new system call, no on-disk change. One feature: the mount driver table read discipline in `vfs.c`.

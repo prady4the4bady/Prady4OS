@@ -9164,6 +9164,15 @@ QEMU (TCG) only, not verified on real hardware.
   reading the table (test-only ops). Re-audited by read site.
 - Not gated (§4). QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-20 — DDR-1220 Amendment 3 (CodeRabbit review 6430122814 on #230)
+
+- `vfs_mount` and `vfs_mount_virtual` hold the slot's `mnt_lock` from the
+  first slot write to the `fs` release store, so `vfs_unmount` (which takes
+  `mnt_lock`, not `mnt_lock_live`) sees the slot either unpublished or whole.
+  Closes the `used = 1, fs = 0` window Amendment 2 opened. Uncontended on the
+  boot path. Not gated (DDR-1220 §4); no in-tree caller reaches the window.
+  QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-20 — DDR-1188 Amendment 10 (arm C instrumentation, CPU 2's timer)
 - `schedtest` arm C prints one more data line, `[sched] C2 ms= tirq= nzstop=
   nzrefuse=`: CPU 2's timer interrupts and tickless stop/refuse counts across
