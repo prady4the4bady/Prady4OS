@@ -2044,8 +2044,7 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
     /* DDR-1222 P1a: and one credential, so a setresuid by any thread holds
      * for the whole process at once. */
     cred_put(t->cred);
-    cred_get(parent->cred);              /* A9: cred_dup(parent->cred) */
-    t->cred = parent->cred;
+    t->cred = cred_dup(parent->cred);    /* MUTANT A9 */
     /* §3.1: the shared address space. cr3 is the cached copy (tlb_shoot and the
      * context switch read it); both threads now hold the same value.
      * Joined under the topology lock, the same lock sched_exit's group-kill
