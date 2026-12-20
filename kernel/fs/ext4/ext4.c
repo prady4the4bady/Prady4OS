@@ -2209,7 +2209,7 @@ static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
     int off = 0, prev = 0;
     r = e4_dir_scan(c, din, s, 0, name, nl, &pb, &off, &prev);
     if (r == 0)
-        r = -EEXIST;                               /* W44: drop this check */
+        r = -ENOENT; /* MUTANT W44 */
     if (r != -ENOENT)
         goto out;
     r = -EMLINK;                       /* §17.7 items 4, 5; after EEXIST, §17.9 item 2 */
