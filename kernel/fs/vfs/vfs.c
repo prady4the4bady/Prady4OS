@@ -14,6 +14,7 @@
 #include "console.h"    /* DDR-1216 P1.1: [vfs] locks left on free */
 #include "ext4.h"       /* DDR-1218 §3: VFS_PC_E4CRASH */
 #include "fwcfg.h"      /* DDR-1218 §3: probe_enabled */
+#include "cred.h"       /* DDR-1222 P1b: discretionary checks */
 
 static const struct vfs_fs_ops *g_fs[VFS_MAX_FS];
 static unsigned                 g_nfs;
@@ -38,7 +39,7 @@ static struct vfs_mount g_mounts[VFS_MAX_MOUNTS];
 static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out);
 static int create_r(cap_t cap, int mnt, const char *path, struct vfs_file *out);
 static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
-                       struct vfs_ofd **out);
+                       int want, uint32_t mode, struct vfs_ofd **out);
 static int unlink_r(cap_t cap, int mnt, const char *path);
 static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_path);
 static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size);
@@ -127,6 +128,7 @@ static void mnt_unlock(struct vfs_mount *m) {
  *
  * Returns 1 with the lock HELD, or 0 with the lock RELEASED. */
 static const struct vfs_fs_ops *mnt_fs(const struct vfs_mount *m);
+static struct vfs_mount *mnt_get(int id);   /* DDR-1222 P1b: vfs_open_desc */
 static int mnt_lock_live(struct vfs_mount *m) {
     mnt_lock(m);
     if (!m->used || !m->ctx || !mnt_fs(m)) {   /* DDR-1220 A2: fs is published last */
@@ -1146,11 +1148,27 @@ int vfs_create(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
 }
 
 int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
-                  struct vfs_ofd **out) {
+                  int want, uint32_t mode, struct vfs_ofd **out) {
     char *b;
     int r = vfs_route(&mnt, &path, &b);
-    if (r == 0) r = open_desc_r(cap, mnt, path, create, out);
+    if (r == 0) r = open_desc_r(cap, mnt, path, create, want, mode, out);
     route_free(b);
+    /* DDR-1222 A1 item 10: no pathattr, so the opened file's own attributes. */
+    if (r == 0 && !create && want) {
+        struct vfs_mount *m = mnt_get(mnt);
+        const struct vfs_fs_ops *fs = mnt_fs(m);
+        struct cred cs;
+        cred_snap(current_thread->cred, &cs);
+        if (cs.euid != 0 && fs && !fs->pathattr) {
+            uint32_t md, u, g;
+            vfs_getattr((*out)->file, &md, &u, &g);
+            if (!cred_dac_ok(&cs, md, u, g, want)) {
+                vfs_ofd_put(*out);
+                *out = 0;
+                r = -EACCES;
+            }
+        }
+    }
     return r;
 }
 
@@ -1470,6 +1488,71 @@ static int nc_open(struct vfs_mount *m, int mi, const char *path, struct vfs_fil
         }
     }
     return m->fs->open(m->ctx, path, out);
+}
+
+/* DDR-1222 P1b: discretionary checks, after the capability check, under
+ * the mount lock, with the attributes the filesystem's pathattr reports. */
+struct dac_w {
+    const struct cred *c;
+    int dirwant, filewant;
+    uint32_t pmode, puid, fuid;
+    int fseen;
+};
+
+static int dac_cb(void *arg, uint32_t mode, uint32_t uid, uint32_t gid, int last) {
+    struct dac_w *w = (struct dac_w *)arg;
+    if (last == 2) {
+        w->fseen = 1;
+        w->fuid = uid;
+        if (w->filewant && !cred_dac_ok(w->c, mode, uid, gid, w->filewant))
+            return -EACCES;
+        return 0;
+    }
+    if (last == 1) {
+        w->pmode = mode;
+        w->puid = uid;
+    }
+    /* A7: if (last == 0) return 0; */
+    if (!cred_dac_ok(w->c, mode, uid, gid, DAC_X | (last == 1 ? w->dirwant : 0)))
+        return -EACCES;
+    return 0;
+}
+
+/* 0 allowed (always for euid 0); -EACCES, -ENOENT, -ENOTDIR or -EIO from the
+ * walk; 1 when the filesystem has no pathattr (A1 items 10, 14). */
+static int dac_walk(struct vfs_mount *m, const struct cred *c, const char *path,
+                    int dirwant, int filewant, struct dac_w *w) {
+    memset(w, 0, sizeof *w);
+    w->c = c;
+    w->dirwant = dirwant;
+    w->filewant = filewant;
+    if (c->euid == 0)
+        return 0;
+    if (!m->fs->pathattr)
+        return 1;
+    return m->fs->pathattr(m->ctx, path, dac_cb, w);
+}
+
+/* §3.2: in a sticky directory only the file's or the directory's owner may
+ * remove or replace a name (A1 item 6: -EPERM). */
+static int dac_sticky(const struct dac_w *w) {
+    if (w->c->euid == 0 || !w->fseen)
+        return 0;
+    if ((w->pmode & 01000) && w->c->euid != w->puid && w->c->euid != w->fuid)  /* A5 */
+        return -EPERM;
+    return 0;
+}
+
+/* A walk for a name change: 1 (no pathattr) refuses a non-root caller. */
+static int dac_change(struct vfs_mount *m, const struct cred *c, const char *path,
+                      int sticky) {
+    struct dac_w w;
+    int r = dac_walk(m, c, path, DAC_W, 0, &w);
+    if (r == 1)
+        return -EACCES;
+    if (r == 0 && sticky)
+        r = dac_sticky(&w);
+    return r;
 }
 
 static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
@@ -1893,7 +1976,9 @@ static void vfs_inode_put(struct vfs_inode *ino) {
 }
 
 static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
-                       struct vfs_ofd **out) {
+                       int want, uint32_t mode, struct vfs_ofd **out) {
+    struct cred cs;
+    cred_snap(current_thread->cred, &cs);         /* DDR-1222 P1b */
     struct vfs_mount *m = mnt_get(mnt);
     const struct vfs_fs_ops *fs = mnt_fs(m);       /* DDR-1220 A1 item 1 */
     if (create) {
@@ -1919,13 +2004,31 @@ static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
         kfree(fresh);
         return -EIO;
     }
+    /* DDR-1222 P1b: search on every directory; write on the parent for a
+     * create; the wanted access on an existing file. No pathattr: a create
+     * is refused, an open is checked by vfs_open_desc after it. */
+    struct dac_w dw;
+    int dk = dac_walk(m, &cs, path, create ? DAC_W : 0, create ? 0 : want, &dw);
+    if (dk == 1)
+        dk = create ? -EACCES : 0;
+    if (dk == -ENOENT && !create)
+        dk = 0;                           /* the open itself says so */
+    if (dk) {
+        mnt_unlock(m);
+        kfree(o);
+        kfree(fresh);
+        return dk;
+    }
     struct vfs_file vf;
     memset(&vf, 0, sizeof vf);
     int mi = (int)(m - g_mounts);
     int r;
     if (create) {
         nc_drop(m, mi, path);             /* DDR-1213 P3.1 (V6: not here) */
-        r = m->fs->create(m->ctx, path, &vf);
+        uint32_t md = mode & ~cs.umask & 07777;          /* A10: mode & 07777 */
+        r = m->fs->create_as
+            ? m->fs->create_as(m->ctx, path, md, cs.euid, cs.egid, &vf)   /* A4: 0 */
+            : m->fs->create(m->ctx, path, &vf);
     } else if (!nc_on(m)) {
         r = m->fs->open(m->ctx, path, &vf);
     } else {
@@ -2038,7 +2141,14 @@ static int unlink_r(cap_t cap, int mnt, const char *path) {
         return -ENOSYS;                 /* fs has no unlink op */
     if (!cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;                  /* == -1, unchanged */
+    struct cred cs;
+    cred_snap(current_thread->cred, &cs);   /* DDR-1222 P1b */
     if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
+    int dk = dac_change(m, &cs, path, 1);
+    if (dk) {
+        mnt_unlock(m);
+        return dk;
+    }
     uint64_t uid = 0;
     int ucached = 0;
     struct vfs_file vf;
@@ -2108,7 +2218,16 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
         return -EPERM;                  /* == -1, unchanged */
     if (!fs->rename)
         return -ENOSYS;
+    struct cred cs;
+    cred_snap(current_thread->cred, &cs);   /* DDR-1222 P1b */
     if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
+    int dk = dac_change(m, &cs, old_path, 1);
+    if (dk == 0)
+        dk = dac_change(m, &cs, new_path, 1);
+    if (dk) {
+        mnt_unlock(m);
+        return dk;
+    }
     int mi = (int)(m - g_mounts);
     /* DDR-1190 A3.11: write back, then drop. DDR-1213 P2b.4: before a held
      * destination is touched, so a failed write-back changes no name. */
@@ -2245,7 +2364,20 @@ static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path
         return -EPERM;
     if (!fs->link)
         return fs->create ? -EPERM : -EROFS;
+    struct cred cs;
+    cred_snap(current_thread->cred, &cs);   /* DDR-1222 P1b */
     if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
+    struct dac_w lw;
+    int dk = dac_change(m, &cs, new_path, 0);
+    if (dk == 0) {
+        dk = dac_walk(m, &cs, old_path, 0, 0, &lw);
+        if (dk == 1)
+            dk = -EACCES;
+    }
+    if (dk) {
+        mnt_unlock(m);
+        return dk;
+    }
     nc_drop(m, (int)(m - g_mounts), new_path);   /* V14: not here */
     int r = m->fs->link(m->ctx, old_path, new_path);
     tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3, A6.8 item 4 */
@@ -2261,13 +2393,20 @@ static int mkdir_r(cap_t cap, int mnt, const char *path, uint32_t mode) {
         return -ENODEV;
     if (!cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
+    struct cred cs;
+    cred_snap(current_thread->cred, &cs);   /* DDR-1222 P1b */
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
     if (!m->fs->mkdir) {                  /* DDR-1218 §17.7 item 2: under the lock */
         mnt_unlock(m);
         return -ENOSYS;
     }
+    int dk = dac_change(m, &cs, path, 0);
+    if (dk) {
+        mnt_unlock(m);
+        return dk;
+    }
     nc_drop(m, (int)(m - g_mounts), path);
-    int r = m->fs->mkdir(m->ctx, path, mode);
+    int r = m->fs->mkdir(m->ctx, path, mode & ~cs.umask & 07777, cs.euid, cs.egid);
     tc_drop_mount((int)(m - g_mounts));
     mnt_unlock(m);
     return r;
@@ -2308,12 +2447,39 @@ int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
     struct vfs_mount *m = mnt_get(f->mnt);
     if (!m || !cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
+    struct cred cs;
+    cred_snap(current_thread->cred, &cs);   /* DDR-1222 §3.2: the owner or root */
+    if (cs.euid != 0) {                     /* A6: skip this check */
+        uint32_t md, u, g;
+        vfs_getattr(f, &md, &u, &g);
+        if (u != cs.euid)
+            return -EPERM;
+    }
     if (!mnt_lock_live(m)) return -EIO;
     if (!m->fs->setmode) {               /* P2.4: m->fs read under the lock */
         mnt_unlock(m);
         return -EPERM;
     }
     int r = m->fs->setmode(m->ctx, f, mode & 07777);
+    mnt_unlock(m);
+    return r;
+}
+
+/* DDR-1222 §2.2: SYS_FCHOWN, euid 0 only in P1; no setown op is -EPERM. */
+int vfs_setown(cap_t cap, const struct vfs_file *f, uint32_t uid, uint32_t gid) {
+    struct vfs_mount *m = mnt_get(f->mnt);
+    if (!m || !cap_ok(cap, CAP_FS_WRITE))
+        return -EPERM;
+    struct cred cs;
+    cred_snap(current_thread->cred, &cs);
+    if (cs.euid != 0)
+        return -EPERM;
+    if (!mnt_lock_live(m)) return -EIO;
+    if (!m->fs->setown) {
+        mnt_unlock(m);
+        return -EPERM;
+    }
+    int r = m->fs->setown(m->ctx, f, uid, gid);
     mnt_unlock(m);
     return r;
 }

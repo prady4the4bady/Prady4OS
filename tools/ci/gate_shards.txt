@@ -250,3 +250,4 @@
 4	smoke-vfs	180	strict
 3	smoke-probepack	360	strict
 5	smoke-fs-ext4w	150	strict
+9	smoke-dac	120	strict

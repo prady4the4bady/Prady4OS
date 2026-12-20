@@ -1966,13 +1966,13 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
         /* Replace the fresh (empty) cap + fd tables with copies of the parent's. */
         struct mm *cm = 0;
         struct cred *nc = 0;
-        if (cap_fork(parent->caps, t->caps) != 0 || fd_clone(parent, t) != 0 ||
-            !(nc = cred_dup(parent->cred)) ||      /* DDR-1222 P1a: a copy */
-            !(cm = mm_create(child_cr3))) {
-            if (nc) {
-                cred_put(t->cred);
-                t->cred = nc;
-            }
+        int bad = cap_fork(parent->caps, t->caps) != 0 || fd_clone(parent, t) != 0 ||
+                  !(nc = cred_dup(parent->cred));  /* DDR-1222 P1a: a copy */
+        if (nc) {                                  /* A1 item 16: on success too */
+            cred_put(t->cred);
+            t->cred = nc;
+        }
+        if (bad || !(cm = mm_create(child_cr3))) {
             sched_destroy(t);
             t = 0;
         } else {

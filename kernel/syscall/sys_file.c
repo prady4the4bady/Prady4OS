@@ -21,6 +21,7 @@
 #include "string.h"
 #include "aether.h"     /* DDR-1171: rollback-task refusals + create log */
 #include "shm.h"        /* DDR-1178 A3: ftruncate/fstat of an FD_SHM */
+#include "cred.h"       /* DDR-1222 P1b */
 
 #define PATH_MAX 256
 
@@ -47,7 +48,7 @@ static int path_busy(struct tcb *t, const char *path) {
 
 static long sys_open(long upath, long flags, long mode, long a4, long a5, long a6) {
     (void)a5; (void)a6;
-    (void)mode; (void)a4;
+    (void)a4;
     struct tcb *t = current_thread;
     if (t->root_mnt < 0)
         return -ENOENT;                       /* no filesystem available */
@@ -71,10 +72,17 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
      * P2b binds it to the file's inode in the same mount-lock hold. Every
      * failure below drops it (vfs_ofd_put frees it). */
     struct vfs_ofd *o = 0;
+    /* DDR-1222 P1b: the access the discretionary check asks for. */
+    int acc = (int)(flags & FD_ACC_MASK);
+    int want = (acc == O_RDONLY ? DAC_R : acc == O_WRONLY ? DAC_W : DAC_R | DAC_W) |
+               ((flags & O_TRUNC) ? DAC_W : 0);
 
     /* DDR-744: create-if-absent. Try the plain open first; only on failure with
      * O_CREAT set do we create (needs CAP_FS_WRITE, which vfs_create enforces). */
-    int existed = (vfs_open_desc(t->fs_cap, t->root_mnt, path, 0, &o) == 0);
+    int r0 = vfs_open_desc(t->fs_cap, t->root_mnt, path, 0, want, 0, &o);
+    if (r0 == -EACCES || r0 == -ENOTDIR)
+        return r0;                            /* DDR-1222 P1b: not "absent" */
+    int existed = (r0 == 0);
     /* DDR-1171: a rollback task may only do what can be undone. O_TRUNC on an
      * existing file destroys data, and a create needs a log slot BEFORE it
      * happens -- an untracked create is worse than a refused one. */
@@ -89,10 +97,13 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
                 return rr;
         }
     }
-    if (!existed &&
-        (!(flags & O_CREAT) ||
-         vfs_open_desc(t->fs_cap, t->root_mnt, path, 1, &o) != 0))
-        return -ENOENT;                       /* fd_alloc doesn't claim the slot
+    if (!existed) {
+        if (!(flags & O_CREAT))
+            return -ENOENT;
+        int r1 = vfs_open_desc(t->fs_cap, t->root_mnt, path, 1, want, (uint32_t)mode, &o);
+        if (r1 != 0)                          /* DDR-1222 P1b: -EACCES stays */
+            return r1 == -EACCES ? -EACCES : -ENOENT;
+    }                       /* fd_alloc doesn't claim the slot
                                                * until e->kind is set below */
 
     /* DDR-1213 P2b: O_TRUNC truncates the file every description of it
@@ -285,6 +296,8 @@ static long sys_unlink(long upath, long a2, long a3, long a4, long a5, long a6) 
     if (path_busy(t, path))
         return -EBUSY;                        /* DDR-1178 A4.2 */
     int r = vfs_unlink(t->fs_cap, t->root_mnt, path);
+    if (r == -EACCES || r == -EPERM)
+        return r;                             /* DDR-1222 A1 item 16: a refusal */
     return (r == 0) ? 0 : -ENOENT;            /* backend rc collapses to -ENOENT */
 }
 
@@ -317,7 +330,7 @@ static long sys_rename(long uold, long unew, long a3, long a4, long a5, long a6)
     int r = vfs_rename(t->fs_cap, t->root_mnt, oldp, newp);
     if (r == 0)
         return 0;
-    return (r < -1) ? r : -ENOENT;
+    return (r < -1 || r == -EPERM) ? r : -ENOENT;   /* DDR-1222 A1 item 16 */
 }
 
 /* DDR-1213 P5.1: link(old, new) within the caller's root (the VFS routes
@@ -459,7 +472,29 @@ static long sys_fcntl(long fd, long cmd, long arg, long a4, long a5, long a6) {
     return vfs_posix_lock(e->ofd, pid, start, end, type, cmd == K_F_SETLKW);
 }
 
+/* DDR-1222 §2.2: (fd, uid, gid), -1 keeps a value; euid 0 only in P1. */
+static long sys_fchown(long fd, long uid, long gid, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    struct fd_entry *e = fd_get(current_thread, (int)fd);
+    if (!e || e->kind != FD_VFS || !e->ofd)
+        return -EBADF;
+    if (current_thread->rb_log)
+        return -EPERM;
+    struct vfs_ofd *o = e->ofd;
+    vfs_ofd_lock(o);
+    uint32_t md, u, g;
+    vfs_getattr(o->file, &md, &u, &g);
+    if ((uint32_t)uid != CRED_KEEP)
+        u = (uint32_t)uid;
+    if ((uint32_t)gid != CRED_KEEP)
+        g = (uint32_t)gid;
+    int r = vfs_setown(e->cap, o->file, u, g);
+    vfs_ofd_unlock(o);
+    return r;
+}
+
 void sys_file_register(void) {
+    syscall_register(SYS_FCHOWN, sys_fchown);       /* DDR-1222 P1b */
     syscall_register(SYS_FLOCK, sys_flock);         /* DDR-1216 P1 */
     syscall_register(SYS_FCNTL, sys_fcntl);
     syscall_register(SYS_FCHMOD, sys_fchmod);       /* DDR-1216 P2 */

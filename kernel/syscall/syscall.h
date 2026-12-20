@@ -219,7 +219,8 @@
 #define SYS_SETRESGID      141 /* DDR-1222 P1a: (r, e, s), -1 keeps -> 0 | -EPERM */
 #define SYS_GETGROUPS      142 /* DDR-1222 P1a: (n, out) -> count | -EINVAL|-EFAULT */
 #define SYS_SETGROUPS      143 /* DDR-1222 P1a: (n, in) euid 0 only -> 0 | -EPERM|-EINVAL|-EFAULT */
-#define SYS_UMASK          145 /* DDR-1222 P1a: (mask) -> the old mask; 144 is SYS_FCHOWN (P1b) */
+#define SYS_FCHOWN         144 /* DDR-1222 P1b: (fd, uid, gid), -1 keeps -> 0 | -EBADF|-EPERM|-EROFS|-EIO */
+#define SYS_UMASK          145 /* DDR-1222 P1a: (mask) -> the old mask */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */

@@ -122,3 +122,18 @@ int cred_in_group(const struct cred *snap, uint32_t gid) {
             return 1;
     return 0;
 }
+
+/* DDR-1222 §3.1: owner, then group, then other; euid 0 is not checked. The
+ * execute exception of rule 1 is not built (A1 item 13). */
+int cred_dac_ok(const struct cred *s, uint32_t mode, uint32_t uid, uint32_t gid, int want) {
+    if (s->euid == 0)
+        return 1;
+    uint32_t bits;
+    if (s->euid == uid)
+        bits = (mode >> 6) & 7;
+    else if (cred_in_group(s, gid))          /* A2: drop this branch */
+        bits = (mode >> 3) & 7;
+    else
+        bits = mode & 7;
+    return ((uint32_t)want & bits) == (uint32_t)want;   /* A1: return 1 */
+}

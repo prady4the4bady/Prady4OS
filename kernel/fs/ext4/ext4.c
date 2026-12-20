@@ -2175,8 +2175,9 @@ out:
 /* ---- DDR-1218 A10 (P3b): mkdir ---- */
 
 /* §17.2: .mkdir. One transaction. */
-static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
+static int ext4_mkdir(void *ctx, const char *path, uint32_t mode, uint32_t uid, uint32_t gid) {
     struct ext4_ctx *c = (struct ext4_ctx *)ctx;
+    (void)uid; (void)gid;                /* DDR-1222 A1 item 11: 0:0 in P1 */
     if (!c->j.on || c->j.abort)
         return -EROFS;
     uint32_t bs = c->block_size;

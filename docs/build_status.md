@@ -9182,3 +9182,27 @@ QEMU (TCG) only, not verified on real hardware.
   the 50 sleeps, read through the existing probe op 7. Data only; the
   sentinel and every assertion are unchanged. No kernel change. The arm C
   chunk stays BLOCKED. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1222 P1b (C3.1: discretionary access checks, gate smoke-dac)
+- `cred_dac_ok` (owner, then group, then other; euid 0 always allowed). The
+  VFS walks every directory on the path through the new `pathattr` op, under
+  the mount lock: search on each directory, write on the parent for a change,
+  the wanted access on an existing file. Sticky directories refuse a name
+  change by anyone but the file's or the directory's owner (`-EPERM`).
+- SFS: `pathattr`, `create_as` (new files take the caller's euid and egid,
+  mode `& ~umask`), `setown`, `mkdir`. ext4 takes only the new `mkdir`
+  signature. FAT32 and ext4 have no `pathattr`: a non-root change there is
+  refused with `-EACCES`; a non-root open is checked against the file's own
+  attributes (A1 items 10, 11, 14).
+- New syscalls: 144 `SYS_FCHOWN` (root only), 145 `SYS_UMASK`. `sys_open`
+  honours `mode` for every caller; vfstest `open_new` passes 0644, so W1 is
+  unchanged. `sys_unlink` and `sys_rename` now return `-EACCES` and `-EPERM`
+  instead of collapsing them to `-ENOENT` (A1 item 16).
+- Fixed in P1a's code (A1 item 16): fork installed the child's credential
+  copy only on its failure branch, so a child of a non-root process ran as
+  root. Found by arm D12 on the first full local run.
+- Gate `smoke-dac` (shard 9, strict): arms D1, D1G, D2–D13 from `dactest`, a
+  pack probe under `/sfs/dac`, in `smnt_pid` so the SFS self-test unmount
+  waits for it (A1 item 17). Mutants A1–A10, one arm each (DDR-1222 §9.3).
+- `kernel.bin` 1,847,872 B. Local: smoke-dac, smoke-vfs, smoke-shell PASS,
+  hygiene 11/11. QEMU (TCG) only, not verified on real hardware.

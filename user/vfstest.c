@@ -111,7 +111,8 @@ __attribute__((noreturn)) static void fail(const char *why, long v) {
 }
 
 static long open_new(const char *path) {
-    long fd = nsi(SYS_OPEN, (long)path, O_RDWR | O_CREAT | O_TRUNC, 0);
+    /* DDR-1222 A1 item 12: SYS_OPEN honours the mode; W1 expects 0644. */
+    long fd = nsi(SYS_OPEN, (long)path, O_RDWR | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         fail("open ", fd);
     return fd;

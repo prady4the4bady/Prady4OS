@@ -2193,7 +2193,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
              * down REFORMATS this volume, so it waits on these before
              * umounting. 0 = that probe was never spawned. Locals, not a
              * writable global (DDR-826). */
-            uint32_t smnt_pid[10] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS; P4.2: +vfs M; DDR-1213 P4.5: +VFSTEST4 */
+            uint32_t smnt_pid[11] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1222 A1 item 17: +dac; DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS; P4.2: +vfs M; DDR-1213 P4.5: +VFSTEST4 */
             if (smnt >= 0) {
                 kputs("[sfs] mounted ");
                 kputs(vfs_fs_name(smnt));
@@ -3668,6 +3668,20 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] vfs probe spawned\r\n");
                     } else {
                         kputs("[user] vfs probe FAILED to load\r\n");
+                    }
+                }
+                /* DDR-1222 §9.3: C3.1 P1, gate smoke-dac. A pack probe.
+                 * Sovereign only so /sfs routes (DDR-1213 P4.5; A1 item 15):
+                 * no discretionary check reads is_sovereign. */
+                if (probe_enabled("dac")) {
+                    struct tcb *dt = probe_spawn("dactest", "DACTEST");
+                    if (dt) {
+                        dt->is_sovereign = 1;         /* authority BEFORE the first run */
+                        smnt_pid[10] = dt->pid;       /* DDR-967; A1 item 17 */
+                        sched_unblock(dt);
+                        kputs("[user] ELF loaded (pack); dac probe spawned\r\n");
+                    } else {
+                        kputs("[user] dac probe FAILED to load\r\n");
                     }
                 }
                 /* DDR-1190 A3.7: C2.1 P2, gate smoke-pagecache. Sovereign:

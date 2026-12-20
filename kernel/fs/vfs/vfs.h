@@ -73,7 +73,9 @@ struct vfs_ofd {
  * file's inode (found or inserted under the mount lock, in the same hold as
  * the lookup). 0 and *out on success; otherwise what vfs_open or vfs_create
  * returns, or -ENOMEM. */
-int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
+/* DDR-1222 P1b: want is DAC_R|DAC_W for an open; mode the new file's bits
+ * before the umask for a create. */
+int vfs_open_desc(cap_t cap, int mnt, const char *path, int create, int want, uint32_t mode,
                   struct vfs_ofd **out);
 /* Take one more reference (fork, dup2). */
 void vfs_ofd_get(struct vfs_ofd *o);
@@ -206,7 +208,20 @@ struct vfs_fs_ops {
     int (*setmode)(void *ctx, const struct vfs_file *f, uint32_t mode);
     /* DDR-1218 A10: optional. A directory with permission bits mode.
      * NULL: -ENOSYS. */
-    int (*mkdir)(void *ctx, const char *path, uint32_t mode);
+    int (*mkdir)(void *ctx, const char *path, uint32_t mode, uint32_t uid, uint32_t gid);
+    /* DDR-1222 P1b (A1 items 1, 2, 4, 10): optional. pathattr walks path
+     * without creating anything and calls cb for every existing directory
+     * from the root (last 0), the directory holding the final component
+     * (last 1), and the final component itself when it exists (last 2).
+     * -ENOENT at the first missing directory, else 0 or cb's first non-zero
+     * value. create_as is create with the new file's mode and owner in the
+     * same commit. setown writes uid and gid. */
+    int (*pathattr)(void *ctx, const char *path,
+                    int (*cb)(void *arg, uint32_t mode, uint32_t uid, uint32_t gid, int last),
+                    void *arg);
+    int (*create_as)(void *ctx, const char *path, uint32_t mode, uint32_t uid,
+                     uint32_t gid, struct vfs_file *out);
+    int (*setown)(void *ctx, const struct vfs_file *f, uint32_t uid, uint32_t gid);
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);
@@ -233,6 +248,7 @@ int  vfs_links(const struct vfs_file *f);
  * SYS_FCHMOD (CAP_FS_WRITE in the fd's capability). */
 void vfs_getattr(const struct vfs_file *f, uint32_t *mode, uint32_t *uid, uint32_t *gid);
 int  vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode);
+int  vfs_setown(cap_t cap, const struct vfs_file *f, uint32_t uid, uint32_t gid);  /* DDR-1222 P1b */
 int  vfs_unmount(int mnt);             /* release a mount (frees FS resources)   */
 /* DDR-866: set a file's length. Requires CAP_FS_WRITE — truncate destroys
  * data exactly as a write does, so it is gated as a write, not as metadata. */

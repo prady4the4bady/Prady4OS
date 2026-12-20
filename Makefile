@@ -232,13 +232,15 @@ USER_E4W1_ELF   := build/e4wtest1.elf
 USER_E4W2_ELF   := build/e4wtest2.elf
 USER_E4W3_ELF   := build/e4wtest3.elf    # DDR-1218 A7: boot 5's crashed allocation
 USER_E4W4_ELF   := build/e4wtest4.elf    # DDR-1218 A8: boot 7's crashed held unlink
+USER_DAC_SRC    := user/dactest.c        # DDR-1222 P1: credentials and access checks
+USER_DAC_ELF    := build/dactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
 # NAME=ELF; NAME is the pin name main.c's probe_spawn() asks for.
 PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   sha512test=$(USER_SHA512_ELF) aeadtest=$(USER_AEAD_ELF) ed25519test=$(USER_ED25519_ELF) \
   sha256test=$(USER_SHA256_ELF) shaketest=$(USER_SHAKE_ELF) mldsatest=$(USER_MLDSA_ELF) \
   e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF) e4wtest3=$(USER_E4W3_ELF) \
-  e4wtest4=$(USER_E4W4_ELF)
+  e4wtest4=$(USER_E4W4_ELF) dactest=$(USER_DAC_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -385,7 +387,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack
+.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-dac
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -707,6 +709,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W3_ELF) build/e4wtest3.o
 	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=4 -c $(USER_E4W_SRC) -o build/e4wtest4.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W4_ELF) build/e4wtest4.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_DAC_SRC) -o build/dactest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_DAC_ELF) build/dactest.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_LOCKBOX_ELF) build/lockboxtest.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c kernel/crypto/hkdf.c -o build/hkdf_user.o
@@ -5091,6 +5095,19 @@ smoke-vfs: $(IMG) fat-image sfs-image ext4-image
 	FORBIDDEN_SENTINEL="$$(printf 'VFSTEST FAIL\nvfs probe FAILED to load\n[vfs] locks left on free')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[vfs] PASS -- O1-O4 (shared descriptions); P2b inodes: FAT32 I1 I2F I3 I4 I4b I7 I11 I13 I14, SFS I1b I2S I5; P2c: SFS I6 (truncate reclaim); P3 name cache: D1 D2 D3 (FAT32), D1S D2S D3S D4S (SFS); P4 mount points: M1 M2 M3 (system root), M4 (SFS root); P5 hard links: L4 (FAT32), L1 L2 L3 L5 L6 L7 L8 L9 (SFS); DDR-1216 P1 locks: FL1F (FAT32), FL1 to FL16 (SFS); DDR-1216 P2 owner/mode: W4 (FAT32), W1 W2 (SFS), W5 (ext4, system root)"
+
+
+# DDR-1222 §9.3: credentials and discretionary access checks (C3.1 P1). One
+# boot; the probe prepares /sfs/dac as uid 0, drops to 1000:1000 and tries
+# each case. D1-D13; mutants A1-A10, each on its own arm.
+DAC_SENT := PRADYOS_DAC_D1 r=1000,1000,1000 .\nPRADYOS_DAC_D1G g=1000,1000,1000 .\nPRADYOS_DAC_D2 r=-13 .\nPRADYOS_DAC_D3 rd=0 wr=-13 .\nPRADYOS_DAC_D4 wr=0 .\nPRADYOS_DAC_D5 uid=1000 gid=1000 .\nPRADYOS_DAC_D6 r=-1 .\nPRADYOS_DAC_D7 r=-1 .\nPRADYOS_DAC_D8 r=-1 .\nPRADYOS_DAC_D9 r=-13 .\nPRADYOS_DAC_D10 grp=0 oth=-13 .\nPRADYOS_DAC_D11 t=1000 .\nPRADYOS_DAC_D12 c=1000 .\nPRADYOS_DAC_D13 old=022 mode=0100600 .\nPRADYOS_DAC_DONE .
+smoke-dac: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	@SERIAL_LOG=$(CURDIR)/build/gatelogs/dac.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=dac \
+	EXTRA_SENTINEL="$$(printf '$(DAC_SENT)')" \
+	FORBIDDEN_SENTINEL="$$(printf 'DACTEST FAIL\ndac probe FAILED to load')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[dac] PASS: D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D13"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable

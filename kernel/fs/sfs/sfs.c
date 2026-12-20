@@ -855,8 +855,11 @@ static int sfs_do_lookup(struct sfs_ctx *c, uint64_t parent,
     return 0;
 }
 
-static int sfs_do_create(struct sfs_ctx *c, uint64_t parent,
-                         const char *name, int len, int is_dir, uint64_t *out_inode) {
+/* DDR-1222 P1b: with the new inode's mode and owner, written before the one
+ * commit, so no file is visible with other bits than asked. */
+static int sfs_do_create_a(struct sfs_ctx *c, uint64_t parent, const char *name,
+                           int len, int is_dir, uint32_t mode, uint32_t uid,
+                           uint32_t gid, uint64_t *out_inode) {
     if (c->failed)
         return -EIO;                            /* DDR-1213 P2a */
     if (len <= 0 || len > 255)
@@ -878,7 +881,9 @@ static int sfs_do_create(struct sfs_ctx *c, uint64_t parent,
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
     memset(in, 0, SFS_BLOCK_SIZE);
     if (is_dir) in->flags = SFS_INO_DIR;        /* DDR-738: directory inode */
-    in->mode = (uint16_t)(SFS_MODE_SET | (is_dir ? 0755 : 0644));   /* DDR-1216 P2 */
+    in->mode = (uint16_t)(SFS_MODE_SET | (mode & 07777));   /* DDR-1216 P2, 1222 */
+    in->uid = uid;
+    in->gid = gid;
     wr_block(c, iblk, in);
     pmm_free_page(ip);
 
@@ -899,6 +904,12 @@ static int sfs_do_create(struct sfs_ctx *c, uint64_t parent,
         return -EIO;
     if (out_inode) *out_inode = ino;
     return 0;
+}
+
+static int sfs_do_create(struct sfs_ctx *c, uint64_t parent,
+                         const char *name, int len, int is_dir, uint64_t *out_inode) {
+    return sfs_do_create_a(c, parent, name, len, is_dir, is_dir ? 0755 : 0644, 0, 0,
+                           out_inode);
 }
 
 /* ---- VFS operations ------------------------------------------------------ */
@@ -991,7 +1002,10 @@ static int sfs_open(void *ctx, const char *path, struct vfs_file *out) {
     return 0;
 }
 
-static int sfs_create (void *ctx, const char *path, struct vfs_file *out) {
+/* DDR-1222 P1b: create with the caller's mode and owner. Only euid 0 reaches
+ * this with a missing intermediate (A1 item 9: the VFS refuses non-root). */
+static int sfs_create_as(void *ctx, const char *path, uint32_t mode, uint32_t uid,
+                         uint32_t gid, struct vfs_file *out) {
     struct sfs_ctx *c = (struct sfs_ctx *)ctx;
     uint64_t parent; const char *name; int len;
     /* DDR-891: these two used to be the SAME bare -1, which is what has made
@@ -1005,7 +1019,7 @@ static int sfs_create (void *ctx, const char *path, struct vfs_file *out) {
         return c->failed ? -EIO        /* an intermediate mkdir's publish failed */
                          : -ENOENT;    /* parent path unresolvable/uncreatable */
     uint64_t ino;
-    int r = sfs_do_create(c, parent, name, len, 0 /* file */, &ino);
+    int r = sfs_do_create_a(c, parent, name, len, 0 /* file */, mode, uid, gid, &ino);
     if (r == -EIO)
         return -EIO;                   /* DDR-1213 P2a.1: publication failed */
     if (r != 0)
@@ -1015,6 +1029,10 @@ static int sfs_create (void *ctx, const char *path, struct vfs_file *out) {
     out->dirent_clus = 0;
     out->dirent_off = 0;
     return 0;
+}
+
+static int sfs_create(void *ctx, const char *path, struct vfs_file *out) {
+    return sfs_create_as(ctx, path, 0644, 0, 0, out);
 }
 
 /* In-order tree walk collecting DIR entries for `parent`. Returns 1 when the
@@ -2037,9 +2055,11 @@ static int sfs_getattr(void *ctx, const struct vfs_file *f, uint32_t *mode,
     return sfs_attr((struct sfs_ctx *)ctx, f->cookie, mode, uid, gid);
 }
 
-/* Rewrite ino's inode block copy-on-write with `mode` as stored, and queue
- * the old block once the new one is in the tree. No commit. */
-static int sfs_put_mode(struct sfs_ctx *c, uint64_t ino, uint16_t mode) {
+/* Rewrite ino's inode block copy-on-write with `mode` as stored (own 0) or
+ * with uid and gid (own 1, DDR-1222 P1b), and queue the old block once the
+ * new one is in the tree. No commit. */
+static int sfs_put_attr(struct sfs_ctx *c, uint64_t ino, int own, uint16_t mode,
+                        uint32_t uid, uint32_t gid) {
     uint64_t ip = pmm_alloc_page();
     if (!ip)
         return -ENOMEM;
@@ -2050,7 +2070,12 @@ static int sfs_put_mode(struct sfs_ctx *c, uint64_t ino, uint16_t mode) {
         return b == -ENOMEM ? -ENOMEM : -EIO;
     }
     uint64_t oiblk = (uint64_t)b;
-    in->mode = mode;
+    if (own) {
+        in->uid = uid;
+        in->gid = gid;
+    } else {
+        in->mode = mode;
+    }
     uint64_t niblk = alloc_block(c);
     int w = wr_block(c, niblk, in);
     pmm_free_page(ip);
@@ -2073,13 +2098,88 @@ static int sfs_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
     if (f->dirent_clus != 0)
         return -EROFS;                           /* a snapshot */
     uint64_t sroot = c->root_btree, snext = c->next_free;
-    int r = sfs_put_mode(c, f->cookie, (uint16_t)(SFS_MODE_SET | (mode & 07777)));
+    int r = sfs_put_attr(c, f->cookie, 0, (uint16_t)(SFS_MODE_SET | (mode & 07777)), 0, 0);
     if (r) {                                     /* V25: return 0 before this */
         c->root_btree = sroot;                   /* P2.3: as sfs_link does */
         c->next_free = snext;
         return r;
     }
     return sfs_commit(c) != 0 ? -EIO : 0;
+}
+
+/* DDR-1222 P1b: SYS_FCHOWN. The same copy-on-write rewrite and commit as
+ * sfs_setmode. */
+static int sfs_setown(void *ctx, const struct vfs_file *f, uint32_t uid, uint32_t gid) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    if (f->dirent_clus != 0)
+        return -EROFS;                           /* a snapshot */
+    uint64_t sroot = c->root_btree, snext = c->next_free;
+    int r = sfs_put_attr(c, f->cookie, 1, 0, uid, gid);
+    if (r) {
+        c->root_btree = sroot;
+        c->next_free = snext;
+        return r;
+    }
+    return sfs_commit(c) != 0 ? -EIO : 0;
+}
+
+/* DDR-1222 A1 item 3: a directory with the caller's mode and owner. Its
+ * parent must exist (no mkdir -p). */
+static int sfs_mkdir(void *ctx, const char *path, uint32_t mode, uint32_t uid, uint32_t gid) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    uint64_t parent, ino; const char *name; int len;
+    if (sfs_walk(c, path, 0, &parent, &name, &len) != 0)
+        return -ENOENT;
+    if (sfs_do_lookup(c, parent, name, len, &ino) == 0)
+        return -EEXIST;
+    int r = sfs_do_create_a(c, parent, name, len, 1 /* dir */, mode, uid, gid, 0);
+    if (r == -EIO)
+        return -EIO;
+    return r ? -ENOSPC : 0;
+}
+
+/* DDR-1222 A1 items 1, 10: the attributes along path, read only. The root
+ * of a volume older than inode blocks for it reads as 0755 0:0. */
+static int sfs_pathattr(void *ctx, const char *path,
+                        int (*cb)(void *arg, uint32_t mode, uint32_t uid, uint32_t gid, int last),
+                        void *arg) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    uint64_t cur = SFS_ROOT_INODE;
+    const char *p = skip_slashes(path);
+    for (;;) {
+        int len = comp_len(p);
+        if (len == 0)
+            return -ENOENT;
+        const char *next = skip_slashes(p + len);
+        int fin = (*next == 0);
+        uint32_t m, u, g;
+        if (sfs_attr(c, cur, &m, &u, &g) != 0) {
+            if (cur != SFS_ROOT_INODE)
+                return -EIO;
+            m = 0755; u = 0; g = 0;
+        }
+        int r = cb(arg, m, u, g, fin);
+        if (r)
+            return r;
+        uint64_t child;
+        if (sfs_do_lookup(c, cur, p, len, &child) != 0)
+            return fin ? 0 : -ENOENT;
+        if (fin) {
+            if (sfs_attr(c, child, &m, &u, &g) != 0)
+                return -EIO;
+            return cb(arg, m, u, g, 2);
+        }
+        if (!sfs_is_dir(c, child))
+            return -ENOTDIR;
+        cur = child;
+        p = next;
+    }
 }
 
 /* ---- mount / format / register ------------------------------------------- */
@@ -3093,7 +3193,7 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
             c = (struct sfs_ctx *)ctx;
             set = st_put(c, "W3K", 13, w, &a0, &an, &ai) == 0 &&
                   sfs_do_lookup(c, SFS_ROOT_INODE, "W3K", 3, &ino12) == 0 &&
-                  sfs_put_mode(c, ino12, 0) == 0 && sfs_commit(c) == 0 &&
+                  sfs_put_attr(c, ino12, 0, 0, 0, 0) == 0 && sfs_commit(c) == 0 &&
                   sfs_attr(c, ino12, &m1, &u1, &g1) == 0;
             struct vfs_file f12;
             memset(&f12, 0, sizeof f12);
@@ -3221,6 +3321,10 @@ static const struct vfs_fs_ops sfs_ops = {
     .links      = sfs_links,
     .getattr    = sfs_getattr,           /* DDR-1216 P2 */
     .setmode    = sfs_setmode,
+    .setown     = sfs_setown,            /* DDR-1222 P1b */
+    .create_as  = sfs_create_as,
+    .mkdir      = sfs_mkdir,
+    .pathattr   = sfs_pathattr,
     .readdir    = sfs_readdir,
     .txn_begin  = sfs_txn_begin,
     .txn_commit = sfs_txn_commit,
