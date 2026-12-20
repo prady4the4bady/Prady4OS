@@ -101,6 +101,8 @@ Allocation: `create`, extending `write`, `truncate`, `unlink`, with block and in
 
 `rename`, `link`, `mkdir`/`rmdir`, depth-1 extent trees, read-side checksum verification, batching several operations per transaction.
 
+Amendment 9 (§16) splits P3: P3a is `link` and `rename` of regular files; `mkdir`/`rmdir` and directory renames, depth-1 extent trees, read-side checksum verification and batching follow, each amended before its code.
+
 ## 3. Gate: `smoke-fs-ext4w` (new, P1)
 
 A user probe `E4WTEST` in the probe pack (DDR-1215: no bytes in `kernel.bin`), selected with `QEMU_PROBES=ext4w`. It works on the ext4 mount point (`/ext4`, #203) through ordinary syscalls (`open`, `write`, `pread`, `fchmod`). A test-only crash hook, op `PCACHE_E4_CRASH` of `SYS_PCACHE_PROBE` (`-EPERM` unless the boot selected `ext4w`), makes the next ext4 transaction stop after step 4 (commit written and flushed), print `[ext4] crash-after-commit seq=<T>` and spin; the gate kills QEMU on that line.
@@ -656,6 +658,109 @@ CodeRabbit confirmed §15.10 and raised one more case. It is real.
    - **Fix.** `e4_grow_write` plans the new extents in the running transaction before writing any data (step 1). Right after the plan, if the inode's link count is 0 (an open orphan), it calls `e4_reclaim_ok(c, ino, in)` on the planned copy. If the count would pass the limit, the write returns `-EFBIG` and drops the transaction before step 2, so no data block, bitmap or size changes. Files that still have a name are not checked: their own unlink checks later, and refuses atomically.
    - **Other paths.** An in-place overwrite adds no extent, and truncate only removes extents, so neither can raise the count. P3c's depth-1 growth path goes through the same `e4_grow_write` and inherits the check when this is merged up.
    - **Not gated**, for §15.10's reason (a multi-GiB volume at the default group size; the small-group follow-up arm would cover it). Joins §15.6's not-gated list.
+
+## 16. Amendment 9 (before P3a code): P3 is split; P3a is `link` and `rename`
+
+§2.7 lists P3 as one step, but it holds four separable features:
+- second names: `link`, and `rename` of regular files;
+- directories: `mkdir`, `rmdir` and directory renames, which change `..`, the parents' link counts and need new system calls (the VFS has no `mkdir` op today);
+- depth-1 extent trees;
+- read-side checksum verification and batching several operations per transaction.
+
+One feature per PR, so P3 becomes **P3a (this amendment)**, then P3b (directories), P3c (depth-1 extents) and P3d (read-side checksums and batching). Each is amended, with its own arms and mutants, before its code. Nothing in P1, P2a or P2b changes.
+
+**Recorded side effect of P2b.** DDR-1213 P5.1's `link_r` returns `-EPERM` on a filesystem that can create files and `-EROFS` on one that cannot. P2b gave ext4 `create`, so since P2b a link on ext4 is `-EPERM`, not `-EROFS`. No gate asserted the old value ([Certain] `grep` of the gates: only `vfstest` W5 touches ext4, with `fchmod`). P3a gives ext4 `link`, which replaces both answers.
+
+### 16.1 What P3a writes
+
+Every P3a operation is one JBD2 transaction with P2b's rules: the in-memory superblock takes block 0's pending values only after a durable commit, and freed data blocks are never journaled.
+
+- **`link(old, new)`** adds a name for a regular file:
+  - `old` must name a regular file; a directory is `-EPERM` (POSIX), anything else `-EPERM`.
+  - `new`'s parent must pass P2b's directory checks (no `EXT4_INDEX_FL`, every block with a tail); otherwise `-EROFS`. A `new` that exists is `-EEXIST`. Both are on the one mount: the VFS routes a path to one mount, so a cross-mount link never reaches the driver.
+  - `i_links_count` at 65000 (`EXT4_LINK_MAX`) is `-EMLINK`.
+  - The entry is inserted exactly as P2b's create inserts one (file type 1, first block with room, growth by one block, the tail checksum). The file's `i_links_count` rises by one and its ctime is set (`_extra` included), then its inode checksum. The parent's mtime, ctime and checksum, as in P2b.
+  - **One transaction:** the directory block, the parent's and the file's table blocks, and on growth the block bitmap, the descriptor block and block 0. At most 6 blocks.
+- **`rename(old, new, dst_held)`** of a regular file, within the mount, in one directory or across two:
+  - `old` must name a regular file; a directory is `-EISDIR` until P3b. A `new` that names a directory is `-EISDIR`. Both parents pass P2b's directory checks.
+  - **Same inode:** when `new` already names `old`'s inode (two links to one file), nothing changes and the result is 0, as POSIX requires.
+  - **No `new`:** the entry is inserted in `new`'s parent (P2b's insert, growth included), then `old`'s entry is removed (P2b's removal). Insert first, so a full directory fails with nothing removed.
+  - **`new` names another regular file:** `new`'s entry keeps its place and takes `old`'s inode number (Linux's `ext4_setent`), so `new` names a file at every moment; then `old`'s entry is removed. The replaced inode loses one link:
+    - links still above 0: it keeps its other names, and the result is 1 (DDR-1213 P5.1's contract);
+    - links 0 and `dst_held` 0: it is freed in the same transaction, as P2b's unlink frees one;
+    - links 0 and `dst_held` 1: it goes on the orphan list in the same transaction (§15.3), and `release` frees it at the last close. ext4 therefore sets `rename_keeps_dst` 1 (DDR-1213 P2b.3): the VFS orphans the held destination after the rename instead of unlinking it first.
+  - The renamed inode's ctime is set and its checksum recomputed. Each parent's mtime, ctime and checksum, once when both are the same directory.
+  - **One transaction:** up to two directory blocks, two parents' table blocks, the renamed and the replaced inode's table blocks, block 0, and, on growth or on a free, the block bitmap, the inode bitmap and the descriptor block. At most 10 blocks, inside `E4J_MAX` (16).
+- **`unlink`** is unchanged: since P2b it returns 1 when the file keeps a name, and P3a makes that reachable from PRADYOS itself.
+
+### 16.2 Gate: `smoke-fs-ext4w` grows
+
+**Boot 1, guest** (phase 1, after N4 and before C1). `dfree` is `free_units` before minus after, as in §15.4.
+
+| Arm | Line | What it shows |
+|---|---|---|
+| K1 | `PRADYOS_E4W_K1 cr=0 ln=0 rd=ok .` | `/ext4/K1.TXT` created with 100 pattern bytes, `link` to `/ext4/K1B.TXT`, and the new name reads the same bytes |
+| K2 | `PRADYOS_E4W_K2 r=0 rd=ok dfree=0 .` | `unlink(/ext4/K1.TXT)`: the other name still reads the bytes and nothing is freed |
+| K3 | `PRADYOS_E4W_K3 ln=-17 .` | a link onto an existing name (`/ext4/N1.TXT`) is `-EEXIST` |
+| Q1 | `PRADYOS_E4W_Q1 r=0 old=-2 rd=ok dfree=0 .` | `/ext4/Q1.TXT` (100 bytes) renamed to `/ext4/Q1B.TXT`: the old name is gone, the new one reads the bytes, nothing is freed |
+| Q2 | `PRADYOS_E4W_Q2 r=0 rd=ok dfree=-1 .` | `/ext4/Q2.TXT` (100 bytes) renamed over `/ext4/Q2T.TXT` (4096 bytes, no open description): the new name reads Q2's bytes and the replaced file's block is freed |
+| Q3 | `PRADYOS_E4W_Q3 r=0 old=-2 rd=ok .` | `/ext4/Q3.TXT` renamed into another directory, `/ext4/D/Q3.TXT` |
+| Q4 | `PRADYOS_E4W_Q4 r=0 dfree=0 rd=ok closed=-1 .` | `/ext4/Q4T.TXT` (4096 bytes) held open, then `/ext4/Q4.TXT` renamed over it: nothing is freed, the open description still reads Q4T's bytes, and its close frees the block |
+
+**Host, after boot 1.** One new string joins the J1 `e2fsck -fy` checks, after H13:
+
+| Arm | String | Fault it names |
+|---|---|---|
+| H14 | `ref count is` | a link count that does not match the names ([Certain] measured: a debugfs `ln` with no count change gives `Inode 29 ref count is 1, should be 2.`) |
+
+**K4, host**, on J1's replayed copy, with debugfs (as N6): `/K1B.TXT` has links 1 and 100 bytes; `/K1.TXT`, `/Q1.TXT`, `/Q2.TXT`, `/Q3.TXT` and `/Q4.TXT` are not found; `/Q1B.TXT`, `/D/Q3.TXT` and `/Q2T.TXT` (the name Q2 was renamed onto) each have 100 bytes and the pattern's SHA-256; `/Q4T.TXT` has 100 bytes (Q4's).
+
+R2's forbidden list gains H14's string. N5 still requires an empty orphan list after boot 1: Q4's close releases its orphan.
+
+### 16.3 Mutants (P3a), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W33 | `link` does not raise `i_links_count` | K2 (the unlink frees the file: `dfree=-1`, and `K1B.TXT` reads freed blocks or fails) |
+| W34 | `link` skips the existing-name check | K3 |
+| W35 | `rename` leaves `old`'s entry in place | Q1 (`old=0`) |
+| W36 | `rename` over an unheld file does not free the replaced inode (links 0, still allocated) | Q2 (`dfree=0`) |
+| W37 | `rename` inserts the new entry into `old`'s parent instead of `new`'s | Q3 |
+| W38 | `rename` ignores `dst_held` and frees the replaced inode at once | Q4 (`dfree=-1` at the rename) |
+
+H14 has no mutant of its own: the link-count mutant W33 is caught by K2 first, as P2b's H13 is behind N2. It is the backstop for any count error a guest arm does not see.
+
+**Vacuity, written before the code.** On the P2b tree, ext4 has no `link` and no `rename`:
+- K1 to K3 fail: `link` returns `-EPERM` (§16, the recorded side effect), so K1 prints `ln=-1` and K3 `ln=-1`, and K2's unlink frees the only name's file;
+- Q1 to Q4 fail: `rename` returns `-ENOSYS`;
+- K4 fails: the names are never made.
+
+H14 passes on P2b, as it must: P2b makes no second name.
+
+### 16.4 Size and not gated
+
+- **Size:** about 2 to 4 KiB of `kernel.bin`, measured in CI on the code commit. The new arms live in `e4wtest`, which is in the probe pack.
+- **Not gated**, added to §6:
+  - `-EMLINK` (65000 links would need 65000 entries);
+  - the same-inode rename returning 0 with no change;
+  - a rename replacing a file that keeps another name (result 1);
+  - a rename that fails on directory growth after the insert step finds no room (`-ENOSPC`, the image never fills);
+  - `-EISDIR` for directories, and the `-EROFS` refusals inherited from P2b.
+  - §16.6: the reclaim check on a last-link rename destination and the `-EIO`/`-ENOMEM` stop on a failed rename preflight.
+- QEMU (TCG) only, not verified on real hardware.
+
+### 16.5 Stop-list check
+
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: guest arms, one host string and one host arm are added. The on-disk structures are ext4's own. No change to V1 scope or checklist order: P3a is the next step of C2.3's ext4-write item.
+
+### 16.6 Carried from §15.9 (CodeRabbit on #222)
+
+Two of §15.9's fixes apply to `rename` as well, which P3a adds.
+
+1. **A rename over a last-link destination checks that it can be freed.** `ext4_rename` replaces the destination's name, then either frees it or, when it is held open (`dst_held`), puts it on the orphan list. Both need `e4_reclaim_ok` to pass, exactly as a last-link unlink does (§15.9 items 1 and 6). The check runs before the first write, and a failure returns `-EFBIG` with nothing written.
+2. **A failed rename preflight is not "not open".** `rename_r` opens the source and the destination first. A preflight that returns `-EIO` or `-ENOMEM` now stops the rename with that error before the driver is called (§15.9 item 2). A -1 (no such file) behaves as before.
+
+**Not gated**, for §15.9's reasons (no such file in the gate image, no block-device fault injection). Added to §16.4's list.
 
 ## 7. Stop-list check
 

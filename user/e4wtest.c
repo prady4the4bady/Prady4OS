@@ -58,6 +58,12 @@
 #ifndef SYS_FCHMOD
 #define SYS_FCHMOD 135
 #endif
+#ifndef SYS_RENAME
+#define SYS_RENAME 95
+#endif
+#ifndef SYS_LINK
+#define SYS_LINK 132           /* DDR-1213 P5.1 */
+#endif
 #ifndef SYS_PCACHE_PROBE
 #define SYS_PCACHE_PROBE 128
 #endif
@@ -319,6 +325,85 @@ static void arm_n4(long x) {
     say("PRADYOS_E4W_N4 r=", r, ok ? " rd=ok held=" : " rd=bad held=", f0 - f1, " closed=", f1 - f2);
 }
 
+/* A9: a regular file of n pattern bytes, closed. */
+static void mkpat(const char *path, long n) {
+    long fd = nsi(SYS_OPEN, (long)path, O_RDWR | O_CREAT, 0);
+    if (fd < 0 || put_pat(fd, 0, n) != n)
+        fail(path, fd);
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
+
+/* A9: 1 if path opens with n pattern bytes. */
+static int reads(const char *path, long n) {
+    long fd = nsi(SYS_OPEN, (long)path, O_RDWR, 0);
+    if (fd < 0)
+        return 0;
+    int ok = size_of(fd) == n && check(fd, 0, n, 1);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    return ok;
+}
+
+/* A9: open(path)'s result, the descriptor closed: 0 or the error. */
+static long gone(const char *path) {
+    long fd = nsi(SYS_OPEN, (long)path, O_RDWR, 0);
+    if (fd >= 0) {
+        nsi(SYS_CLOSE, fd, 0, 0);
+        return 0;
+    }
+    return fd;
+}
+
+/* A9 K1 to K3: a second name; unlink of one keeps the other; -EEXIST. */
+static void arm_k(long x) {
+    mkpat("/ext4/K1.TXT", 100);
+    long ln = nsi(SYS_LINK, (long)"/ext4/K1.TXT", (long)"/ext4/K1B.TXT", 0);
+    say("PRADYOS_E4W_K1 cr=0 ln=", ln, reads("/ext4/K1B.TXT", 100) ? " rd=ok" : " rd=bad",
+        NONE, 0, 0);
+    long f0 = free_units(x);
+    long r = nsi(SYS_UNLINK, (long)"/ext4/K1.TXT", 0, 0);
+    long f1 = free_units(x);
+    say("PRADYOS_E4W_K2 r=", r, reads("/ext4/K1B.TXT", 100) ? " rd=ok dfree=" : " rd=bad dfree=",
+        f0 - f1, 0, 0);
+    ln = nsi(SYS_LINK, (long)"/ext4/K1B.TXT", (long)"/ext4/N1.TXT", 0);
+    say("PRADYOS_E4W_K3 ln=", ln, 0, 0, 0, 0);
+}
+
+/* A9 Q1 to Q4: rename to a new name, over an unheld file, into another
+ * directory, and over a held file. */
+static void arm_q(long x) {
+    mkpat("/ext4/Q1.TXT", 100);
+    long f0 = free_units(x);
+    long r = nsi(SYS_RENAME, (long)"/ext4/Q1.TXT", (long)"/ext4/Q1B.TXT", 0);
+    long f1 = free_units(x);
+    say("PRADYOS_E4W_Q1 r=", r, " old=", gone("/ext4/Q1.TXT"),
+        reads("/ext4/Q1B.TXT", 100) ? " rd=ok dfree=" : " rd=bad dfree=", f0 - f1);
+
+    mkpat("/ext4/Q2.TXT", 100);
+    mkpat("/ext4/Q2T.TXT", 4096);
+    f0 = free_units(x);
+    r = nsi(SYS_RENAME, (long)"/ext4/Q2.TXT", (long)"/ext4/Q2T.TXT", 0);
+    f1 = free_units(x);
+    say("PRADYOS_E4W_Q2 r=", r, reads("/ext4/Q2T.TXT", 100) ? " rd=ok dfree=" : " rd=bad dfree=",
+        f0 - f1, 0, 0);
+
+    mkpat("/ext4/Q3.TXT", 100);
+    r = nsi(SYS_RENAME, (long)"/ext4/Q3.TXT", (long)"/ext4/D/Q3.TXT", 0);
+    say("PRADYOS_E4W_Q3 r=", r, " old=", gone("/ext4/Q3.TXT"),
+        reads("/ext4/D/Q3.TXT", 100) ? " rd=ok" : " rd=bad", NONE);
+
+    mkpat("/ext4/Q4.TXT", 100);
+    mkpat("/ext4/Q4T.TXT", 4096);
+    long fd = ropen("/ext4/Q4T.TXT");
+    f0 = free_units(x);
+    r = nsi(SYS_RENAME, (long)"/ext4/Q4.TXT", (long)"/ext4/Q4T.TXT", 0);
+    f1 = free_units(x);
+    int ok = check(fd, 0, 4096, 1);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    long f2 = free_units(x);
+    say("PRADYOS_E4W_Q4 r=", r, " dfree=", f0 - f1,
+        ok ? " rd=ok closed=" : " rd=bad closed=", f1 - f2);
+}
+
 static void arm_c1(void) {
     long fd = ropen("/ext4/W2.TXT");
     long r = nsi(SYS_PCACHE_PROBE, PC_E4CRASH, fd, 0);
@@ -407,6 +492,8 @@ void _start(void) {
     arm_n2(x);
     arm_n3(x);
     arm_n4(x);
+    arm_k(x);                                      /* A9 */
+    arm_q(x);
     nsi(SYS_CLOSE, x, 0, 0);
     arm_c1();
 #elif E4W_PHASE == 2
