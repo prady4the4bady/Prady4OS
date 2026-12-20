@@ -807,6 +807,7 @@ P3b gives ext4 `mkdir` and the removal of an empty directory (§16's split). Dir
 | M2 | `PRADYOS_E4W_M2 r=-17 .` | `mkdir` of an existing name is `-EEXIST` |
 | M3 | `PRADYOS_E4W_M3 full=-2 kept=0 .` | `unlink(/ext4/MD)` while `F.TXT` is in it fails, and `F.TXT` still opens (`kept=0`) |
 | M3B | `PRADYOS_E4W_M3B r=0 dfree=-1 gone=-2 .` | after `F.TXT` is removed, the directory is removed, its block freed, and the name gone |
+| M5 | `PRADYOS_E4W_M5 dot=-2 kept=-17 .` | `unlink(/ext4/MD/.)` is refused before routing and `MD` is still there (§17.9 item 1) |
 | M4 | `PRADYOS_E4W_M4 r=0 sub=0 .` | `/ext4/MK` and `/ext4/MK/SUB` made and kept, for the host |
 
 **Host, after boot 1.** Two new strings on J1's `e2fsck -fy` output:
@@ -834,6 +835,7 @@ R2's and O3's forbidden lists gain H15's and H16's strings.
 | W42 | directory removal skips the emptiness check | M3 (`full=0`) |
 | W43 | directory removal does not free the directory's block | M3B (`dfree=0`) |
 | W44 | `mkdir` skips the existing-name check | M2 |
+| W44b | `vfs_unlink` skips the last-component check (§17.9) | M5 (`dot=0 kept=0`) |
 
 H14 finally gets a mutant of its own (W39).
 
@@ -844,7 +846,7 @@ Not aimed at by any mutant: the removal's parent link count (it would land on H1
 ### 17.5 Size and not gated
 
 - **Size:** about 3 to 4 KiB of `kernel.bin`, measured in CI on the code commit.
-- **Not gated**, added to §6: `dir_nlink`'s 65000 rule; a directory removed while open; `-ENOSYS` on FAT32, SFS and pdrive; the mode argument other than 0755; the no-revoke reasoning (no gate replays an older transaction after a free); §17.7 items 1 to 6; §17.8 item 1 (a directory block with a short trailing span).
+- **Not gated**, added to §6: `dir_nlink`'s 65000 rule; a directory removed while open; `-ENOSYS` on FAT32, SFS and pdrive; the mode argument other than 0755; the no-revoke reasoning (no gate replays an older transaction after a free); §17.7 items 1 to 6; §17.8 item 1 (a directory block with a short trailing span); §17.9 item 1's `..` case and item 2.
 - QEMU (TCG) only, not verified on real hardware.
 
 ### 17.6 Stop-list check
@@ -885,6 +887,25 @@ Both were checked against the code before any change; both are real.
 **Not gated** (added to §17.5): item 1 needs an image with a malformed directory block, which the gate image is not and which no host tool here writes; it is checked by reading the code. Item 2 is text.
 
 **Mutants.** W39–W44 are rebuilt again on the new head under new branch names (`mut/e4p3b6-*`); their targets (§17.4) are unchanged.
+
+QEMU (TCG) only, not verified on real hardware.
+
+### 17.9 Review findings on #228 (CodeRabbit, `9d1bcd3`), fixed before merge
+
+Both were checked against the code before any change; both are real.
+
+1. **`unlink("/ext4/MD/.")` removes `MD` (Major).** §17.7 item 1 put the `.` and `..` refusal in `ext4_unlink` and said the `/ext4/...` route "normalises dots first". That was the hole, not the safeguard: `vfs_route` normalises `/ext4/MD/.` to `/MD` before the driver sees it, so `ext4_unlink` gets `/MD` and removes the empty directory. A trailing `/` (`/ext4/MD/./`) does the same. [Certain] from `vfs_route` and `has_dot`.
+   **Fix:** `vfs_unlink` looks at the last component of the caller's path before routing, skipping trailing `/`: `.` is `-EINVAL`, `..` is `-ENOTEMPTY`, on every mount. The checks in `ext4_unlink` stay for a path that reaches the driver directly (a task whose root mount is ext4).
+   **Seen through `SYS_UNLINK`:** [Certain] `sys_unlink` returns `-ENOENT` for every non-zero answer of `vfs_unlink` (`kernel/syscall/sys_file.c`, "backend rc collapses to -ENOENT"), which is also why M3 reads `full=-2`, not `-39`. This record does not change that system call's errors (an ABI change, outside P3b); recorded as a difference from Linux.
+   **Gate, new arm M5** (guest, boot 1, after `F.TXT` is removed from `MD` and before M3B): `dot = unlink("/ext4/MD/.")`, then `kept = mkdir("/ext4/MD")`. Expected `PRADYOS_E4W_M5 dot=-2 kept=-17 .`: refused, and `MD` still there.
+   **Vacuity, checked before writing:** on the unfixed tree `dot` is `0` (the route sends `/MD` and the empty directory is removed) and `kept` is `0` (`mkdir` makes it again), so M5 is red. The `..` case is **not** asserted: on the unfixed tree `/ext4/MD/..` routes to `/`, which `ext4_unlink` already refuses (no last component), so through `SYS_UNLINK` both trees answer `-2`, and an arm on it would be vacuous.
+   **Mutant W44b:** `vfs_unlink` skips the new check. Expected red on M5 (`dot=0 kept=0`).
+2. **`mkdir` of an existing name under a full parent answers `-EMLINK` (Minor).** The 65000 check ran before the duplicate-name scan, so §17.2's `-EEXIST` for an existing name was not returned when the parent was at the limit.
+   **Fix:** the limit is checked after the duplicate scan and before any allocation. Not gated (a parent with 65000 links).
+
+**Not gated** (added to §17.5): item 1's `..` case; item 2.
+
+**Mutants.** W39–W44 and W44b are built on the new head under new branch names (`mut/e4p3b7-*`); W39–W44's targets (§17.4) are unchanged. W44b's target is M5.
 
 QEMU (TCG) only, not verified on real hardware.
 
