@@ -2013,7 +2013,8 @@ static int ext4_rename(void *ctx, const char *old_path, const char *new_path, in
         e4_dir_touch(c, ndino, npin);
     } else {
         /* W37: odino, odin and its copy instead of the new parent's */
-        r = e4_dir_add(c, ndino, ndin, npin, s, nname, nnl, ino);
+        uint8_t *mp = e4_itxn(c, odino, &r); /* MUTANT W37: old parent */
+        r = mp ? e4_dir_add(c, odino, odin, mp, s, nname, nnl, ino) : r;
         if (r != 0)
             goto fail;
     }
