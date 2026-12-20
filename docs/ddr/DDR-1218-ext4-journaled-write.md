@@ -1022,6 +1022,34 @@ No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-set
 - **Fix.** `e4_feh` checks every extent's `ee_len`, at depth 0 and in the leaf, and returns 0 with `-EFBIG` when any exceeds 32768, as `e4_eh_ok` does. Reads are unchanged: `e4_bmap_x` decodes uninitialised extents itself and does not use `e4_feh`.
 - **Not gated**, as §14.2's case: mkfs and `debugfs write` do not create uninitialised extents on the gate image.
 
+### 18.10 Two path fixes carried from #228's review (CodeRabbit on `ec19e75`, threads 4992677284 and the review body)
+
+Both are Minor, so neither started a push on #228 (P3b). They are carried here, as #224's fixes went into P3b (§16.7). [Certain] from the code. `vfs_route` hands ext4 `"/"` for `/ext4` and `/ext4/` (its `rest` is empty or `"/"`), and ext4 has no name cache (no `lookup` op), so neither fix touches the VFS.
+
+1. **`mkdir` of the mount root answers `-ENOENT`.** `ext4_mkdir` drops trailing slashes down to `"/"`, and `e4_parent` rejects the empty final name with `-ENOENT`. `sys_mkdir` returns that unchanged, though the root exists and `SYS_MKDIR`'s contract lists `-EEXIST`. **Fix:** after the trailing-slash strip, a path that is exactly `"/"` is `-EEXIST`, before `e4_parent`.
+2. **`unlink` of a directory named with a trailing slash answers `-ENOENT`.** `unlink("/ext4/MD/")` reaches `ext4_unlink` with `"/MD/"`, and `e4_parent` rejects the empty final name, so an empty directory named that way is not removed. **Fix:** `ext4_unlink` copies the path and drops trailing slashes (never below `"/"`, which keeps `e4_parent`'s `-ENOENT` for the root, as today). It then remembers that a slash was dropped and refuses a target that is not a directory with `-ENOTDIR`, so `unlink("/file/")` cannot remove a file. The `.` and `..` refusals run on the stripped name, as before. `SYS_UNLINK` still reports every failure as `-ENOENT` (DDR-744), so ring 3 sees `-ENOTDIR` as `-2`.
+
+**Gate.** Two guest lines at the end of arm M (phase 1), after M4:
+
+| Arm | Line | What it shows |
+|---|---|---|
+| M6 | `PRADYOS_E4W_M6 root=-17 sl=0 gn=-2 .` | `mkdir("/ext4")` is `-EEXIST`; `mkdir("/ext4/MS")` then `unlink("/ext4/MS/")` removes it (`sl=0`), and creating `/ext4/MS/G.TXT` then fails (`gn=-2`), so it is gone |
+| M6B | `PRADYOS_E4W_M6B fsl=-2 kept=0 .` | `unlink("/ext4/W1.TXT/")` fails (`-ENOTDIR`, reported as `-2`), and `/ext4/W1.TXT` still opens |
+
+**Mutants:**
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W58 | the root `-EEXIST` check is dropped | M6 (`root=-2`) |
+| W59 | `ext4_unlink` does not drop trailing slashes | M6 (`sl=-2 gn=0`) |
+| W60 | a trailing slash does not require a directory | M6B (`fsl=0 kept=-2`) |
+
+**Vacuity, written before the code.** On the unfixed tree M6 fails (`root=-2`, `sl=-2`, `gn=0`). M6B passes on the unfixed tree, as it must: the unfixed tree removes nothing through a trailing slash. Its strength comes from W60, as E2X's came from W12 and W49.
+
+**Not gated:** a trailing-slash unlink of a non-empty directory (it is the existing `-ENOTEMPTY` path, M3's, reached through the strip); `mkdir("/ext4/.")` (`vfs_route` normalises it to `"/"`, so it is M6's case).
+
+QEMU (TCG) only, not verified on real hardware.
+
 ## 19. Amendment 12 (before P3d code): P3d is read-side checksum verification; batching moves to P3e
 
 §16 named P3d as "read-side checksums and batching". Those are two features: one changes what a read trusts, the other how many operations a transaction holds. One feature per PR, so **P3d is read-side checksum verification (this amendment)** and **P3e is batching**, amended before its code. Directory rename still gets its own amendment, as §17 says. Every claim marked [Certain] was measured with e2fsprogs 1.47.0 on copies of the gate image.

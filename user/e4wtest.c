@@ -507,7 +507,7 @@ static long mkin(const char *path) {
 
 /* A10 M1 to M5: mkdir, -EEXIST, removal refused while full, "." refused
  * before routing (§17.9), removal of an empty directory, and a nested pair
- * kept for the host. */
+ * kept for the host. M6, M6B (§18.10): the mount root, and a trailing slash. */
 static void arm_m(long x) {
     long f0 = free_units(x);
     long r = nsi(SYS_MKDIR, (long)"/ext4/MD", 0755, 0);
@@ -531,6 +531,14 @@ static void arm_m(long x) {
     r = nsi(SYS_MKDIR, (long)"/ext4/MK", 0755, 0);
     long sub = nsi(SYS_MKDIR, (long)"/ext4/MK/SUB", 0755, 0);
     say("PRADYOS_E4W_M4 r=", r, " sub=", sub, 0, 0);
+    long root = nsi(SYS_MKDIR, (long)"/ext4", 0755, 0);       /* §18.10 */
+    long ms = nsi(SYS_MKDIR, (long)"/ext4/MS", 0755, 0);
+    if (ms != 0)
+        fail("M6 setup ", ms);
+    long sl = nsi(SYS_UNLINK, (long)"/ext4/MS/", 0, 0);
+    say("PRADYOS_E4W_M6 root=", root, " sl=", sl, " gn=", mkin("/ext4/MS/G.TXT"));
+    long fsl = nsi(SYS_UNLINK, (long)"/ext4/W1.TXT/", 0, 0);
+    say("PRADYOS_E4W_M6B fsl=", fsl, " kept=", gone("/ext4/W1.TXT"), 0, 0);
 }
 
 static void arm_c1(void) {
