@@ -493,8 +493,9 @@ static long mkin(const char *path) {
     return fd;
 }
 
-/* A10 M1 to M4: mkdir, -EEXIST, removal refused while full, removal of an
- * empty directory, and a nested pair kept for the host. */
+/* A10 M1 to M5: mkdir, -EEXIST, removal refused while full, "." refused
+ * before routing (§17.9), removal of an empty directory, and a nested pair
+ * kept for the host. */
 static void arm_m(long x) {
     long f0 = free_units(x);
     long r = nsi(SYS_MKDIR, (long)"/ext4/MD", 0755, 0);
@@ -508,6 +509,9 @@ static void arm_m(long x) {
     long full = nsi(SYS_UNLINK, (long)"/ext4/MD", 0, 0);
     say("PRADYOS_E4W_M3 full=", full, " kept=", gone("/ext4/MD/F.TXT"), 0, 0);
     nsi(SYS_UNLINK, (long)"/ext4/MD/F.TXT", 0, 0);
+    long dot = nsi(SYS_UNLINK, (long)"/ext4/MD/.", 0, 0);      /* §17.9 item 1 */
+    long kept = nsi(SYS_MKDIR, (long)"/ext4/MD", 0755, 0);
+    say("PRADYOS_E4W_M5 dot=", dot, " kept=", kept, 0, 0);
     f0 = free_units(x);
     r = nsi(SYS_UNLINK, (long)"/ext4/MD", 0, 0);
     f1 = free_units(x);
