@@ -1785,11 +1785,12 @@ static int e4_dir_scan(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, ui
     uint32_t bs = c->block_size;
     uint64_t nb = (e4_isize(din) + bs - 1) / bs;
     c->vbad = 0;
+    c->lkerr = 0;                         /* DDR-1218 §19.7 */
     for (uint64_t lb = 0; lb < nb; lb++) {
         int un = 0;
         uint64_t p = e4_bmap_x(c, dino, din, (uint32_t)lb, &un);
         if (!p || un)
-            return c->vbad ? -EIO : -EROFS;
+            return (c->vbad || (!p && c->lkerr)) ? -EIO : -EROFS;
         if (e4_read_block(c, p, s) != 0)
             return -EIO;
         if (!e4_dtail_ok(s, bs))

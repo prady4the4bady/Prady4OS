@@ -9310,3 +9310,10 @@ QEMU (TCG) only, not verified on real hardware.
   failed leaf read, instead of listing the scratch page's previous block.
   Not gated (no device read error injection). QEMU (TCG) only, not verified
   on real hardware.
+
+## 2026-12-20 — DDR-1218 §19.7 (P3d)
+
+- `e4_dir_scan` returns `-EIO` when a leaf read fails while looking a name
+  up, instead of `-EROFS`, which read as "unsupported layout". Not gated (no
+  device read error injection). QEMU (TCG) only, not verified on real
+  hardware.
