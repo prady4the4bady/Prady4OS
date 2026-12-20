@@ -204,6 +204,9 @@ struct vfs_fs_ops {
     int (*getattr)(void *ctx, const struct vfs_file *f, uint32_t *mode,
                    uint32_t *uid, uint32_t *gid);
     int (*setmode)(void *ctx, const struct vfs_file *f, uint32_t mode);
+    /* DDR-1218 A10: optional. A directory with permission bits mode.
+     * NULL: -ENOSYS. */
+    int (*mkdir)(void *ctx, const char *path, uint32_t mode);
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);
@@ -224,6 +227,7 @@ int  vfs_default_mnt(void);
 void vfs_mount_point(const char *name, unsigned blk);
 /* DDR-1213 P5.1: SYS_LINK, and fstat's st_nlink (1 without a links op). */
 int  vfs_link(cap_t cap, int mnt, const char *old_path, const char *new_path);
+int  vfs_mkdir(cap_t cap, int mnt, const char *path, uint32_t mode);   /* DDR-1218 A10 */
 int  vfs_links(const struct vfs_file *f);
 /* DDR-1216 P2: fstat's mode, uid and gid (defaults 0644, 0, 0), and
  * SYS_FCHMOD (CAP_FS_WRITE in the fd's capability). */
