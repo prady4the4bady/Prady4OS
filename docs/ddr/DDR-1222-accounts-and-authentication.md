@@ -203,7 +203,7 @@ QEMU (TCG) only, not verified on real hardware.
 13. **§3.1 rule 1's execute exception for root is not built in P1**: exec runs no discretionary check in P1 (§3.2 lists none). It is recorded as a limit.
 
 14. **A non-root change on a filesystem without `pathattr` is refused with `-EACCES`.** This covers create, mkdir, unlink, rename and link on FAT32, and ext4 in P1. Neither has an owner model the VFS can walk, so the safe reading is that their directories are root-owned 0755. A non-root caller can still open and read files there by the `getattr` defaults (0644, 0:0).
-15. **The probe works under `/sfs/dac`** (the SFS mount point of DDR-1213 P4). The walk starts at the SFS root, and the system root's own directory is not checked.
+15. **The probe works under `/sfs/dac`** (the SFS mount point of DDR-1213 P4). The walk starts at the SFS root, and the system root's own directory is not checked. The probe is sovereign, as vfstest is. `vfs_route` follows mount points only for a sovereign thread (DDR-1213 P4.5, "until C3.1"), and without that `/sfs/dac` lands on the FAT32 root, which has no `mkdir` (the first local run printed `DACTEST FAIL: mkdir -38`). Sovereignty is independent of uid (§2.3), and no check in §3 reads it, so it changes no arm. Lifting P4.5's restriction is left to a later C3.1 phase and recorded as a limit.
 
 ### 9.3 The gate, refined
 
