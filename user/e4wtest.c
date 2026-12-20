@@ -11,9 +11,17 @@
  *        pages dropped (DISCARD), then read back: wr=4096 rd=ok.
  *   G1-G5 (A7, P2a): extending writes and truncate on /ext4/W3.TXT, W4, W5.
  *        dfree is free_units (VFS_PC_FREE) before minus after.
- *   E2X  (A7) one block appended to /ext4/W4.TXT, which already has four
- *        extents and whose goal block is taken: -EFBIG (-27), free units
- *        unchanged.
+ *   X2   (A11, P3c) the host-made /ext4/XB.TXT (one full leaf, 340 extents,
+ *        byte o is o % 251) read back in full, after G1 and before any write
+ *        to a depth-1 file.
+ *   X1, X1B (A11): one block appended to /ext4/W4.TXT, which has four
+ *        extents and whose goal block is taken, converts it to depth 1;
+ *        a second goes into its leaf. ext and depth come from VFS_PC_E4EXT.
+ *   E2X  (A7, retargeted by A11) one block appended to /ext4/XB.TXT, whose
+ *        leaf is full and whose goal block is taken: -EFBIG (-27), free
+ *        units unchanged.
+ *   X3, X4 (A11) truncate XB.TXT to 100 blocks (the tree stays), then
+ *        W4.TXT to one block (the tree collapses, the leaf is freed).
  *   N1-N4 (A8, P2b): create /ext4/N1.TXT and write it; unlink /ext4/W7.TXT;
  *        create in the full directory /ext4/D; unlink /ext4/N4.TXT while it
  *        is open, read it, close it.
@@ -74,20 +82,21 @@
 #define nsi pradyos_syscall
 #define NONE (-999999)
 
-/* One line: up to three "text value" pairs, then " .\n", in one write. A
- * value of NONE prints the text only; a value >= 0x10000 + c prints the
- * character c (the J3 bytes). */
+/* One line: up to four "text value" pairs (say4; say takes three), then
+ * " .\n", in one write. A value of NONE prints the text only; a value
+ * 0x10000 + c (c < 256) prints the character c (the J3 bytes). */
 #define CH(c) (0x10000L + (unsigned char)(c))
-static void say(const char *t0, long v0, const char *t1, long v1, const char *t2, long v2) {
+static void say4(const char *t0, long v0, const char *t1, long v1, const char *t2, long v2,
+                 const char *t3, long v3) {
     char buf[160];
     long n = 0;
-    const char *ts[3] = { t0, t1, t2 };
-    long vs[3] = { v0, v1, v2 };
-    for (int k = 0; k < 3 && ts[k]; k++) {
+    const char *ts[4] = { t0, t1, t2, t3 };
+    long vs[4] = { v0, v1, v2, v3 };
+    for (int k = 0; k < 4 && ts[k]; k++) {
         for (const char *p = ts[k]; *p && n < 140; p++) buf[n++] = *p;
         long v = vs[k];
         if (v == NONE) continue;
-        if (v >= 0x10000L) { buf[n++] = (char)(v - 0x10000L); continue; }
+        if (v >= 0x10000L && v < 0x10100L) { buf[n++] = (char)(v - 0x10000L); continue; }
         unsigned long u = v < 0 ? 0UL - (unsigned long)v : (unsigned long)v;
         char d[20];
         int nd = 0;
@@ -100,6 +109,7 @@ static void say(const char *t0, long v0, const char *t1, long v1, const char *t2
     buf[n++] = '\n';
     nsi(SYS_WRITE, 1, (long)buf, n);
 }
+#define say(a, b, c, d, e, f) say4(a, b, c, d, e, f, 0, 0)
 
 __attribute__((noreturn)) static void fail(const char *why, long v) {
     say("E4WTEST FAIL: ", NONE, why, v, 0, 0);
@@ -146,6 +156,11 @@ static char pat(long i) { return (char)('a' + i % 26); }
 
 __attribute__((unused)) static long free_units(long fd) {
     return nsi(SYS_PCACHE_PROBE, PC_FREE, fd, 0);
+}
+
+/* A11: VFS_PC_E4EXT, (depth << 16) | extents. */
+__attribute__((unused)) static long ext_of(long fd) {
+    return nsi(SYS_PCACHE_PROBE, PC_E4EXT, fd, 0);
 }
 
 /* A7: write n pattern bytes from offset off, in chunks; the total, or the
@@ -235,14 +250,106 @@ static void arm_g2(void) {
             fail("G2 W5 ", r);
     }
     long f1 = free_units(a);
-    say("PRADYOS_E4W_G2 ext=", nsi(SYS_PCACHE_PROBE, PC_E4EXT, a, 0), " dfree=", f0 - f1, 0, 0);
+    say("PRADYOS_E4W_G2 ext=", ext_of(a), " dfree=", f0 - f1, 0, 0);
     nsi(SYS_CLOSE, b, 0, 0);
-    /* E2X: W4 has four extents and its goal block is W5's last one. */
+    /* A11 X1: W4 has four extents and its goal block is W5's last one, so
+     * the append converts it to depth 1 (one data block, one leaf). */
     f0 = free_units(a);
     long x = put_pat(a, 4 * 4096, 4096);
     f1 = free_units(a);
-    say("PRADYOS_E4W_E2X r=", x, f0 == f1 ? " free=same" : " free=diff", NONE, 0, 0);
+    long e = ext_of(a);
+    say4("PRADYOS_E4W_X1 r=", x, " ext=", e & 0xFFFF, " depth=", e >> 16, " dfree=", f0 - f1);
+    /* X1B: the goal is the leaf block, so a second extent in the leaf. */
+    f0 = free_units(a);
+    x = put_pat(a, 5 * 4096, 4096);
+    if (x != 4096)
+        fail("X1B write ", x);
+    f1 = free_units(a);
+    e = ext_of(a);
+    say("PRADYOS_E4W_X1B ext=", e & 0xFFFF, " depth=", e >> 16, " dfree=", f0 - f1);
     nsi(SYS_CLOSE, a, 0, 0);
+}
+
+/* A11 X2: the host-made /XB.TXT read back in full, before any write
+ * (DDR-1218 §18.3 correction). */
+static void arm_x2(void) {
+    char g_buf[BUF];
+    long fd = ropen("/ext4/XB.TXT");
+    nsi(SYS_PCACHE_PROBE, PC_DISCARD, fd, 0);     /* from the device */
+    int ok = size_of(fd) == 340L * 4096;
+    for (long off = 0; ok && off < 340L * 4096; off += BUF) {
+        nsi(SYS_LSEEK, fd, off, SEEK_SET);
+        if (nsi(SYS_READ, fd, (long)g_buf, BUF) != BUF)
+            ok = 0;
+        for (long i = 0; ok && i < BUF; i++)
+            if ((unsigned char)g_buf[i] != (off + i) % 251)
+                ok = 0;
+    }
+    long e = ext_of(fd);
+    say(ok ? "PRADYOS_E4W_X2 rd=ok ext=" : "PRADYOS_E4W_X2 rd=bad ext=", e & 0xFFFF,
+        " depth=", e >> 16, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
+
+/* §18.11 U1: the host-made /UN.TXT (eight unwritten blocks over freed 'S'
+ * blocks) read in full from the device reads as zeros. */
+static void arm_u1(void) {
+    char g_buf[BUF];
+    long fd = ropen("/ext4/UN.TXT");
+    nsi(SYS_PCACHE_PROBE, PC_DISCARD, fd, 0);     /* from the device */
+    long size = size_of(fd), nz = 0;
+    for (long off = 0; off < 32768; off += BUF) {
+        nsi(SYS_LSEEK, fd, off, SEEK_SET);
+        if (nsi(SYS_READ, fd, (long)g_buf, BUF) != BUF)
+            nz = -1;
+        for (long i = 0; nz >= 0 && i < BUF; i++)
+            nz += g_buf[i] != 0;
+    }
+    say("PRADYOS_E4W_U1 size=", size, " nz=", nz, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
+
+/* §18.12 U2: the host-made /HT.TXT (4096 bytes in block 0, i_size 6144, so
+ * block 1 is a hole that i_size reaches into). A 100-byte write at 6144 must
+ * be refused with -EFBIG and leave the size at 6144. */
+static void arm_u2(void) {
+    char g_buf[100];
+    long fd = ropen("/ext4/HT.TXT");            /* O_RDWR */
+    for (int i = 0; i < 100; i++)
+        g_buf[i] = 'h';
+    nsi(SYS_LSEEK, fd, 6144, SEEK_SET);
+    long r = nsi(SYS_WRITE, fd, (long)g_buf, 100);
+    say("PRADYOS_E4W_U2 r=", r, " size=", size_of(fd), 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
+
+/* A11 E2X, X3 on /XB.TXT, then X4 on W4. */
+static void arm_x(void) {
+    long fd = ropen("/ext4/XB.TXT");
+    /* E2X: the leaf is full and the goal block is in use. */
+    long f0 = free_units(fd);
+    long x = put_pat(fd, 340L * 4096, 4096);
+    long f1 = free_units(fd);
+    say("PRADYOS_E4W_E2X r=", x, f0 == f1 ? " free=same" : " free=diff", NONE, 0, 0);
+    f0 = free_units(fd);
+    long r = nsi(SYS_FTRUNCATE, fd, 100L * 4096, 0);
+    if (r != 0)
+        fail("X3 ftruncate ", r);
+    f1 = free_units(fd);
+    long e = ext_of(fd);
+    say4("PRADYOS_E4W_X3 size=", size_of(fd), " ext=", e & 0xFFFF, " depth=", e >> 16,
+         " dfree=", f0 - f1);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = ropen("/ext4/W4.TXT");
+    f0 = free_units(fd);
+    r = nsi(SYS_FTRUNCATE, fd, 4096, 0);
+    if (r != 0)
+        fail("X4 ftruncate ", r);
+    f1 = free_units(fd);
+    e = ext_of(fd);
+    say4("PRADYOS_E4W_X4 size=", size_of(fd), " ext=", e & 0xFFFF, " depth=", e >> 16,
+         " dfree=", f0 - f1);
+    nsi(SYS_CLOSE, fd, 0, 0);
 }
 
 /* A7 G3-G5 on W3 (10000 bytes after G1). */
@@ -420,7 +527,7 @@ static long mkin(const char *path) {
 
 /* A10 M1 to M5: mkdir, -EEXIST, removal refused while full, "." refused
  * before routing (§17.9), removal of an empty directory, and a nested pair
- * kept for the host. */
+ * kept for the host. M6, M6B (§18.10): the mount root, and a trailing slash. */
 static void arm_m(long x) {
     long f0 = free_units(x);
     long r = nsi(SYS_MKDIR, (long)"/ext4/MD", 0755, 0);
@@ -444,6 +551,14 @@ static void arm_m(long x) {
     r = nsi(SYS_MKDIR, (long)"/ext4/MK", 0755, 0);
     long sub = nsi(SYS_MKDIR, (long)"/ext4/MK/SUB", 0755, 0);
     say("PRADYOS_E4W_M4 r=", r, " sub=", sub, 0, 0);
+    long root = nsi(SYS_MKDIR, (long)"/ext4", 0755, 0);       /* §18.10 */
+    long ms = nsi(SYS_MKDIR, (long)"/ext4/MS", 0755, 0);
+    if (ms != 0)
+        fail("M6 setup ", ms);
+    long sl = nsi(SYS_UNLINK, (long)"/ext4/MS/", 0, 0);
+    say("PRADYOS_E4W_M6 root=", root, " sl=", sl, " gn=", mkin("/ext4/MS/G.TXT"));
+    long fsl = nsi(SYS_UNLINK, (long)"/ext4/W1.TXT/", 0, 0);
+    say("PRADYOS_E4W_M6B fsl=", fsl, " kept=", gone("/ext4/W1.TXT"), 0, 0);
 }
 
 static void arm_c1(void) {
@@ -526,7 +641,11 @@ void _start(void) {
     arm_e2();
     long w3 = ropen("/ext4/W3.TXT");
     arm_g1(w3);
+    arm_x2();                                      /* A11 */
+    arm_u1();                                      /* §18.11 */
+    arm_u2();                                      /* §18.12 */
     arm_g2();
+    arm_x();                                       /* A11 */
     arm_g345(w3);
     nsi(SYS_CLOSE, w3, 0, 0);
     long x = ropen("/ext4/W1.TXT");                /* A8: free_units' handle */

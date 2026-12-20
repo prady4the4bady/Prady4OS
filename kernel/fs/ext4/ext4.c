@@ -89,6 +89,8 @@ struct ext4_ctx {
     int      is64;
     uint64_t blkbuf;               /* one block scratch (PMM page)               */
     uint64_t inobuf;               /* one block scratch for inode reads          */
+    uint64_t leafbuf;              /* A11: one leaf block (PMM page)             */
+    uint64_t leafpb;               /* A11: the block leafbuf holds; 0 = none     */
     int      lkerr;                /* §15.8: the last lookup failed on a read    */
     struct e4j j;                  /* DDR-1218: journal state                    */
 };
@@ -179,17 +181,57 @@ static int e4_read_inode(struct ext4_ctx *c, uint32_t ino, uint8_t *out) {
     return 0;
 }
 
-/* Map a file's logical block to a physical block via the depth-0 extent tree.
- * Returns the physical block, or 0 if unmapped/unsupported. DDR-1218:
- * *uninit (when given) is 1 for a block of an uninitialised extent. */
-static uint64_t e4_bmap_x(const uint8_t *inode, uint32_t lblk, int *uninit) {
+/* DDR-1218 A11 §18.1: leaf block pb, from the running transaction when it
+ * holds the block, else read into leafbuf (kept until the next commit or
+ * drop). 0 when unreadable or not a valid leaf. Under the mount lock. */
+static const uint8_t *e4_leaf_get(struct ext4_ctx *c, uint64_t pb) {
+    if (!pb)
+        return 0;                                  /* §18.11 fix 1: 0 is leafpb's "none" */
+    const uint8_t *lf = 0;
+    for (int i = 0; i < c->j.n; i++)
+        if (c->j.home[i] == pb)
+            lf = (const uint8_t *)(uintptr_t)c->j.pg[i];
+    if (!lf) {
+        if (c->leafpb != pb || !c->j.on) {         /* §18.12 fix 2: cache only when writable */
+            c->leafpb = 0;
+            if (e4_read_block(c, pb, (void *)(uintptr_t)c->leafbuf) != 0) {
+                c->lkerr = 1;                      /* §18.13 fix 1: not a hole */
+                return 0;
+            }
+            c->leafpb = pb;
+        }
+        lf = (const uint8_t *)(uintptr_t)c->leafbuf;
+    }
+    if (rd16(lf, 0) != EXT4_EXTENT_MAGIC || rd16(lf, 6) != 0 ||
+        rd16(lf, 4) > (c->block_size - 12) / 12 || rd16(lf, 2) > rd16(lf, 4))
+        return 0;
+    return lf;
+}
+
+/* Map a file's logical block to a physical block via its extent tree, of
+ * depth 0 or (A11) 1. Returns the physical block, or 0 if unmapped or
+ * unsupported. DDR-1218: *uninit (when given) is 1 for a block of an
+ * uninitialised extent. */
+static uint64_t e4_bmap_x(struct ext4_ctx *c, const uint8_t *inode, uint32_t lblk, int *uninit) {
     const uint8_t *eh = inode + 0x28;             /* i_block holds the extent header */
     if (rd16(eh, 0) != EXT4_EXTENT_MAGIC)
         return 0;                                  /* block-mapped: unsupported */
-    if (rd16(eh, 6) != 0)
-        return 0;                                  /* depth > 0: unsupported */
-    uint16_t n = rd16(eh, 2);
-    for (uint16_t i = 0; i < n && i < 4; i++) {
+    uint16_t depth = rd16(eh, 6);
+    if (depth > 1)
+        return 0;                                  /* depth > 1: unsupported */
+    if (depth == 1) {                              /* A11: the index entry, then its leaf */
+        const uint8_t *ix = 0;
+        for (uint16_t i = 0; i < rd16(eh, 2) && i < 4; i++)
+            if (rd32(eh, 12 + 12 * i) <= lblk)
+                ix = eh + 12 + 12 * (uint32_t)i;
+        if (!ix)
+            return 0;
+        eh = e4_leaf_get(c, rd32(ix, 4) | ((uint64_t)rd16(ix, 8) << 32));   /* W50: drop this */
+        if (!eh)
+            return 0;
+    }
+    uint16_t n = rd16(eh, 2), cap = depth ? rd16(eh, 4) : 4;
+    for (uint16_t i = 0; i < n && i < cap; i++) {
         const uint8_t *ee = eh + 12 + (uint32_t)i * 12;
         uint32_t ee_block = rd32(ee, 0);
         uint16_t ee_len = rd16(ee, 4);
@@ -204,8 +246,8 @@ static uint64_t e4_bmap_x(const uint8_t *inode, uint32_t lblk, int *uninit) {
     return 0;
 }
 
-static uint64_t e4_bmap(const uint8_t *inode, uint32_t lblk) {
-    return e4_bmap_x(inode, lblk, 0);
+static uint64_t e4_bmap(struct ext4_ctx *c, const uint8_t *inode, uint32_t lblk) {
+    return e4_bmap_x(c, inode, lblk, 0);
 }
 
 /* Find `name` (len) in the directory inode; returns its inode number or 0. */
@@ -215,8 +257,12 @@ static uint32_t e4_dir_lookup(struct ext4_ctx *c, const uint8_t *dir_inode,
     uint64_t nblocks = (dsize + c->block_size - 1) / c->block_size;
     uint8_t *bb = (uint8_t *)(uintptr_t)c->blkbuf;
     for (uint64_t lb = 0; lb < nblocks; lb++) {
-        uint64_t pb = e4_bmap(dir_inode, (uint32_t)lb);
-        if (!pb) continue;
+        uint64_t pb = e4_bmap(c, dir_inode, (uint32_t)lb);
+        if (!pb) {
+            if (c->lkerr)
+                return 0;                          /* §18.13 fix 1: the leaf read failed */
+            continue;
+        }
         if (e4_read_block(c, pb, bb) != 0) {   /* §15.8: never scan a stale block */
             c->lkerr = 1;
             return 0;
@@ -353,6 +399,7 @@ static void e4j_drop(struct ext4_ctx *c) {
         pmm_free_page(c->j.pg[i]);
     c->j.n = 0;
     c->j.sbpend = 0;                              /* A7 §14.1 */
+    c->leafpb = 0;                                /* A11: a leaf may have changed */
 }
 
 /* The running transaction's copy of block `home`, read from disk the first
@@ -972,11 +1019,10 @@ static uint8_t *e4_eh_ok(uint8_t *in) {
 }
 
 /* §14.2: map logical block lb to pb, extending the last extent when both
- * continue it, else as a new extent. -EFBIG for a fifth. */
-static int e4_ext_add(uint8_t *eh, uint32_t lb, uint64_t pb) {
-    uint16_t n = rd16(eh, 2), mx = rd16(eh, 4);
-    if (mx > 4)
-        mx = 4;
+ * continue it, else as a new extent. -EFBIG when the header already holds
+ * mx extents (4 in an inode; A11: a leaf's eh_max). */
+static int e4_ext_add(uint8_t *eh, uint32_t lb, uint64_t pb, uint16_t mx) {
+    uint16_t n = rd16(eh, 2);
     if (n) {
         uint8_t *x = eh + 12 + 12 * (uint32_t)(n - 1);
         uint32_t xb = rd32(x, 0);
@@ -1025,6 +1071,129 @@ static void e4_iblocks_add(struct ext4_ctx *c, uint8_t *in, int64_t nblk) {
     wr16(in, 0x74, (uint16_t)(v >> 32));
 }
 
+/* ---- DDR-1218 A11 (P3c): depth-1 extent trees, §18 ------------------------ */
+
+static int e4_trim(struct ext4_ctx *c, uint8_t *eh, uint64_t nnb, int64_t *freed);
+
+static uint16_t e4_leaf_max(struct ext4_ctx *c) {
+    return (uint16_t)((c->block_size - 12) / 12);
+}
+
+/* §18.1: a leaf's tail checksum, seeded with inode ino's seed. */
+static void e4_leaf_csum(struct ext4_ctx *c, uint32_t ino, const uint8_t *in, uint8_t *lf) {
+    uint8_t le[4];
+    wr32(le, 0, ino);
+    uint32_t seed = crc32c(crc32c(c->j.fsseed, le, 4), in + 0x64, 4);
+    uint32_t t = 12 + 12 * (uint32_t)rd16(lf, 4);
+    wr32(lf, (int)t, crc32c(seed, lf, t));         /* W47: drop this */
+}
+
+/* §18.1: the extent header of a file that P3c can change: the inode's at
+ * depth 0 (*lp = 0), or at depth 1 its single leaf, in the running
+ * transaction (*lp = the leaf's block). 0 with *r set otherwise: more than
+ * one leaf, a deeper tree, or any uninitialised extent (§18.9). */
+static uint8_t *e4_feh(struct ext4_ctx *c, uint8_t *in, uint64_t *lp, int *r) {
+    uint8_t *eh = in + 0x28;
+    *lp = 0;
+    *r = -EFBIG;
+    if (!(rd32(in, 0x20) & EXT4_EXTENTS_FL) || rd16(eh, 0) != EXT4_EXTENT_MAGIC ||
+        rd16(eh, 2) > 4 || rd16(eh, 6) > 1)
+        return 0;
+    if (rd16(eh, 6) == 1) {
+        if (rd16(eh, 2) != 1)
+            return 0;                              /* more than one leaf */
+        uint64_t pb = rd32(eh, 16) | ((uint64_t)rd16(eh, 20) << 32);
+        eh = e4j_get_r(c, pb, r);                  /* W46: read it outside the transaction */
+        if (!eh)
+            return 0;
+        *r = -EIO;
+        if (rd16(eh, 0) != EXT4_EXTENT_MAGIC || rd16(eh, 6) != 0 ||
+            rd16(eh, 4) > e4_leaf_max(c) || rd16(eh, 2) > rd16(eh, 4))
+            return 0;
+        *r = -EFBIG;
+        *lp = pb;
+    }
+    uint16_t n = rd16(eh, 2);
+    for (uint16_t i = 0; i < n; i++)               /* §18.9: any uninitialised extent */
+        if (rd16(eh, 12 + 12 * (uint32_t)i + 4) > 32768)
+            return 0;
+    return eh;
+}
+
+/* §18.1: map lb to a new block: into the inode at depth 0, converting to
+ * depth 1 when a fifth extent is needed, or into the leaf at depth 1.
+ * *meta counts the leaf blocks allocated. In the running transaction. */
+static int e4_ext_append(struct ext4_ctx *c, uint32_t ino, uint8_t *in, uint32_t lb,
+                         int64_t *meta) {
+    uint64_t lp, pb = 0, np = 0;
+    int r;
+    uint8_t *eh = e4_feh(c, in, &lp, &r);
+    if (!eh)
+        return r;
+    r = e4_alloc(c, e4_goal(c, ino, eh), &pb);
+    if (r != 0)
+        return r;
+    uint16_t cap = lp ? rd16(eh, 4) : 4;           /* W49: no limit for a leaf (§18.11 fix 2) */
+    r = e4_ext_add(eh, lb, pb, cap);
+    if (r == 0 && lp)
+        e4_leaf_csum(c, ino, in, eh);
+    if (r != -EFBIG || lp)
+        return r;
+    r = e4_alloc(c, pb + 1, &np);                  /* conversion: the leaf */
+    if (r != 0)
+        return r;
+    uint8_t *lf = e4j_get_r(c, np, &r);
+    if (!lf)
+        return r;
+    uint16_t n = rd16(eh, 2);
+    memset(lf, 0, c->block_size);
+    wr16(lf, 0, EXT4_EXTENT_MAGIC);
+    wr16(lf, 2, n);
+    wr16(lf, 4, e4_leaf_max(c));
+    memcpy(lf + 12, eh + 12, 12 * (uint32_t)n);
+    memset(eh + 12, 0, 48);
+    wr16(eh, 2, 1);
+    wr16(eh, 6, 1);                                /* W45: drop this */
+    wr32(eh, 12, rd32(lf, 12));                    /* ei_block */
+    wr32(eh, 16, (uint32_t)np);                    /* ei_leaf_lo */
+    wr16(eh, 20, (uint16_t)(np >> 32));            /* ei_leaf_hi */
+    e4_iblocks_add(c, in, 1);                      /* W48: drop this */
+    (*meta)++;
+    r = e4_ext_add(lf, lb, pb, e4_leaf_max(c));
+    if (r == 0)
+        e4_leaf_csum(c, ino, in, lf);
+    return r;
+}
+
+/* §18.1: trim file inode in to nnb blocks. At depth 1 the leaf is trimmed;
+ * once it holds four extents or fewer they move back into the inode and
+ * the leaf is freed. *freed counts every freed block, the leaf included. */
+static int e4_ftrim(struct ext4_ctx *c, uint32_t ino, uint8_t *in, uint64_t nnb,
+                    int64_t *freed) {
+    uint64_t lp;
+    int r;
+    uint8_t *eh = e4_feh(c, in, &lp, &r);
+    if (!eh)
+        return r;
+    r = e4_trim(c, eh, nnb, freed);                /* W51: keep the leaf's old count */
+    if (r != 0 || !lp)
+        return r;
+    uint16_t n = rd16(eh, 2);
+    if (n > 4) {
+        e4_leaf_csum(c, ino, in, eh);
+        return 0;
+    }
+    uint8_t *ih = in + 0x28;                       /* the collapse */
+    memset(ih + 12, 0, 48);
+    memcpy(ih + 12, eh + 12, 12 * (uint32_t)n);
+    wr16(ih, 2, n);
+    wr16(ih, 6, 0);
+    r = e4_free(c, lp);                            /* W52: drop this and the count */
+    if (r == 0)
+        (*freed)++;
+    return r;
+}
+
 static uint64_t e4_isize(const uint8_t *in) {
     return rd32(in, 4) | ((uint64_t)rd32(in, 108) << 32);
 }
@@ -1061,31 +1230,36 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
     if (nsize < osize)
         nsize = osize;
     uint64_t onb = (osize + bs - 1) / bs, nnb = (nsize + bs - 1) / bs;
+    uint64_t lp = 0;
+    if (!e4_feh(c, in, &lp, &r))
+        goto fail;
     r = -EFBIG;
-    uint8_t *eh = e4_eh_ok(in);
-    if (!eh || nnb > 4u * 32768u)
+    if (nnb > (uint64_t)e4_leaf_max(c) * 32768u)   /* A11: one leaf */
         goto fail;
     uint64_t wend = off + len < osize ? off + len : osize;    /* the overwrite part */
     for (uint64_t lb = off / bs; len && off < wend && lb <= (wend - 1) / bs; lb++) {
         int un = 0;
-        if (!e4_bmap_x(in, (uint32_t)lb, &un) || un)
+        if (!e4_bmap_x(c, in, (uint32_t)lb, &un) || un)
             goto fail;                             /* a hole or uninitialised */
     }
     for (uint64_t lb = onb; lb < nnb; lb++)
-        if (e4_bmap_x(in, (uint32_t)lb, 0))
+        if (e4_bmap_x(c, in, (uint32_t)lb, 0))
             goto fail;                             /* mapped past the size */
+    if (osize % bs && nsize > osize) {             /* §18.12 fix 1a (W62: drop) */
+        int un = 0;                                /* the old last block's tail is zeroed */
+        if (!e4_bmap_x(c, in, (uint32_t)(onb - 1), &un) || un)
+            goto fail;                             /* a hole or uninitialised */
+    }
     r = -ENOSPC;
     if (nnb - onb > e4_sb_free(c))
         goto fail;
+    int64_t meta = 0;                              /* A11: leaf blocks */
     for (uint64_t lb = onb; lb < nnb; lb++) {      /* the plan, in the transaction */
-        uint64_t pb = 0;
-        r = e4_alloc(c, e4_goal(c, ino, eh), &pb);
-        if (r == 0)
-            r = e4_ext_add(eh, (uint32_t)lb, pb);
+        r = e4_ext_append(c, ino, in, (uint32_t)lb, &meta);
         if (r != 0)
             goto fail;
     }
-    r = e4_sb_account(c, (int64_t)(nnb - onb));
+    r = e4_sb_account(c, (int64_t)(nnb - onb) + meta);
     if (r != 0)
         goto fail;
     if (rd16(in, 0x1A) == 0) {                     /* §15.11: an open orphan */
@@ -1105,7 +1279,9 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
         int tail = lb + 1 == onb && otail && nsize > osize;
         if (!wcov && !isnew && !tail)             /* W17: drop "&& !isnew" */
             continue;
-        uint64_t pb = e4_bmap(in, (uint32_t)lb);
+        uint64_t pb = e4_bmap(c, in, (uint32_t)lb);
+        if (!pb)
+            goto fail;                             /* §18.12 fix 1b: never block 0 */
         uint64_t ws = off > bstart ? off - bstart : 0;
         uint64_t we = off + len < bstart + bs ? off + len - bstart : bs;
         if (isnew) {
@@ -1184,12 +1360,8 @@ static int e4_shrink(struct ext4_ctx *c, struct vfs_file *f, uint64_t nsize) {
     if (!b)
         return r;
     uint8_t *in = b + ioff;
-    uint8_t *eh = e4_eh_ok(in);
-    r = -EFBIG;
-    if (!eh)
-        goto fail;
     int64_t freed = 0;
-    r = e4_trim(c, eh, (nsize + bs - 1) / bs, &freed);
+    r = e4_ftrim(c, ino, in, (nsize + bs - 1) / bs, &freed);   /* A11 */
     if (r != 0)
         goto fail;
     r = e4_sb_account(c, -freed);                  /* W15: account 0 */
@@ -1332,18 +1504,21 @@ static int e4_rc_add(uint64_t *u, int *n, uint64_t b) {
     return 0;
 }
 
-/* §15.9 items 1 and 6, §15.10: can e4_inode_free reclaim inode ino in one
- * transaction? Its extents must be ones e4_trim handles, it must have no
- * external xattr block (i_file_acl, 0x68 and 0x76), which P2b does not free,
- * and the release transaction must fit E4J_MAX: 4 fixed blocks (the inode's
- * table block, block 0, the inode bitmap, the orphan predecessor's table
- * block), one block bitmap per group the extents cover, one per distinct
- * descriptor block of those groups and the inode's. Counted from the inode
- * alone; nothing is opened. 0 or -EFBIG. */
+/* §15.9 items 1 and 6, §15.10, §18.7, §18.8: can e4_inode_free reclaim
+ * inode ino in one transaction? Its extents must be ones e4_ftrim accepts
+ * (e4_feh: depth 0, or depth 1 with one leaf), it must have no external
+ * xattr block (i_file_acl, 0x68 and 0x76), and the release transaction must
+ * fit E4J_MAX: 4 fixed blocks (the inode's table block, block 0, the inode
+ * bitmap, the orphan predecessor's table block), at depth 1 the leaf block,
+ * one block bitmap per group the extents and the leaf cover, one per
+ * distinct descriptor block of those groups and the inode's. 0 or -EFBIG
+ * (or e4_feh's error). */
 static int e4_reclaim_ok(struct ext4_ctx *c, uint32_t ino, uint8_t *in) {
-    uint8_t *eh = e4_eh_ok(in);
+    uint64_t lp;
+    int r;
+    uint8_t *eh = e4_feh(c, in, &lp, &r);
     if (!eh)
-        return -EFBIG;
+        return r;
     if (rd32(in, 0x68) != 0 || rd16(in, 0x76) != 0)
         return -EFBIG;
     const uint8_t *sb = e4_sb(c);
@@ -1352,10 +1527,18 @@ static int e4_reclaim_ok(struct ext4_ctx *c, uint32_t ino, uint8_t *in) {
     if (bpg == 0 || ipg == 0 || ino == 0 || bs == 0)
         return -EFBIG;
     uint64_t grp[E4J_MAX], gdb[E4J_MAX];
-    int ng = 0, nd = 0;
+    int ng = 0, nd = 0, fixed = lp ? 5 : 4;
     uint32_t ig = (ino - 1) / ipg;
     if (e4_rc_add(gdb, &nd, ((uint64_t)c->gd_block * bs + (uint64_t)ig * ds) / bs) != 0)
         return -EFBIG;
+    if (lp) {                                      /* §18.8: the leaf's own group */
+        if (lp < fdb)
+            return -EFBIG;
+        uint64_t g = (lp - fdb) / bpg;
+        if (e4_rc_add(grp, &ng, g) != 0 ||
+            e4_rc_add(gdb, &nd, ((uint64_t)c->gd_block * bs + g * ds) / bs) != 0)
+            return -EFBIG;
+    }
     uint16_t n = rd16(eh, 2);
     for (uint16_t i = 0; i < n; i++) {
         const uint8_t *x = eh + 12 + 12 * (uint32_t)i;
@@ -1370,11 +1553,11 @@ static int e4_reclaim_ok(struct ext4_ctx *c, uint32_t ino, uint8_t *in) {
             if (e4_rc_add(grp, &ng, g) != 0 ||
                 e4_rc_add(gdb, &nd, ((uint64_t)c->gd_block * bs + g * ds) / bs) != 0)
                 return -EFBIG;
-            if (4 + ng + nd > E4J_MAX)
+            if (fixed + ng + nd > E4J_MAX)
                 return -EFBIG;
         }
     }
-    return 4 + ng + nd > E4J_MAX ? -EFBIG : 0;
+    return fixed + ng + nd > E4J_MAX ? -EFBIG : 0;
 }
 
 /* §15.1: free inode ino, whose table copy `in` has links 0: its data blocks
@@ -1384,9 +1567,8 @@ static int e4_inode_free(struct ext4_ctx *c, uint32_t ino, uint8_t *in) {
     int rc = e4_reclaim_ok(c, ino, in);
     if (rc != 0)
         return rc;
-    uint8_t *eh = e4_eh_ok(in);
     int64_t freed = 0;
-    int r = e4_trim(c, eh, 0, &freed);
+    int r = e4_ftrim(c, ino, in, 0, &freed);       /* A11: depth 0 or 1 */
     if (r == 0)
         r = e4_sb_account(c, -freed);
     if (r == 0)
@@ -1464,7 +1646,7 @@ static int e4_dir_scan(struct ext4_ctx *c, const uint8_t *din, uint8_t *s, int m
     uint64_t nb = (e4_isize(din) + bs - 1) / bs;
     for (uint64_t lb = 0; lb < nb; lb++) {
         int un = 0;
-        uint64_t p = e4_bmap_x(din, (uint32_t)lb, &un);
+        uint64_t p = e4_bmap_x(c, din, (uint32_t)lb, &un);
         if (!p || un)
             return -EROFS;
         if (e4_read_block(c, p, s) != 0)
@@ -1603,7 +1785,7 @@ static int ext4_create(void *ctx, const char *path, struct vfs_file *out) {
             goto fail;
         r = e4_alloc(c, e4_goal(c, dino, eh), &pb);
         if (r == 0)
-            r = e4_ext_add(eh, (uint32_t)lb, pb);
+            r = e4_ext_add(eh, (uint32_t)lb, pb, 4);
         if (r == -EFBIG)
             r = -ENOSPC;
         if (r == 0)
@@ -1670,7 +1852,7 @@ static int e4_dir_empty(struct ext4_ctx *c, const uint8_t *in, uint8_t *s) {
     uint64_t nb = (e4_isize(in) + bs - 1) / bs;
     for (uint64_t lb = 0; lb < nb; lb++) {
         int un = 0;
-        uint64_t p = e4_bmap_x(in, (uint32_t)lb, &un);
+        uint64_t p = e4_bmap_x(c, in, (uint32_t)lb, &un);
         if (!p || un)
             return -EIO;
         if (e4_read_block(c, p, s) != 0)
@@ -1735,7 +1917,22 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     uint8_t *din = (uint8_t *)(uintptr_t)dp, *s = (uint8_t *)(uintptr_t)sp;
     uint32_t dino = 0, nl = 0;
     const char *name = 0;
-    r = e4_parent(c, path, din, &dino, &name, &nl);
+    char np[VFS_PATH_MAX];                         /* §18.10 item 2 */
+    uint32_t pl0 = 0;
+    while (path[pl0] && pl0 < VFS_PATH_MAX - 1) {
+        np[pl0] = path[pl0];
+        pl0++;
+    }
+    r = -ENAMETOOLONG;
+    if (path[pl0])
+        goto out;
+    int slash = 0;
+    while (pl0 > 1 && np[pl0 - 1] == '/') {        /* W59: drop this loop */
+        pl0--;
+        slash = 1;
+    }
+    np[pl0] = 0;
+    r = e4_parent(c, np, din, &dino, &name, &nl);
     if (r != 0)
         goto out;
     r = -EINVAL;                                   /* §17.7 item 1: "." */
@@ -1756,6 +1953,9 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     int isdir = (rd16(fin, 0) & 0xF000) == EXT4_S_IFDIR;
     r = -EISDIR;
     if (!isdir && (rd16(fin, 0) & 0xF000) != EXT4_S_IFREG)
+        goto fail;
+    r = -ENOTDIR;                                  /* §18.10 item 2 (W60: drop) */
+    if (slash && !isdir)
         goto fail;
     if (isdir) {                                   /* A10 §17.1 */
         r = -EFBIG;                                /* §17.7 item 3 */
@@ -1929,7 +2129,7 @@ static int e4_dir_add_t(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, u
             return -ENOSPC;
         r = e4_alloc(c, e4_goal(c, dino, eh), &pb);
         if (r == 0)
-            r = e4_ext_add(eh, (uint32_t)lb, pb);
+            r = e4_ext_add(eh, (uint32_t)lb, pb, 4);
         if (r == -EFBIG)
             r = -ENOSPC;
         if (r == 0)
@@ -2199,6 +2399,9 @@ static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
     while (pl0 > 1 && np[pl0 - 1] == '/')
         pl0--;
     np[pl0] = 0;
+    r = -EEXIST;                                   /* §18.10 item 1: the mount root (W58: drop) */
+    if (pl0 == 1 && np[0] == '/')
+        goto out;
     r = e4_parent(c, np, din, &dino, &name, &nl);
     if (r != 0)
         goto out;
@@ -2253,7 +2456,7 @@ static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
     e4_set_time(in, 0x10, 0x88, now);
     if (128u + xi >= 0x98)
         e4_set_time(in, 0x90, 0x94, now);
-    r = e4_ext_add(e4_eh_ok(in), 0, nb);
+    r = e4_ext_add(e4_eh_ok(in), 0, nb, 4);
     if (r != 0)
         goto fail;
     e4_set_isize(in, bs);
@@ -2394,7 +2597,8 @@ static long ext4_free_units(void *ctx) {
     return (long)e4_sb_free(c);
 }
 
-/* A7 §14.3: VFS_PC_E4EXT, the in-line extent count of f's inode. */
+/* A7 §14.3: VFS_PC_E4EXT. A11 §18.1: (depth << 16) | the leaf-level extent
+ * count of f's inode (in-line at depth 0, in the leaves at depth 1). */
 long ext4_probe_extents(void *ctx, const struct vfs_file *f) {
     struct ext4_ctx *c = (struct ext4_ctx *)ctx;
     uint64_t inp = pmm_alloc_page();
@@ -2403,8 +2607,20 @@ long ext4_probe_extents(void *ctx, const struct vfs_file *f) {
     const uint8_t *in = (const uint8_t *)(uintptr_t)inp;
     long n = -EIO;
     if (e4_read_inode(c, (uint32_t)f->cookie, (uint8_t *)(uintptr_t)inp) == 0 &&
-        rd16(in, 0x28) == EXT4_EXTENT_MAGIC)
-        n = rd16(in, 0x28 + 2);
+        rd16(in, 0x28) == EXT4_EXTENT_MAGIC) {
+        const uint8_t *eh = in + 0x28;
+        if (rd16(eh, 6) == 0)
+            n = rd16(eh, 2);
+        else if (rd16(eh, 6) == 1) {
+            long t = 0;
+            for (uint16_t i = 0; i < rd16(eh, 2) && i < 4 && t >= 0; i++) {
+                const uint8_t *lf = e4_leaf_get(c, rd32(eh, 16 + 12 * i) |
+                                                   ((uint64_t)rd16(eh, 20 + 12 * i) << 32));
+                t = lf ? t + rd16(lf, 2) : -EIO;
+            }
+            n = t < 0 ? t : (1L << 16) | t;
+        }
+    }
     pmm_free_page(inp);
     return n;
 }
@@ -2443,19 +2659,31 @@ static int ext4_read(void *ctx, const struct vfs_file *f, uint64_t off, void *bu
     uint8_t *bb = (uint8_t *)(uintptr_t)bbp;
     uint8_t *outb = (uint8_t *)buf;
     uint32_t copied = 0;
+    int rc = 0;
+    c->lkerr = 0;
     while (copied < len && off + copied < fsize) {
         uint64_t fo = off + copied;
         uint32_t lblk = (uint32_t)(fo / c->block_size);
         uint32_t boff = (uint32_t)(fo % c->block_size);
-        uint64_t pb = e4_bmap(inode, lblk);
-        if (!pb) break;
-        e4_read_block(c, pb, bb);
+        int un = 0;
+        uint64_t pb = e4_bmap_x(c, inode, lblk, &un);
+        if (!pb) {
+            if (c->lkerr)
+                rc = -EIO;                         /* §18.13 fix 1: the leaf read failed */
+            break;
+        }
+        if (un)                                    /* W61: §18.11 fix 3, unwritten reads as zeros */
+            memset(bb, 0, c->block_size);
+        else if (e4_read_block(c, pb, bb) != 0) {
+            rc = -EIO;                             /* §18.13 fix 2 */
+            break;
+        }
         while (boff < c->block_size && copied < len && off + copied < fsize)
             outb[copied++] = bb[boff++];
     }
     pmm_free_page(bbp);
     pmm_free_page(inp);
-    return (int)copied;
+    return rc ? rc : (int)copied;
 }
 
 static int ext4_readdir(void *ctx, const char *path, int index, char *name, uint32_t *size) {
@@ -2474,7 +2702,7 @@ static int ext4_readdir(void *ctx, const char *path, int index, char *name, uint
     uint8_t *bb = (uint8_t *)(uintptr_t)bbp;
     int count = 0, rc = -1;
     for (uint64_t lb = 0; lb < nblocks && rc != 0; lb++) {
-        uint64_t pb = e4_bmap(inode, (uint32_t)lb);
+        uint64_t pb = e4_bmap(c, inode, (uint32_t)lb);
         if (!pb) continue;
         e4_read_block(c, pb, bb);
         uint32_t off = 0;
@@ -2541,9 +2769,12 @@ static int ext4_mount(struct blk_device *bd, void **ctx) {
     }
     c->blkbuf = pmm_alloc_page();
     c->inobuf = pmm_alloc_page();
-    if (!c->blkbuf || !c->inobuf) {
+    c->leafbuf = pmm_alloc_page();                 /* A11 */
+    c->leafpb = 0;
+    if (!c->blkbuf || !c->inobuf || !c->leafbuf) {
         if (c->blkbuf) pmm_free_page(c->blkbuf);
         if (c->inobuf) pmm_free_page(c->inobuf);
+        if (c->leafbuf) pmm_free_page(c->leafbuf);
         pmm_free_page(sp);
         kfree(c);
         return -1;
@@ -2559,6 +2790,7 @@ static void ext4_umount(void *ctx) {
     struct ext4_ctx *c = (struct ext4_ctx *)ctx;
     if (c->blkbuf) pmm_free_page(c->blkbuf);
     if (c->inobuf) pmm_free_page(c->inobuf);
+    if (c->leafbuf) pmm_free_page(c->leafbuf);    /* A11 */
     if (c->j.on) {                     /* DDR-1218 */
         pmm_free_page(c->j.sbpg);
         pmm_free_page(c->j.jsbpg);

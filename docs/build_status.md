@@ -9003,6 +9003,29 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` 1,835,584 B (local build). QEMU (TCG) only, not verified on
   real hardware.
 
+## 2026-12-19 — DDR-1218 P3c (ext4 depth-1 extent trees; Amendment 11)
+
+- ext4 reads files whose extent tree has depth 1 (up to four index entries,
+  each a leaf block), and writes files with one leaf (DDR-1218 §18.1). A
+  write or grow that needs a fifth extent converts the inode: one leaf block
+  (goal one past the new data block) takes the four extents and the new one,
+  and the inode holds one index entry. Appends go into the leaf, whose tail
+  checksum is recomputed; a full leaf (340 extents at 4 KiB) is `-EFBIG`.
+  Truncate and unlink trim the leaf, and at four extents or fewer move them
+  back into the inode and free the leaf. Every change to a file with more
+  than one leaf, or a deeper tree, is `-EFBIG`; directories keep depth 0.
+- `VFS_PC_E4EXT` (test-only) now returns `(depth << 16) | extents`.
+- `smoke-fs-ext4w`: the gate image gains a host-made `/XB.TXT` with one full
+  leaf of 340 one-block extents, and `/XN.TXT`, which holds the block after
+  its last extent. Guest
+  arms X1, X1B, X2, X3, X4 in boot 1; E2X keeps its line and now aims at
+  the full-leaf refusal on `/XB.TXT`; host string H17 (`checksum does not
+  match extent`), also in R2's and O3's lists; host arm K6. Mutants W45 to
+  W52 aim at these arms (§18.4). X2 runs before X1 (after G1), so a mutant
+  that stops the descent (W50) reds X2 itself, not X1B (§18.3 correction).
+- `kernel.bin` 1,839,680 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
 ## 2026-12-19 — DDR-1218 §15.9 (CodeRabbit findings on #222)
 
 - A last-link unlink, held or not, first checks that the inode can be
@@ -9176,9 +9199,75 @@ QEMU (TCG) only, not verified on real hardware.
   boot path. Not gated (DDR-1220 §4); no in-tree caller reaches the window.
   QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-19 — DDR-1218 §18.7 (§15.9 merged into P3c)
+
+- `e4_reclaim_ok` takes the context and asks `e4_feh`, so it accepts exactly
+  the inodes `e4_ftrim` can free (depth 0, or depth 1 with one leaf), then
+  refuses an `i_file_acl` block as in P2b. Not gated at depth 1 (no arm
+  removes a depth-1 file). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §18.8 and §18.9 (§15.10, §15.11 merged into P3c)
+
+- `e4_reclaim_ok(c, ino, in)` counts the release transaction from
+  `e4_feh`'s extents, at depth 0 or from the leaf; at depth 1 it adds the
+  leaf block and the leaf's group and descriptor block. `-EFBIG` past
+  `E4J_MAX`, as in P2b. §15.11's guard in `e4_grow_write` runs after the
+  plan (`e4_ext_append`), so it sees the planned leaf.
+- `e4_feh` refuses any uninitialised extent (`ee_len` > 32768), not only
+  the last, so `e4_ftrim` cannot free blocks a foreign uninitialised
+  extent does not own (the P2a Codex fix on #220, carried to P3c).
+- Not gated (no arm removes a depth-1 file; mkfs and `debugfs write` make
+  no uninitialised extents). QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-20 — DDR-1218 §18.10 (carried from CodeRabbit on #228)
+- ext4 `mkdir` of the mount root (`/ext4`, `/ext4/`) answers `-EEXIST`, not
+  `-ENOENT`.
+- ext4 `unlink` drops trailing slashes before resolving the name, so an empty
+  directory named `/ext4/MD/` is removed; a trailing slash on a non-directory
+  is `-ENOTDIR` (ring 3 sees `-ENOENT`, DDR-744).
+- `smoke-fs-ext4w`: arms M6 and M6B; mutants W58 to W60. QEMU (TCG) only,
+  not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.11 (CodeRabbit on #233)
+- `e4_leaf_get` answers unmapped for leaf block 0 before the cache: 0 is the
+  cache's "none" key, so an index naming block 0 matched a stale leaf.
+- `e4_ext_append` limits a leaf to its own `eh_max`, not `e4_leaf_max`.
+- `ext4_read` zero-fills a block of an unwritten extent instead of reading
+  the disk (CWE-908; predates P3c at depth 0).
+- `smoke-fs-ext4w`: arm U1 on a host-built `/UN.TXT` (eight unwritten
+  blocks over a removed file's `S` data; the image build checks every block
+  is unwritten and holds `S`); mutant W61. Fixes 1 and 2 are not gated. Every
+  P3c mutant rebuilt as `mut/e4p3c5-*`. QEMU (TCG) only, not verified on real
+  hardware.
+
 ## 2026-12-20 — DDR-1188 Amendment 10 (arm C instrumentation, CPU 2's timer)
 - `schedtest` arm C prints one more data line, `[sched] C2 ms= tirq= nzstop=
   nzrefuse=`: CPU 2's timer interrupts and tickless stop/refuse counts across
   the 50 sleeps, read through the existing probe op 7. Data only; the
   sentinel and every assertion are unchanged. No kernel change. The arm C
   chunk stays BLOCKED. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.12 (CodeRabbit on #233)
+- `e4_grow_write` refuses with `-EFBIG` a growing write when the old size
+  ends inside a block that is unmapped or unwritten: the tail rule touched
+  that block, and a hole mapped to block 0, so the write landed in block 0
+  and reported success (predates P3c at depth 0, P2a). The data stage also
+  refuses with `-EIO` any block that maps to 0, as a backstop.
+- `e4_leaf_get` keeps a leaf across calls only on the mount that owns the
+  journal; a read-only second mount of the same disk re-reads the leaf.
+- `smoke-fs-ext4w`: arm U2 on a host-built `/HT.TXT` (4096 bytes, `i_size`
+  6144; the image build checks block 1 is a hole). The unfixed tree printed
+  `r=100 size=6244`. Mutant W62. The backstop alone and the leaf fix are
+  not gated. Every P3c mutant rebuilt as `mut/e4p3c6-*`. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.13 (CodeRabbit review 6432019481 on #233)
+
+- `e4_leaf_get` sets `lkerr` when the leaf block read fails; `e4_dir_lookup`
+  and `ext4_read` turn that into a lookup failure with `-EIO` and an `-EIO`
+  read, not a hole and a short success.
+- `ext4_read` returns `-EIO` when a data-block read fails, instead of
+  copying the scratch page.
+- Not gated: both need a device read error on one chosen block. QEMU (TCG)
+  only, not verified on real hardware.
