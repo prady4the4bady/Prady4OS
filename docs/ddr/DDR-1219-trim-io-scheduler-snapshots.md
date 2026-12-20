@@ -292,6 +292,44 @@ On P2's tree, `SYS_SNAPSHOT` is not registered, so every call returns `-ENOSYS` 
 - The truncate cannot touch the snapshot's blocks: while any snapshot exists, `free_run` frees nothing (§1).
 - N2's expected line, the other arms and the mutants are unchanged.
 
+### 8.9 Correction to N6 (found by the local mutant screen)
+
+- **What failed.** On the P3 head (`959b63f2`), SN1 survived the local screen: `smoke-snap` passed, with N6 printing `snap2=v2x`. It survived again in two plain reruns. A build with prints in `vfs_write_part` and `pc_ab_flush` killed it (`snap2=v2`), so the prints changed the outcome.
+- **Mechanism.** [Certain] A debug build that records values without printing until after N6 shows how N6's 1-byte append was handled:
+  - `pc_ab_write` refused it at its last `return 0`, with no buffer: `ab` was null;
+  - all 16 append-buffer slots (`PC_AB`) were held by files of other mounts (`o=16`), and none by `/persist` (`s=0`);
+  - the slot search only writes back a buffer of the writer's own mount (A3.17), so it found nothing to free, and the append went to the disk at once.
+  
+  So no append was waiting when create ran, and SN1's skipped write-back had nothing to skip. With prints on the path, the other mounts' buffers had been written back by then, a slot was free, and the append waited. N6's precondition depended on what other mounts held at that moment.
+- **Not a data defect.** A refused append is written through, which is correct and durable; only the deferral is lost. Whether a full table should take a slot from another mount is a page-cache question (DDR-1190 A3.17), not P3's. It is recorded here and not changed.
+- **Correction.** N6 now makes its precondition hold and proves it, using the existing sovereign probe op `VFS_PC_RESV` (`-ENOENT` when the file has no append buffer):
+  1. `SYS_SYNC` first. It writes back every mount's buffers, which frees their slots.
+  2. The 1-byte append of `x`.
+  3. `VFS_PC_RESV` on the fd: `held=1` when it answers `>= 0` (the append waits), else `held=0`.
+  4. Create, then `VFS_PC_RESV` again: `after=-2` when create wrote the buffer back.
+  5. Both snapshots are read as before.
+- **New expected line:** `PRADYOS_SNAP_N6 held=1 after=-2 snap2=v2x snap1=v1 .`
+- **Why this is not a weaker gate.** The old line could pass with no append waiting. The new line fails in that case (`held=0`): a full table now turns the gate red instead of letting it pass without testing anything. Under SN1, `after` is `>= 0` and `snap2=v2`, two signals on the same arm.
+- **Not gated:** a table that fills again in the few instructions between the sync and the append. That shows as `held=0` (red), never as a false pass.
+
+#### SN3's observed value
+
+§8.4 predicted N7 `n=0` under SN3. The screen printed `PRADYOS_SNAP_N7 n=1 snap=v1 .`, still red on N7 only.
+- [Certain] In N6, create writes the append buffer back before the driver's snapshot op, and that write-back publishes the superblock while one snapshot exists. Every later create is unpublished under SN3, so the reboot finds one.
+- SN3's target arm is unchanged; only the predicted value was wrong.
+
+#### Screen results on `959b63f2` (local, QEMU only)
+
+| Mutant | Arm that failed | Printed |
+|---|---|---|
+| SN1 | none (survived; mechanism above) | `N6 snap2=v2x` |
+| SN2 | N3 | `wr=-1` |
+| SN3 | N7 | `n=1` |
+| SN4 | N2 (and N6) | `snap=v2`; N6 `snap1=v2x` |
+| SN5 | N5 | `made=13` |
+
+SN4 also fails N6, through the same wrong key: N6's `snap1` read goes through the cached page of the live file. N2 runs first, so the gate stops on N2.
+
 ### 8.7 Stop-list check
 
 - No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change.
