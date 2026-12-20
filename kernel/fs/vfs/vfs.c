@@ -2449,7 +2449,7 @@ int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
         return -EPERM;
     struct cred cs;
     cred_snap(current_thread->cred, &cs);   /* DDR-1222 §3.2: the owner or root */
-    if (cs.euid != 0) {                     /* A6: skip this check */
+    if (0 && cs.euid != 0) {                /* MUTANT A6 */
         uint32_t md, u, g;
         vfs_getattr(f, &md, &u, &g);
         if (u != cs.euid)
