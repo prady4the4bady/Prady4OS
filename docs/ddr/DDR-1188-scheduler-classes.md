@@ -809,3 +809,39 @@ QEMU (TCG, 4 vCPU) only. Not verified on real hardware. This record does not clo
   - **Timeout.** M6.5's vacuity argument rested on the 30 s bound being longer than MAIN's path from word 4 to the Y0 sample, but nothing enforces that: a slow TCG run could let arm A's child time out, exit, and repay C18b's leaked depth before Y0 samples, so Y0 would read idle under the mutant. Fix: before it exits on the timeout, the child writes shm word 6 = 1 (MAIN sets it to 0 before the fork). MAIN reads word 6 after the Y0 sample, and Y0's `idle_ok` is 1 only when the reading is 0..5 **and** word 6 is still 0. The child writes word 6 before its exit, and the exit's release comes after that, so a sample taken after the release always sees word 6 = 1. Y0 prints `held=` as a value.
   - **Failed fork.** If `SYS_FORK` fails, no child writes word 4 and `SYS_WAIT4` on the negative pid returns `-ECHILD`, so M6.5's poll never ends and the gate runs to its 720 s timeout instead of failing on B. Fix: MAIN polls only when the pid is above 0, and leaves the poll when `SYS_WAIT4` returns the pid or an error other than `-EAGAIN`, which is what `WNOHANG` returns while the child still runs (`kernel/syscall/sys_wait.c:50`). B then reports `reaped=0` and the gate is red on B.
   - **Mutants.** Unchanged: C18 red on Y only, C18b red on Y0 only (with the child held, word 6 stays 0, and the reading is 100). Both are re-run in CI on the M6.6 code head; the M6.5 runs (48455311605, 48455467578, 48455470375) were cancelled before they finished.
+
+## Amendment 9 (2026-12-20): arm C instrumentation, for the unnamed `early_ok=0` failures
+
+Design only, written before the code, from `dev/phase1` = `7a4cc60` (#223). The handoff marks the arm C chunk BLOCKED (blocker record #45 7871541853): `smoke-schedclass` arm C has failed four times with no named mechanism. Its next item is finding one. This amendment adds data to arm C's output. It changes no assertion, no threshold and no kernel code.
+
+**I1. The failing artefacts.** Shard 2 of each run, the `[sched] C` line and arm A's `reads0` (reads in a fixed time, a guest-speed measure):
+
+| Run | Branch | `early` of 50 | `nowall` | `reads0` |
+|---|---|---|---|---|
+| [50510105837](https://github.com/prady4the4bady/Prady4OS/actions/runs/50510105837) | `mut/e4p2a3-W18` | 7 | not kept | 20,185,272 |
+| [50539748341](https://github.com/prady4the4bady/Prady4OS/actions/runs/50539748341) | `mut/e4p2b2-W29` | 0 | 0 | 20,041,481 |
+| [50546628428](https://github.com/prady4the4bady/Prady4OS/actions/runs/50546628428) | `mut/e4p2b2-W32` | 9 | 7 | 21,585,302 |
+
+Over the last 20 runs with a shard-2 log, every pass had `early` between 43 and 50. The results are bimodal: a boot either mostly works or mostly fails. The D9e sighting (DDR-1189 A6) predates these logs.
+
+**I2. What the data rules out.**
+- **Arm M spending the budget.** Arm M runs after arm C (`main`, `schedtest.c`), and the budget (`HR_BUDGET`, `lapic.c`) is per thread per 1 s window, so arm M cannot drain arm C's.
+- **A slow host.** `reads0` does not track the result. Passes include `reads0` = 6,025,672 (`early=49`, run 50543314245) and 5,437,435 (`early=50`, run 50527639197), slower than all three failures.
+
+**I3. Candidates still open** (none named; this is why the chunk stays BLOCKED):
+1. **No one-shot is armed.** `hrt_arm` returns 0 when the CPU's 8-slot table is full. When the CPU is not in the periodic phase it reprograms only if the new deadline is before `h->target`. Either way the sleep ends on the next tick, about 10 ms later, since back-to-back sleeps are phase-locked to the tick.
+2. **The one-shot fires late in real time.** The count is `ns * g_timer_count / 10 ms`. If the LAPIC rate measured at boot does not match the rate the one-shot actually runs at, a 2 ms count could expire after 4 ms. That would put sleeps at a fixed multiple of 2 ms.
+3. **The vCPU is not running when the one-shot is due.** Under TCG the interrupt arrives only when the host schedules the vCPU's thread. That would scatter the sleep times.
+
+**I4. The instrumentation.** Arm C's data line (`[sched] C`, not the sentinel line) adds the shortest and longest sleep in microseconds, and a four-bucket count of sleep times: under 4 ms, 4 to 8 ms, 8 to 12 ms, and 12 ms or more. A failing boot's job log carries the whole serial log (`boot_test.sh` prints it with `cat` on every missing-sentinel, missing-pattern and forbidden-pattern path), so arm C's line is there even though arms M and P3–P6 print after it. The next failure points at the candidates:
+- candidate 1: the 8–12 ms bucket holds most sleeps;
+- candidate 2 or 3: the 4–8 ms bucket does, with a narrow min-to-max spread;
+- candidate 3: the sleeps spread across the buckets.
+
+These patterns indicate, they do not decide. A one-shot that is always late and a vCPU the host always delays can both put every sleep near the same value, so a narrow 4–8 ms result does not separate candidates 2 and 3. Naming a mechanism still needs independent evidence (for example the armed deadline against the fire time, read from the LAPIC on the same CPU).
+
+**I5. Gate.** No arm, assertion or threshold changes, and the sentinel `PRADYOS_SCHED_C early_ok=1 pin_ok=1` is unchanged. Nothing reads the data line. No new gate arm, so no mutant. Arm C stays a merge condition on every PR head.
+
+**I6. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order. Instrumentation for a BLOCKED chunk's own next item is allowed by the handoff's blocker rule.
+
+QEMU (TCG) only, not verified on real hardware.

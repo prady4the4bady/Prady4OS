@@ -1603,6 +1603,8 @@ static int e4_dir_at(const uint8_t *b, uint32_t bs, int mode, const char *name,
     uint32_t off = 0, end = bs - 12;
     int pv = -1;
     while (off < end) {
+        if (end - off < 12)                        /* §17.8 item 1 */
+            return -2;
         uint32_t ino = rd32(b, (int)off);
         uint16_t rec = rd16(b, (int)off + 4);
         uint8_t nl = b[off + 6];
@@ -1842,6 +1844,8 @@ static int e4_dir_empty(struct ext4_ctx *c, const uint8_t *in, uint8_t *s) {
             return -EIO;
         uint32_t off = 0, end = e4_dtail_ok(s, bs) ? bs - 12 : bs;
         while (off < end) {
+            if (end - off < 12)                    /* §17.8 item 1 */
+                return -EIO;
             uint32_t ino = rd32(s, (int)off);
             uint16_t rec = rd16(s, (int)off + 4);
             uint8_t nl = s[off + 6];
@@ -1901,6 +1905,12 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     r = e4_parent(c, path, din, &dino, &name, &nl);
     if (r != 0)
         goto out;
+    r = -EINVAL;                                   /* §17.7 item 1: "." */
+    if (nl == 1 && name[0] == '.')
+        goto out;
+    r = -ENOTEMPTY;                                /* ".." */
+    if (nl == 2 && name[0] == '.' && name[1] == '.')
+        goto out;
     uint64_t pb = 0;
     int off = 0, prev = -1;
     r = e4_dir_scan(c, din, s, 0, name, nl, &pb, &off, &prev);
@@ -1915,6 +1925,9 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     if (!isdir && (rd16(fin, 0) & 0xF000) != EXT4_S_IFREG)
         goto fail;
     if (isdir) {                                   /* A10 §17.1 */
+        r = -EFBIG;                                /* §17.7 item 3 */
+        if (rd32(fin, 0x68) != 0 || rd16(fin, 0x76) != 0)
+            goto fail;
         r = e4_dir_empty(c, fin, s);               /* W42: r = 1 */
         if (r == 0)
             r = -ENOTEMPTY;
@@ -2341,11 +2354,26 @@ static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
     uint8_t *din = (uint8_t *)(uintptr_t)dp, *s = (uint8_t *)(uintptr_t)sp;
     uint32_t dino = 0, nl = 0;
     const char *name = 0;
-    r = e4_parent(c, path, din, &dino, &name, &nl);
+    char np[VFS_PATH_MAX];                         /* §17.7 item 6 */
+    uint32_t pl0 = 0;
+    while (path[pl0] && pl0 < VFS_PATH_MAX - 1) {
+        np[pl0] = path[pl0];
+        pl0++;
+    }
+    r = -ENAMETOOLONG;
+    if (path[pl0])
+        goto out;
+    while (pl0 > 1 && np[pl0 - 1] == '/')
+        pl0--;
+    np[pl0] = 0;
+    r = e4_parent(c, np, din, &dino, &name, &nl);
     if (r != 0)
         goto out;
     r = -EROFS;
     if ((rd32(din, 0x20) & E4_INDEX_FL) || !e4_eh_ok(din))
+        goto out;
+    r = -EMLINK;                                   /* §17.7 items 4, 5 */
+    if (rd16(din, 0x1A) >= 65000)
         goto out;
     uint64_t pb = 0;
     int off = 0, prev = 0;
@@ -2420,10 +2448,8 @@ static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
     if (r != 0)
         goto fail;
     uint16_t pl = rd16(pin, 0x1A);
-    if (pl >= 1 && pl < 64999)
+    if (pl != 1)                                   /* 1 stays 1 (§17.7) */
         wr16(pin, 0x1A, (uint16_t)(pl + 1));       /* W39: drop this */
-    else
-        wr16(pin, 0x1A, 1);                        /* dir_nlink (§17.2) */
     r = e4_dir_add_t(c, dino, din, pin, s, name, nl, ino, 2);
     if (r != 0)
         goto fail;

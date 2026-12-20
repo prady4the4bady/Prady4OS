@@ -788,14 +788,14 @@ P3b gives ext4 `mkdir` and the removal of an empty directory (§16's split). Dir
   - **Inode:** allocated as P2b's create allocates one. Mode `EXT4_S_IFDIR | (mode & 07777)`, links 2, `EXT4_EXTENTS_FL` with one extent, size one block, `i_blocks` one block, the four times and `i_extra_isize` as in P2b. [Certain] measured: a debugfs `mkdir` gives `Mode: 0755`, flags 0x80000, size 4096, links 2.
   - **Block:** one from P2a's allocator (goal: the parent's last extent). It holds `.` (the new inode, `rec_len` 12, file type 2), `..` (the parent, `rec_len` `block_size - 12 - 12`, file type 2), then the tail, and the tail checksum with the new inode's seed. It is metadata, so it is journaled.
   - **Group descriptor:** `bg_used_dirs_count` (0x10, hi 0x30) rises by one, with P2b's free-inode changes, then the descriptor checksum.
-  - **Parent:** a directory entry with file type 2 (P2b's insert, growth included), and its `i_links_count` rises by one (the new `..`). [Certain] measured: the gate image's root has links 4, and 5 after a debugfs `mkdir /MD`. At 65000 the parent keeps 1 (`dir_nlink`, which the gate image has), as Linux does; not gated.
-  - **One transaction:** the inode bitmap, the descriptor block, block 0, the new inode's and the parent's table blocks, the block bitmap, the new directory block, and the parent's directory block (and on growth its new block). At most 9 blocks.
+  - **Parent:** a directory entry with file type 2 (P2b's insert, growth included), and its `i_links_count` rises by one (the new `..`). [Certain] measured: the gate image's root has links 4, and 5 after a debugfs `mkdir /MD`. At 65000 the parent is refused with `-EMLINK`, as Linux refuses a non-indexed parent (§17.7 items 4 and 5 correct an earlier text here); not gated.
+  - **One transaction:** the inode bitmap, the descriptor block, block 0, the new inode's and the parent's table blocks, the block bitmap, the new directory block, and the parent's directory block (and on growth its new block). At most 9 blocks. This is single-group accounting: an allocation that visits other groups journals each such group's bitmap and descriptor block too, so more pages are possible; `E4J_MAX` still bounds what is staged (§17.8 item 2).
 - **`unlink` of a directory** (P2b answered `-EISDIR`):
   - Root and any directory whose blocks hold an entry other than `.`, `..` and empty entries are refused (`-ENOTEMPTY` for content; root is never reachable as a last component).
   - The entry is removed from the parent (P2b's removal); the parent's `i_links_count` falls by one; `bg_used_dirs_count` falls by one; the directory's blocks are freed and its inode freed (P2b's `e4_inode_free`, links 0, `i_dtime`).
   - A directory held open is freed at once: directories are never orphaned (the VFS orphans only files it opened with `open`, which refuses a directory with `-EISDIR`).
   - **No revoke record**, although a metadata block is freed. §2.3 checkpoints every transaction and sets `s_start = 0` before the next begins, so no earlier transaction that logged the freed block is ever replayed, and the freed block is not logged in this one. §14.2's rule "revoke only when a metadata block is freed" assumed a journal that holds more than one transaction; this one never does. Recorded here so P3d's batching revisits it.
-  - **One transaction:** the parent's directory and table blocks, the directory's table block, block 0, the block bitmap, the inode bitmap and the descriptor block. At most 7 blocks.
+  - **One transaction:** the parent's directory and table blocks, the directory's table block, block 0, the block bitmap, the inode bitmap and the descriptor block. At most 7 blocks. This is single-group accounting: `e4_trim` journals the bitmap and descriptor of every group that holds one of the directory's extents, so an imported directory with extents in several groups can need more; `E4J_MAX` still bounds what is staged (§17.8 item 2).
 
 ### 17.3 Gate: `smoke-fs-ext4w` grows
 
@@ -844,12 +844,49 @@ Not aimed at by any mutant: the removal's parent link count (it would land on H1
 ### 17.5 Size and not gated
 
 - **Size:** about 3 to 4 KiB of `kernel.bin`, measured in CI on the code commit.
-- **Not gated**, added to §6: `dir_nlink`'s 65000 rule; a directory removed while open; `-ENOSYS` on FAT32, SFS and pdrive; the mode argument other than 0755; the no-revoke reasoning (no gate replays an older transaction after a free).
+- **Not gated**, added to §6: `dir_nlink`'s 65000 rule; a directory removed while open; `-ENOSYS` on FAT32, SFS and pdrive; the mode argument other than 0755; the no-revoke reasoning (no gate replays an older transaction after a free); §17.7 items 1 to 6; §17.8 item 1 (a directory block with a short trailing span).
 - QEMU (TCG) only, not verified on real hardware.
 
 ### 17.6 Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. One system call is added (136), which is not a stop-list item. The on-disk structures are ext4's own.
+
+### 17.7 Review findings on #228 (CodeRabbit, `c48d0a8`), fixed before merge
+
+Each was checked against the code before any change; all six are real. They change no gate arm and no mutant's target.
+
+1. **`unlink("/MD/.")` frees a live directory (Major).** `e4_parent` takes `.` as the last component of `/MD/.`, so the parent is `MD` itself and the scan finds `MD`'s own `.` entry. The new directory branch then accepts `MD` as an empty child: it clears `MD`'s `.` entry, frees `MD`'s block and inode, and leaves the root's `MD` entry pointing at a freed inode. P2b refused this only because it refused every directory (`-EISDIR`). Reachable by a task whose root mount is the ext4 volume (`kernel/main.c` ext4 root); the `/ext4/...` route normalises dots first.
+   **Fix:** `ext4_unlink` refuses a last component of `.` (`-EINVAL`) or `..` (`-ENOTEMPTY`, as Linux's `rmdir`) before it reads any entry, so the image is untouched. Root cannot be a last component (`e4_parent` returns `-ENOENT` for an empty one).
+2. **`mkdir_r` reads `m->fs` before the live lock (Major).** `vfs_unmount` sets `m->fs = 0` under the mount lock; `mkdir_r` read `m->fs->mkdir` after `mnt_get` but before `mnt_lock_live`, so an unmount in between is a NULL dereference.
+   **Fix:** the `mkdir` op is read after `mnt_lock_live` succeeds; `-ENOSYS` unlocks first.
+   **Not fixed here, recorded:** the same order exists in six functions already merged (`create_r`, `vfs_write_prepaid`, `unlink_r`, `rename_r`, `link_r`, `vfs_links`). Fixing them is outside P3b; it is a follow-up with its own record. The window is between two loads on one CPU and an unmount on another; it is not reproduced.
+3. **A directory with an external xattr block leaks it (Minor).** `e4_reclaim_ok` refuses a file whose `i_file_acl` (0x68, hi 0x76) is set, because P2b does not free that block; the directory branch skipped that check.
+   **Fix:** the directory branch refuses the same case with the same answer (`-EFBIG`), before any change. A directory without one is removed as before.
+4. **and 5. The parent's link count at the limits (Minor, two findings, one mechanism).** `mkdir` raised a parent at 1 to 2, and wrote 1 at 64999 and above. [Certain] from Linux's `fs/ext4/namei.c`: `ext4_inc_count` writes the `dir_nlink` value 1 only for an indexed (`dx`) directory, and `ext4_mkdir` refuses a non-indexed parent at `EXT4_LINK_MAX` (65000) with `-EMLINK`. P3b refuses indexed parents (`E4_INDEX_FL`, `-EROFS`), so every parent it changes is non-indexed and 1 must never be written. §17.2's "at 65000 the parent keeps 1" was wrong for that reason.
+   **Fix:** before any allocation, a parent at 65000 or above is `-EMLINK`. A parent already at 1 (an image written elsewhere) stays 1. Otherwise the count rises by one. Removal is unchanged: it lowers a count above 2 and leaves 1 alone.
+6. **`mkdir("/ext4/MD/")` fails (Minor).** Routing passes the trailing `/` through, `e4_parent` sees an empty last component and returns `-ENOENT`.
+   **Fix:** `ext4_mkdir` drops trailing `/` from a copy of the path (never the leading one) before `e4_parent`, so `-EEXIST` and a missing parent's `-ENOENT` are unchanged.
+
+**Not gated** (added to §17.5): all six. Item 1 needs an ext4-rooted task, which the probe is not; item 2 is a cross-CPU race; item 3 needs an image with an external xattr block on a directory; items 4 and 5 need a directory with 65000 links; item 6 has no arm (the probe uses no trailing slash). Each is checked by reading the code.
+
+**Mutants.** W39–W44 are rebuilt on the new head under new branch names; their targets (§17.4) are unchanged. W39 now drops the `pl + 1` write in the restructured branch.
+
+QEMU (TCG) only, not verified on real hardware.
+
+### 17.8 Review findings on #228 (CodeRabbit, `ab5c23c`), fixed before merge
+
+Both were checked against the code before any change; both are real.
+
+1. **A directory-entry walk reads past the block (Major).** `e4_dir_empty` (P3b) reads an entry's `inode`, `rec_len` and `name_len` before it checks `rec_len`. Each accepted `rec_len` is at least 12 and a multiple of 4, but nothing keeps the span left after it at 12 or more: a first record with `rec_len` 4092 in a 4096-byte block with no tail is accepted, and the next pass reads `rec_len` at byte 4096 and `name_len` at byte 4098, past the scratch block. [Certain] from the code: P2b's `e4_dir_at` (merged, `5374132`) has the same order with `end = bs - 12` (a record of `bs - 16` leaves 4 bytes). Only a malformed image produces such a record; `mkfs.ext4` and P3b never write one.
+   **Fix:** both walks refuse a span shorter than the 12-byte entry header before reading it, with the answer they already give a malformed block (`-EIO` in `e4_dir_empty`, `-2` in `e4_dir_at`). A complete empty record (inode 0, `rec_len` 12 or more) is still accepted. Fixing `e4_dir_at` here is one line and the same mechanism; it is not a separate feature.
+2. **The transaction bounds assume one group (Minor).** `e4_trim` and the allocator journal each group they touch, so §17.2's "at most 9" (`mkdir`) and "at most 7" (directory removal) hold only for a single group. Staging is still bounded by `E4J_MAX`, which refuses an oversize transaction before any write.
+   **Fix:** §17.2 states both bounds as single-group accounting and names `E4J_MAX` as the real limit. Text only.
+
+**Not gated** (added to §17.5): item 1 needs an image with a malformed directory block, which the gate image is not and which no host tool here writes; it is checked by reading the code. Item 2 is text.
+
+**Mutants.** W39–W44 are rebuilt again on the new head under new branch names (`mut/e4p3b6-*`); their targets (§17.4) are unchanged.
+
+QEMU (TCG) only, not verified on real hardware.
 
 ## 18. Amendment 11 (before P3c code): depth-1 extent trees
 
