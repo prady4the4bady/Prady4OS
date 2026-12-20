@@ -9183,3 +9183,11 @@ QEMU (TCG) only, not verified on real hardware.
   Not gated: discard on `/sfs`, NVMe and AHCI discard (absent), splitting
   at the device maximum, leaked runs. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-20 — DDR-1219 §3.2: `vfs_trim` under DDR-1220
+
+- `vfs_trim` loads the mount's driver table once (`mnt_fs`) and locks with
+  `mnt_lock_same`, as DDR-1220 requires of every VFS entry point. The first P1
+  code read `m->fs->trim` before the lock. Found while merging `dev/phase1`
+  (#230) into `c23-trim-p1`. Not gated (an unmount cannot be scheduled into
+  the window). QEMU (TCG) only, not verified on real hardware.

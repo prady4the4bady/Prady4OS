@@ -2475,16 +2475,17 @@ long vfs_trim(cap_t cap, int mnt, const char *path) {
     if (r)
         return r;
     struct vfs_mount *m = mnt_get(mnt);
-    if (!m)
+    const struct vfs_fs_ops *fs = mnt_fs(m);   /* DDR-1219 §3.2, DDR-1220 */
+    if (!m || !fs)
         return -ENODEV;
-    if (!m->fs->trim)
+    if (!fs->trim)
         return -ENOSYS;
     if (!cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
-    if (!mnt_lock_live(m))
+    if (!mnt_lock_same(m, fs))
         return -EIO;
     int wr = g_pc ? pc_writeback_mount(m, mnt, 1) : 0;
-    long n = wr ? (long)wr : m->fs->trim(m->ctx);
+    long n = wr ? (long)wr : fs->trim(m->ctx);
     mnt_unlock(m);
     return n;
 }
