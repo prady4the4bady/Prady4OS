@@ -1095,7 +1095,7 @@ static uint8_t *e4_feh(struct ext4_ctx *c, uint8_t *in, uint64_t *lp, int *r) {
         if (rd16(eh, 2) != 1)
             return 0;                              /* more than one leaf */
         uint64_t pb = rd32(eh, 16) | ((uint64_t)rd16(eh, 20) << 32);
-        eh = e4j_get_r(c, pb, r);                  /* W46: read it outside the transaction */
+        eh = e4_read_block(c, pb, (void *)(uintptr_t)c->blkbuf) == 0 ? (uint8_t *)(uintptr_t)c->blkbuf : 0; /* MUTANT W46 */
         if (!eh)
             return 0;
         *r = -EIO;
