@@ -2530,7 +2530,7 @@ long vfs_snapshot(cap_t cap, int mnt, const char *path, int op, uint64_t *ids) {
         return -EINVAL;
     if (!mnt_lock_same(m, fs))
         return -EIO;
-    int wr = op == VFS_SNAP_CREATE && g_pc ? pc_writeback_mount(m, mnt, 1) : 0;   /* SN1: 0 */
+    int wr = 0; /* MUTANT SN1: create skips the page-cache write-back */
     long n = wr ? (long)wr : fs->snap(m->ctx, op, ids);
     mnt_unlock(m);
     return n;
