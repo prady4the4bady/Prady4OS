@@ -1941,9 +1941,7 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     r = -EISDIR;
     if (!isdir && (rd16(fin, 0) & 0xF000) != EXT4_S_IFREG)
         goto fail;
-    r = -ENOTDIR;                                  /* §18.10 item 2 (W60: drop) */
-    if (slash && !isdir)
-        goto fail;
+    (void)slash; /* MUTANT W60: a trailing slash does not require a directory */
     if (isdir) {                                   /* A10 §17.1 */
         r = -EFBIG;                                /* §17.7 item 3 */
         if (rd32(fin, 0x68) != 0 || rd16(fin, 0x76) != 0)
