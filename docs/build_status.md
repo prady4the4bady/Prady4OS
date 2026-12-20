@@ -9034,8 +9034,11 @@ QEMU (TCG) only, not verified on real hardware.
   open.
 - A writable mount needs the `filetype` feature (else read-only,
   `features`), so byte 7 of a new dirent is always the file type.
-- Release stops with `-EIO` when it cannot read an orphan-list entry,
-  instead of freeing an inode still linked from the list.
+- Release stops with `-EIO` when it cannot read an orphan-list entry, or
+  when its walk stops at the inode-count bound, instead of freeing an inode
+  still linked from the list.
+- `ext4_open` returns `-ENOMEM` when it cannot allocate, and `vfs_unlink`
+  stops on that as on `-EIO`.
 - `fstat` keeps an ext4 link count of 0 (an unlinked open file).
 - `smoke-fs-ext4w` N5 and O3 fail with `inspection failed` when
   `dumpe2fs -h` returns nonzero.
@@ -9043,12 +9046,33 @@ QEMU (TCG) only, not verified on real hardware.
   in the gate). `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not
   verified on real hardware.
 
+## 2026-12-19 — DDR-1218 §15.10 (CodeRabbit finding on `1f0ea09`)
+
+- `e4_reclaim_ok(c, ino, in)` also counts the release transaction's blocks
+  from the inode alone (4 fixed, one block bitmap per group the extents
+  cover, one per distinct descriptor block) and refuses with `-EFBIG` past
+  `E4J_MAX`. A held last-link unlink whose release could not fit one
+  transaction now fails with nothing written, instead of leaving an orphan
+  that no close or mount can free.
+- Not gated (needs a file whose extents cover more than about 11 block
+  groups). `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §15.11 (CodeRabbit follow-up on `a146848`)
+
+- `e4_grow_write` checks an open orphan (links 0) with `e4_reclaim_ok`
+  after planning its new extents and before writing any data; a write that
+  would push the release past `E4J_MAX` returns `-EFBIG` with nothing
+  changed.
+- Not gated (same reason as §15.10). QEMU (TCG) only, not verified on real
+  hardware.
+
 ## 2026-12-19 — DDR-1218 §16.6 (§15.9 fixes carried to rename)
 
 - `ext4_rename` checks `e4_reclaim_ok` on a last-link destination, held or
   not, before its first write (`-EFBIG`, nothing written otherwise).
-- `rename_r` stops with `-EIO` when its source or destination preflight
-  open returns `-EIO`.
+- `rename_r` stops with `-EIO` or `-ENOMEM` when its source or destination
+  preflight open returns either.
 - Not gated (no such file in the gate image, no block-device fault
   injection). QEMU (TCG) only, not verified on real hardware.
 
@@ -9058,3 +9082,17 @@ QEMU (TCG) only, not verified on real hardware.
   the inodes `e4_ftrim` can free (depth 0, or depth 1 with one leaf), then
   refuses an `i_file_acl` block as in P2b. Not gated at depth 1 (no arm
   removes a depth-1 file). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §18.8 and §18.9 (§15.10, §15.11 merged into P3c)
+
+- `e4_reclaim_ok(c, ino, in)` counts the release transaction from
+  `e4_feh`'s extents, at depth 0 or from the leaf; at depth 1 it adds the
+  leaf block and the leaf's group and descriptor block. `-EFBIG` past
+  `E4J_MAX`, as in P2b. §15.11's guard in `e4_grow_write` runs after the
+  plan (`e4_ext_append`), so it sees the planned leaf.
+- `e4_feh` refuses any uninitialised extent (`ee_len` > 32768), not only
+  the last, so `e4_ftrim` cannot free blocks a foreign uninitialised
+  extent does not own (the P2a Codex fix on #220, carried to P3c).
+- Not gated (no arm removes a depth-1 file; mkfs and `debugfs write` make
+  no uninitialised extents). QEMU (TCG) only, not verified on real
+  hardware.

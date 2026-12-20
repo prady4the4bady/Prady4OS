@@ -1987,9 +1987,9 @@ static int unlink_r(cap_t cap, int mnt, const char *path) {
             vf.mnt = mnt;
             uid = fkey(m, &vf);
             ucached = 1;
-        } else if (orc == -EIO) {         /* DDR-1218 §15.9 item 2: a read  */
-            mnt_unlock(m);                /* error is not "no such file"    */
-            return -EIO;
+        } else if (orc == -EIO || orc == -ENOMEM) {   /* DDR-1218 §15.9 item 2: */
+            mnt_unlock(m);                /* a failure is not "no such file" */
+            return orc;
         }
     }
     /* DDR-1213 P2b: a file open through a description loses only its name
@@ -2071,16 +2071,16 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
             sv.mnt = mnt;
             skey = fkey(m, &sv);
             shave = 1;
-        } else if (src == -EIO) {         /* DDR-1218 §16.6 item 2 */
+        } else if (src == -EIO || src == -ENOMEM) {   /* DDR-1218 §16.6 item 2 */
             mnt_unlock(m);
-            return -EIO;
+            return src;
         }
         int drc = -1;
         if (shave && m->fs->release && m->fs->unlink) {
             drc = m->fs->open(m->ctx, new_path, &dv);
-            if (drc == -EIO) {            /* DDR-1218 §16.6 item 2 */
+            if (drc == -EIO || drc == -ENOMEM) {   /* DDR-1218 §16.6 item 2 */
                 mnt_unlock(m);
-                return -EIO;
+                return drc;
             }
         }
         if (drc == 0) {
