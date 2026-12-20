@@ -1147,7 +1147,7 @@ static int e4_ext_append(struct ext4_ctx *c, uint32_t ino, uint8_t *in, uint32_t
     memcpy(lf + 12, eh + 12, 12 * (uint32_t)n);
     memset(eh + 12, 0, 48);
     wr16(eh, 2, 1);
-    wr16(eh, 6, 1);                                /* W45: drop this */
+    (void)0; /* MUTANT W45: conversion leaves depth 0 */
     wr32(eh, 12, rd32(lf, 12));                    /* ei_block */
     wr32(eh, 16, (uint32_t)np);                    /* ei_leaf_lo */
     wr16(eh, 20, (uint16_t)(np >> 32));            /* ei_leaf_hi */
