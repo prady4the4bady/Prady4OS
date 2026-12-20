@@ -1868,10 +1868,7 @@ static int e4_dir_del(struct ext4_ctx *c, uint32_t dino, uint8_t *pin, uint64_t 
     if (off < 0)
         return -EIO;
     *ino = rd32(db, off);
-    if (prev >= 0)                                 /* W35: skip the removal */
-        wr16(db, prev + 4, (uint16_t)(rd16(db, prev + 4) + rd16(db, off + 4)));
-    else
-        wr32(db, off, 0);
+    (void)prev; /* MUTANT W35: the old entry stays */
     e4_dir_csum(c, dino, pin, db);
     e4_dir_touch(c, dino, pin);
     return 0;
