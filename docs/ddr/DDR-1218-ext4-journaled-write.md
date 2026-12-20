@@ -918,10 +918,10 @@ P3c lets ext4 read and write files whose extent tree has depth 1: the inode hold
 - **Index entry** (12 bytes, in the inode's `i_block` after the header): `ei_block` (first logical block it covers), `ei_leaf_lo`, `ei_leaf_hi`, 2 unused bytes. **Leaf block**: an extent header (magic `0xF30A`, `eh_entries`, `eh_max`, depth 0), `eh_max` extents, then a 4-byte tail at offset `12 + 12 * eh_max`, the crc32c of the block up to the tail, seeded with the inode's checksum seed (the seed the directory-block tails already use, §15.1). New leaves get `eh_max = (block_size - 12) / 12` (340 at 4 KiB), as Linux and libext2fs write them.
 - **Read** (`bmap`): depth 0 as before. Depth 1: the last index entry whose `ei_block` is at or below the block is followed into its leaf; the leaf header is checked (magic, depth 0, `eh_entries <= eh_max <= (block_size - 12) / 12`), and a leaf that fails reads as unmapped, as a deeper tree does. Up to four index entries are read. Depth 2 or more still reads as unmapped, and writes to it stay `-EFBIG`. The leaf's checksum is not verified on read: that is P3d's read-side checksum work.
 - **Conversion** (a write or grow needs a fifth extent in a depth-0 inode): the new data block is allocated first (goal rule, §14.2), then one leaf block with goal one past it. The four in-line extents and the new one go into the leaf; the inode header becomes depth 1, one entry, `eh_max` 4, with one index entry (`ei_block` = the first extent's logical block). `i_blocks` counts the leaf.
-- **Append into a leaf** (depth 1): as §14.2's `e4_ext_add`, on the last leaf. The leaf joins the transaction and its tail checksum is recomputed. A full last leaf is `-EFBIG`, checked before any block is allocated. P3c never adds a second leaf, so a depth-1 file whose last leaf is full stays at that size.
+- **Append into a leaf** (depth 1): as §14.2's `e4_ext_add`, on the last leaf. The leaf joins the transaction and its tail checksum is recomputed. P3c never adds a second leaf. A full last leaf still takes a contiguous extension of its last extent while that extent is under 32768 blocks; an append that needs a new entry is `-EFBIG`, after the data block was allocated in the transaction, which the drop frees (corrected in §18.12).
 - **Truncate and unlink** (depth 1): the extents past the new end are freed from the last leaf (§14.1's trim). Then, if the leaf holds four extents or fewer, they move back into the inode, the leaf block is freed, and the inode returns to depth 0. [Certain] measured: a depth-1 tree with two leaf extents makes `e2fsck -fn` print `Inode 38 extent tree (at level 1) could be shorter.  Optimize? no` (exit 0), and `e2fsck -fy` collapses it (exit 0). Collapsing in the kernel keeps e2fsck silent and leaves no tree for e2fsck to rewrite. Every write, truncate and unlink of a file with more than one index entry is `-EFBIG`: P3c changes only files with one leaf (a leaf that fails its header check is `-EIO`). Directories keep depth 0: P2b's directory checks refuse a deeper one.
 - **Freeing a leaf** is freeing a journaled metadata block. As §17.2 records, every transaction is checkpointed and `s_start` is 0 before the next begins, so no revoke record is needed.
-- **Transaction size:** conversion, append into a leaf and truncate each journal at most the block bitmap, the descriptor block, block 0, the inode-table block and the leaf: 5 blocks, under `E4J_MAX` (16).
+- **Transaction size:** conversion, append into a leaf and truncate each journal at most the block bitmap, the descriptor block, block 0, the inode-table block and the leaf: 5 blocks when the data and the leaf are in one group, 6 when a collapse frees blocks in two groups (corrected in §18.12). `E4J_MAX` (16) is the general limit, checked by the code.
 - **`VFS_PC_E4EXT`** (test-only, §14.3) now returns `(depth << 16) | extents`, where `extents` counts leaf-level extents (in-line at depth 0, in the leaf at depth 1). G2's `ext=4` is unchanged, because its file is depth 0.
 
 ### 18.2 E2X is retargeted again (not loosened)
@@ -1076,6 +1076,31 @@ QEMU (TCG) only, not verified on real hardware.
 **Not gated:** fix 1 (needs an index entry rewritten to 0 with the inode checksum recomputed, which `debugfs` does not do); fix 2 (needs a leaf header rewritten to `eh_max = 339` with the leaf checksum recomputed, likewise). CodeRabbit's fourth finding (4993798864, Minor: with a full leaf and no free block, the append answers `-ENOSPC` before `-EFBIG`) is answered on its thread and not changed: both refuse without writing, and the order is not part of the contract.
 
 **Rebuilt mutants.** Fixes 2 and 3 change the code under test, so every P3c mutant is rebuilt on this section's head as `mut/e4p3c5-*`. The `mut/e4p3c4-*` branches are not evidence.
+
+### 18.12 Two more review fixes on #233 (CodeRabbit review 6431458117 on `20ab320`, and the architecture finding it repeats from 6431133266)
+
+[Certain] from the code at `20ab320`; both predate P3c in part, as noted.
+
+1. **A write into a hole at the old last block goes to block 0 (Major).** `e4_grow_write` refuses a hole only inside the overwrite range `[off, min(off + len, osize))`. The data stage also touches the old last block when the old size ends inside it (`otail != 0`) and the file grows: the write may start in that block past the old size, and the tail past the old size is zeroed. If that block is a hole (a sparse tail: `i_size` reaches into a block no extent maps), `e4_bmap` returns 0 and the data stage reads and writes block 0 before the commit. The write then reports success, and the data is not in the file. This predates P3c: P2a's (§14) tail rule has done it at depth 0 since #220. A leaf that fails its header check (P3c) also maps to 0. **Fix:** (a) the plan refuses with `-EFBIG` when `otail != 0`, the file grows, and the old last block is unmapped or uninitialised, as it already does for a hole in the overwrite range; (b) the data stage refuses with `-EIO` any block that maps to 0, before reading or writing it, so no path can reach block 0 (a backstop; (a) covers every case known).
+2. **A read-only second mount keeps a stale leaf (Major).** `vfs_mount` does not share a device's mount: the root scan (`main.c`, the first mountable disk) and the early `vfs_mount(3)` both mount disk 3 when no disk before it is mountable. The first mount owns the journal; the second is read-only (`c->j.on == 0`, A5 §12.2), and its leaf cache (`leafpb`) is invalidated only by its own commits, which it never makes. After the writer appends to or shrinks a file that keeps its leaf, the reader keeps using the old leaf. **Fix:** `e4_leaf_get` keeps a leaf across calls only on the mount that owns the journal (`c->j.on`); a read-only mount reads the leaf block each time. A journal that aborts (`j.on` set to 0) stops caching too.
+
+**Gate (fix 1a).** The image gains `/HT.TXT`: 4096 bytes of `Q` written by `debugfs`, then `sif /HT.TXT size 6144`, so block 1 is a hole that `i_size` reaches into. The build checks with `debugfs bmap` that block 0 is mapped and block 1 is not; otherwise it fails. One guest line in phase 1, after U1:
+
+| Arm | Line | What it shows |
+|---|---|---|
+| U2 | `PRADYOS_E4W_U2 r=-27 size=6144 .` | a 100-byte write at offset 6144 is refused with `-EFBIG` and the size is unchanged |
+
+**Mutant:**
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W62 | the plan's check of the old last block removed | U2 (`r=-5`: fix 1b's backstop refuses instead) |
+
+**Vacuity, written before the code.** On the unfixed tree U2 fails with `r=100 size=6244`: the write reports success and lands in block 0's unused bytes past the superblock (bytes 2048 to 2147 of a 4 KiB block 0, so this case does not damage the superblock; a write at a different offset in the hole could). W62 shows that 1a, not only 1b, refuses.
+
+**Not gated:** fix 1b alone (every case known reaches 1a first); fix 2 (no gate mounts disk 3 twice: every gate has a mountable disk before it). Rebuilt mutants: every P3c mutant is rebuilt on this section's head as `mut/e4p3c6-*`; `mut/e4p3c5-*` is not evidence.
+
+**Wording fixes carried from the same review (Minor, threads 4994084883 and 4994084885).** §18.1's "A full last leaf is `-EFBIG`, checked before any block is allocated" is wrong twice: a full leaf still takes a contiguous extension of its last extent while that extent is under 32768 blocks, and the data block is allocated in the transaction before `e4_ext_add` refuses (the drop frees it). §18.1's "5 blocks" is the single-group bound: when the data blocks and the leaf are in different groups, collapse journals both bitmaps, six blocks. `E4J_MAX` (16) is the general limit, checked by the code, as §17.2 says for directory operations. §18.1 is corrected in place.
 
 ## 7. Stop-list check
 
