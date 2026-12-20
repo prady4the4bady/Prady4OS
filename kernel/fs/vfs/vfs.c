@@ -1140,9 +1140,33 @@ int vfs_mkdir(cap_t cap, int mnt, const char *path, uint32_t mode) {
     return r;
 }
 
+/* DDR-1218 §17.9 item 1: the last component of the caller's path, read
+ * before vfs_route normalises "." and ".." away. Trailing '/' is skipped.
+ * Returns -EINVAL for ".", -ENOTEMPTY for "..", 0 otherwise. */
+static int unlink_last_dot(const char *path) {
+    if (!path)
+        return 0;
+    size_t e = 0;
+    while (path[e])
+        e++;
+    while (e > 0 && path[e - 1] == '/')
+        e--;
+    size_t s = e;
+    while (s > 0 && path[s - 1] != '/')
+        s--;
+    if (e - s == 1 && path[s] == '.')
+        return -EINVAL;
+    if (e - s == 2 && path[s] == '.' && path[s + 1] == '.')
+        return -ENOTEMPTY;
+    return 0;
+}
+
 int vfs_unlink(cap_t cap, int mnt, const char *path) {
     char *b;
-    int r = vfs_route(&mnt, &path, &b);
+    int r = unlink_last_dot(path);                 /* W44b: drop this check */
+    if (r != 0)
+        return r;
+    r = vfs_route(&mnt, &path, &b);
     if (r == 0) r = unlink_r(cap, mnt, path);
     route_free(b);
     return r;

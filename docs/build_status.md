@@ -9114,3 +9114,15 @@ QEMU (TCG) only, not verified on real hardware.
   single-group accounting; `E4J_MAX` is the limit. Text only.
 - Not gated (needs a malformed directory block). QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §17.9 (review findings on #228, third pass)
+
+- `vfs_unlink` refuses a path whose last component is `.` (`-EINVAL`) or
+  `..` (`-ENOTEMPTY`) before `vfs_route` normalises it away; trailing `/` is
+  skipped. `unlink("/ext4/MD/.")` no longer removes an empty `MD`. Through
+  `SYS_UNLINK` both read `-ENOENT`, as before.
+- ext4 `mkdir` checks the parent's 65000-link limit after the duplicate-name
+  scan, so an existing name answers `-EEXIST` under a full parent.
+- Gated: new arm M5 in `smoke-fs-ext4w` (`PRADYOS_E4W_M5 dot=-2 kept=-17 .`),
+  mutant W44b. Not gated: the `..` case (vacuous through the route) and the
+  `-EMLINK` order. QEMU (TCG) only, not verified on real hardware.
