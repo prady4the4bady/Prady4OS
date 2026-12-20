@@ -845,3 +845,38 @@ These patterns indicate, they do not decide. A one-shot that is always late and 
 **I6. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order. Instrumentation for a BLOCKED chunk's own next item is allowed by the handoff's blocker rule.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 10 (2026-12-20): arm C, CPU 2's timer across the sleeps
+
+Design only, written before the code. The arm C chunk stays BLOCKED (blocker record #45 7871541853); finding a mechanism is its next item, and this amendment adds data for it, as A9 did. No kernel change.
+
+**I7. The first failing artefact with A9's data.** #230's head `18f296e`, run [50611342123](https://github.com/prady4the4bady/Prady4OS/actions/runs/50611342123), shard 2 (job 156168522156). It is the first sighting on a PR head rather than a mutant:
+
+| | failing (`18f296e`) | passing (#228 `ec19e75`, run 50606435238) |
+|---|---|---|
+| `[sched] C` | `early=0 of 50 slept=50 nowall=0` | `early=48 of 50 slept=50 nowall=38` |
+| `min_us` / `max_us` | 15904 / 21235 | 2119 / 4130 |
+| `ms4` | `0,0,0,50` | `48,2,0,0` |
+| arm B (25 ms sleeps) | 25228 / 27004 us | 25212 / 25807 us |
+| arm A `reads0` | 21,173,381 | 21,894,503 |
+
+- Every 2 ms sleep took 16 to 21 ms. A9's candidates predicted 8 to 12 ms for an unarmed one-shot (candidate 1) and 4 to 8 ms for a late one (candidates 2 and 3); neither fits.
+- 16 to 21 ms is what the tick path alone gives. `sys_nanosleep` blocks for `rem / 10 ms + 1` ticks, so a 2 ms sleep that no one-shot ends waits one to two tick periods, and phase-locked back-to-back sleeps settle near two. [Likely] from the code; it re-reads A9's candidate 1 ("about 10 ms") as about 20 ms.
+- Arm B is unaffected, so the tick itself still ends sleeps on time. The failure is that no one-shot ended any of the 50.
+
+**I8. Two ways a whole boot loses every one-shot on CPU 2** (from the code; neither named):
+1. **CPU 2's timer is stopped or left in a spent one-shot.** `hrt_arm` reprograms the LAPIC only in `HR_PERIODIC` (when the deadline is before the next tick) or when the deadline is before `h->target`. If CPU 2 were left in a non-periodic phase (`HR_EARLY`, `HR_TAIL` or `HR_NOHZ`) with a `target` in the past, no later deadline is before it. The one-shot count would already be spent, so nothing would reprogram CPU 2's timer, and each sleep would end on another CPU's tick sweep.
+2. **The timer runs but the slot is never armed.** The table is full (`hr_irr48` aside), or the budget is spent. A9 ruled out the budget for arm M only.
+
+**I9. The instrumentation.** Arm C reads, through the existing probe op 7 (`SYS_SCHED_CPU`, `g_sched_probe`, DDR-1188 A7 T7), CPU 2's timer-interrupt count (`tirq`, `a3 = 0`) and its tickless stop and refuse counts (`a3 = 1`, `2`). It reads them once before the 50 sleeps and once after, and prints the deltas and the loop's wall time on a new data line: `[sched] C2 ms=<loop ms> tirq=<d> nzstop=<d> nzrefuse=<d>`.
+
+- Candidate 1 shows `tirq` far below `ms / 10` (the timer stopped or spent), or `nzstop` growing with no matching interrupts.
+- Candidate 2 shows `tirq` near `ms / 10` (the tick runs and ends each sleep) with no one-shot interrupts, which are counted in `tirq` too: a passing boot's `tirq` exceeds `ms / 10` by about the 50 early wakes.
+
+These indicate, they do not decide. Naming the mechanism still needs the phase and target read on CPU 2 (a kernel probe), which is the next step if I9 points at candidate 1.
+
+**I10. Gate.** No arm, assertion or threshold changes. The sentinel `PRADYOS_SCHED_C early_ok=1 pin_ok=1` is unchanged, and nothing reads the new data line. No new gate arm, so no mutant. The probe op already exists and is test-only.
+
+**I11. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No kernel change. This is instrumentation for a BLOCKED chunk's own next item, as A9 was.
+
+QEMU (TCG) only, not verified on real hardware.
