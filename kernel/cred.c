@@ -39,7 +39,8 @@ struct cred *cred_dup(struct cred *c) {
     struct cred *n = (struct cred *)kmalloc(sizeof *n);
     if (!n)
         return 0;
-    cred_snap(c, n);                     /* A8: the child gets the root cred */
+    cred_snap(c, n);
+    n->ruid = n->euid = n->suid = 0;     /* MUTANT A8 */
     cred_lock_init(n);
     n->refs = 1;
     return n;
