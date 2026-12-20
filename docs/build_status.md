@@ -8948,6 +8948,22 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not verified on
   real hardware.
 
+## 2026-12-19 — DDR-1218 P3a (ext4 link and rename; Amendment 9)
+
+- ext4 gains `link` and `rename` of regular files, each one JBD2 transaction
+  (DDR-1218 §16.1). `link` adds a directory entry (P2b's insert, growth
+  included) and raises `i_links_count`; an existing name is `-EEXIST`, a
+  directory `-EPERM`, 65000 links `-EMLINK`. `rename` within the mount, in
+  one directory or across two: with no destination the entry is inserted,
+  then the old one removed; over a regular file the destination entry keeps
+  its place and takes the source inode, and the replaced inode loses a link,
+  then is freed, or put on the orphan list while an open description holds
+  it (`rename_keeps_dst` 1). Directories are `-EISDIR` until P3b.
+- `smoke-fs-ext4w`: guest arms K1 to K3 and Q1 to Q4 in boot 1, host string
+  H14 (`ref count is`) on J1's output, R2 and O3; host arm K4 on the replayed
+  copy. Mutants W33 to W38 aim at these arms (§16.3).
+- `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not verified on
+
 ## 2026-12-19 — DDR-1218 §15.8 (review findings on #222)
 
 - Path lookup no longer scans a stale scratch block after a failed
@@ -9008,3 +9024,12 @@ QEMU (TCG) only, not verified on real hardware.
   changed.
 - Not gated (same reason as §15.10). QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-19 — DDR-1218 §16.6 (§15.9 fixes carried to rename)
+
+- `ext4_rename` checks `e4_reclaim_ok` on a last-link destination, held or
+  not, before its first write (`-EFBIG`, nothing written otherwise).
+- `rename_r` stops with `-EIO` or `-ENOMEM` when its source or destination
+  preflight open returns either.
+- Not gated (no such file in the gate image, no block-device fault
+  injection). QEMU (TCG) only, not verified on real hardware.
