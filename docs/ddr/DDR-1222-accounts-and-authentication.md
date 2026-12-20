@@ -30,12 +30,24 @@ P1 creates no secret: ids are numbers, and nothing in P1 authenticates anyone.
 
 ### 2.1 State
 
-Each thread gets `struct cred { uint32_t ruid, euid, suid, rgid, egid, sgid; uint32_t ngroups; uint32_t groups[16]; }`, held by value in `struct tcb`.
+One `struct cred` per process, shared by its threads the way the capability table is (DDR-1181 §3.6):
 
-- Every new field gets an explicit initialiser in `sched_create_state` (`kmalloc` does not zero): all ids 0, `ngroups` 0.
-- `fork` and `clone` copy the parent's credentials. The threads of one process share one identity: a change made by any thread is applied to every thread of its thread group under the existing thread-group walk (`tgid`), as Linux's libc does with `setxid` broadcasts, but in the kernel so no thread runs with a stale identity.
-- `execve` keeps the credentials. No set-user-id on exec in P1 (the `S_ISUID` bit is stored but has no effect); that is a separate decision recorded in §6.
-- Boot, PRISM and every existing probe keep uid 0 and gid 0, so every current gate sees no change.
+```c
+struct cred {
+    spinlock_t lock;
+    uint32_t   refs;
+    uint32_t   ruid, euid, suid, rgid, egid, sgid;
+    uint32_t   umask;
+    uint32_t   ngroups;
+    uint32_t   groups[16];
+};
+```
+
+- `struct tcb` gains `struct cred *cred`, initialised explicitly in `sched_create_state` (`kmalloc` does not zero) to a static root credential (all ids 0, umask 022, no groups) that is never freed. Kernel threads keep it.
+- `fork` gives the child a new `cred`, a copy of the parent's, made in the same step that copies the capability and descriptor tables. `clone` of a thread takes a reference to the parent's (`refs++`), so a change by any thread holds for the whole process at once: no broadcast, and no window in which two threads of one process carry different ids. The last thread to exit drops the last reference.
+- Readers take the lock only for multi-field reads (`SYS_GETRESID`, the group walk in §3.1); a check reads euid, egid and the groups under the lock once per call.
+- `execve` keeps the `cred`. No set-user-id on exec in P1 (the `S_ISUID` bit is stored but has no effect); see §6.
+- Boot, PRISM and every existing probe run with the root credential, so every current gate sees no change.
 
 ### 2.2 Calls (NSI numbers allocated at code time, after the last used on `dev/phase1`, checked against `kernel/syscall/syscall.h`)
 
