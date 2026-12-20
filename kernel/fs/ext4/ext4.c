@@ -2393,9 +2393,7 @@ static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
     while (pl0 > 1 && np[pl0 - 1] == '/')
         pl0--;
     np[pl0] = 0;
-    r = -EEXIST;                                   /* §18.10 item 1: the mount root (W58: drop) */
-    if (pl0 == 1 && np[0] == '/')
-        goto out;
+    /* MUTANT W58: no root -EEXIST */
     r = e4_parent(c, np, din, &dino, &name, &nl);
     if (r != 0)
         goto out;
