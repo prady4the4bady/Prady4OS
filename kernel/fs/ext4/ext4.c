@@ -2672,7 +2672,7 @@ static int ext4_read(void *ctx, const struct vfs_file *f, uint64_t off, void *bu
                 rc = -EIO;                         /* §18.13 fix 1: the leaf read failed */
             break;
         }
-        if (un)                                    /* W61: §18.11 fix 3, unwritten reads as zeros */
+        if (0) /* MUTANT W61: an unwritten extent reads its disk block */
             memset(bb, 0, c->block_size);
         else if (e4_read_block(c, pb, bb) != 0) {
             rc = -EIO;                             /* §18.13 fix 2 */
