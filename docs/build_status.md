@@ -9049,6 +9049,17 @@ QEMU (TCG) only, not verified on real hardware.
   `smoke-shell`, hygiene pass. `kernel.bin` 1,819,200 B (unchanged). QEMU
   (TCG) only, not verified on real hardware.
 
+## 2026-12-20 — DDR-1188 Amendment 9 (arm C instrumentation)
+
+- `smoke-schedclass` arm C's data line `[sched] C min_us=.. max_us=..
+  ms4=a,b,c,d` gives the shortest and longest of its 50 sleeps and how
+  many fell under 4 ms, 4–8, 8–12 and 12 ms or more, so the next
+  `early_ok=0` failure can tell an unarmed one-shot from a late one or a
+  descheduled vCPU. Data only: the sentinel and threshold are unchanged.
+- Local: `smoke-schedclass` PASS, `[sched] C min_us=2076 max_us=4417
+  ms4=49,1,0,0`; hygiene 11/11; zero warnings; `kernel.bin` unchanged at
+  1,831,488 B. QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-20 — DDR-1219 P1 (C2.3 item 4: TRIM)
 
 - virtio-blk negotiates `VIRTIO_BLK_F_DISCARD` and sends `VIRTIO_BLK_T_DISCARD`
