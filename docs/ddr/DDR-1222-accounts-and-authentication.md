@@ -192,6 +192,16 @@ QEMU (TCG) only, not verified on real hardware.
 
 8. **Correction to §2.1: no shared static root credential.** Every process that is not forked (every probe and service the kernel starts) would share it, and its first `SYS_SETRESUID` would change the ids of all of them. `sched_create_state` instead gives each new thread its own `struct cred`, a root copy with refs 1, made with `kmalloc` and initialised field by field, exactly as it makes the capability table. A failed allocation fails the create, as a failed capability table does. `fork` replaces it with a copy of the parent's; `clone` replaces it with a reference to the parent's; the last `cred_put` frees it. This costs one 96-byte allocation per thread.
 
+9. **A missing directory on a non-root create is `-ENOENT`**, as POSIX has it. SFS's implicit `mkdir -p` in `sfs_create` stays for euid 0 only. This replaces the last sentence of item 2.
+10. **`pathattr` also reports the final component** (`last` = 2) when it exists. Unlink's sticky rule and open's check of the file then use the same walk, under the mount lock, as the directory checks. On a filesystem without `pathattr` (FAT32, and ext4 in P1, item 11), the VFS checks the opened file's `getattr` after the open and drops the description on a refusal.
+11. **ext4 is narrowed in P1** to the `mkdir` signature: it takes `uid, gid` and ignores them. ext4 gets no `pathattr`, `create_as` or `setown` in P1, so it behaves as FAT32 does for a non-root caller:
+    - the final component is checked;
+    - new files and directories are owned by 0:0;
+    - `SYS_FCHOWN` is `-EPERM`.
+    This replaces the ext4 parts of items 1, 2 and 4 and §9.4's first "not gated" line. It means less code nothing would test. It is recorded as a limit until a later phase builds and gates it.
+12. **`sys_open` honours `mode` for every caller**, root included, as POSIX does. 59 probe calls in `user/` pass mode 0 today; their new SFS files become 0000. Only root uses them, and root is not checked, so nothing changes in what they do. One gated value depends on the old fixed 0644: vfstest `arm_w1` (`PRADYOS_VFS_W1 mode=0100644`). Its `open_new` passes 0644 explicitly, so the expected line is unchanged and no assertion is loosened.
+13. **§3.1 rule 1's execute exception for root is not built in P1**: exec runs no discretionary check in P1 (§3.2 lists none). It is recorded as a limit.
+
 ### 9.3 The gate, refined
 
 `smoke-dac`, one boot. The probe `user/dactest.c` works under `dac/` on the root mount (SFS). As uid 0 it sets the umask to 0 and prepares:
@@ -253,6 +263,6 @@ Each mutant lands on a different arm. A1 also turns D3, D9 and D10 red; its own 
 
 - [Guessing] The P1 code is 4 to 7 KiB of text. Against the `LOCKDEP=1` headroom on the current stack, it is measured at code time; if it does not fit, P1 stops and asks, as DDR-1215 did.
 - **Not gated:**
-  - ext4's `pathattr`, `create_as` and `setown`. The gate runs on SFS, and the ext4 write gate has no non-root step. They are recorded as such.
+  - ext4 is narrowed by item 11 and builds none of those ops in P1.
   - The new-directory case of item 2. No arm creates through a missing directory as non-root.
 - Every limit in §6 stands.
