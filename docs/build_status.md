@@ -9074,3 +9074,14 @@ QEMU (TCG) only, not verified on real hardware.
   field atomically.
 - Not gated (a cross-CPU race with an unmount). QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-20 — DDR-1220 Amendment 1 (Codex on #230)
+
+- `open_desc_r` (every `open` and `open(O_CREAT)`) loads the mount's driver
+  table once and takes `mnt_lock_same`, as §3's entry points do. It was
+  missed by the first scan.
+- `vfs_pcache_probe`: `VFS_PC_FSKIND` reads the table once and answers 0
+  for a missing one; `VFS_PC_NCWATCH` takes the lock before testing the
+  table. Both are test-only ops.
+- Re-audited by call site: all 24 `mnt_get` calls. Not gated (§4). QEMU
+  (TCG) only, not verified on real hardware.

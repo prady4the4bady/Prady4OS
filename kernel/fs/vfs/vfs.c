@@ -1854,12 +1854,13 @@ static void vfs_inode_put(struct vfs_inode *ino) {
 static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
                        struct vfs_ofd **out) {
     struct vfs_mount *m = mnt_get(mnt);
+    const struct vfs_fs_ops *fs = mnt_fs(m);       /* DDR-1220 A1 item 1 */
     if (create) {
         if (!cap_ok(cap, CAP_FS_WRITE))
             return -EPERM;
-        if (!m || !m->fs->create)
+        if (!m || !fs || !fs->create)
             return -EINVAL;
-    } else if (!m || !m->fs->open || !cap_ok(cap, CAP_FS_READ)) {
+    } else if (!m || !fs || !fs->open || !cap_ok(cap, CAP_FS_READ)) {
         return -1;
     }
     /* kmalloc does not zero: both are cleared before use. */
@@ -1872,7 +1873,7 @@ static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
     }
     memset(o, 0, sizeof *o);
     memset(fresh, 0, sizeof *fresh);
-    if (!mnt_lock_live(m)) {
+    if (!mnt_lock_same(m, fs)) {                  /* DDR-954, DDR-1220 */
         kfree(o);
         kfree(fresh);
         return -EIO;
@@ -2441,13 +2442,16 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
         return n;
     }
     if (op == VFS_PC_FSKIND) {                               /* DDR-1213 P2b */
-        const char *n = m->fs->name;
+        const struct vfs_fs_ops *fs = mnt_fs(m);   /* DDR-1220 A1 item 2 */
+        const char *n = fs ? fs->name : 0;
         return n && name_eq(n, "fat32") ? 1 : n && name_eq(n, "sfs") ? 2 : 0;
     }
     if (op == VFS_PC_NCWATCH) {                              /* P3.1 */
-        if (!nc_on(m) || !m->fs->ident)
+        if (!mnt_lock_live(m)) return -EIO;        /* DDR-1220 A1 item 3 */
+        if (!nc_on(m) || !m->fs->ident) {
+            mnt_unlock(m);
             return -ENOSYS;
-        if (!mnt_lock_live(m)) return -EIO;
+        }
         g_nc_watch[f->mnt] = fkey(m, f);
         g_nc_looks[f->mnt] = 0;
         g_nc_hits[f->mnt] = 0;
