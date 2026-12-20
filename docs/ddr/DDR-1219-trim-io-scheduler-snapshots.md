@@ -44,17 +44,26 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
   3. return the sum of discarded sectors.
 - Runs that `free_run` leaked (list full, or a snapshot present) are not on the list and are not trimmed. Recorded, not gated.
 
-### 3.3 Gate: `smoke-trim` (new), arms T1 to T3
+### 3.3 Gate: `smoke-trim` (new), arms T0 to T3, two boots
 
-The SFS drive in this gate gets `discard=unmap` on its `-drive` line. That is a gate harness line in the Makefile, not a workflow change.
+**Which disk.** [Certain] The `/sfs` disk (blk2) is reformatted on every boot (`kernel/main.c:4093`, after the destructive journal and snapshot self-tests), so it cannot carry a file into a second boot. The gate uses the persistent host-made SFS disk instead, mounted at `/persist` (the `QEMU_SFS2` slot, DDR-1213 P4.1), with an image of its own:
+
+- the host makes `build/trim_sfs.img` with `mkfs.sfs --blocks 4096` (16 MiB), then `fallocate`s it to full allocation;
+- `boot_test.sh` gains `QEMU_SFS2_IMG` (another image for the `QEMU_SFS2` slot, as `QEMU_EXT4_IMG` does for ext4; a named image that does not exist is an error) and `QEMU_SFS2_DISCARD=1` (adds `discard=unmap` to that `-drive` only). Every other gate's command line is unchanged.
+
+[Certain] Measured with QEMU 8.2.2's `qemu-io` on an ext4 host: a fresh 16 MiB `mkfs.sfs` image has 32 allocated 512-byte blocks (`stat -c %b`); after `fallocate`, 32768; after a 1 MiB discard, 30720, a drop of exactly 2048.
+
+**Boot 1** (`QEMU_PROBES=trim1`): the guest writes `/persist/KEEP.BIN` (64 KiB, a known pattern), writes `/persist/TRIM.BIN` (1 MiB), unlinks `TRIM.BIN`, then calls `SYS_FSTRIM("/persist")`.
+**Boot 2** (`QEMU_PROBES=trim2`), same image: the guest reads `KEEP.BIN`. The page cache starts empty, so the bytes come from the disk.
 
 | Arm | Where | Line or check | What it shows |
 |---|---|---|---|
-| T1 | guest | `PRADYOS_TRIM_T1 r=<sectors> ok=1` with `r >= 2048` | after writing a 1 MiB file `/sfs/TRIM.BIN` and unlinking it, `SYS_FSTRIM("/sfs")` reports at least 1 MiB trimmed |
-| T2 | guest | `PRADYOS_TRIM_T2 keep=ok` | a second file `/sfs/KEEP.BIN` (64 KiB, a known pattern) written before the trim reads back byte-exact after it |
-| T3 | host | allocated 512-byte blocks of the SFS image file (`stat -c %b`) after the boot, minus before the boot, is below 2048 | the freed megabyte really left the host file: the discards reached the device at the right offsets |
+| T0 | guest, boot 1 | `PRADYOS_TRIM_T0 snaps=0 .` | the volume holds no snapshot, so `free_run` queues the freed runs (§1) |
+| T1 | guest, boot 1 | `PRADYOS_TRIM_T1 r=<n> ok=1 .`, `ok=1` iff `r >= 2048` | the freed megabyte was discarded, as the kernel reports it |
+| T2 | guest, boot 2 | `PRADYOS_TRIM_T2 keep=ok .` | `KEEP.BIN` is byte-exact after the trim: nothing live was discarded |
+| T3 | host, after boot 1 | `stat -c %b` before boot 1 minus after boot 1 is at least 2048 | the discards reached the host file: the device saw them, not only the kernel's counter |
 
-[Certain] Measured with QEMU 8.2.2 on an ext4 host: after writing 8 MiB into a 16 MiB sparse raw image, `stat -c %b` was 16384; after a 4 MiB discard, 8192. [Likely] The CI runner's filesystem also punches holes on discard; T3 is checked first on a correct-code CI run, and if the runner's filesystem does not punch holes the arm is redesigned before merge, never relaxed.
+[Likely] The CI runner's filesystem punches holes on discard as this container's ext4 does. T3 is checked on the first correct-code CI run. If the runner's filesystem does not punch holes, the arm is redesigned before merge, never relaxed.
 
 ### 3.4 Mutants (P1), each on its own arm
 
@@ -62,19 +71,19 @@ The SFS drive in this gate gets `discard=unmap` on its `-drive` line. That is a 
 |---|---|---|
 | X1 | the driver does not negotiate `VIRTIO_BLK_F_DISCARD` | T1 (`r=-38`) |
 | X2 | SFS `trim` skips the free list and returns 0 | T1 (`r=0`) |
-| X3 | the partition device drops its start offset on discard | T2 (`KEEP.BIN` overwritten by zeros) |
-| X4 | the driver completes a discard without queueing it | T3 (no hole) |
+| X3 | the driver writes 0 in the discard segment's `sector` field | T2 (the discard lands on the volume's first megabyte: the superblock and early blocks; boot 2 cannot mount or read `KEEP.BIN`) |
+| X4 | the driver completes a discard without queueing it to the device | T3 (no hole; T1 still reports 2048) |
 
-[Guessing] X3 lands on T2 only if `KEEP.BIN` sits within the first megabyte's worth of offset below the freed range; the code commit's vacuity check measures where SFS places it, and the layout is pinned before the mutant is run.
+X3 still punches 2048 sectors, so T3 passes under it, and X4 leaves the disk untouched, so T2 passes under it: each lands only on its own arm, apart from X2, which also leaves T3 short. The arm X2 is aimed at, T1, is checked first.
 
 ### 3.5 Vacuity, written before the code
 
-On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails; T2's line is not printed; T3 sees the full megabyte still allocated. Every arm is red on the unfixed tree. The gate image must have `snapshot_count == 0` (else `free_run` leaks every run and T1 sees 0); checked on the image at code time and asserted in the guest (`PRADYOS_TRIM_T0 snaps=0`).
+On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok=0`); T3 sees no drop; T0 and T2 pass, as they must (they guard the setup and the data, not the trim). `QEMU_SFS2_IMG` and `QEMU_SFS2_DISCARD` do not exist yet, so the gate cannot start on today's harness.
 
 ### 3.6 Size and not gated
 
 - Size: [Guessing] about 2 KiB of `kernel.bin`. The binding build has 44,480 B of headroom (`LOCKDEP=1`, run 50557166518).
-- Not gated: splitting at `max_discard_sectors` (QEMU reports a large maximum); `discard_sector_alignment`; NVMe and AHCI discard (not implemented, `-ENOSYS`); leaked runs.
+- Not gated: discard on `/sfs` (blk2, reformatted every boot, §3.3); splitting at `max_discard_sectors` (QEMU reports a large maximum); `discard_sector_alignment`; NVMe and AHCI discard (not implemented, `-ENOSYS`); leaked runs.
 
 ## 4. P2 outline: I/O scheduler
 
@@ -86,6 +95,6 @@ The slot wait list becomes ordered by the waiter's scheduling class (DDR-1188: r
 
 ## 6. Stop-list check
 
-No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened; P1 adds one gate and one `-drive` option in that gate's own Makefile target. One system call is added in P1 (137). No on-disk format change in P1 or P2; P3 uses the existing superblock snapshot table. No V1 scope or checklist-order change: P4's dependency on DDR-1217 P2 is recorded, not worked around.
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened; P1 adds one gate, and two opt-in `boot_test.sh` variables (`QEMU_SFS2_IMG`, `QEMU_SFS2_DISCARD`) that no existing gate sets. One system call is added in P1 (137). No on-disk format change in P1 or P2; P3 uses the existing superblock snapshot table. No V1 scope or checklist-order change: P4's dependency on DDR-1217 P2 is recorded, not worked around.
 
 QEMU (TCG) only, not verified on real hardware.
