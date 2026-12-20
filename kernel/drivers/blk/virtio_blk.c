@@ -414,7 +414,7 @@ static int submit(struct vblk *v, uint64_t lba, uint64_t data_phys,
                (size_t)SECTOR * count);
     if (discard) {                         /* DDR-1219 §3.1: the one segment */
         volatile uint64_t *seg = (volatile uint64_t *)(uintptr_t)dma;
-        seg[0] = lba;                              /* sector                */
+        seg[0] = 0; /* MUTANT X3 */                              /* sector                */
         seg[1] = (uint64_t)count;                  /* num_sectors, flags = 0 */
     }
 
