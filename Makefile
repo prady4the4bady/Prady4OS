@@ -3067,7 +3067,7 @@ smoke-snap: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	$(MKFS_SFS) $(SNAP_SFS_IMG) --blocks 4096
 	TIMEOUT_S=120 QEMU_PROBES=snap1 QEMU_SFS2=1 QEMU_SFS2_IMG=$(SNAP_SFS_IMG) QEMU_NO_EXT4=1 \
 	SERIAL_LOG=$(CURDIR)/$(SNAP_D)/boot1.log KEEP_SERIAL=1 \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_SNAP_N0 r=-38 .\nPRADYOS_SNAP_N1 id=ok n=1 same=1 .\nPRADYOS_SNAP_N2 snap=v1 live=v2 .\nPRADYOS_SNAP_N3 wr=-9 .\nPRADYOS_SNAP_N4 bad=-2 nest=-2 .\nPRADYOS_SNAP_N6 snap2=v2x snap1=v1 .\nPRADYOS_SNAP_N5 made=14 full=-28 .\nPRADYOS_SNAP_DONE phase=1 .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SNAP_N0 r=-38 .\nPRADYOS_SNAP_N1 id=ok n=1 same=1 .\nPRADYOS_SNAP_N2 snap=v1 live=v2 .\nPRADYOS_SNAP_N3 wr=-9 .\nPRADYOS_SNAP_N4 bad=-2 nest=-2 .\nPRADYOS_SNAP_N6 held=1 after=-2 snap2=v2x snap1=v1 .\nPRADYOS_SNAP_N5 made=14 full=-28 .\nPRADYOS_SNAP_DONE phase=1 .')" \
 	FORBIDDEN_SENTINEL="$$(printf 'SNAPTEST FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	TIMEOUT_S=120 QEMU_PROBES=snap2 QEMU_SFS2=1 QEMU_SFS2_IMG=$(SNAP_SFS_IMG) QEMU_NO_EXT4=1 \

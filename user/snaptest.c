@@ -21,6 +21,10 @@
 #define SNAP_LIST   1
 #define SNAP_OPEN   2
 #define SNAP_MAX    16
+#ifndef SYS_PCACHE_PROBE
+#define SYS_PCACHE_PROBE 128
+#endif
+#define PC_RESV     3     /* VFS_PC_RESV: -ENOENT when the file has no append buffer */
 
 /* "<t0><v0><t1><v1>... ." with up to four tag/number pairs; a tag of 0 ends. */
 static void say4(const char *t0, long v0, const char *t1, long v1,
@@ -160,12 +164,21 @@ void _start(void) {
     if (nest >= 0) nsi(SYS_CLOSE, nest, 0, 0);
     say4("PRADYOS_SNAP_N4 bad=", bad, " nest=", nest, 0, 0, 0, 0);
 
-    /* N6: an append waits in the append buffer; create writes it back. */
+    /* N6: an append waits in the append buffer; create writes it back.
+     * The sync frees the buffer slots other mounts hold, and VFS_PC_RESV
+     * shows the append waiting (held=1) and written back (after=-2):
+     * DDR-1219 §8.9. */
+    long y = nsi(SYS_SYNC, 0, 0, 0);
+    if (y != 0)
+        fail("sync ", y);
     write_at(fd, 2, "x", 1);
+    long held = nsi(SYS_PCACHE_PROBE, PC_RESV, fd, 0) >= 0;
     long id2 = nsi(SYS_SNAPSHOT, (long)"/persist", SNAP_CREATE, 0);
+    long after = nsi(SYS_PCACHE_PROBE, PC_RESV, fd, 0);
     read_snap(id2, got2);
     read_snap(id1, got);
-    line("PRADYOS_SNAP_N6", " snap2=", got2, " snap1=", got);
+    say("PRADYOS_SNAP_N6 held="); putnum(held); say(" after="); putnum(after);
+    line("", " snap2=", got2, " snap1=", got);
     if (lf >= 0)
         nsi(SYS_CLOSE, lf, 0, 0);
     nsi(SYS_CLOSE, fd, 0, 0);

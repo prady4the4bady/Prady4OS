@@ -9223,6 +9223,11 @@ QEMU (TCG) only, not verified on real hardware.
   `/persist`, probe `snaptest` (pack, built twice): N0 to N6 and N5 in boot 1,
   N7 in boot 2. §8.8 corrects N2: SFS is append-only, so the first code's
   in-place write returned `-38`; N2 truncates, appends `v2` and syncs.
+- §8.9 corrects N6 (local mutant screen of `959b63f2`): SN1 survived because
+  N6's append was written through, all 16 append-buffer slots being held by
+  other mounts' files. N6 now syncs first and prints `held=1 after=-2` from
+  `VFS_PC_RESV`; locally SN1 is then red twice on N6 (`held=1 after=0
+  snap2=v2`). SN2 to SN5 were red on their own arms in the same screen.
 - Vacuity (the syscall unregistered): N0 `r=-38` passes, N1 printed
   `id=bad n=-38 same=0`. With the code: PASS. Mutants SN1 to SN5. Not gated:
   the agent and rollback refusals, a volume that fills while a snapshot is
