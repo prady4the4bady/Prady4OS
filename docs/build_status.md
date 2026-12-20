@@ -9097,6 +9097,32 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated (no such file in the gate image, no block-device fault
   injection). QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-19 — DDR-1181 §4.9 (`smoke-thread` arm G gets a bounded retry window)
+
+- Arm G read `midcopy=0` on four runs whose changes never reach
+  `smoke-thread`, the latest the dev/phase1 push run for `ed5e5f4`
+  (run 50516843819). The copier copied for a fixed 1500 ms, and a mid-copy
+  fault is a race between two pinned threads that nothing makes happen.
+- The copier now copies for at least 1500 ms, then stops at the first
+  mid-copy fault or at 6000 ms. `reap` waits 8000 ms. The ungated line adds
+  `ms=`. The gated line and the sentinel are unchanged.
+- Mutants T8 (no uaccess fixup: the first mid-copy fault panics) and G1
+  (a 1 ms window) aim at arm G.
+- Local: `smoke-thread` twice (`midcopy=55 ms=1500`, `midcopy=98 ms=1500`),
+  `smoke-shell`, hygiene pass. `kernel.bin` 1,819,200 B (unchanged). QEMU
+  (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1188 Amendment 9 (arm C instrumentation)
+
+- `smoke-schedclass` arm C's data line `[sched] C min_us=.. max_us=..
+  ms4=a,b,c,d` gives the shortest and longest of its 50 sleeps and how
+  many fell under 4 ms, 4–8, 8–12 and 12 ms or more, so the next
+  `early_ok=0` failure can tell an unarmed one-shot from a late one or a
+  descheduled vCPU. Data only: the sentinel and threshold are unchanged.
+- Local: `smoke-schedclass` PASS, `[sched] C min_us=2076 max_us=4417
+  ms4=49,1,0,0`; hygiene 11/11; zero warnings; `kernel.bin` unchanged at
+  1,831,488 B. QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-20 — DDR-1218 §16.7 (review findings on #224)
 
 - `ext4_link` returns `-EIO`, not `-ENOENT`, when the source lookup failed
@@ -9107,6 +9133,43 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated (needs block-device fault injection, or a close timed into the
   window between preflight and rename). QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-20 — DDR-1218 §17.7 (review findings on #228)
+
+- `ext4_unlink` refuses a last component of `.` (`-EINVAL`) or `..`
+  (`-ENOTEMPTY`) before reading any entry; `unlink("/MD/.")` freed `MD`.
+- `mkdir_r` reads the `mkdir` op only after `mnt_lock_live`; the same order
+  in six merged VFS functions is recorded in §17.7 item 2, not fixed here.
+- Directory removal refuses an external xattr block (`-EFBIG`), as
+  `e4_reclaim_ok` does for files.
+- `mkdir` refuses a parent at 65000 links (`-EMLINK`), leaves a parent at 1
+  at 1, and never writes the `dir_nlink` value 1 (non-indexed parents only).
+- `mkdir` drops trailing `/` before resolving the new name.
+- Not gated (§17.7 gives each reason). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-20 — DDR-1218 §17.8 (review findings on #228, second pass)
+
+- `e4_dir_empty` and P2b's `e4_dir_at` refuse a directory-entry span shorter
+  than the 12-byte header before reading it (`-EIO` and `-2`, their existing
+  answers for a malformed block). A record of `rec_len` 4092 in a 4096-byte
+  block no longer leads to a header read past the block.
+- §17.2's journal bounds for `mkdir` and directory removal are stated as
+  single-group accounting; `E4J_MAX` is the limit. Text only.
+- Not gated (needs a malformed directory block). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §17.9 (review findings on #228, third pass)
+
+- `vfs_unlink` refuses a path whose last component is `.` (`-EINVAL`) or
+  `..` (`-ENOTEMPTY`) before `vfs_route` normalises it away; trailing `/` is
+  skipped. `unlink("/ext4/MD/.")` no longer removes an empty `MD`. Through
+  `SYS_UNLINK` both read `-ENOENT`, as before.
+- ext4 `mkdir` checks the parent's 65000-link limit after the duplicate-name
+  scan, so an existing name answers `-EEXIST` under a full parent.
+- Gated: new arm M5 in `smoke-fs-ext4w` (`PRADYOS_E4W_M5 dot=-2 kept=-17 .`),
+  mutant W44b. Not gated: the `..` case (vacuous through the route) and the
+  `-EMLINK` order. QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-19 — DDR-1218 §18.7 (§15.9 merged into P3c)
 
