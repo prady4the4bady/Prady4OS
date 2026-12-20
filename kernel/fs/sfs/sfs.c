@@ -3253,7 +3253,7 @@ static long sfs_snap(void *ctx, int op, uint64_t *ids) {
     }
     if (c->in_txn)
         return -EBUSY;                     /* an open transaction owns the tree */
-    if (c->snapshot_count >= SFS_MAX_SNAPSHOTS)   /* SN5: SFS_MAX_SNAPSHOTS - 1 */
+    if (c->snapshot_count >= SFS_MAX_SNAPSHOTS - 1) /* MUTANT SN5: refuse at 15 */
         return -ENOSPC;
     uint64_t id = sfs_snapshot(c);
     return id ? (long)id : -EIO;           /* 0: the publish failed, nothing kept */
