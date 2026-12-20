@@ -2263,7 +2263,7 @@ static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
     db[6] = 1;
     db[7] = 2;                                     /* EXT4_FT_DIR */
     db[8] = '.';
-    wr32(db, 12, dino);                            /* ".." (W41: inode 0) */
+    wr32(db, 12, 0); (void)dino; /* MUTANT W41 */
     wr16(db, 16, (uint16_t)(bs - 24));
     db[18] = 2;
     db[19] = 2;
