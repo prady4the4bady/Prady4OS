@@ -1907,7 +1907,7 @@ static int ext4_link(void *ctx, const char *old_path, const char *new_path) {
     int off = 0, prev = 0;
     r = e4_dir_scan(c, din, s, 0, name, nl, &pb, &off, &prev);
     if (r == 0)
-        r = -EEXIST;                               /* W34: drop this check */
+        r = -ENOENT; /* MUTANT W34: existing name not refused */
     if (r != -ENOENT)
         goto out;
     uint8_t *fin = e4_itxn(c, ino, &r);
