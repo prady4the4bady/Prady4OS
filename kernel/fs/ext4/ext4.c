@@ -2254,7 +2254,7 @@ static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
         goto fail;
     uint16_t pl = rd16(pin, 0x1A);
     if (pl >= 1 && pl < 64999)
-        wr16(pin, 0x1A, (uint16_t)(pl + 1));       /* W39: drop this */
+        (void)0; /* MUTANT W39: parent link count not raised */
     else
         wr16(pin, 0x1A, 1);                        /* dir_nlink (§17.2) */
     r = e4_dir_add_t(c, dino, din, pin, s, name, nl, ino, 2);
