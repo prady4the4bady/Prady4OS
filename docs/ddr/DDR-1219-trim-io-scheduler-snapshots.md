@@ -248,7 +248,7 @@ The disk follows `smoke-trim` (§3.3): a fresh `mkfs_sfs` image attached as `/pe
 |---|---|---|---|
 | N0 | 1 | `PRADYOS_SNAP_N0 r=-38 .` | create on `/fat` (FAT32 has no op) is `-ENOSYS` |
 | N1 | 1 | `PRADYOS_SNAP_N1 id=ok n=1 same=1 .` | `S.TXT` is written `v1`; create returns an id > 0, and list returns that one id |
-| N2 | 1 | `PRADYOS_SNAP_N2 snap=v1 live=v2 .` | `S.TXT` is overwritten `v2`; a live fd reads `v2` first (its page is now cached), then the snapshot fd reads `v1` |
+| N2 | 1 | `PRADYOS_SNAP_N2 snap=v1 live=v2 .` | `S.TXT` is truncated to 0, written `v2` and synced (§8.8); a live fd reads `v2` first (its page is now cached), then the snapshot fd reads `v1` |
 | N3 | 1 | `PRADYOS_SNAP_N3 wr=-9 .` | a write to the snapshot fd is `-EBADF` |
 | N4 | 1 | `PRADYOS_SNAP_N4 bad=-2 nest=-2 .` | open with an unknown id, and of a nested path, are both `-ENOENT` |
 | N6 | 1 | `PRADYOS_SNAP_N6 snap2=v2x snap1=v1 .` | `x` is appended to `S.TXT` (an SFS append waits in the page cache's append buffer, DDR-1190 A3.17), a second snapshot is taken, and it reads `v2x`; the first still reads `v1` |
@@ -283,6 +283,14 @@ On P2's tree, `SYS_SNAPSHOT` is not registered, so every call returns `-ENOSYS` 
   - the agent and rollback-task refusals of create: no probe runs as an agent or a rollback task on `/persist`;
   - a snapshot on a volume that fills while it is held: freed space is not reused (§1), and no gate fills a volume;
   - nested paths in a snapshot (the SFS limit in §8.1).
+
+### 8.8 Correction to N2 (found at code time)
+
+- **What failed.** The first P3 code wrote `v2` over byte 0 of `S.TXT`, as §8.3 said. Locally the write returned `-38`, and the probe stopped with `SNAPTEST FAIL: write -38` after N1.
+- **Mechanism.** [Certain] SFS is append-only: `sfs_write` refuses any write whose offset is not the file's size with `-ENOSYS` (the `off != in->size` check, DDR-956's precedent). §8.3 assumed an in-place overwrite that SFS does not have.
+- **Correction.** N2 now changes the file the only ways SFS allows: `ftruncate(fd, 0)`, then a 2-byte append of `v2`, then `fsync`. The fsync writes the append back, so the live read caches a page under the live key, which is what SN4 needs. It also keeps the write-back out of N2, so SN1 still lands on N6 only.
+- The truncate cannot touch the snapshot's blocks: while any snapshot exists, `free_run` frees nothing (§1).
+- N2's expected line, the other arms and the mutants are unchanged.
 
 ### 8.7 Stop-list check
 
