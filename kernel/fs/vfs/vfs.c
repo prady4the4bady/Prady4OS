@@ -1213,6 +1213,7 @@ int vfs_mount(unsigned blk_index) {
     for (unsigned i = 0; i < g_nfs; i++) {
         void *ctx = 0;
         if (g_fs[i]->mount(bd, &ctx) == 0) {
+            mnt_lock(&g_mounts[id]);   /* DDR-1220 A3: unmount sees all or none */
             g_mounts[id].bd   = bd;
             g_mounts[id].ctx  = ctx;
             g_mounts[id].inodes = 0;   /* DDR-1213 P2b */
@@ -1225,6 +1226,7 @@ int vfs_mount(unsigned blk_index) {
             /* DDR-1220 A2 item 1: the table last, so a reader that
              * acquires it sees ctx; before mp_bind, which reads it. */
             __atomic_store_n(&g_mounts[id].fs, g_fs[i], __ATOMIC_RELEASE);
+            mnt_unlock(&g_mounts[id]);
             mp_bind(blk_index, id);    /* DDR-1213 P4.1 */
             return id;
         }
@@ -1259,6 +1261,7 @@ int vfs_mount_virtual(const char *fsname) {
         void *ctx = 0;
         if (g_fs[i]->mount(0, &ctx) != 0)
             return -1;                 /* named driver refused: do NOT fall back */
+        mnt_lock(&g_mounts[id]);       /* DDR-1220 A3: unmount sees all or none */
         g_mounts[id].bd   = 0;
         g_mounts[id].ctx  = ctx;
         g_mounts[id].inodes = 0;       /* DDR-1213 P2b */
@@ -1268,6 +1271,7 @@ int vfs_mount_virtual(const char *fsname) {
         g_mounts[id].gen++;
         g_mounts[id].used = 1;
         __atomic_store_n(&g_mounts[id].fs, g_fs[i], __ATOMIC_RELEASE);   /* DDR-1220 A2 item 1: last */
+        mnt_unlock(&g_mounts[id]);
         return id;
     }
     return -1;                          /* no driver by that name */
