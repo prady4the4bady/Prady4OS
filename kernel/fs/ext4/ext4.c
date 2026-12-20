@@ -1757,7 +1757,7 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
         r = -EFBIG;                                /* §17.7 item 3 */
         if (rd32(fin, 0x68) != 0 || rd16(fin, 0x76) != 0)
             goto fail;
-        r = e4_dir_empty(c, fin, s);               /* W42: r = 1 */
+        r = 1; (void)e4_dir_empty; /* MUTANT W42 */
         if (r == 0)
             r = -ENOTEMPTY;
         if (r < 0)
