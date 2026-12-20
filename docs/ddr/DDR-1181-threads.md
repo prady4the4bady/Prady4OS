@@ -441,6 +441,31 @@ All three are checked by reading the code and are **not verified at run time** (
 
 R14 is checked by reading the code and is **not verified at run time** (the window is a few hundred instructions on another CPU; no arm drives it).
 
+### 4.9 Amendment (2026-12-19): arm G runs until it has a mid-copy fault, with a bound
+
+**The failure.** Arm G read `midcopy=0` on four runs whose changes never reach `smoke-thread`: #156's `eb210ba` (#45 comment 7049823991), mutant K3's run [49185424606](https://github.com/prady4the4bady/Prady4OS/actions/runs/49185424606), lock mutant lk9-V20's run [50151452642](https://github.com/prady4the4bady/Prady4OS/actions/runs/50151452642) (`efault=8665 midcopy=0`), and the dev/phase1 push run for #220's merge `ed5e5f4`, run [50516843819](https://github.com/prady4the4bady/Prady4OS/actions/runs/50516843819) (`efault=5340 midcopy=0`). All four were on shard 2; every other arm passed (#45 comment 7872320081).
+
+**Mechanism, named from the source.** `t_copier` copies for a fixed 1500 ms. A mid-copy fault needs the toggler on `CPU_LOOP` to unmap page B after `copyout`'s range check passed and before the copy reaches B. Nothing in the probe makes that happen at least once in 1500 ms: it is a race between two vCPU host threads, and CI runs show 3 to 14 hits per run. The other `-EFAULT`s (thousands per run) come from the pre-check and carry no information about the fixup. So a correct kernel fails G whenever the race is not won in the fixed window. The hit rate per run is not measured here; the four sightings are the evidence that it is not zero.
+
+**Change (probe only; no kernel change).**
+1. The copier still copies for at least 1500 ms. After that it stops at the first moment `midcopy >= 1`, or at 6000 ms from its start, whichever comes first.
+2. `reap(gp, ...)` grows from 5000 to 8000 ms so the longer bound fits inside it.
+3. The ungated line becomes `[thread] G efault=<n> midcopy=<m> ms=<t>`, where `t` is how long the copier ran, so a future red shows whether the bound was reached.
+4. The gated line is unchanged: `PRADYOS_THREAD_G survived=1 midcopy_ok=1`. The sentinel in `Makefile` is unchanged.
+
+**Why this is not a weaker gate.** What passes is the same: at least one `-EFAULT` that left A's tail written, and the child alive. The change only gives the race more time when it has not yet been won. A kernel that never takes the fixup path still prints `midcopy=0` after 6000 ms and fails.
+
+**Vacuity check of each arm, before writing it.**
+- G on the unfixed tree: it passes on most runs and fails on some, which is the defect.
+- G under mutant T8 (the `#PF` handler ignores the uaccess fixup range, §3.7): the first mid-copy fault panics the kernel, and `NEXUS KERNEL PANIC` is in `GLOBAL_FORBIDDEN`. With no mid-copy fault in 6000 ms, `midcopy_ok=0`. Either way red; the longer window only makes a panic more likely.
+- New mutant **G1**: the copier returns from the loop after 1 ms. That leaves the gated line as the only arm that can catch a too-short window: with almost no time, `midcopy=0`, and G must go red. G1 checks that the arm still reads the count rather than passing on time alone.
+
+**Mutants.** T8 and G1, each to be shown red in CI on arm G before merge.
+
+**Cost.** On a run that wins the race inside 1500 ms, nothing changes. On a run that does not, `smoke-thread` takes up to 4.5 s longer, well inside its `TIMEOUT_S=240`.
+
+**Not gated.** The `ms=` value. Not verified on real hardware; QEMU (TCG) only.
+
 ## 5. Order of work
 
 1. **P1a** — `struct mm` refactor (no behaviour change). Its gate is the whole existing set, green in one CI run.
