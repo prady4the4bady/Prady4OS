@@ -458,9 +458,9 @@ R14 is checked by reading the code and is **not verified at run time** (the wind
 **Vacuity check of each arm, before writing it.**
 - G on the unfixed tree: it passes on most runs and fails on some, which is the defect.
 - G under mutant T8 (the `#PF` handler ignores the uaccess fixup range, §3.7): the first mid-copy fault panics the kernel, and `NEXUS KERNEL PANIC` is in `GLOBAL_FORBIDDEN`. With no mid-copy fault in 6000 ms, `midcopy_ok=0`. Either way red; the longer window only makes a panic more likely.
-- New mutant **G1**: the copier returns from the loop after 1 ms. That leaves the gated line as the only arm that can catch a too-short window: with almost no time, `midcopy=0`, and G must go red. G1 checks that the arm still reads the count rather than passing on time alone.
+- New mutant **G1b** (it replaces G1, a 1 ms window, which CodeRabbit showed on #227 can still win the race and pass): the copier never counts a mid-copy fault, so `midcopy` stays 0. Original G1 text: the copier returns from the loop after 1 ms. That leaves the gated line as the only arm that can catch a too-short window: with almost no time, `midcopy=0`, and G must go red. G1 checks that the arm still reads the count rather than passing on time alone.
 
-**Mutants.** T8 and G1, each to be shown red in CI on arm G before merge.
+**Mutants.** T8 and G1b, each shown red in CI on arm G before merge (#227 comment 7881898512): T8 panicked at `uaccess_copy_insn+0x0` (run [50583578929](https://github.com/prady4the4bady/Prady4OS/actions/runs/50583578929)); G1b read `midcopy=0 ms=6000`, `midcopy_ok=0` (run [50586225523](https://github.com/prady4the4bady/Prady4OS/actions/runs/50586225523)). Merged as #227 `f21dcc4`.
 
 **Cost.** On a run that wins the race inside 1500 ms, nothing changes. On a run that does not, `smoke-thread` takes up to 4.5 s longer, well inside its `TIMEOUT_S=240`.
 
