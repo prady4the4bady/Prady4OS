@@ -1748,7 +1748,7 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     if (!isdir && (rd16(fin, 0) & 0xF000) != EXT4_S_IFREG)
         goto fail;
     if (isdir) {                                   /* A10 §17.1 */
-        r = e4_dir_empty(c, fin, s);               /* W42: r = 1 */
+        r = 1; (void)e4_dir_empty; /* MUTANT W42 */
         if (r == 0)
             r = -ENOTEMPTY;
         if (r < 0)
