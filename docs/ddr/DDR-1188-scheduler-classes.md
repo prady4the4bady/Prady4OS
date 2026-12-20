@@ -833,10 +833,12 @@ Over the last 20 runs with a shard-2 log, every pass had `early` between 43 and 
 2. **The one-shot fires late in real time.** The count is `ns * g_timer_count / 10 ms`. If the LAPIC rate measured at boot does not match the rate the one-shot actually runs at, a 2 ms count could expire after 4 ms. That would put sleeps at a fixed multiple of 2 ms.
 3. **The vCPU is not running when the one-shot is due.** Under TCG the interrupt arrives only when the host schedules the vCPU's thread. That would scatter the sleep times.
 
-**I4. The instrumentation.** Arm C's data line (`[sched] C`, not the sentinel line) adds the shortest and longest sleep in microseconds, and a four-bucket count of sleep times: under 4 ms, 4 to 8 ms, 8 to 12 ms, and 12 ms or more. The CI excerpt of a failing boot keeps the last 20 serial lines, and arm C's line is among them. The next failure then separates the candidates:
+**I4. The instrumentation.** Arm C's data line (`[sched] C`, not the sentinel line) adds the shortest and longest sleep in microseconds, and a four-bucket count of sleep times: under 4 ms, 4 to 8 ms, 8 to 12 ms, and 12 ms or more. A failing boot's job log carries the whole serial log (`boot_test.sh` prints it with `cat` on every missing-sentinel, missing-pattern and forbidden-pattern path), so arm C's line is there even though arms M and P3–P6 print after it. The next failure points at the candidates:
 - candidate 1: the 8–12 ms bucket holds most sleeps;
-- candidate 2: the 4–8 ms bucket does, with a narrow min-to-max spread;
+- candidate 2 or 3: the 4–8 ms bucket does, with a narrow min-to-max spread;
 - candidate 3: the sleeps spread across the buckets.
+
+These patterns indicate, they do not decide. A one-shot that is always late and a vCPU the host always delays can both put every sleep near the same value, so a narrow 4–8 ms result does not separate candidates 2 and 3. Naming a mechanism still needs independent evidence (for example the armed deadline against the fire time, read from the LAPIC on the same CPU).
 
 **I5. Gate.** No arm, assertion or threshold changes, and the sentinel `PRADYOS_SCHED_C early_ok=1 pin_ok=1` is unchanged. Nothing reads the data line. No new gate arm, so no mutant. Arm C stays a merge condition on every PR head.
 
