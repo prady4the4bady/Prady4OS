@@ -8976,7 +8976,8 @@ QEMU (TCG) only, not verified on real hardware.
 - `smoke-fs-ext4w` boot 8b: the host makes `/CY.TXT` an orphan whose link
   names itself; guest arm O4 (the cycle line and `read-only: orphan list`,
   no `orphans freed`) and host arm O5 (the inode is still in use and still
-  the first orphan). Mutant W33 skips the walk.
+  the first orphan). Mutant W32b skips the walk (written as W33, renamed;
+  see DDR-1218 §15.8).
 - `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not verified on
   real hardware.
 
