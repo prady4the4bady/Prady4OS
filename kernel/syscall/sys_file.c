@@ -339,6 +339,22 @@ static long sys_link(long uold, long unew, long a3, long a4, long a5, long a6) {
     return vfs_link(t->fs_cap, t->root_mnt, oldp, newp);
 }
 
+/* DDR-1218 A10 (§17.1): mkdir(path, mode) within the caller's root. Every
+ * result passes through, as for link; a rollback task may not add a name
+ * it cannot undo. -ENOSYS on a filesystem without a mkdir op. */
+static long sys_mkdir(long upath, long mode, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (t->rb_log)
+        return -EPERM;
+    if (t->root_mnt < 0)
+        return -ENOENT;
+    char path[PATH_MAX];
+    if (copyinstr(path, (const void __user *)(uintptr_t)upath, sizeof path, 0) < 0)
+        return -EFAULT;
+    return vfs_mkdir(t->fs_cap, t->root_mnt, path, (uint32_t)mode & 07777u);
+}
+
 /* DDR-1219 §3.2: discard a mount's free space. A rollback task may not. */
 static long sys_fstrim(long upath, long a2, long a3, long a4, long a5, long a6) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
@@ -462,6 +478,7 @@ void sys_file_register(void) {
     syscall_register(SYS_FCNTL, sys_fcntl);
     syscall_register(SYS_FCHMOD, sys_fchmod);       /* DDR-1216 P2 */
     syscall_register(SYS_LINK, sys_link);           /* DDR-1213 P5.1 */
+    syscall_register(SYS_MKDIR, sys_mkdir);         /* DDR-1218 A10 */
     syscall_register(SYS_FSTRIM, sys_fstrim);       /* DDR-1219 §3.2 */
     syscall_register(SYS_OPEN,  sys_open);
     syscall_register(SYS_CLOSE, sys_close);

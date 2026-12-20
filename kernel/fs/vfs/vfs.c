@@ -43,6 +43,7 @@ static int unlink_r(cap_t cap, int mnt, const char *path);
 static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_path);
 static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size);
 static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path);
+static int mkdir_r(cap_t cap, int mnt, const char *path, uint32_t mode);
 
 /* DDR-1213 P3.1: the name cache's table and counters (its code is below,
  * before vfs_open). */
@@ -125,9 +126,30 @@ static void mnt_unlock(struct vfs_mount *m) {
  * on a dead context.
  *
  * Returns 1 with the lock HELD, or 0 with the lock RELEASED. */
+static const struct vfs_fs_ops *mnt_fs(const struct vfs_mount *m);
 static int mnt_lock_live(struct vfs_mount *m) {
     mnt_lock(m);
-    if (!m->used || !m->ctx) {
+    if (!m->used || !m->ctx || !mnt_fs(m)) {   /* DDR-1220 A2: fs is published last */
+        mnt_unlock(m);
+        return 0;
+    }
+    return 1;
+}
+
+/* DDR-1220: a mount's driver table, loaded once. 0 when the mount is gone
+ * (vfs_unmount stores 0 under the lock); otherwise an entry of g_fs[], which
+ * is never freed, so it is safe to read without the lock. */
+static const struct vfs_fs_ops *mnt_fs(const struct vfs_mount *m) {
+    return m ? __atomic_load_n(&m->fs, __ATOMIC_ACQUIRE) : 0;
+}
+
+/* DDR-1220: mnt_lock_live, and the table is still the one the caller
+ * checked before the lock. Returns 1 with the lock HELD, or 0 with the lock
+ * RELEASED. */
+static int mnt_lock_same(struct vfs_mount *m, const struct vfs_fs_ops *fs) {
+    if (!mnt_lock_live(m))
+        return 0;
+    if (m->fs != fs) {
         mnt_unlock(m);
         return 0;
     }
@@ -960,10 +982,12 @@ void vfs_mount_point(const char *name, unsigned blk) {
         if (*a || *b)
             continue;
         int id = -1;
-        for (int i = 0; i < VFS_MAX_MOUNTS; i++)
-            if (bd && g_mounts[i].used && g_mounts[i].bd == bd &&
-                name_eq(g_mounts[i].fs->name, g_mp[e].fs))
+        for (int i = 0; i < VFS_MAX_MOUNTS; i++) {
+            const struct vfs_fs_ops *fs = mnt_fs(&g_mounts[i]);   /* DDR-1220 */
+            if (bd && fs && g_mounts[i].used && g_mounts[i].bd == bd &&
+                name_eq(fs->name, g_mp[e].fs))
                 id = i;
+        }
         __atomic_store_n(&g_mp[e].blk, (int)blk, __ATOMIC_RELEASE);
         __atomic_store_n(&g_mp[e].mnt, id, __ATOMIC_RELEASE);
     }
@@ -1130,9 +1154,42 @@ int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
     return r;
 }
 
-int vfs_unlink(cap_t cap, int mnt, const char *path) {
+/* DDR-1218 A10: routed as vfs_unlink. */
+int vfs_mkdir(cap_t cap, int mnt, const char *path, uint32_t mode) {
     char *b;
     int r = vfs_route(&mnt, &path, &b);
+    if (r == 0) r = mkdir_r(cap, mnt, path, mode);
+    route_free(b);
+    return r;
+}
+
+/* DDR-1218 §17.9 item 1: the last component of the caller's path, read
+ * before vfs_route normalises "." and ".." away. Trailing '/' is skipped.
+ * Returns -EINVAL for ".", -ENOTEMPTY for "..", 0 otherwise. */
+static int unlink_last_dot(const char *path) {
+    if (!path)
+        return 0;
+    size_t e = 0;
+    while (path[e])
+        e++;
+    while (e > 0 && path[e - 1] == '/')
+        e--;
+    size_t s = e;
+    while (s > 0 && path[s - 1] != '/')
+        s--;
+    if (e - s == 1 && path[s] == '.')
+        return -EINVAL;
+    if (e - s == 2 && path[s] == '.' && path[s + 1] == '.')
+        return -ENOTEMPTY;
+    return 0;
+}
+
+int vfs_unlink(cap_t cap, int mnt, const char *path) {
+    char *b;
+    int r = unlink_last_dot(path);                 /* W44b: drop this check */
+    if (r != 0)
+        return r;
+    r = vfs_route(&mnt, &path, &b);
     if (r == 0) r = unlink_r(cap, mnt, path);
     route_free(b);
     return r;
@@ -1190,7 +1247,6 @@ int vfs_mount(unsigned blk_index) {
     for (unsigned i = 0; i < g_nfs; i++) {
         void *ctx = 0;
         if (g_fs[i]->mount(bd, &ctx) == 0) {
-            g_mounts[id].fs   = g_fs[i];
             g_mounts[id].bd   = bd;
             g_mounts[id].ctx  = ctx;
             g_mounts[id].inodes = 0;   /* DDR-1213 P2b */
@@ -1200,6 +1256,9 @@ int vfs_mount(unsigned blk_index) {
             g_mounts[id].gen++;
             tc_drop_mount(id);            /* DDR-1189 A6.3: a reused slot */
             g_mounts[id].used = 1;
+            /* DDR-1220 A2 item 1: the table last, so a reader that
+             * acquires it sees ctx; before mp_bind, which reads it. */
+            __atomic_store_n(&g_mounts[id].fs, g_fs[i], __ATOMIC_RELEASE);
             mp_bind(blk_index, id);    /* DDR-1213 P4.1 */
             return id;
         }
@@ -1234,7 +1293,6 @@ int vfs_mount_virtual(const char *fsname) {
         void *ctx = 0;
         if (g_fs[i]->mount(0, &ctx) != 0)
             return -1;                 /* named driver refused: do NOT fall back */
-        g_mounts[id].fs   = g_fs[i];
         g_mounts[id].bd   = 0;
         g_mounts[id].ctx  = ctx;
         g_mounts[id].inodes = 0;       /* DDR-1213 P2b */
@@ -1243,6 +1301,7 @@ int vfs_mount_virtual(const char *fsname) {
         g_nc_watch[id] = 0;
         g_mounts[id].gen++;
         g_mounts[id].used = 1;
+        __atomic_store_n(&g_mounts[id].fs, g_fs[i], __ATOMIC_RELEASE);   /* DDR-1220 A2 item 1: last */
         return id;
     }
     return -1;                          /* no driver by that name */
@@ -1255,8 +1314,8 @@ static struct vfs_mount *mnt_get(int id) {
 }
 
 const char *vfs_fs_name(int mnt) {
-    struct vfs_mount *m = mnt_get(mnt);
-    return m ? m->fs->name : 0;
+    const struct vfs_fs_ops *fs = mnt_fs(mnt_get(mnt));   /* DDR-1220 */
+    return fs ? fs->name : 0;
 }
 
 static int cap_ok(cap_t cap, uint32_t right) {
@@ -1411,9 +1470,10 @@ static int nc_open(struct vfs_mount *m, int mi, const char *path, struct vfs_fil
 
 static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     struct vfs_mount *m = mnt_get(mnt);
-    if (!m || !m->fs->open || !cap_ok(cap, CAP_FS_READ))
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs || !fs->open || !cap_ok(cap, CAP_FS_READ))
         return -1;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     memset(out, 0, sizeof *out);          /* DDR-1213 P2b: keyed 0 */
     int r = nc_open(m, (int)(m - g_mounts), path, out);   /* DDR-1213 P3.1 */
     if (r == 0 && pc_ab_on(m)) {          /* DDR-1190 A3.17: the logical size */
@@ -1428,6 +1488,7 @@ static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
 
 static int create_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     struct vfs_mount *m = mnt_get(mnt);
+    const struct vfs_fs_ops *fs = mnt_fs(m);
     /* DDR-888: split the precondition failure from the driver's own return.
      * Both used to be a bare -1, so `[sfs] churn FAIL op=create iter=0 rc=-1`
      * could not distinguish "this mount/capability was never usable" from "the
@@ -1437,9 +1498,9 @@ static int create_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) 
      * All 20 in-tree callers test ==0/!=0; none compares against -1. */
     if (!cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;                 /* capability problem */
-    if (!m || !m->fs->create)
+    if (!m || !fs || !fs->create)
         return -EINVAL;                /* mount problem: bad id, or no create op */
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     memset(out, 0, sizeof *out);          /* DDR-1213 P2b: keyed 0 */
     nc_drop(m, (int)(m - g_mounts), path);   /* DDR-1213 P3.1 (V6: not here) */
     int r = m->fs->create(m->ctx, path, out);
@@ -1494,9 +1555,10 @@ static int vfs_read_dev(struct vfs_mount *m, const struct vfs_file *f, uint64_t 
 
 int vfs_read(cap_t cap, const struct vfs_file *f, uint64_t off, void *buf, uint32_t len) {
     struct vfs_mount *m = mnt_get(f->mnt);
-    if (!m || !m->fs->read || !cap_ok(cap, CAP_FS_READ))
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs || !fs->read || !cap_ok(cap, CAP_FS_READ))
         return -1;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     /* DDR-1190 A3.17: bytes in the append buffer come from it. FAT32 clamps
      * to the reader's size, as its own read does; SFS and pdrive read to the
      * current size, which the buffer extends. */
@@ -1563,9 +1625,10 @@ out:
  * cannot write attacker-chosen data. */
 int vfs_truncate(cap_t cap, struct vfs_file *f, uint64_t len) {
     struct vfs_mount *m = mnt_get(f->mnt);
-    if (!m || !m->fs->truncate || !cap_ok(cap, CAP_FS_WRITE))
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs || !fs->truncate || !cap_ok(cap, CAP_FS_WRITE))
         return -1;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     if (m->fs->ident && g_pc) {           /* DDR-1190 A3.11: write back, then drop */
         int mi = (int)(m - g_mounts);
         uint64_t ident = fkey(m, f);
@@ -1601,7 +1664,8 @@ static int vfs_write_part(struct vfs_mount *m, int mi, struct vfs_file *f,
 
 int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint32_t len) {
     struct vfs_mount *m = mnt_get(f->mnt);
-    if (!m || !m->fs->write || !cap_ok(cap, CAP_FS_WRITE))
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs || !fs->write || !cap_ok(cap, CAP_FS_WRITE))
         return -1;
     /* ADR-032: token-bucket write rate limit. Lazily refill the thread's bucket
      * from elapsed ticks (capped at the burst max), then require enough tokens.
@@ -1617,7 +1681,7 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
          * excluded, because the unlink+create succeeded at the same point")
          * because the number could not say. A caller can now read it. */
         return -EAGAIN;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     int mi = (int)(m - g_mounts);
     int r;
     /* DDR-1190 A3.22: a write from below the last page's start P into
@@ -1692,15 +1756,16 @@ static int vfs_write_part(struct vfs_mount *m, int mi, struct vfs_file *f,
  * fields, so it needs no mount lock. */
 int vfs_ident(const struct vfs_file *f, uint64_t *out) {
     struct vfs_mount *m = mnt_get(f->mnt);
-    if (!m || !m->fs->ident)
+    const struct vfs_fs_ops *fs = mnt_fs(m);   /* DDR-1220: one load */
+    if (!m || !fs || !fs->ident)
         return -ENODEV;
-    *out = fkey(m, f);
+    *out = f->keyed ? f->key : fs->ident(m->ctx, f);   /* fkey, same table */
     return 0;
 }
 
 int vfs_shared_write(int mnt) {
-    struct vfs_mount *m = mnt_get(mnt);
-    return m && m->fs->shared_write && m->fs->write;
+    const struct vfs_fs_ops *fs = mnt_fs(mnt_get(mnt));   /* DDR-1220 */
+    return fs && fs->shared_write && fs->write;
 }
 
 int vfs_write_prepay(uint64_t len) {
@@ -1723,9 +1788,10 @@ int vfs_write_authorized(cap_t cap) {
  * resolves nothing. */
 int vfs_write_prepaid(struct vfs_file *f, uint64_t off, const void *buf, uint32_t len) {
     struct vfs_mount *m = mnt_get(f->mnt);
-    if (!m || !m->fs->write)
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs || !fs->write)
         return -1;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     if (pc_ab_on(m)) {                     /* A3.17: the buffer lands first */
         struct pc_ab *ab = pc_ab_get((int)(m - g_mounts), fkey(m, f));
         int w = ab ? pc_ab_flush(m, (int)(m - g_mounts), ab) : 0;
@@ -1825,12 +1891,13 @@ static void vfs_inode_put(struct vfs_inode *ino) {
 static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
                        struct vfs_ofd **out) {
     struct vfs_mount *m = mnt_get(mnt);
+    const struct vfs_fs_ops *fs = mnt_fs(m);       /* DDR-1220 A1 item 1 */
     if (create) {
         if (!cap_ok(cap, CAP_FS_WRITE))
             return -EPERM;
-        if (!m || !m->fs->create)
+        if (!m || !fs || !fs->create)
             return -EINVAL;
-    } else if (!m || !m->fs->open || !cap_ok(cap, CAP_FS_READ)) {
+    } else if (!m || !fs || !fs->open || !cap_ok(cap, CAP_FS_READ)) {
         return -1;
     }
     /* kmalloc does not zero: both are cleared before use. */
@@ -1843,7 +1910,7 @@ static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
     }
     memset(o, 0, sizeof *o);
     memset(fresh, 0, sizeof *fresh);
-    if (!mnt_lock_live(m)) {
+    if (!mnt_lock_same(m, fs)) {                  /* DDR-954, DDR-1220 */
         kfree(o);
         kfree(fresh);
         return -EIO;
@@ -1960,13 +2027,14 @@ static int unlink_r(cap_t cap, int mnt, const char *path) {
      * specific errno out of SYS_UNLINK. vfs_rename below already split -ENOSYS
      * out this way (DDR-956), so this follows the file's own direction. */
     struct vfs_mount *m = mnt_get(mnt);
-    if (!m)
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs)
         return -ENODEV;                 /* mount gone before we looked */
-    if (!m->fs->unlink)
+    if (!fs->unlink)
         return -ENOSYS;                 /* fs has no unlink op */
     if (!cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;                  /* == -1, unchanged */
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     uint64_t uid = 0;
     int ucached = 0;
     struct vfs_file vf;
@@ -2029,13 +2097,14 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
     /* DDR-1080: same split as vfs_unlink above. -ENOSYS was already separate
      * (DDR-956); the mount-gone and capability cases were not. */
     struct vfs_mount *m = mnt_get(mnt);
-    if (!m)
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs)
         return -ENODEV;                 /* mount gone before we looked */
     if (!cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;                  /* == -1, unchanged */
-    if (!m->fs->rename)
+    if (!fs->rename)
         return -ENOSYS;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     int mi = (int)(m - g_mounts);
     /* DDR-1190 A3.11: write back, then drop. DDR-1213 P2b.4: before a held
      * destination is touched, so a failed write-back changes no name. */
@@ -2052,10 +2121,11 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
      * replaces nothing an open fd still reads. */
     uint64_t skey = 0, dlate = 0;
     int shave = 0, dorph = 0;
+    struct vfs_file dv;                   /* DDR-1218 §16.7 item 2: used below */
+    memset(&dv, 0, sizeof dv);
     if (m->fs->ident && m->fs->open) {
-        struct vfs_file sv, dv;
+        struct vfs_file sv;
         memset(&sv, 0, sizeof sv);
-        memset(&dv, 0, sizeof dv);
         int src = m->fs->open(m->ctx, old_path, &sv);
         if (src == 0) {
             sv.mnt = mnt;
@@ -2119,14 +2189,20 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
     }
     /* DDR-1213 P2b.3: the rename replaced the held destination's name in one
      * commit; its inode becomes an orphan now. A failed rename changed
-     * nothing. A destination closed meanwhile keeps its storage (as any SFS
-     * rename over an unheld file, until P5). */
+     * nothing. DDR-1218 §16.7 item 2: a destination closed meanwhile had its
+     * last close before it was an orphan, so nothing released it; release it
+     * here, as the unlink path above does (mount lock still held). */
     if (r == 0 && dorph) {
+        int orphaned = 0;
         uint64_t fl = spin_lock_irqsave(&g_ino_lk);
         struct vfs_inode *d = ino_find(m, dlate);
-        if (d)
+        if (d) {
             ino_orphan(m, d);
+            orphaned = 1;
+        }
         spin_unlock_irqrestore(&g_ino_lk, fl);
+        if (!orphaned)
+            m->fs->release(m->ctx, &dv);
     }
     /* DDR-1213 P2b: a FAT32 rename moves the entry, so the file's ident
      * changes; a referenced inode follows it to the new key and entry. */
@@ -2158,13 +2234,14 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
  * cached miss cannot hide the new name (L5). */
 static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     struct vfs_mount *m = mnt_get(mnt);
-    if (!m)
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs)
         return -ENODEV;
     if (!cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
-    if (!m->fs->link)
-        return m->fs->create ? -EPERM : -EROFS;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!fs->link)
+        return fs->create ? -EPERM : -EROFS;
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     nc_drop(m, (int)(m - g_mounts), new_path);   /* V14: not here */
     int r = m->fs->link(m->ctx, old_path, new_path);
     tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3, A6.8 item 4 */
@@ -2172,11 +2249,32 @@ static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path
     return r;
 }
 
+/* DDR-1218 A10 (§17.1): a directory. The new name's cache entry is dropped
+ * first, so a cached miss cannot hide it. */
+static int mkdir_r(cap_t cap, int mnt, const char *path, uint32_t mode) {
+    struct vfs_mount *m = mnt_get(mnt);
+    if (!m)
+        return -ENODEV;
+    if (!cap_ok(cap, CAP_FS_WRITE))
+        return -EPERM;
+    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!m->fs->mkdir) {                  /* DDR-1218 §17.7 item 2: under the lock */
+        mnt_unlock(m);
+        return -ENOSYS;
+    }
+    nc_drop(m, (int)(m - g_mounts), path);
+    int r = m->fs->mkdir(m->ctx, path, mode);
+    tc_drop_mount((int)(m - g_mounts));
+    mnt_unlock(m);
+    return r;
+}
+
 int vfs_links(const struct vfs_file *f) {
     struct vfs_mount *m = mnt_get(f->mnt);
-    if (!m || !m->fs->links)
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs || !fs->links)
         return 1;
-    if (!mnt_lock_live(m)) return 1;
+    if (!mnt_lock_same(m, fs)) return 1;
     int n = m->fs->links(m->ctx, f);
     mnt_unlock(m);
     return n >= 0 ? n : 1;                /* DDR-1218 §15.9 item 7: 0 stays 0 */
@@ -2218,9 +2316,10 @@ int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
 
 static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {
     struct vfs_mount *m = mnt_get(mnt);
-    if (!m || !m->fs->readdir || !cap_ok(cap, CAP_FS_READ))
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs || !fs->readdir || !cap_ok(cap, CAP_FS_READ))
         return -1;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     int r = m->fs->readdir(m->ctx, path, index, name, size);
     mnt_unlock(m);
     return r;
@@ -2268,7 +2367,7 @@ int vfs_unmount(int mnt) {
     m->ctx  = 0;
     m->used = 0;
     mp_unbind(mnt);                       /* DDR-1213 P4.1 */
-    m->fs   = 0;
+    __atomic_store_n(&m->fs, 0, __ATOMIC_RELEASE);   /* DDR-1220 */
     m->bd   = 0;
     mnt_unlock(m);
     return 0;
@@ -2276,9 +2375,10 @@ int vfs_unmount(int mnt) {
 
 int vfs_txn_begin(cap_t cap, int mnt) {
     struct vfs_mount *m = mnt_get(mnt);
-    if (!m || !m->fs->txn_begin || !cap_ok(cap, CAP_FS_WRITE))
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs || !fs->txn_begin || !cap_ok(cap, CAP_FS_WRITE))
         return -1;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     if (g_pc) {
         /* DDR-1190 A3.17: write the mount's deferred writes back first, so
          * none of them is pulled into the transaction; on an error no
@@ -2296,9 +2396,10 @@ int vfs_txn_begin(cap_t cap, int mnt) {
 
 int vfs_txn_commit(cap_t cap, int mnt) {
     struct vfs_mount *m = mnt_get(mnt);
-    if (!m || !m->fs->txn_commit || !cap_ok(cap, CAP_FS_WRITE))
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs || !fs->txn_commit || !cap_ok(cap, CAP_FS_WRITE))
         return -1;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     if (g_pc) {
         /* A3.17: the transaction's buffered appends are written inside it
          * (SFS holds the superblock to the commit); on an error the
@@ -2316,9 +2417,10 @@ int vfs_txn_commit(cap_t cap, int mnt) {
 
 int vfs_txn_abort(cap_t cap, int mnt) {
     struct vfs_mount *m = mnt_get(mnt);
-    if (!m || !m->fs->txn_abort || !cap_ok(cap, CAP_FS_WRITE))
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs || !fs->txn_abort || !cap_ok(cap, CAP_FS_WRITE))
         return -1;
-    if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     if (g_pc) pc_drop((int)(m - g_mounts), 0, 0);   /* A3.2; A3.17: buffers too */
     int r = m->fs->txn_abort(m->ctx);
     nc_clear((int)(m - g_mounts));        /* DDR-1213 P3.1: may undo a create */
@@ -2428,13 +2530,16 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
         return n;
     }
     if (op == VFS_PC_FSKIND) {                               /* DDR-1213 P2b */
-        const char *n = m->fs->name;
+        const struct vfs_fs_ops *fs = mnt_fs(m);   /* DDR-1220 A1 item 2 */
+        const char *n = fs ? fs->name : 0;
         return n && name_eq(n, "fat32") ? 1 : n && name_eq(n, "sfs") ? 2 : 0;
     }
     if (op == VFS_PC_NCWATCH) {                              /* P3.1 */
-        if (!nc_on(m) || !m->fs->ident)
+        if (!mnt_lock_live(m)) return -EIO;        /* DDR-1220 A1 item 3 */
+        if (!nc_on(m) || !m->fs->ident) {
+            mnt_unlock(m);
             return -ENOSYS;
-        if (!mnt_lock_live(m)) return -EIO;
+        }
         g_nc_watch[f->mnt] = fkey(m, f);
         g_nc_looks[f->mnt] = 0;
         g_nc_hits[f->mnt] = 0;
@@ -2455,17 +2560,21 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
     if (op == VFS_PC_E4EXT) {                                /* DDR-1218 A7 */
         if (!probe_enabled("ext4w") && !probe_enabled("ext4w3"))
             return -EPERM;
-        if (!m->fs->name || !name_eq(m->fs->name, "ext4"))
+        if (!mnt_lock_live(m)) return -EIO;        /* DDR-1220 A2 item 2 */
+        if (!m->fs->name || !name_eq(m->fs->name, "ext4")) {
+            mnt_unlock(m);
             return -ENOSYS;
-        if (!mnt_lock_live(m)) return -EIO;
+        }
         long n = ext4_probe_extents(m->ctx, f);
         mnt_unlock(m);
         return n;
     }
     if (op == VFS_PC_FREE) {
-        if (!m->fs->free_units)
+        if (!mnt_lock_live(m)) return -EIO;        /* DDR-1220 A2 item 2 */
+        if (!m->fs->free_units) {
+            mnt_unlock(m);
             return -ENOSYS;
-        if (!mnt_lock_live(m)) return -EIO;
+        }
         long n = m->fs->free_units(m->ctx);
         mnt_unlock(m);
         return n;

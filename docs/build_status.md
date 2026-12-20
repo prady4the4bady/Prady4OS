@@ -8981,6 +8981,25 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not verified on
   real hardware.
 
+## 2026-12-19 — DDR-1218 P3b (ext4 directories; Amendment 10)
+
+- New system call `SYS_MKDIR` (136) and an optional VFS `mkdir` op; FAT32,
+  SFS and pdrive have none (`-ENOSYS`). New errno `ENOTEMPTY` (39).
+- ext4 `mkdir` (DDR-1218 §17.2): a new inode (`S_IFDIR`, links 2), one
+  directory block with `.` and `..` and the tail checksum,
+  `bg_used_dirs_count` raised, the parent's link count raised (kept at 1 at
+  65000, `dir_nlink`) and its entry (file type 2). One transaction.
+- ext4 `unlink` of a directory follows the `SYS_UNLINK` contract (DDR-744):
+  an empty directory is removed (its blocks and inode freed,
+  `bg_used_dirs_count` and the parent's link count lowered); a non-empty one
+  is `-ENOTEMPTY`. No revoke record (§17.2: each transaction is checkpointed
+  before the next).
+- `smoke-fs-ext4w`: guest arms M1, M2, M3, M3B, M4; host strings H15
+  (`Directories count wrong for group`) and H16 (`'..' in `), also in R2's
+  and O3's lists; host arm K5. Mutants W39 to W44 aim at these arms (§17.4).
+- `kernel.bin` 1,835,584 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
 ## 2026-12-19 — DDR-1218 §15.9 (CodeRabbit findings on #222)
 
 - A last-link unlink, held or not, first checks that the inode can be
@@ -9060,6 +9079,90 @@ QEMU (TCG) only, not verified on real hardware.
 - Local: `smoke-schedclass` PASS, `[sched] C min_us=2076 max_us=4417
   ms4=49,1,0,0`; hygiene 11/11; zero warnings; `kernel.bin` unchanged at
   1,831,488 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §16.7 (review findings on #224)
+
+- `ext4_link` returns `-EIO`, not `-ENOENT`, when the source lookup failed
+  on a block read (`c->lkerr`).
+- `rename_r` releases a held destination whose last close came between the
+  preflight and the rename (no inode left to orphan), as the unlink path
+  already does; its storage no longer waits for the next mount.
+- Not gated (needs block-device fault injection, or a close timed into the
+  window between preflight and rename). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-20 — DDR-1218 §17.7 (review findings on #228)
+
+- `ext4_unlink` refuses a last component of `.` (`-EINVAL`) or `..`
+  (`-ENOTEMPTY`) before reading any entry; `unlink("/MD/.")` freed `MD`.
+- `mkdir_r` reads the `mkdir` op only after `mnt_lock_live`; the same order
+  in six merged VFS functions is recorded in §17.7 item 2, not fixed here.
+- Directory removal refuses an external xattr block (`-EFBIG`), as
+  `e4_reclaim_ok` does for files.
+- `mkdir` refuses a parent at 65000 links (`-EMLINK`), leaves a parent at 1
+  at 1, and never writes the `dir_nlink` value 1 (non-indexed parents only).
+- `mkdir` drops trailing `/` before resolving the new name.
+- Not gated (§17.7 gives each reason). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-20 — DDR-1218 §17.8 (review findings on #228, second pass)
+
+- `e4_dir_empty` and P2b's `e4_dir_at` refuse a directory-entry span shorter
+  than the 12-byte header before reading it (`-EIO` and `-2`, their existing
+  answers for a malformed block). A record of `rec_len` 4092 in a 4096-byte
+  block no longer leads to a header read past the block.
+- §17.2's journal bounds for `mkdir` and directory removal are stated as
+  single-group accounting; `E4J_MAX` is the limit. Text only.
+- Not gated (needs a malformed directory block). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §17.9 (review findings on #228, third pass)
+
+- `vfs_unlink` refuses a path whose last component is `.` (`-EINVAL`) or
+  `..` (`-ENOTEMPTY`) before `vfs_route` normalises it away; trailing `/` is
+  skipped. `unlink("/ext4/MD/.")` no longer removes an empty `MD`. Through
+  `SYS_UNLINK` both read `-ENOENT`, as before.
+- ext4 `mkdir` checks the parent's 65000-link limit after the duplicate-name
+  scan, so an existing name answers `-EEXIST` under a full parent.
+- Gated: new arm M5 in `smoke-fs-ext4w` (`PRADYOS_E4W_M5 dot=-2 kept=-17 .`),
+  mutant W44b. Not gated: the `..` case (vacuous through the route) and the
+  `-EMLINK` order. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1220 (VFS reads a mount's driver table once, live-checked)
+
+- `mnt_fs(m)` loads `m->fs` once (acquire); `mnt_lock_same(m, fs)` is
+  `mnt_lock_live` plus "the table is still `fs`". Fourteen entry points
+  (`open_r`, `create_r`, `vfs_read`, `vfs_truncate`, `vfs_write`,
+  `vfs_write_prepaid`, `unlink_r`, `rename_r`, `link_r`, `vfs_links`,
+  `readdir_r`, `vfs_txn_begin`, `vfs_txn_commit`, `vfs_txn_abort`) check
+  their op on the loaded table and lock with `mnt_lock_same`; a table of 0
+  gets the answer a missing mount already got.
+- `vfs_fs_name`, `vfs_ident`, `vfs_shared_write` and `vfs_mount_point` use
+  the one load; `vfs_mount`, `vfs_mount_named` and `vfs_unmount` store the
+  field atomically.
+- Not gated (a cross-CPU race with an unmount). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-20 — DDR-1220 Amendment 1 (Codex on #230)
+
+- `open_desc_r` (every `open` and `open(O_CREAT)`) loads the mount's driver
+  table once and takes `mnt_lock_same`, as §3's entry points do. It was
+  missed by the first scan.
+- `vfs_pcache_probe`: `VFS_PC_FSKIND` reads the table once and answers 0
+  for a missing one; `VFS_PC_NCWATCH` takes the lock before testing the
+  table. Both are test-only ops.
+- Re-audited by call site: all 24 `mnt_get` calls. Not gated (§4). QEMU
+  (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1220 Amendment 2 (CodeRabbit on #230)
+- `vfs_mount` and `vfs_mount_virtual` publish the driver table last (release
+  store after `ctx` and `used`), so an unlocked reader that acquires the new
+  table also sees its `ctx`; `vfs_mount` still stores it before `mp_bind`.
+- `mnt_lock_live` also refuses a slot whose table is not yet published, so
+  every `m->fs` read under the lock stays non-NULL.
+- `vfs_pcache_probe`: `VFS_PC_E4EXT` and `VFS_PC_FREE` take the lock before
+  reading the table (test-only ops). Re-audited by read site.
+- Not gated (§4). QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-20 — DDR-1219 P1 (C2.3 item 4: TRIM)
 
