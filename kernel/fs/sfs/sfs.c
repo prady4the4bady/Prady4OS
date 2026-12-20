@@ -2343,11 +2343,7 @@ static uint64_t sfs_snapshot(struct sfs_ctx *c) {
     c->snapshots[c->snapshot_count].id   = id;
     c->snapshots[c->snapshot_count].root = c->root_btree;
     c->snapshot_count++;
-    if (sfs_publish(c, 0, SFS_CRASH_NONE) != 0) {   /* DDR-1213 P2a */
-        c->snapshot_count--;        /* P2a.2: an unpublished snapshot is not kept */
-        return 0;
-    }
-    return id;
+    return id; /* MUTANT SN3: create does not publish the superblock */
 }
 
 /* Open a file as it existed in snapshot `snap_id` (read-only). */
