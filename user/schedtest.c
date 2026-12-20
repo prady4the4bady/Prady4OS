@@ -395,6 +395,8 @@ static void arm_b(void) {
 static void arm_c(void) {
     const struct vdso *v = (const struct vdso *)VDSO_USER_VA;
     long early = 0, slept = 0, nowall = 0;
+    long hb[4] = { 0, 0, 0, 0 };                    /* A9: <4, 4-8, 8-12, >=12 ms */
+    uint64_t mn = ~0ull, mx = 0;
     long pinned = pin(C_CPU);
     for (int i = 0; i < C_TRIES; i++) {
         struct ts req = { 0, (long)C_NS };
@@ -408,9 +410,15 @@ static void arm_c(void) {
             if (d < C_LATE) early++;
             if (w1 == w0) nowall++;
         }
+        uint64_t b = d / C_LATE;                    /* A9: data only */
+        hb[b < 3 ? b : 3]++;
+        if (d < mn) mn = d;
+        if (d > mx) mx = d;
     }
     nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
     say("[sched] C early=%d of %d slept=%d nowall=%d\n", early, (long)C_TRIES, slept, nowall);
+    say("[sched] C min_us=%d max_us=%d ms4=%d,%d,%d,%d\n", (long)(mn / 1000), (long)(mx / 1000),
+        hb[0], hb[1], hb[2], hb[3]);
     say("PRADYOS_SCHED_C early_ok=%d pin_ok=%d\n", (long)(early >= C_MIN), pinned);
 }
 
