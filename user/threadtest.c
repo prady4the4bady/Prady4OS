@@ -171,6 +171,7 @@ struct shared {
     volatile long a_store;     /* arm A (unused since DDR-1181 §4.1) */
     volatile uint64_t a_page;  /* arm A: a MAP_PRIVATE page of the creator */
     volatile long midcopy;     /* arm G: -EFAULTs that left bytes written     */
+    volatile long gms;         /* arm G: how long the copier ran, ms          */
     volatile long lcpu;        /* D/E: the loop thread's CPU (DDR-1181 §4.3)   */
     volatile long ccpu;        /* D/E: the operating thread's CPU, at the op   */
     volatile long placed;      /* D/E/M: the trial proved the sibling ran in
@@ -311,8 +312,15 @@ __attribute__((noreturn, force_align_arg_pointer)) static void t_copier(long arg
      * leaves A's tail written. A's tail is zeroed before every copy. */
     volatile unsigned char *a = (volatile unsigned char *)s->page;
     pin(CPU_OP);                         /* DDR-1186: the toggler is on CPU_LOOP */
-    uint64_t end = now() + 1500 * MS;
-    while (now() < end) {
+    /* DDR-1181 §4.9: at least 1500 ms, then on until the first mid-copy
+     * fault, never past 6000 ms. What passes is unchanged. */
+    uint64_t t0 = now();
+    uint64_t end = t0 + 1500 * MS;
+    uint64_t hard = t0 + 6000 * MS;
+    for (;;) {
+        uint64_t t = now();
+        if (t >= hard) break;
+        if (t >= end && s->midcopy >= 1) break;
         for (int i = 256; i < 4096; i++) a[i] = 0;
         if (nsi(SYS_DMESG, (long)s->page + 256, 4096, 0) == -EFAULT) {
             s->efault++;
@@ -320,6 +328,7 @@ __attribute__((noreturn, force_align_arg_pointer)) static void t_copier(long arg
                 if (a[i]) { s->midcopy++; break; }
         }
     }
+    s->gms = (long)((now() - t0) / MS);
     s->gdone = 1;
     texit();
 }
@@ -438,7 +447,7 @@ __attribute__((noreturn)) static void child_tlb(struct shared *s, int write) {
 
 static void clear(struct shared *s) {
     s->go = s->done = s->count = s->late = s->poison = s->efault = s->gdone = 0;
-    s->midcopy = s->placed = 0;
+    s->midcopy = s->placed = s->gms = 0;
     s->lcpu = -1;
     s->ccpu = -2;
 }
@@ -922,8 +931,9 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }
     }
-    long survived = reap(gp, 5000);
-    say("[thread] G efault=%d midcopy=%d\n", (long)(s->efault), (long)(s->midcopy));
+    long survived = reap(gp, 8000);      /* DDR-1181 §4.9: the copier may run 6000 ms */
+    say("[thread] G efault=%d midcopy=%d ms=%d\n", (long)(s->efault), (long)(s->midcopy),
+        (long)(s->gms));
     say("PRADYOS_THREAD_G survived=%d midcopy_ok=%d\n", (long)(survived),
         (long)(s->midcopy >= 1));
 
