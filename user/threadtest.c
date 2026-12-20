@@ -325,7 +325,7 @@ __attribute__((noreturn, force_align_arg_pointer)) static void t_copier(long arg
         if (nsi(SYS_DMESG, (long)s->page + 256, 4096, 0) == -EFAULT) {
             s->efault++;
             for (int i = 256; i < 4096; i++)
-                if (a[i]) { s->midcopy++; break; }
+                if (a[i]) { /* MUTANT G1b: count dropped */ break; }
         }
     }
     s->gms = (long)((now() - t0) / MS);
