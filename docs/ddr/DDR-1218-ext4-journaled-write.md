@@ -962,7 +962,7 @@ R2's and O3's forbidden lists gain H17's string.
 | Mutant | Change | Target arm |
 |---|---|---|
 | W45 | conversion leaves the inode header at depth 0 | X1 |
-| W46 | an append into an existing leaf leaves the leaf out of the transaction | X1B (`ext=5`) |
+| W46 | an append into an existing leaf leaves the leaf out of the transaction | X1B (`ext=5`; observed in CI run 50667638862: X1B's write fails `-5` before the line prints, the same arm) |
 | W47 | the leaf's tail checksum is not recomputed | H17 |
 | W48 | conversion does not add the leaf to `i_blocks` | H5 |
 | W49 | the full-leaf check is removed | E2X |
