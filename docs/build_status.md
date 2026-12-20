@@ -9092,3 +9092,14 @@ QEMU (TCG) only, not verified on real hardware.
 - `mkdir` drops trailing `/` before resolving the new name.
 - Not gated (§17.7 gives each reason). QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-20 — DDR-1218 §17.8 (review findings on #228, second pass)
+
+- `e4_dir_empty` and P2b's `e4_dir_at` refuse a directory-entry span shorter
+  than the 12-byte header before reading it (`-EIO` and `-2`, their existing
+  answers for a malformed block). A record of `rec_len` 4092 in a 4096-byte
+  block no longer leads to a header read past the block.
+- §17.2's journal bounds for `mkdir` and directory removal are stated as
+  single-group accounting; `E4J_MAX` is the limit. Text only.
+- Not gated (needs a malformed directory block). QEMU (TCG) only, not
+  verified on real hardware.

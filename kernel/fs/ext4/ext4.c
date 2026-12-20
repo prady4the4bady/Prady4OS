@@ -1436,6 +1436,8 @@ static int e4_dir_at(const uint8_t *b, uint32_t bs, int mode, const char *name,
     uint32_t off = 0, end = bs - 12;
     int pv = -1;
     while (off < end) {
+        if (end - off < 12)                        /* §17.8 item 1 */
+            return -2;
         uint32_t ino = rd32(b, (int)off);
         uint16_t rec = rd16(b, (int)off + 4);
         uint8_t nl = b[off + 6];
@@ -1675,6 +1677,8 @@ static int e4_dir_empty(struct ext4_ctx *c, const uint8_t *in, uint8_t *s) {
             return -EIO;
         uint32_t off = 0, end = e4_dtail_ok(s, bs) ? bs - 12 : bs;
         while (off < end) {
+            if (end - off < 12)                    /* §17.8 item 1 */
+                return -EIO;
             uint32_t ino = rd32(s, (int)off);
             uint16_t rec = rd16(s, (int)off + 4);
             uint8_t nl = s[off + 6];
