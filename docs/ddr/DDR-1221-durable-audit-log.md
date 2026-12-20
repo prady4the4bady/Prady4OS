@@ -29,27 +29,29 @@ Checklist: C2.3 "durable on-disk audit log (unblocked by SFS large files)".
 | 8 | `uint64_t timestamp` | as in the ring |
 | 16 | `uint32_t agent_pid` | as in the ring |
 | 20 | `uint32_t action_type` | as in the ring |
-| 24 | `uint64_t action_id` | as in the ring; the lost count in a gap record; the boot number in a header |
+| 24 | `uint64_t action_id` | as in the ring; the lost count in a gap record; in a header, its own record index in the file |
 | 32 | `uint32_t result` | as in the ring |
 | 36 | `uint32_t kind` | 0 entry, 1 boot header, 2 gap |
-| 40 | `uint8_t chain[32]` | the ring's chain value; in a header, the file's last chain value before this boot |
+| 40 | `uint8_t chain[32]` | the log's chain value as of this record: an entry's own; in a header or a gap, the value before it |
 | 72 | `uint64_t magic` | `0x31474F4C54445541` ("AUDTLOG1") |
 
 - **Entry** (`kind 0`): the ring entry, its sequence and its chain value, byte for byte.
-- **Boot header** (`kind 1`): the first record a boot appends. Its `chain` is the last chain value already in the file (32 zero bytes for a new file), and `action_id` is the previous header's boot number plus one. It links each boot's segment to the one before it, so removing a whole middle segment breaks a link.
-- **Gap** (`kind 2`): written when the ring wrapped past entries the flusher had not yet written. `action_id` is the number lost. The next entry cannot chain onto anything in the file, so verification re-anchors at its stored chain value. This is the same honest limit as `aether_audit_verify` after a wrap (DDR-842), made visible on disk.
+- **Boot header** (`kind 1`): the first record a boot appends. Its `chain` is the last record's `chain` already in the file (32 zero bytes for a new file), and `action_id` is its own record index. The chain links each boot's segment to the one before it, and the index shows any record removed before the header. A boot number would need a backward scan for the previous header; the index needs only the file size.
+- **Gap** (`kind 2`): written when the ring wrapped past entries the flusher had not yet written. `action_id` is the number lost, and `chain` is the value before the gap. The next entry cannot chain onto anything in the file, so verification re-anchors at its stored chain value. This is the same honest limit as `aether_audit_verify` after a wrap (DDR-842), made visible on disk.
 
 ### 2.3 The flusher
 
-1. **Mount time.** After `/persist` mounts, `auditlog_init` opens or creates `AUDIT.LOG`, reads its last record (the file size is a multiple of 80; a torn tail of fewer than 80 bytes is ignored and reported once on serial), and appends the boot header. Its cursor starts at sequence 1 of this boot.
+1. **Mount time.** After `/persist` mounts, `auditlog_init` opens or creates `AUDIT.LOG`, reads its last record's `chain`, and appends the boot header. Its cursor starts at sequence 1 of this boot.
+   - **A torn tail** (a size that is not a multiple of 80, from a crash inside a write) cannot be cut off: [Certain] SFS is append-only (`sfs_write` refuses any offset but the size, DDR-1219 §8.8). The flusher pads it with zero bytes to the next record boundary and prints `[auditlog] torn tail padded` once. Verification accepts a slot without the magic only directly before a boot header, and counts it as torn.
 2. **`auditlog_flush()`.** Under a flusher mutex (the VFS sleeps, so not the ring's spinlock):
+   - first `vfs_fsync` the kernel's handle and re-open the file, so the write offset is the file's real size. [Certain] In P1 a task may append to the file (§2.5); the kernel's cached size would then be stale, and a write at a stale offset is refused by append-only SFS. A task that appends between the re-open and the write makes that flush fail; the cursor does not move and the next flush retries;
    - copy up to 64 entries from the cursor, with their chain values, under the ring lock (the DDR-1098 cursor arithmetic, reused);
    - if the first entry returned is later than the cursor, append a gap record first;
    - append the records with one `vfs_write_prepaid` at the end of the file, advance the cursor, and repeat until caught up. Not `vfs_write`: [Certain] `vfs_write` charges the calling task's ADR-032 write bucket (`current_thread->fs_write_budget`), and `SYS_SYNC` runs the flush in the caller's context. A task with an empty bucket would then stop audit records reaching the disk just by calling sync, and an agent's bucket would pay for the kernel's log. `vfs_write_prepaid` is the existing write-back path without the bucket (DDR-1178 A4);
    - then `vfs_fsync` the file, so a flush that returned is on the disk.
 3. **Triggers.**
    - `SYS_SYNC` (127) calls `auditlog_flush()` before `vfs_sync_all()`. "Sync" therefore includes the audit log, and a test can make a flush happen at a known point.
-   - A kernel thread calls it every 5 seconds (`AUDITLOG_PERIOD_TICKS`), so records reach the disk without anyone asking.
+   - A kernel thread calls it every 5 seconds (`AUDITLOG_PERIOD_TICKS`), so records reach the disk without anyone asking. It is not started when the probe `auditlog1` is enabled (DDR-804 opt-in): boot 1 of the gate then flushes only at the probe's syncs, so A1 to A3 do not depend on when the thread runs. Boot 2 starts it, and A6 gates it.
 4. **No `/persist`.** Without a durable volume the flusher stays off and the boot prints `[auditlog] off: no /persist`. The ring works as before.
 
 ### 2.4 Verification is a ring-3 tool
@@ -76,8 +78,9 @@ A fresh `mkfs_sfs` image in the `QEMU_SFS2` slot, as `smoke-trim` and `smoke-sna
 |---|---|---|---|
 | A1 | 1 | `PRADYOS_AUDLOG_A1 mine=1 .` | after `SYS_VERIFY_AUDIT` then `SYS_SYNC`, the file holds an `AR_AUDIT_READ` entry whose `agent_pid` is the probe's own pid |
 | A2 | 1 | `PRADYOS_AUDLOG_A2 segs=1 bad=-1 .` | the whole file verifies, one segment, chained from zero |
-| A3 | 1 | `PRADYOS_AUDLOG_A3 mine=2 dup=0 .` | a second verify then sync adds the second entry; no sequence appears twice |
+| A3 | 1 | `PRADYOS_AUDLOG_A3 mine=2 dup=0 .` | a second verify then sync adds exactly the second entry; no sequence appears twice in the file |
 | A4 | 2 | `PRADYOS_AUDLOG_A4 old=1 segs=2 link=1 bad=-1 .` | boot 1's entry (pid saved in `/persist/PID.TXT`) is still in the file; after a sync the file has two segments and the header link holds |
+| A6 | 2 | `PRADYOS_AUDLOG_A6 mine=1 .` | a `SYS_VERIFY_AUDIT` with no sync, then a 7-second sleep: the periodic thread has flushed the entry |
 | A5 | 2 | `PRADYOS_AUDLOG_A5 forged=bad .` | the probe appends one 80-byte entry with a wrong chain; verification now reports a bad index at that record |
 
 - The arms run in the order shown. `AUDITTEST FAIL` is forbidden in both boots.
@@ -86,29 +89,31 @@ A fresh `mkfs_sfs` image in the `QEMU_SFS2` slot, as `smoke-trim` and `smoke-sna
 
 ### 3.1 Vacuity, written before the code
 
-On `dev/phase1` no file is written, so `AUDIT.LOG` does not exist. A1 prints `mine=0` and fails; A2 prints `segs=0`; A3 prints `mine=0`; A4 prints `old=0 segs=0`. A5 appends to a file it creates and finds one bad record, so it **passes**; A5 gets its strength from mutant L5.
+On `dev/phase1` no file is written, so `AUDIT.LOG` does not exist. A1 prints `mine=0` and fails; A2 prints `segs=0`; A3 prints `mine=0`; A4 prints `old=0 segs=0`; A6 prints `mine=0`. A5 appends to a file it creates and finds one bad record, so it **passes**; A5 gets its strength from mutant L5.
 
 ## 4. Mutants (P1), each on its own arm
 
 | Mutant | Change | Target arm |
 |---|---|---|
-| L1 | `SYS_SYNC` does not call `auditlog_flush` | A1 (`mine=0`: the periodic flush has not run yet; see §4.1) |
+| L1 | `SYS_SYNC` does not call `auditlog_flush` | A1 (`mine=0`: boot 1 has no periodic thread) |
 | L2 | the record's chain is written as 32 zero bytes | A2 (`bad=0`) |
-| L3 | the cursor is not advanced after a write | A3 (`dup=1`) |
+| L3 | each flush starts from sequence 1 instead of the kept cursor | A3 (`mine=3`, `dup` > 0: the second sync rewrites what the first wrote) |
 | L4 | the boot header carries 32 zero bytes, not the file's last chain | A4 (`link=0`) |
-| L5 | `auditverify`'s chain comparison always matches | A5 (`forged=ok`) |
+| L5 | the probe's chain comparison always matches | A5 (`forged=ok`) |
+| L6 | the periodic thread is never started | A6 (`mine=0`) |
 
-### 4.1 Timing risk in L1, stated before it is run
+### 4.1 Timing
 
-[Guessing] Boot 1's probe runs within about 2 s of `/persist` mounting, inside the 5-second period, so the periodic flush should not have run when A1 reads the file. If a CI run shows L1 green because the thread flushed first, the period moves to a probe-controlled value (`QEMU_PROBES=auditslow` stretches it to 60 s), recorded as a correction, never by loosening A1.
+- L1 and L3 depend on boot 1 having no periodic flush, which is why `auditlog1` keeps the thread off (§2.3).
+- A6 sleeps 7 seconds for a 5-second period. [Guessing] TCG keeps the 100 Hz tick close to wall time in these gates (`[hb] t=500` lines every 5 s of boot). If a CI run shows A6 red on the correct code, the sleep grows; A6's expected line does not change.
 
 ## 5. Size and not gated
 
 - Size: [Guessing] about 3 KiB of `kernel.bin` (the flusher, the reader and the thread). `audittest` lives in the probe pack.
 - Not gated:
-  - a torn tail (a crash inside a flush): no gate can crash mid-write on SFS;
+  - a torn tail and its padding (a crash inside a flush): no gate can crash mid-write on SFS;
+  - a task appending between the flusher's re-open and its write;
   - the gap record: a gate would have to wrap the ring between flushes;
-  - the periodic thread on its own (A1 uses `SYS_SYNC` deliberately);
   - the `[auditlog] off` path (every gate boot that uses it attaches `/persist`).
 
 ## 6. Stop-list check
