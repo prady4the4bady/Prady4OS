@@ -9033,3 +9033,18 @@ QEMU (TCG) only, not verified on real hardware.
   preflight open returns either.
 - Not gated (no such file in the gate image, no block-device fault
   injection). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1181 §4.9 (`smoke-thread` arm G gets a bounded retry window)
+
+- Arm G read `midcopy=0` on four runs whose changes never reach
+  `smoke-thread`, the latest the dev/phase1 push run for `ed5e5f4`
+  (run 50516843819). The copier copied for a fixed 1500 ms, and a mid-copy
+  fault is a race between two pinned threads that nothing makes happen.
+- The copier now copies for at least 1500 ms, then stops at the first
+  mid-copy fault or at 6000 ms. `reap` waits 8000 ms. The ungated line adds
+  `ms=`. The gated line and the sentinel are unchanged.
+- Mutants T8 (no uaccess fixup: the first mid-copy fault panics) and G1
+  (a 1 ms window) aim at arm G.
+- Local: `smoke-thread` twice (`midcopy=55 ms=1500`, `midcopy=98 ms=1500`),
+  `smoke-shell`, hygiene pass. `kernel.bin` 1,819,200 B (unchanged). QEMU
+  (TCG) only, not verified on real hardware.
