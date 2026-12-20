@@ -192,7 +192,7 @@ static const uint8_t *e4_leaf_get(struct ext4_ctx *c, uint64_t pb) {
         if (c->j.home[i] == pb)
             lf = (const uint8_t *)(uintptr_t)c->j.pg[i];
     if (!lf) {
-        if (c->leafpb != pb) {
+        if (c->leafpb != pb || !c->j.on) {         /* §18.12 fix 2: cache only when writable */
             c->leafpb = 0;
             if (e4_read_block(c, pb, (void *)(uintptr_t)c->leafbuf) != 0)
                 return 0;
@@ -1239,6 +1239,11 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
     for (uint64_t lb = onb; lb < nnb; lb++)
         if (e4_bmap_x(c, in, (uint32_t)lb, 0))
             goto fail;                             /* mapped past the size */
+    if (osize % bs && nsize > osize) {             /* §18.12 fix 1a (W62: drop) */
+        int un = 0;                                /* the old last block's tail is zeroed */
+        if (!e4_bmap_x(c, in, (uint32_t)(onb - 1), &un) || un)
+            goto fail;                             /* a hole or uninitialised */
+    }
     r = -ENOSPC;
     if (nnb - onb > e4_sb_free(c))
         goto fail;
@@ -1269,6 +1274,8 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
         if (!wcov && !isnew && !tail)             /* W17: drop "&& !isnew" */
             continue;
         uint64_t pb = e4_bmap(c, in, (uint32_t)lb);
+        if (!pb)
+            goto fail;                             /* §18.12 fix 1b: never block 0 */
         uint64_t ws = off > bstart ? off - bstart : 0;
         uint64_t we = off + len < bstart + bs ? off + len - bstart : bs;
         if (isnew) {

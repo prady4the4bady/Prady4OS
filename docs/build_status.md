@@ -9244,3 +9244,17 @@ QEMU (TCG) only, not verified on real hardware.
   the 50 sleeps, read through the existing probe op 7. Data only; the
   sentinel and every assertion are unchanged. No kernel change. The arm C
   chunk stays BLOCKED. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.12 (CodeRabbit on #233)
+- `e4_grow_write` refuses with `-EFBIG` a growing write when the old size
+  ends inside a block that is unmapped or unwritten: the tail rule touched
+  that block, and a hole mapped to block 0, so the write landed in block 0
+  and reported success (predates P3c at depth 0, P2a). The data stage also
+  refuses with `-EIO` any block that maps to 0, as a backstop.
+- `e4_leaf_get` keeps a leaf across calls only on the mount that owns the
+  journal; a read-only second mount of the same disk re-reads the leaf.
+- `smoke-fs-ext4w`: arm U2 on a host-built `/HT.TXT` (4096 bytes, `i_size`
+  6144; the image build checks block 1 is a hole). The unfixed tree printed
+  `r=100 size=6244`. Mutant W62. The backstop alone and the leaf fix are
+  not gated. Every P3c mutant rebuilt as `mut/e4p3c6-*`. QEMU (TCG) only, not
+  verified on real hardware.

@@ -1242,7 +1242,16 @@ ext4w-image:
 	  [ "$$fb" -gt 0 ] 2>/dev/null && [ "$$ns" = "0" ] || \
 	  { echo "ext4w: FAIL /UN.TXT block $$lb is '$$m', non-S bytes $$ns"; exit 1; }; \
 	done
-	@echo "ext4w: $(EXT4W_IMG) (16 MiB, ext4 defaults, /W1.TXT /W2.TXT, empty /W3.TXT to /W6.TXT, /W7.TXT, full /D, depth-1 /XB.TXT, /XN.TXT, unwritten /UN.TXT)"
+	@:  # DDR-1218 §18.12 U2: /HT.TXT, 4096 'Q' then i_size 6144, so block 1 is a hole
+	@:  # that i_size reaches into. The build fails unless block 0 is mapped and block 1 is not.
+	head -c 4096 /dev/zero | tr '\000' Q > build/e4w-ht.bin
+	printf 'write build/e4w-ht.bin /HT.TXT\nsif /HT.TXT size 6144\n' > build/e4w-ht.cmd
+	debugfs -w -f build/e4w-ht.cmd $(EXT4W_IMG) > /dev/null 2>&1
+	m0=$$(debugfs -R "bmap /HT.TXT 0" $(EXT4W_IMG) 2>/dev/null); \
+	m1=$$(debugfs -R "bmap /HT.TXT 1" $(EXT4W_IMG) 2>/dev/null); \
+	  [ "$${m0%% *}" -gt 0 ] 2>/dev/null && [ "$$m1" = "0" ] || \
+	  { echo "ext4w: FAIL /HT.TXT block 0 is '$$m0', block 1 is '$$m1'"; exit 1; }
+	@echo "ext4w: $(EXT4W_IMG) (16 MiB, ext4 defaults, /W1.TXT /W2.TXT, empty /W3.TXT to /W6.TXT, /W7.TXT, full /D, depth-1 /XB.TXT, /XN.TXT, unwritten /UN.TXT, sparse-tail /HT.TXT)"
 
 # Kernel boot gate: proves the kernel boots and prints its sentinel. Deliberately
 # does NOT depend on the FAT image — the kernel gate must not fail just because a
@@ -1366,7 +1375,7 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	@: ---- boot 1: write, then crash after the commit of fchmod W2 0604
 	TIMEOUT_S=120 QEMU_PROBES=ext4w QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot1.log KEEP_SERIAL=1 \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_E1 mode=0600 r=0 .\nPRADYOS_E4W_E2 wr=4096 rd=ok .\nPRADYOS_E4W_G1 wr=10000 size=10000 rd=ok dfree=3 .\nPRADYOS_E4W_X2 rd=ok ext=340 depth=1 .\nPRADYOS_E4W_U1 size=32768 nz=0 .\nPRADYOS_E4W_G2 ext=4 dfree=8 .\nPRADYOS_E4W_X1 r=4096 ext=5 depth=1 dfree=2 .\nPRADYOS_E4W_X1B ext=6 depth=1 dfree=1 .\nPRADYOS_E4W_E2X r=-27 free=same .\nPRADYOS_E4W_X3 size=409600 ext=100 depth=1 dfree=-240 .\nPRADYOS_E4W_X4 size=4096 ext=1 depth=0 dfree=-6 .\nPRADYOS_E4W_G3 size=4096 dfree=-2 .\nPRADYOS_E4W_G4 size=6000 rd=zeros .\nPRADYOS_E4W_G5 off=12288 size=12289 gap=zeros .\nPRADYOS_E4W_N1 cr=0 wr=5000 rd=ok dfree=2 .\nPRADYOS_E4W_N2 r=0 open=-2 dfree=-2 .\nPRADYOS_E4W_N3 cr=0 dfree=1 .\nPRADYOS_E4W_N4 r=0 rd=ok held=0 closed=-1 .\nPRADYOS_E4W_K1 cr=0 ln=0 rd=ok .\nPRADYOS_E4W_K2 r=0 rd=ok dfree=0 .\nPRADYOS_E4W_K3 ln=-17 .\nPRADYOS_E4W_Q1 r=0 old=-2 rd=ok dfree=0 .\nPRADYOS_E4W_Q2 r=0 rd=ok dfree=-1 .\nPRADYOS_E4W_Q3 r=0 old=-2 rd=ok .\nPRADYOS_E4W_Q4 r=0 dfree=0 rd=ok closed=-1 .\nPRADYOS_E4W_M1 r=0 dfree=1 cr=0 .\nPRADYOS_E4W_M2 r=-17 .\nPRADYOS_E4W_M3 full=-2 kept=0 .\nPRADYOS_E4W_M5 dot=-2 kept=-17 .\nPRADYOS_E4W_M3B r=0 dfree=-1 gone=-2 .\nPRADYOS_E4W_M4 r=0 sub=0 .\nPRADYOS_E4W_M6 root=-17 sl=0 gn=-2 .\nPRADYOS_E4W_M6B fsl=-2 kept=0 .\nPRADYOS_E4W_ARMED r=0 .\n[ext4] crash-after-commit seq=')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_E1 mode=0600 r=0 .\nPRADYOS_E4W_E2 wr=4096 rd=ok .\nPRADYOS_E4W_G1 wr=10000 size=10000 rd=ok dfree=3 .\nPRADYOS_E4W_X2 rd=ok ext=340 depth=1 .\nPRADYOS_E4W_U1 size=32768 nz=0 .\nPRADYOS_E4W_U2 r=-27 size=6144 .\nPRADYOS_E4W_G2 ext=4 dfree=8 .\nPRADYOS_E4W_X1 r=4096 ext=5 depth=1 dfree=2 .\nPRADYOS_E4W_X1B ext=6 depth=1 dfree=1 .\nPRADYOS_E4W_E2X r=-27 free=same .\nPRADYOS_E4W_X3 size=409600 ext=100 depth=1 dfree=-240 .\nPRADYOS_E4W_X4 size=4096 ext=1 depth=0 dfree=-6 .\nPRADYOS_E4W_G3 size=4096 dfree=-2 .\nPRADYOS_E4W_G4 size=6000 rd=zeros .\nPRADYOS_E4W_G5 off=12288 size=12289 gap=zeros .\nPRADYOS_E4W_N1 cr=0 wr=5000 rd=ok dfree=2 .\nPRADYOS_E4W_N2 r=0 open=-2 dfree=-2 .\nPRADYOS_E4W_N3 cr=0 dfree=1 .\nPRADYOS_E4W_N4 r=0 rd=ok held=0 closed=-1 .\nPRADYOS_E4W_K1 cr=0 ln=0 rd=ok .\nPRADYOS_E4W_K2 r=0 rd=ok dfree=0 .\nPRADYOS_E4W_K3 ln=-17 .\nPRADYOS_E4W_Q1 r=0 old=-2 rd=ok dfree=0 .\nPRADYOS_E4W_Q2 r=0 rd=ok dfree=-1 .\nPRADYOS_E4W_Q3 r=0 old=-2 rd=ok .\nPRADYOS_E4W_Q4 r=0 dfree=0 rd=ok closed=-1 .\nPRADYOS_E4W_M1 r=0 dfree=1 cr=0 .\nPRADYOS_E4W_M2 r=-17 .\nPRADYOS_E4W_M3 full=-2 kept=0 .\nPRADYOS_E4W_M5 dot=-2 kept=-17 .\nPRADYOS_E4W_M3B r=0 dfree=-1 gone=-2 .\nPRADYOS_E4W_M4 r=0 sub=0 .\nPRADYOS_E4W_M6 root=-17 sl=0 gn=-2 .\nPRADYOS_E4W_M6B fsl=-2 kept=0 .\nPRADYOS_E4W_ARMED r=0 .\n[ext4] crash-after-commit seq=')" \
 	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] replay\n[ext4] read-only\n[ext4] journal aborted\n[ext4] release failed')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@: ---- DDR-1218 A8 N5: the close in N4 took its inode off the orphan list
@@ -1584,7 +1593,7 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	  case "$$t" in *"is marked in use"*) ;; *) echo "[ext4w] FAIL O5: inode $$ci was freed ($$t)"; exit 1;; esac; \
 	  [ "$$n" = "$$ci" ] || { echo "[ext4w] FAIL O5: the first orphan moved to $$n"; exit 1; }; \
 	  echo "[ext4w] O5 ok: inode $$ci is still in use and still the first orphan"
-	@echo "[ext4w] PASS: E1 E2 G1 X2 U1 G2 X1 X1B E2X X3 X4 G3 G4 G5 N1 N2 N3 N4 K1 K2 K3 Q1 Q2 Q3 Q4 M1 M2 M3 M3B M4 M6 M6B C1 N5 J1 H17 H9 H4 H12 H1 H7 H2 H3 H8 H15 H11 H5 H10 H13 H16 H14 H6 E3 E4 N6 K4 K5 K6 E7 J2 E6 E5 J3 J4 E8 R1 R2 O1 O2 O3 O4 O5"
+	@echo "[ext4w] PASS: E1 E2 G1 X2 U1 U2 G2 X1 X1B E2X X3 X4 G3 G4 G5 N1 N2 N3 N4 K1 K2 K3 Q1 Q2 Q3 Q4 M1 M2 M3 M3B M4 M6 M6B C1 N5 J1 H17 H9 H4 H12 H1 H7 H2 H3 H8 H15 H11 H5 H10 H13 H16 H14 H6 E3 E4 N6 K4 K5 K6 E7 J2 E6 E5 J3 J4 E8 R1 R2 O1 O2 O3 O4 O5"
 
 smoke-rootmount: $(IMG) fat-image sfs-image ext4-image
 	TIMEOUT_S=90 \
