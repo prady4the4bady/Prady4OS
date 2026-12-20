@@ -1985,7 +1985,7 @@ static int ext4_link(void *ctx, const char *old_path, const char *new_path) {
     uint8_t *din = (uint8_t *)(uintptr_t)dp, *s = (uint8_t *)(uintptr_t)sp;
     int isd = 0;
     uint32_t ino = e4_resolve(c, old_path, (uint8_t *)(uintptr_t)ip, &isd);
-    r = -ENOENT;
+    r = c->lkerr ? -EIO : -ENOENT;          /* §16.7 item 1 */
     if (!ino)
         goto out;
     r = -EPERM;
