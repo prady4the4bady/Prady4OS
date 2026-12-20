@@ -8987,12 +8987,15 @@ QEMU (TCG) only, not verified on real hardware.
   SFS and pdrive have none (`-ENOSYS`). New errno `ENOTEMPTY` (39).
 - ext4 `mkdir` (DDR-1218 §17.2): a new inode (`S_IFDIR`, links 2), one
   directory block with `.` and `..` and the tail checksum,
-  `bg_used_dirs_count` raised, the parent's link count raised (kept at 1 at
-  65000, `dir_nlink`) and its entry (file type 2). One transaction.
-- ext4 `unlink` of a directory follows the `SYS_UNLINK` contract (DDR-744):
-  an empty directory is removed (its blocks and inode freed,
-  `bg_used_dirs_count` and the parent's link count lowered); a non-empty one
-  is `-ENOTEMPTY`. No revoke record (§17.2: each transaction is checkpointed
+  `bg_used_dirs_count` raised, the parent's link count raised and its entry
+  (file type 2). One transaction. A parent already at 65000 links refuses
+  with `-EMLINK` (corrected after #228's review; see the DDR-1218 §17.7
+  entry below).
+- ext4 `unlink` of a directory: an empty directory is removed (its blocks
+  and inode freed, `bg_used_dirs_count` and the parent's link count lowered);
+  for a non-empty one the ext4 backend returns `-ENOTEMPTY`, and `SYS_UNLINK`
+  (DDR-744) returns `-ENOENT`, because `sys_unlink` maps every nonzero
+  backend result to `-ENOENT` (corrected after #228's review). No revoke record (§17.2: each transaction is checkpointed
   before the next).
 - `smoke-fs-ext4w`: guest arms M1, M2, M3, M3B, M4; host strings H15
   (`Directories count wrong for group`) and H16 (`'..' in `), also in R2's
@@ -9143,8 +9146,8 @@ QEMU (TCG) only, not verified on real hardware.
   in six merged VFS functions is recorded in §17.7 item 2, not fixed here.
 - Directory removal refuses an external xattr block (`-EFBIG`), as
   `e4_reclaim_ok` does for files.
-- `mkdir` refuses a parent at 65000 links (`-EMLINK`), leaves a parent at 1
-  at 1, and never writes the `dir_nlink` value 1 (non-indexed parents only).
+- `mkdir` refuses a parent at 65000 links (`-EMLINK`), leaves a parent
+  already at 1 unchanged, and never writes the `dir_nlink` value 1 (non-indexed parents only).
 - `mkdir` drops trailing `/` before resolving the new name.
 - Not gated (§17.7 gives each reason). QEMU (TCG) only, not verified on
   real hardware.
@@ -9290,3 +9293,13 @@ QEMU (TCG) only, not verified on real hardware.
   `r=100 size=6244`. Mutant W62. The backstop alone and the leaf fix are
   not gated. Every P3c mutant rebuilt as `mut/e4p3c6-*`. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.13 (CodeRabbit review 6432019481 on #233)
+
+- `e4_leaf_get` sets `lkerr` when the leaf block read fails; `e4_dir_lookup`
+  and `ext4_read` turn that into a lookup failure with `-EIO` and an `-EIO`
+  read, not a hole and a short success.
+- `ext4_read` returns `-EIO` when a data-block read fails, instead of
+  copying the scratch page.
+- Not gated: both need a device read error on one chosen block. QEMU (TCG)
+  only, not verified on real hardware.

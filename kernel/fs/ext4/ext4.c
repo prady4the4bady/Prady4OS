@@ -283,7 +283,11 @@ static const uint8_t *e4_leaf_get(struct ext4_ctx *c, uint32_t ino, const uint8_
         if (c->leafpb != pb || !c->j.on) {         /* §18.12 fix 2: cache only when writable */
             c->leafpb = 0;
             const uint8_t *b = (const uint8_t *)(uintptr_t)c->leafbuf;
-            if (e4_read_block(c, pb, (void *)(uintptr_t)c->leafbuf) != 0 || !e4_leaf_hdr(c, b))
+            if (e4_read_block(c, pb, (void *)(uintptr_t)c->leafbuf) != 0) {
+                c->lkerr = 1;                      /* §18.13 fix 1: not a hole */
+                return 0;
+            }
+            if (!e4_leaf_hdr(c, b))
                 return 0;
             if (!e4_leaf_ok(c, ino, in, b)) {      /* A12 §19.1 */
                 e4_vbad(c, "leaf", pb);
@@ -349,8 +353,8 @@ static uint32_t e4_dir_lookup(struct ext4_ctx *c, uint32_t dino, const uint8_t *
     for (uint64_t lb = 0; lb < nblocks; lb++) {
         uint64_t pb = e4_bmap(c, dino, dir_inode, (uint32_t)lb);
         if (!pb) {
-            if (c->vbad)
-                return 0;
+            if (c->vbad || c->lkerr)
+                return 0;                          /* A12; §18.13 fix 1 */
             continue;
         }
         if (e4_read_block(c, pb, bb) != 0) {   /* §15.8: never scan a stale block */
@@ -2807,23 +2811,31 @@ static int ext4_read(void *ctx, const struct vfs_file *f, uint64_t off, void *bu
     uint8_t *bb = (uint8_t *)(uintptr_t)bbp;
     uint8_t *outb = (uint8_t *)buf;
     uint32_t copied = 0;
+    int rc = 0;
+    c->lkerr = 0;
     while (copied < len && off + copied < fsize) {
         uint64_t fo = off + copied;
         uint32_t lblk = (uint32_t)(fo / c->block_size);
         uint32_t boff = (uint32_t)(fo % c->block_size);
         int un = 0;
         uint64_t pb = e4_bmap_x(c, (uint32_t)f->cookie, inode, lblk, &un);
-        if (!pb) break;
+        if (!pb) {
+            if (c->lkerr)
+                rc = -EIO;                         /* §18.13 fix 1: the leaf read failed */
+            break;
+        }
         if (un)                                    /* W61: §18.11 fix 3, unwritten reads as zeros */
             memset(bb, 0, c->block_size);
-        else
-            e4_read_block(c, pb, bb);
+        else if (e4_read_block(c, pb, bb) != 0) {
+            rc = -EIO;                             /* §18.13 fix 2 */
+            break;
+        }
         while (boff < c->block_size && copied < len && off + copied < fsize)
             outb[copied++] = bb[boff++];
     }
     pmm_free_page(bbp);
     pmm_free_page(inp);
-    return c->vbad ? -EIO : (int)copied;          /* A12: a bad leaf */
+    return rc ? rc : c->vbad ? -EIO : (int)copied;   /* §18.13; A12: a bad leaf */
 }
 
 static int ext4_readdir(void *ctx, const char *path, int index, char *name, uint32_t *size) {
