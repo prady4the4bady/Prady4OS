@@ -2062,10 +2062,11 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
      * replaces nothing an open fd still reads. */
     uint64_t skey = 0, dlate = 0;
     int shave = 0, dorph = 0;
+    struct vfs_file dv;                   /* DDR-1218 §16.7 item 2: used below */
+    memset(&dv, 0, sizeof dv);
     if (m->fs->ident && m->fs->open) {
-        struct vfs_file sv, dv;
+        struct vfs_file sv;
         memset(&sv, 0, sizeof sv);
-        memset(&dv, 0, sizeof dv);
         int src = m->fs->open(m->ctx, old_path, &sv);
         if (src == 0) {
             sv.mnt = mnt;
@@ -2129,14 +2130,20 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
     }
     /* DDR-1213 P2b.3: the rename replaced the held destination's name in one
      * commit; its inode becomes an orphan now. A failed rename changed
-     * nothing. A destination closed meanwhile keeps its storage (as any SFS
-     * rename over an unheld file, until P5). */
+     * nothing. DDR-1218 §16.7 item 2: a destination closed meanwhile had its
+     * last close before it was an orphan, so nothing released it; release it
+     * here, as the unlink path above does (mount lock still held). */
     if (r == 0 && dorph) {
+        int orphaned = 0;
         uint64_t fl = spin_lock_irqsave(&g_ino_lk);
         struct vfs_inode *d = ino_find(m, dlate);
-        if (d)
+        if (d) {
             ino_orphan(m, d);
+            orphaned = 1;
+        }
         spin_unlock_irqrestore(&g_ino_lk, fl);
+        if (!orphaned)
+            m->fs->release(m->ctx, &dv);
     }
     /* DDR-1213 P2b: a FAT32 rename moves the entry, so the file's ident
      * changes; a referenced inode follows it to the new key and entry. */
