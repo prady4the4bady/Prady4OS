@@ -2025,7 +2025,7 @@ static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
     int r;
     if (create) {
         nc_drop(m, mi, path);             /* DDR-1213 P3.1 (V6: not here) */
-        uint32_t md = mode & ~cs.umask & 07777;          /* A10: mode & 07777 */
+        uint32_t md = mode & 07777;                     /* MUTANT A10 */
         r = m->fs->create_as
             ? m->fs->create_as(m->ctx, path, md, cs.euid, cs.egid, &vf)   /* A4: 0 */
             : m->fs->create(m->ctx, path, &vf);
