@@ -62,7 +62,7 @@ static int id_ok(uint32_t v, uint32_t r, uint32_t e, uint32_t s) {
 
 int cred_setresuid(struct cred *c, uint32_t r, uint32_t e, uint32_t s) {
     uint64_t fl = spin_lock_irqsave(&c->lk);
-    if (c->euid != 0 &&                  /* A3: drop this check */
+    if (0 && c->euid != 0 &&             /* MUTANT A3 */
         !(id_ok(r, c->ruid, c->euid, c->suid) && id_ok(e, c->ruid, c->euid, c->suid) &&
           id_ok(s, c->ruid, c->euid, c->suid))) {
         spin_unlock_irqrestore(&c->lk, fl);
