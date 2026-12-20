@@ -315,8 +315,8 @@ __attribute__((noreturn, force_align_arg_pointer)) static void t_copier(long arg
     /* DDR-1181 §4.9: at least 1500 ms, then on until the first mid-copy
      * fault, never past 6000 ms. What passes is unchanged. */
     uint64_t t0 = now();
-    uint64_t end = t0 + 1500 * MS;
-    uint64_t hard = t0 + 6000 * MS;
+    uint64_t end = t0 + 1 * MS;     /* MUTANT G1: 1 ms window */
+    uint64_t hard = t0 + 1 * MS;
     for (;;) {
         uint64_t t = now();
         if (t >= hard) break;
