@@ -1102,6 +1102,21 @@ QEMU (TCG) only, not verified on real hardware.
 
 **Wording fixes carried from the same review (Minor, threads 4994084883 and 4994084885).** §18.1's "A full last leaf is `-EFBIG`, checked before any block is allocated" is wrong twice: a full leaf still takes a contiguous extension of its last extent while that extent is under 32768 blocks, and the data block is allocated in the transaction before `e4_ext_add` refuses (the drop frees it). §18.1's "5 blocks" is the single-group bound: when the data blocks and the leaf are in different groups, collapse journals both bitmaps, six blocks. `E4J_MAX` (16) is the general limit, checked by the code, as §17.2 says for directory operations. §18.1 is corrected in place.
 
+### 18.13 Leaf read failures reach the callers (CodeRabbit review 6432019481 on `a891ab4`, comments 4994591692 and 4994591696)
+
+[Certain] from the code at `a891ab4`.
+
+1. **A failed leaf read looks like an unmapped block (Major).** `e4_leaf_get` returns 0 both when the leaf is not a valid leaf and when `e4_read_block` fails, and `e4_bmap_x` returns 0 for both. Two callers then act on a read error as if the block were a hole:
+   - `e4_dir_lookup` skips the block, so a name in a depth-1 directory reads as absent. `e4_resolve` returns 0 with `lkerr` clear, and `ext4_open` returns -1 instead of `-EIO`. `unlink_r` stops only on `-EIO` or `-ENOMEM` (§15.9 item 2), so it retries with `keep=0` and the backend can free an inode a descriptor still holds. Rename's preflight uses the same channel (§16.7 item 1).
+   - `ext4_read` stops at the block (`if (!pb) break`) and returns a short count as success, which reads as end of file.
+
+   **Fix:** `e4_leaf_get` sets `c->lkerr` when `e4_read_block` fails (not when the block is read but is not a valid leaf, which stays unmapped). `e4_dir_lookup` returns 0 at once when `e4_bmap` returns 0 and `lkerr` is set, so `e4_resolve` reports the read failure as it already does for a failed directory-block read (§15.8). `ext4_read` clears `lkerr` before its loop and returns `-EIO` when a block maps to 0 with `lkerr` set. A genuinely unmapped block keeps its old behaviour in both.
+2. **`ext4_read` ignores a failed data-block read (Major).** The result of `e4_read_block` is not checked, and the copy loop copies whatever the scratch page holds. This predates P3c (P1's read path). **Fix:** `ext4_read` returns `-EIO` when the read fails, after freeing both pages, and copies nothing more. A read that has already copied part of the buffer also returns `-EIO`: the caller cannot tell which bytes are good.
+
+The write-path callers of `e4_bmap_x` (`e4_grow_write`, `e4_dir_scan`, `e4_dir_empty`) already refuse a 0 mapping (`-EFBIG`, `-EROFS`, `-EIO`) before touching a block, so a read error there is a refusal with a different code, not a wrong result. They are not changed. `ext4_readdir` also ignores its `e4_read_block` result; it predates P3c, is not part of this review, and is recorded here as a known gap for P3d's read-side work.
+
+**Not gated:** both fixes. They need a device read to fail on one chosen block, and no gate injects block-device errors. No mutant is added.
+
 ## 7. Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened (one gate and one shard line are added). No change to V1 scope or checklist order: this is the checklist's next unblocked item after C2.3 item 1's P2, which waits on #45 7824376760. No on-disk format of PRADYOS's own (SFS) changes.
