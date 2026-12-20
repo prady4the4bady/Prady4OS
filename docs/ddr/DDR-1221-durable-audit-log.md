@@ -122,6 +122,17 @@ On `dev/phase1` no file is written, so `AUDIT.LOG` does not exist. A1 prints `mi
 | L5 | the probe's chain comparison always matches | A5 (`forged=ok`) |
 | L6 | the periodic thread is never started | A6 (`mine=0`) |
 
+**Local screen on the code commit `d18a9692`** (QEMU, not CI evidence; each mutant is red on its own arm only):
+
+| Mutant | Printed |
+|---|---|
+| L1 | A1 `mine=0` (A3 `mine=0` follows) |
+| L2 | A2 `bad=3`, not the `bad=0` predicted above. [Guessing] index 0 is the boot header and index 1 the gap record (boot 1 wraps the ring before its first flush); the entry after a gap re-anchors at its own stored chain, so the first entry whose chain is checked is index 3. |
+| L3 | A3 `mine=3 dup=1` |
+| L4 | A4 `link=0`, and `bad=4100`: the first entry after the zeroed header no longer chains from it |
+| L5 | A5 `forged=ok`. Written as `(void)d; return 1;`: a bare `return 1;` leaves `d` set but unused, which `-Werror` refuses |
+| L6 | A6 `mine=0` |
+
 ### 4.1 Timing
 
 - L1 and L3 depend on boot 1 having no periodic flush, which is why `auditlog1` keeps the thread off (§2.3).
