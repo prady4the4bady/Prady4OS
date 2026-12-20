@@ -9063,3 +9063,17 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated (needs block-device fault injection, or a close timed into the
   window between preflight and rename). QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-20 — DDR-1218 §17.7 (review findings on #228)
+
+- `ext4_unlink` refuses a last component of `.` (`-EINVAL`) or `..`
+  (`-ENOTEMPTY`) before reading any entry; `unlink("/MD/.")` freed `MD`.
+- `mkdir_r` reads the `mkdir` op only after `mnt_lock_live`; the same order
+  in six merged VFS functions is recorded in §17.7 item 2, not fixed here.
+- Directory removal refuses an external xattr block (`-EFBIG`), as
+  `e4_reclaim_ok` does for files.
+- `mkdir` refuses a parent at 65000 links (`-EMLINK`), leaves a parent at 1
+  at 1, and never writes the `dir_nlink` value 1 (non-indexed parents only).
+- `mkdir` drops trailing `/` before resolving the new name.
+- Not gated (§17.7 gives each reason). QEMU (TCG) only, not verified on
+  real hardware.

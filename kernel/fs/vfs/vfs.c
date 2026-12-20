@@ -2197,9 +2197,11 @@ static int mkdir_r(cap_t cap, int mnt, const char *path, uint32_t mode) {
         return -ENODEV;
     if (!cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
-    if (!m->fs->mkdir)
-        return -ENOSYS;
     if (!mnt_lock_live(m)) return -EIO;   /* DDR-954 */
+    if (!m->fs->mkdir) {                  /* DDR-1218 §17.7 item 2: under the lock */
+        mnt_unlock(m);
+        return -ENOSYS;
+    }
     nc_drop(m, (int)(m - g_mounts), path);
     int r = m->fs->mkdir(m->ctx, path, mode);
     tc_drop_mount((int)(m - g_mounts));
