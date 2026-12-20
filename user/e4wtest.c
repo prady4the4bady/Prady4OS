@@ -303,6 +303,24 @@ static void arm_x2(void) {
     nsi(SYS_CLOSE, fd, 0, 0);
 }
 
+/* §18.11 U1: the host-made /UN.TXT (eight unwritten blocks over freed 'S'
+ * blocks) read in full from the device reads as zeros. */
+static void arm_u1(void) {
+    char g_buf[BUF];
+    long fd = ropen("/ext4/UN.TXT");
+    nsi(SYS_PCACHE_PROBE, PC_DISCARD, fd, 0);     /* from the device */
+    long size = size_of(fd), nz = 0;
+    for (long off = 0; off < 32768; off += BUF) {
+        nsi(SYS_LSEEK, fd, off, SEEK_SET);
+        if (nsi(SYS_READ, fd, (long)g_buf, BUF) != BUF)
+            nz = -1;
+        for (long i = 0; nz >= 0 && i < BUF; i++)
+            nz += g_buf[i] != 0;
+    }
+    say("PRADYOS_E4W_U1 size=", size, " nz=", nz, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
+
 /* A11 E2X, X3 on /XB.TXT, then X4 on W4. */
 static void arm_x(void) {
     long fd = ropen("/ext4/XB.TXT");
@@ -661,6 +679,7 @@ void _start(void) {
     long w3 = ropen("/ext4/W3.TXT");
     arm_g1(w3);
     arm_x2();                                      /* A11 */
+    arm_u1();                                      /* §18.11 */
     arm_g2();
     arm_x();                                       /* A11 */
     arm_g345(w3);

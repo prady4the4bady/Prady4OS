@@ -1050,6 +1050,31 @@ Both are Minor, so neither started a push on #228 (P3b). They are carried here, 
 
 QEMU (TCG) only, not verified on real hardware.
 
+### 18.11 Three review fixes on #233 (CodeRabbit on `ff02ebc`, review comments 4993798846, 4993798859, 4993798871)
+
+[Certain] from the code at `ff02ebc`. Each finding was checked against the code before this text was written.
+
+1. **A leaf at block 0 reuses a stale leaf (Major).** `e4_leaf_get` caches one leaf in `leafbuf`, keyed by `leafpb`, and `leafpb == 0` means "none". `e4j_drop` and every commit set it to 0. A depth-1 inode whose index entry names block 0 (a corrupt image; no valid image names block 0 as a tree block) then matches the "none" key, skips the read, and is checked against whatever `leafbuf` still holds. If that was a valid leaf, the file maps through another file's extents. **Fix:** `e4_leaf_get` returns 0 (unmapped) for `pb == 0` before the transaction scan or the cache.
+2. **An append ignores a leaf's own `eh_max` (Major).** `e4_feh` accepts a leaf whose `eh_max` is at most `e4_leaf_max` (340 at 4 KiB). `e4_ext_append` then passes 340 as the capacity, not the leaf's `eh_max`. A leaf declaring 339 with 339 entries takes a 340th: the header then has `eh_entries > eh_max`, which every later mapping refuses, and the leaf checksum is written at the declared tail offset, over the new entry. **Fix:** the leaf capacity is the leaf's `eh_max` (`rd16(eh, 4)`); a leaf made by P3c's conversion has `eh_max = e4_leaf_max`, so valid 340-entry leaves are unchanged. The inode's four-extent limit is unchanged. W49 is rebuilt on the new line and still removes the limit. The directory callers of `e4_ext_add` still pass 4 for the inode's own header: an inode declaring `eh_max` below 4 could take a fourth entry past its declared maximum, though not past the 60-byte `i_block`. That needs a corrupt inode `e2fsck` already rejects, so it is left as is (CodeRabbit suggested clamping inside `e4_ext_add`; the caller fix keeps W49 a one-line mutant).
+3. **An unwritten extent reads its disk blocks (Major, security, CWE-908).** `ext4_read` maps with `e4_bmap`, which drops `e4_bmap_x`'s `uninit` output, then reads the physical block. A file with an unwritten (preallocated) extent therefore returns whatever those blocks held before, possibly another file's freed data. This predates P3c: `dev/phase1` does the same for depth-0 extents, and P3c's depth-1 mapping extends it to leaves. **Fix:** `ext4_read` maps with `e4_bmap_x` and, for a block of an unwritten extent, zero-fills its buffer instead of reading the disk. P3c writes no unwritten extent (§18.9 refuses writes to a file that has one), so only images made elsewhere reach this.
+
+**Gate (fix 3).** The image gains `/UN.TXT`. The host writes 32 KiB of `S` to `/UO`, removes it, creates `/UN.TXT`, runs `debugfs fallocate /UN.TXT 0 7` (eight unwritten blocks) and sets its size to 32768. The build then checks with `debugfs bmap` that each of `/UN.TXT`'s eight blocks is unwritten (`(uninit)`) and still holds only `S`; otherwise the build fails. Whether the eight blocks form one extent or a depth-1 leaf depends on where `debugfs` finds them; either way the read goes through `ext4_read`. So the arm cannot pass by reading blocks that happen to be zero. One guest line in phase 1, after X2:
+
+| Arm | Line | What it shows |
+|---|---|---|
+| U1 | `PRADYOS_E4W_U1 size=32768 nz=0 .` | `/ext4/UN.TXT` read in full from the device (page cache discarded first) has no non-zero byte |
+
+**Mutant:**
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W61 | `ext4_read` reads the disk block of an unwritten extent | U1 (`nz=32768`) |
+
+**Vacuity, written before the code.** On the unfixed tree U1 fails (`nz=32768`): the unfixed `ext4_read` returns the `S` bytes. The host check makes the arm fail closed if `debugfs` ever stops reusing the freed blocks.
+
+**Not gated:** fix 1 (needs an index entry rewritten to 0 with the inode checksum recomputed, which `debugfs` does not do); fix 2 (needs a leaf header rewritten to `eh_max = 339` with the leaf checksum recomputed, likewise). CodeRabbit's fourth finding (4993798864, Minor: with a full leaf and no free block, the append answers `-ENOSPC` before `-EFBIG`) is answered on its thread and not changed: both refuse without writing, and the order is not part of the contract.
+
+**Rebuilt mutants.** Fixes 2 and 3 change the code under test, so every P3c mutant is rebuilt on this section's head as `mut/e4p3c5-*`. The `mut/e4p3c4-*` branches are not evidence.
 ## 19. Amendment 12 (before P3d code): P3d is read-side checksum verification; batching moves to P3e
 
 §16 named P3d as "read-side checksums and batching". Those are two features: one changes what a read trusts, the other how many operations a transaction holds. One feature per PR, so **P3d is read-side checksum verification (this amendment)** and **P3e is batching**, amended before its code. Directory rename still gets its own amendment, as §17 says. Every claim marked [Certain] was measured with e2fsprogs 1.47.0 on copies of the gate image.

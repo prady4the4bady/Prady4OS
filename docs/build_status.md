@@ -9208,6 +9208,15 @@ QEMU (TCG) only, not verified on real hardware.
   reading the table (test-only ops). Re-audited by read site.
 - Not gated (§4). QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-20 — DDR-1220 Amendment 3 (CodeRabbit review 6430122814 on #230)
+
+- `vfs_mount` and `vfs_mount_virtual` hold the slot's `mnt_lock` from the
+  first slot write to the `fs` release store, so `vfs_unmount` (which takes
+  `mnt_lock`, not `mnt_lock_live`) sees the slot either unpublished or whole.
+  Closes the `used = 1, fs = 0` window Amendment 2 opened. Uncontended on the
+  boot path. Not gated (DDR-1220 §4); no in-tree caller reaches the window.
+  QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-19 — DDR-1218 §18.7 (§15.9 merged into P3c)
 
 - `e4_reclaim_ok` takes the context and asks `e4_feh`, so it accepts exactly
@@ -9248,3 +9257,15 @@ QEMU (TCG) only, not verified on real hardware.
   is `-ENOTDIR` (ring 3 sees `-ENOENT`, DDR-744).
 - `smoke-fs-ext4w`: arms M6 and M6B; mutants W58 to W60. QEMU (TCG) only,
   not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.11 (CodeRabbit on #233)
+- `e4_leaf_get` answers unmapped for leaf block 0 before the cache: 0 is the
+  cache's "none" key, so an index naming block 0 matched a stale leaf.
+- `e4_ext_append` limits a leaf to its own `eh_max`, not `e4_leaf_max`.
+- `ext4_read` zero-fills a block of an unwritten extent instead of reading
+  the disk (CWE-908; predates P3c at depth 0).
+- `smoke-fs-ext4w`: arm U1 on a host-built `/UN.TXT` (eight unwritten
+  blocks over a removed file's `S` data; the image build checks every block
+  is unwritten and holds `S`); mutant W61. Fixes 1 and 2 are not gated. Every
+  P3c mutant rebuilt as `mut/e4p3c5-*`. QEMU (TCG) only, not verified on real
+  hardware.
