@@ -185,6 +185,8 @@ static int e4_read_inode(struct ext4_ctx *c, uint32_t ino, uint8_t *out) {
  * holds the block, else read into leafbuf (kept until the next commit or
  * drop). 0 when unreadable or not a valid leaf. Under the mount lock. */
 static const uint8_t *e4_leaf_get(struct ext4_ctx *c, uint64_t pb) {
+    if (!pb)
+        return 0;                                  /* §18.11 fix 1: 0 is leafpb's "none" */
     const uint8_t *lf = 0;
     for (int i = 0; i < c->j.n; i++)
         if (c->j.home[i] == pb)
@@ -1125,7 +1127,7 @@ static int e4_ext_append(struct ext4_ctx *c, uint32_t ino, uint8_t *in, uint32_t
     r = e4_alloc(c, e4_goal(c, ino, eh), &pb);
     if (r != 0)
         return r;
-    uint16_t cap = lp ? e4_leaf_max(c) : 4;        /* W49: no limit for a leaf */
+    uint16_t cap = lp ? rd16(eh, 4) : 4;           /* W49: no limit for a leaf (§18.11 fix 2) */
     r = e4_ext_add(eh, lb, pb, cap);
     if (r == 0 && lp)
         e4_leaf_csum(c, ino, in, eh);
@@ -2648,9 +2650,13 @@ static int ext4_read(void *ctx, const struct vfs_file *f, uint64_t off, void *bu
         uint64_t fo = off + copied;
         uint32_t lblk = (uint32_t)(fo / c->block_size);
         uint32_t boff = (uint32_t)(fo % c->block_size);
-        uint64_t pb = e4_bmap(c, inode, lblk);
+        int un = 0;
+        uint64_t pb = e4_bmap_x(c, inode, lblk, &un);
         if (!pb) break;
-        e4_read_block(c, pb, bb);
+        if (un)                                    /* W61: §18.11 fix 3, unwritten reads as zeros */
+            memset(bb, 0, c->block_size);
+        else
+            e4_read_block(c, pb, bb);
         while (boff < c->block_size && copied < len && off + copied < fsize)
             outb[copied++] = bb[boff++];
     }
