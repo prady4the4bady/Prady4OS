@@ -3857,6 +3857,17 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); ext4 write probe spawned\r\n");
                     }
                 }
+                /* DDR-1219 §3.3: TRIM on /persist, two boots. Pack probes,
+                 * sovereign so /persist routes (as the ext4w probe above). */
+                if (probe_enabled("trim1") || probe_enabled("trim2")) {
+                    const char *tn = probe_enabled("trim2") ? "trimtest2" : "trimtest1";
+                    struct tcb *tt = probe_spawn(tn, "TRIMTEST");
+                    if (tt) {
+                        tt->is_sovereign = 1;         /* authority BEFORE the first run */
+                        sched_unblock(tt);
+                        kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
+                    }
+                }
                 if (probe_enabled("ftruncate")) {
                     struct tcb *tp = 0;
                     uint64_t tlen = (uint64_t)((uintptr_t)ftrunctest_elf_end - (uintptr_t)ftrunctest_elf);

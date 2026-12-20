@@ -207,6 +207,10 @@ struct vfs_fs_ops {
     /* DDR-1218 A10: optional. A directory with permission bits mode.
      * NULL: -ENOSYS. */
     int (*mkdir)(void *ctx, const char *path, uint32_t mode);
+    /* DDR-1219 §3.2: optional. Discard every free run of the volume after
+     * making its free list durable; the sectors discarded, or a negative
+     * errno. Called under the mount lock. NULL: vfs_trim is -ENOSYS. */
+    long (*trim)(void *ctx);
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);
@@ -311,5 +315,7 @@ void vfs_yieldstall_wait(void);
 #define VFS_PC_E4EXT   10
 int      vfs_fsync(const struct vfs_file *f);
 int      vfs_sync_all(void);
+/* DDR-1219 §3.2: trim the mount `path` resolves to (CAP_FS_WRITE). */
+long     vfs_trim(cap_t cap, int mnt, const char *path);
 uint64_t vfs_pcache_shrink(uint64_t want);
 long     vfs_pcache_probe(int op, const struct vfs_file *f);

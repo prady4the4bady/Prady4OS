@@ -9167,6 +9167,34 @@ QEMU (TCG) only, not verified on real hardware.
   reading the table (test-only ops). Re-audited by read site.
 - Not gated (§4). QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-20 — DDR-1219 P1 (C2.3 item 4: TRIM)
+
+- virtio-blk negotiates `VIRTIO_BLK_F_DISCARD` and sends `VIRTIO_BLK_T_DISCARD`
+  requests (one 16-byte segment each, split at `max_discard_sectors`).
+- `struct blk_device` gains an optional `discard` op; `blk_discard()` is
+  `-ENOSYS` when it is absent; a partition forwards it with its start added.
+- `SYS_FSTRIM` (137, `(mount_path)`): `vfs_trim` writes back the mount's
+  cached pages, then SFS publishes, flushes and discards every run on its
+  free list, all under the mount lock. ext4, FAT32 and pdrive answer
+  `-ENOSYS`.
+- New gate `smoke-trim` (shard 6), two boots on a fallocated `mkfs.sfs`
+  image at `/persist` with `discard=unmap`: T0 (no snapshot), T1 (at least
+  1024 sectors trimmed), T2 (`KEEP.BIN` byte-exact in boot 2), T3 (the
+  host image drops at least 896 allocated sectors). `boot_test.sh` gains
+  the opt-in `QEMU_SFS2_IMG` and `QEMU_SFS2_DISCARD`.
+- Local: two runs printed `runs=129 sectors=1032`, T3 drop 1024, PASS.
+  Not gated: discard on `/sfs`, NVMe and AHCI discard (absent), splitting
+  at the device maximum, leaked runs. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-20 — DDR-1219 §3.2: `vfs_trim` under DDR-1220
+
+- `vfs_trim` loads the mount's driver table once (`mnt_fs`) and locks with
+  `mnt_lock_same`, as DDR-1220 requires of every VFS entry point. The first P1
+  code read `m->fs->trim` before the lock. Found while merging `dev/phase1`
+  (#230) into `c23-trim-p1`. Not gated (an unmount cannot be scheduled into
+  the window). QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-20 — DDR-1220 Amendment 3 (CodeRabbit review 6430122814 on #230)
 
 - `vfs_mount` and `vfs_mount_virtual` hold the slot's `mnt_lock` from the

@@ -3207,6 +3207,39 @@ static int sfs_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
     return dir ? -EISDIR : 0;
 }
 
+/* DDR-1219 §3.2: publish (so the runs freed since the last commit join
+ * free_runs, §1), flush, then discard every run on free_runs. Called under the
+ * mount lock: nothing can allocate a run while it is discarded. Runs that
+ * free_run leaked (a full list, or a snapshot present) are not on the list
+ * and are not discarded. The sectors discarded, or a negative errno. */
+static long sfs_trim(void *ctx) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    if (c->in_txn)
+        return -EBUSY;                     /* an open transaction owns the tree */
+    if (!c->bd->discard)
+        return -ENOSYS;
+    if (sfs_publish(c, 0, SFS_CRASH_NONE) != 0)
+        return -EIO;
+    if (sfs_barrier(c) != 0)
+        return -EIO;
+    long sectors = 0;
+    for (uint32_t i = 0; i < c->free_run_count; i++) {
+        uint64_t lba = c->free_runs[i].start * SFS_SECTORS_PER_BLOCK;
+        uint32_t n   = c->free_runs[i].count * SFS_SECTORS_PER_BLOCK;
+        int r = c->bd->discard(c->bd, lba, n);
+        if (r)
+            return r;
+        sectors += n;
+    }
+    kputs("[sfs] trim T0 snaps="); kputdec(c->snapshot_count);
+    kputs(" runs=");               kputdec(c->free_run_count);
+    kputs(" sectors=");            kputdec((uint64_t)sectors);
+    kputs(" .\r\n");
+    return sectors;
+}
+
 static const struct vfs_fs_ops sfs_ops = {
     .name       = "sfs",
     .mount      = sfs_mount,
@@ -3221,6 +3254,7 @@ static const struct vfs_fs_ops sfs_ops = {
     .links      = sfs_links,
     .getattr    = sfs_getattr,           /* DDR-1216 P2 */
     .setmode    = sfs_setmode,
+    .trim       = sfs_trim,              /* DDR-1219 §3.2 */
     .readdir    = sfs_readdir,
     .txn_begin  = sfs_txn_begin,
     .txn_commit = sfs_txn_commit,
