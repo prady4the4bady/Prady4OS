@@ -1,0 +1,65 @@
+/* DDR-1222 P1a: credential system calls (C3.1). The rules are in
+ * kernel/cred.c; this file only copies arguments in and out. */
+#include "syscall.h"
+#include "sched.h"
+#include "cred.h"
+#include "uaccess.h"
+#include "errno.h"
+
+static long sys_getresid(long uout, long a2, long a3, long a4, long a5, long a6) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    struct cred s;
+    cred_snap(current_thread->cred, &s);
+    uint32_t out[6] = { s.ruid, s.euid, s.suid, s.rgid, s.egid, s.sgid };
+    if (copyout((void __user *)(uintptr_t)uout, out, sizeof out) < 0)
+        return -EFAULT;
+    return 0;
+}
+
+static long sys_setresuid(long r, long e, long s, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    return cred_setresuid(current_thread->cred, (uint32_t)r, (uint32_t)e, (uint32_t)s);
+}
+
+static long sys_setresgid(long r, long e, long s, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    return cred_setresgid(current_thread->cred, (uint32_t)r, (uint32_t)e, (uint32_t)s);
+}
+
+static long sys_getgroups(long n, long uout, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct cred s;
+    cred_snap(current_thread->cred, &s);
+    if (n == 0)
+        return (long)s.ngroups;
+    if (n < (long)s.ngroups)
+        return -EINVAL;
+    if (s.ngroups &&
+        copyout((void __user *)(uintptr_t)uout, s.groups, s.ngroups * sizeof(uint32_t)) < 0)
+        return -EFAULT;
+    return (long)s.ngroups;
+}
+
+static long sys_setgroups(long n, long uin, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    if (n < 0 || n > CRED_NGROUPS)
+        return -EINVAL;
+    uint32_t g[CRED_NGROUPS];
+    if (n && copyin(g, (const void __user *)(uintptr_t)uin, (size_t)n * sizeof(uint32_t)) < 0)
+        return -EFAULT;
+    return cred_setgroups(current_thread->cred, (uint32_t)n, g);
+}
+
+static long sys_umask(long mask, long a2, long a3, long a4, long a5, long a6) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    return (long)cred_umask(current_thread->cred, (uint32_t)mask);
+}
+
+void sys_cred_register(void) {
+    syscall_register(SYS_GETRESID,  sys_getresid);
+    syscall_register(SYS_SETRESUID, sys_setresuid);
+    syscall_register(SYS_SETRESGID, sys_setresgid);
+    syscall_register(SYS_GETGROUPS, sys_getgroups);
+    syscall_register(SYS_SETGROUPS, sys_setgroups);
+    syscall_register(SYS_UMASK,     sys_umask);
+}

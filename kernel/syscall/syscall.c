@@ -7,6 +7,7 @@
 #include "uaccess.h"   /* validated user-pointer copy path (ADR-022); used by 5b syscalls */
 #include "errno.h"
 #include "sys_io.h"    /* SYS_READ / SYS_WRITE handlers (slice 3) */
+#include "cred.h"      /* DDR-1222 P1a: sys_cred_register */
 #include "sys_file.h"  /* SYS_OPEN / SYS_CLOSE / SYS_FSTAT handlers (slice 4) */
 #include "sys_proc.h"  /* SYS_LSEEK / SYS_GETCWD handlers (slice 5) */
 #include "sys_mmap.h"  /* SYS_MMAP / SYS_MUNMAP handlers (slice 6) */
@@ -261,6 +262,7 @@ void syscall_init(void) {
     syscall_register(SYS_YIELD, sys_yield);
     syscall_register(SYS_EXIT, sys_exit);
     sys_io_register();                   /* SYS_READ / SYS_WRITE (slice 3) */
+    sys_cred_register();                 /* DDR-1222 P1a */
     sys_file_register();                 /* SYS_OPEN / SYS_CLOSE / SYS_FSTAT (slice 4) */
     sys_proc_register();                 /* SYS_LSEEK / SYS_GETCWD (slice 5) */
     sys_mmap_register();                  /* SYS_MMAP / SYS_MUNMAP (slice 6) */

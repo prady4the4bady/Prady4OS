@@ -1,5 +1,6 @@
 /* kernel/sched.c — preemptive round-robin kernel scheduler (Phase 2c/2e). */
 #include "sched.h"
+#include "cred.h"            /* DDR-1222 P1a */
 #include "mm.h"           /* DDR-1181: struct mm */
 #include "shm.h"          /* DDR-1178 A2 */
 #include "uaccess.h"      /* DDR-1181 P1c: CLEARTID */
@@ -1749,7 +1750,10 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
      * already does. Callers treat NULL as "failed to spawn" and say so
      * (DDR-949). */
     t->caps = cap_table_create();
-    if (!t->caps) {
+    t->cred = t->caps ? cred_new_root() : 0;  /* DDR-1222 A1 §9.2 item 8 */
+    if (!t->caps || !t->cred) {
+        if (t->caps)
+            cap_table_destroy(t->caps);
         kfree((void *)(uintptr_t)base);
         kfree(t);
         return 0;
@@ -1961,8 +1965,14 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
         fr->cs = USER_CS_SEL;  fr->ss = USER_SS_SEL;
         /* Replace the fresh (empty) cap + fd tables with copies of the parent's. */
         struct mm *cm = 0;
+        struct cred *nc = 0;
         if (cap_fork(parent->caps, t->caps) != 0 || fd_clone(parent, t) != 0 ||
+            !(nc = cred_dup(parent->cred)) ||      /* DDR-1222 P1a: a copy */
             !(cm = mm_create(child_cr3))) {
+            if (nc) {
+                cred_put(t->cred);
+                t->cred = nc;
+            }
             sched_destroy(t);
             t = 0;
         } else {
@@ -2031,6 +2041,11 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
     cap_table_destroy(t->caps);
     cap_table_get(parent->caps);
     t->caps = parent->caps;
+    /* DDR-1222 P1a: and one credential, so a setresuid by any thread holds
+     * for the whole process at once. */
+    cred_put(t->cred);
+    cred_get(parent->cred);              /* A9: cred_dup(parent->cred) */
+    t->cred = parent->cred;
     /* §3.1: the shared address space. cr3 is the cached copy (tlb_shoot and the
      * context switch read it); both threads now hold the same value.
      * Joined under the topology lock, the same lock sched_exit's group-kill
@@ -2279,6 +2294,8 @@ static void sched_free_tcb(struct tcb *t) {
         aether_rb_free(t);
     if (t->caps)
         cap_table_destroy(t->caps);     /* DDR-1181: drops a ref; threads share one */
+    if (t->cred)
+        cred_put(t->cred);              /* DDR-1222 P1a: likewise */
     /* DDR-1200 D5, Amendment 2 point 1: every resource above is released at
      * once, as before. Only the memory a lockless tick sweep may still be
      * reading (the tcb; the kernel stack goes with it) waits a grace period. */

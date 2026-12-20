@@ -214,6 +214,12 @@
 #define SYS_FCNTL          134 /* DDR-1216 P1: (fd, cmd, arg); F_GETLK/F_SETLK/F_SETLKW only */
 #define SYS_FCHMOD         135 /* DDR-1216 P2: (fd, mode) -> 0 | -EBADF|-EPERM|-EROFS|-EIO */
 #define SYS_MKDIR          136 /* DDR-1218 A10: (path, mode) -> 0 | -ENOENT|-EEXIST|-EPERM|-ENOSYS|-EROFS|-ENOSPC|-EIO */
+#define SYS_GETRESID       139 /* DDR-1222 P1a: (uint32_t out[6]) -> 0 | -EFAULT; ruid euid suid rgid egid sgid */
+#define SYS_SETRESUID      140 /* DDR-1222 P1a: (r, e, s), -1 keeps -> 0 | -EPERM */
+#define SYS_SETRESGID      141 /* DDR-1222 P1a: (r, e, s), -1 keeps -> 0 | -EPERM */
+#define SYS_GETGROUPS      142 /* DDR-1222 P1a: (n, out) -> count | -EINVAL|-EFAULT */
+#define SYS_SETGROUPS      143 /* DDR-1222 P1a: (n, in) euid 0 only -> 0 | -EPERM|-EINVAL|-EFAULT */
+#define SYS_UMASK          145 /* DDR-1222 P1a: (mask) -> the old mask; 144 is SYS_FCHOWN (P1b) */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */

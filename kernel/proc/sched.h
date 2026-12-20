@@ -339,6 +339,9 @@ struct tcb {
      * so no offset above it moves; initialised in sched_create_state. */
     struct ld_held ld;
 #endif
+    /* DDR-1222 P1a: ids; shared by threads, copied by fork. Last, so no
+     * offset syscall_entry.asm or signal.c asserts moves. */
+    struct cred *cred;
 };
 
 /* DDR-1188 Amendment 4 (C1.5 P3). */
