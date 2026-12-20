@@ -1912,10 +1912,7 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     if (path[pl0])
         goto out;
     int slash = 0;
-    while (pl0 > 1 && np[pl0 - 1] == '/') {        /* W59: drop this loop */
-        pl0--;
-        slash = 1;
-    }
+    (void)0; /* MUTANT W59: trailing slashes kept */
     np[pl0] = 0;
     r = e4_parent(c, np, din, &dino, &name, &nl);
     if (r != 0)
