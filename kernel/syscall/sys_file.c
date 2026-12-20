@@ -399,7 +399,7 @@ static long sys_snapshot(long upath, long op, long arg, long a4, long a5, long a
         e->off   = 0;
         e->mnt   = t->root_mnt;
         e->cap   = t->fs_cap;
-        e->flags = O_RDONLY;                   /* SN2: O_RDWR */
+        e->flags = O_RDWR; /* MUTANT SN2: the snapshot fd is writable */
         return fd;
     }
     uint64_t ids[VFS_SNAP_MAX];
