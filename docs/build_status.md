@@ -9171,3 +9171,12 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated (no arm removes a depth-1 file; mkfs and `debugfs write` make
   no uninitialised extents). QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-20 — DDR-1218 §18.10 (carried from CodeRabbit on #228)
+- ext4 `mkdir` of the mount root (`/ext4`, `/ext4/`) answers `-EEXIST`, not
+  `-ENOENT`.
+- ext4 `unlink` drops trailing slashes before resolving the name, so an empty
+  directory named `/ext4/MD/` is removed; a trailing slash on a non-directory
+  is `-ENOTDIR` (ring 3 sees `-ENOENT`, DDR-744).
+- `smoke-fs-ext4w`: arms M6 and M6B; mutants W58 to W60. QEMU (TCG) only,
+  not verified on real hardware.

@@ -1902,7 +1902,22 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     uint8_t *din = (uint8_t *)(uintptr_t)dp, *s = (uint8_t *)(uintptr_t)sp;
     uint32_t dino = 0, nl = 0;
     const char *name = 0;
-    r = e4_parent(c, path, din, &dino, &name, &nl);
+    char np[VFS_PATH_MAX];                         /* §18.10 item 2 */
+    uint32_t pl0 = 0;
+    while (path[pl0] && pl0 < VFS_PATH_MAX - 1) {
+        np[pl0] = path[pl0];
+        pl0++;
+    }
+    r = -ENAMETOOLONG;
+    if (path[pl0])
+        goto out;
+    int slash = 0;
+    while (pl0 > 1 && np[pl0 - 1] == '/') {        /* W59: drop this loop */
+        pl0--;
+        slash = 1;
+    }
+    np[pl0] = 0;
+    r = e4_parent(c, np, din, &dino, &name, &nl);
     if (r != 0)
         goto out;
     r = -EINVAL;                                   /* §17.7 item 1: "." */
@@ -1923,6 +1938,9 @@ static int ext4_unlink(void *ctx, const char *path, int name_only) {
     int isdir = (rd16(fin, 0) & 0xF000) == EXT4_S_IFDIR;
     r = -EISDIR;
     if (!isdir && (rd16(fin, 0) & 0xF000) != EXT4_S_IFREG)
+        goto fail;
+    r = -ENOTDIR;                                  /* §18.10 item 2 (W60: drop) */
+    if (slash && !isdir)
         goto fail;
     if (isdir) {                                   /* A10 §17.1 */
         r = -EFBIG;                                /* §17.7 item 3 */
@@ -2366,6 +2384,9 @@ static int ext4_mkdir(void *ctx, const char *path, uint32_t mode) {
     while (pl0 > 1 && np[pl0 - 1] == '/')
         pl0--;
     np[pl0] = 0;
+    r = -EEXIST;                                   /* §18.10 item 1: the mount root (W58: drop) */
+    if (pl0 == 1 && np[0] == '/')
+        goto out;
     r = e4_parent(c, np, din, &dino, &name, &nl);
     if (r != 0)
         goto out;
