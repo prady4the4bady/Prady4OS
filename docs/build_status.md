@@ -9172,6 +9172,42 @@ QEMU (TCG) only, not verified on real hardware.
   mutant W44b. Not gated: the `..` case (vacuous through the route) and the
   `-EMLINK` order. QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-20 — DDR-1220 (VFS reads a mount's driver table once, live-checked)
+
+- `mnt_fs(m)` loads `m->fs` once (acquire); `mnt_lock_same(m, fs)` is
+  `mnt_lock_live` plus "the table is still `fs`". Fourteen entry points
+  (`open_r`, `create_r`, `vfs_read`, `vfs_truncate`, `vfs_write`,
+  `vfs_write_prepaid`, `unlink_r`, `rename_r`, `link_r`, `vfs_links`,
+  `readdir_r`, `vfs_txn_begin`, `vfs_txn_commit`, `vfs_txn_abort`) check
+  their op on the loaded table and lock with `mnt_lock_same`; a table of 0
+  gets the answer a missing mount already got.
+- `vfs_fs_name`, `vfs_ident`, `vfs_shared_write` and `vfs_mount_point` use
+  the one load; `vfs_mount`, `vfs_mount_named` and `vfs_unmount` store the
+  field atomically.
+- Not gated (a cross-CPU race with an unmount). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-20 — DDR-1220 Amendment 1 (Codex on #230)
+
+- `open_desc_r` (every `open` and `open(O_CREAT)`) loads the mount's driver
+  table once and takes `mnt_lock_same`, as §3's entry points do. It was
+  missed by the first scan.
+- `vfs_pcache_probe`: `VFS_PC_FSKIND` reads the table once and answers 0
+  for a missing one; `VFS_PC_NCWATCH` takes the lock before testing the
+  table. Both are test-only ops.
+- Re-audited by call site: all 24 `mnt_get` calls. Not gated (§4). QEMU
+  (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1220 Amendment 2 (CodeRabbit on #230)
+- `vfs_mount` and `vfs_mount_virtual` publish the driver table last (release
+  store after `ctx` and `used`), so an unlocked reader that acquires the new
+  table also sees its `ctx`; `vfs_mount` still stores it before `mp_bind`.
+- `mnt_lock_live` also refuses a slot whose table is not yet published, so
+  every `m->fs` read under the lock stays non-NULL.
+- `vfs_pcache_probe`: `VFS_PC_E4EXT` and `VFS_PC_FREE` take the lock before
+  reading the table (test-only ops). Re-audited by read site.
+- Not gated (§4). QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-19 — DDR-1218 §18.7 (§15.9 merged into P3c)
 
 - `e4_reclaim_ok` takes the context and asks `e4_feh`, so it accepts exactly
