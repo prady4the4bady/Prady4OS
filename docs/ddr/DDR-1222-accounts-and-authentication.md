@@ -202,6 +202,9 @@ QEMU (TCG) only, not verified on real hardware.
 12. **`sys_open` honours `mode` for every caller**, root included, as POSIX does. 59 probe calls in `user/` pass mode 0 today; their new SFS files become 0000. Only root uses them, and root is not checked, so nothing changes in what they do. One gated value depends on the old fixed 0644: vfstest `arm_w1` (`PRADYOS_VFS_W1 mode=0100644`). Its `open_new` passes 0644 explicitly, so the expected line is unchanged and no assertion is loosened.
 13. **§3.1 rule 1's execute exception for root is not built in P1**: exec runs no discretionary check in P1 (§3.2 lists none). It is recorded as a limit.
 
+14. **A non-root change on a filesystem without `pathattr` is refused with `-EACCES`.** This covers create, mkdir, unlink, rename and link on FAT32, and ext4 in P1. Neither has an owner model the VFS can walk, so the safe reading is that their directories are root-owned 0755. A non-root caller can still open and read files there by the `getattr` defaults (0644, 0:0).
+15. **The probe works under `/sfs/dac`** (the SFS mount point of DDR-1213 P4). The walk starts at the SFS root, and the system root's own directory is not checked.
+
 ### 9.3 The gate, refined
 
 `smoke-dac`, one boot. The probe `user/dactest.c` works under `dac/` on the root mount (SFS). As uid 0 it sets the umask to 0 and prepares:
@@ -210,7 +213,8 @@ QEMU (TCG) only, not verified on real hardware.
 |---|---|---|
 | `dac/t` (directory) | 01777 | 0:0 |
 | `dac/p` (directory) | 0700 | 0:0 |
-| `dac/p/x` | 0644 | 0:0 |
+| `dac/p/q` (directory) | 0755 | 0:0 |
+| `dac/p/q/x` | 0644 | 0:0 |
 | `dac/t/root` | 0644 | 0:0 |
 | `dac/s600` | 0600 | 0:0 |
 | `dac/s644` | 0644 | 0:0 |
@@ -230,10 +234,10 @@ It then sets the umask to 022, starts a thread (clone) that waits on a shared wo
 | D6 | unlinking `dac/t/root` in the sticky directory | `PRADYOS_DAC_D6 r=-1 .` |
 | D7 | `SYS_SETRESUID(0,0,0)` after the drop | `PRADYOS_DAC_D7 r=-1 .` |
 | D8 | `fchmod` on an fd for `dac/s644` | `PRADYOS_DAC_D8 r=-1 .` |
-| D9 | opening `dac/p/x` through the 0700 directory | `PRADYOS_DAC_D9 r=-13 .` |
+| D9 | opening `dac/p/q/x`, whose path crosses the 0700 directory `dac/p` as an intermediate component | `PRADYOS_DAC_D9 r=-13 .` |
 | D10 | the group class: `dac/g640` readable, `dac/o640` not | `PRADYOS_DAC_D10 grp=0 oth=-13 .` |
 | D11 | the thread reads its credentials after the main thread's drop | `PRADYOS_DAC_D11 t=1000 .` |
-| D12 | a forked child reads its credentials | `PRADYOS_DAC_D12 c=1000 .` |
+| D12 | a forked child reads its credentials and prints the line itself | `PRADYOS_DAC_D12 c=1000 .` |
 | D13 | `SYS_UMASK(077)` returns 022, and a 0666 create under it gets 0600 | `PRADYOS_DAC_D13 old=022 mode=0100600 .` |
 
 Vacuity, before the code (every arm must fail on the unfixed tree):
