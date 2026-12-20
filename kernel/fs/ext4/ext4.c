@@ -2853,13 +2853,17 @@ static int ext4_readdir(void *ctx, const char *path, int index, char *name, uint
     if (!bbp) { pmm_free_page(inp); return -1; }
     uint8_t *bb = (uint8_t *)(uintptr_t)bbp;
     int count = 0, rc = -1;
+    c->lkerr = 0;
     for (uint64_t lb = 0; lb < nblocks && rc != 0; lb++) {
         uint64_t pb = e4_bmap(c, ino, inode, (uint32_t)lb);
         if (!pb) {
-            if (c->vbad) { rc = -EIO; break; }
+            if (c->vbad || c->lkerr) { rc = -EIO; break; }   /* §19.6 */
             continue;
         }
-        e4_read_block(c, pb, bb);
+        if (e4_read_block(c, pb, bb) != 0) {
+            rc = -EIO;                             /* §19.6: never list a stale block */
+            break;
+        }
         if (!e4_dblk_ok(c, ino, inode, bb)) {      /* A12 §19.1 */
             rc = e4_vbad(c, "dir", pb);
             break;

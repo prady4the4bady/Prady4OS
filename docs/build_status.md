@@ -9303,3 +9303,10 @@ QEMU (TCG) only, not verified on real hardware.
   copying the scratch page.
 - Not gated: both need a device read error on one chosen block. QEMU (TCG)
   only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §19.6 (P3d, carried from §18.13)
+
+- `ext4_readdir` returns `-EIO` on a failed directory-block read and on a
+  failed leaf read, instead of listing the scratch page's previous block.
+  Not gated (no device read error injection). QEMU (TCG) only, not verified
+  on real hardware.
