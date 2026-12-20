@@ -190,6 +190,8 @@ QEMU (TCG) only, not verified on real hardware.
 6. **The sticky-bit refusal is `-EPERM`**, as Linux returns, not `-EACCES` as §4's D6 line said.
 7. The checks run in the VFS after the capability check and before the filesystem op (`open_r`, `create_r`, `mkdir_r`, `unlink_r`, `rename_r`, `link_r`, `vfs_setmode`, the new `vfs_setown`), with one `pathattr` walk per path. For euid 0 the walk is skipped, so every current gate takes the same path as today.
 
+8. **Correction to §2.1: no shared static root credential.** Every process that is not forked (every probe and service the kernel starts) would share it, and its first `SYS_SETRESUID` would change the ids of all of them. `sched_create_state` instead gives each new thread its own `struct cred`, a root copy with refs 1, made with `kmalloc` and initialised field by field, exactly as it makes the capability table. A failed allocation fails the create, as a failed capability table does. `fork` replaces it with a copy of the parent's; `clone` replaces it with a reference to the parent's; the last `cred_put` frees it. This costs one 96-byte allocation per thread.
+
 ### 9.3 The gate, refined
 
 `smoke-dac`, one boot. The probe `user/dactest.c` works under `dac/` on the root mount (SFS). As uid 0 it sets the umask to 0 and prepares:
