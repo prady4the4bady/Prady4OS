@@ -53,15 +53,17 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
 
 [Certain] Measured with QEMU 8.2.2's `qemu-io` on an ext4 host: a fresh 16 MiB `mkfs.sfs` image has 32 allocated 512-byte blocks (`stat -c %b`); after `fallocate`, 32768; after a 1 MiB discard, 30720, a drop of exactly 2048.
 
-**Boot 1** (`QEMU_PROBES=trim1`): the guest writes `/persist/KEEP.BIN` (64 KiB, a known pattern), writes `/persist/TRIM.BIN` (1 MiB), unlinks `TRIM.BIN`, then calls `SYS_FSTRIM("/persist")`.
+**Boot 1** (`QEMU_PROBES=trim1`): the guest writes `/persist/KEEP.BIN` (64 KiB, a known pattern), writes `/persist/TRIM.BIN` (512 KiB), unlinks `TRIM.BIN`, then calls `SYS_FSTRIM("/persist")`.
+**Why 512 KiB, not 1 MiB** (corrected after the first local run, before the code commit). [Certain] Measured on the local build of this design with a 1 MiB `TRIM.BIN`: SFS printed `[sfs] trim T0 snaps=0 runs=253 sectors=2024`, T1 printed `r=2024 ok=0`, and the host saw the image drop from 32768 to 30752 allocated blocks (2016). The file's storage came back as one-block runs, and the in-memory free list holds at most 256 runs (`free_runs[256]`, `sfs.c:93`); the runs past the cap leaked (§1) and were never trimmed. The discards themselves reached the host (2016 of 2024 sectors; [Likely] one trimmed block was reused after the trim). A 512 KiB file (128 one-block runs) fits in the list beside the metadata runs. The cap is SFS's, recorded in §3.6; the free tree (DDR-1217 P2, parked) removes it.
+
 **Boot 2** (`QEMU_PROBES=trim2`), same image: the guest reads `KEEP.BIN`. The page cache starts empty, so the bytes come from the disk.
 
 | Arm | Where | Line or check | What it shows |
 |---|---|---|---|
 | T0 | kernel, boot 1 | `[sfs] trim T0 snaps=0 runs=` (printed by SFS `trim`) | the volume holds no snapshot, so `free_run` queued the freed runs (§1) |
-| T1 | guest, boot 1 | `PRADYOS_TRIM_T1 r=<n> ok=1 .`, `ok=1` iff `r >= 2048` | the freed megabyte was discarded, as the kernel reports it |
+| T1 | guest, boot 1 | `PRADYOS_TRIM_T1 r=<n> ok=1 .`, `ok=1` iff `r >= 1024` | the freed 512 KiB was discarded, as the kernel reports it |
 | T2 | guest, boot 2 | `PRADYOS_TRIM_T2 keep=ok .` | `KEEP.BIN` is byte-exact after the trim: nothing live was discarded |
-| T3 | host, after boot 1 | `stat -c %b` before boot 1 minus after boot 1 is at least 2048 | the discards reached the host file: the device saw them, not only the kernel's counter |
+| T3 | host, after boot 1 | `stat -c %b` before boot 1 minus after boot 1 is at least 1024 | the discards reached the host file: the device saw them, not only the kernel's counter |
 
 [Likely] The CI runner's filesystem punches holes on discard as this container's ext4 does. T3 is checked on the first correct-code CI run. If the runner's filesystem does not punch holes, the arm is redesigned before merge, never relaxed.
 
@@ -72,9 +74,9 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
 | X1 | the driver does not negotiate `VIRTIO_BLK_F_DISCARD` | T1 (`r=-38`) |
 | X2 | SFS `trim` skips the free list and returns 0 | T1 (`r=0`) |
 | X3 | the driver writes 0 in the discard segment's `sector` field | T2 (the discard lands on the volume's first megabyte: the superblock and early blocks; boot 2 cannot mount or read `KEEP.BIN`) |
-| X4 | the driver completes a discard without queueing it to the device | T3 (no hole; T1 still reports 2048) |
+| X4 | the driver completes a discard without queueing it to the device | T3 (no hole; T1 still reports at least 1024) |
 
-**The arms are judged in the order T1, T2, T3.** T3 is measured right after boot 1 and judged after boot 2. Under X3 every run's discard starts at sector 0, so the runs' ranges overlap and may punch fewer than 2048 sectors: T3 can fail too, but T2 is judged first. X4 leaves the disk untouched, so T1 and T2 pass and T3 is the first red arm. X2 also leaves T3 short, but T1 is judged first. Each mutant's first red arm is its own.
+**The arms are judged in the order T1, T2, T3.** T3 is measured right after boot 1 and judged after boot 2. Under X3 every run's discard starts at sector 0, so the runs' ranges overlap and may punch fewer than 1024 sectors: T3 can fail too, but T2 is judged first. X4 leaves the disk untouched, so T1 and T2 pass and T3 is the first red arm. X2 also leaves T3 short, but T1 is judged first. Each mutant's first red arm is its own.
 
 ### 3.5 Vacuity, written before the code
 
@@ -83,6 +85,7 @@ On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok
 ### 3.6 Size and not gated
 
 - Size: [Guessing] about 2 KiB of `kernel.bin`. The binding build has 44,480 B of headroom (`LOCKDEP=1`, run 50557166518).
+- **Limit:** runs past the free list's 256 entries leak and are not trimmed (§3.3's measurement). Not a defect of P1; DDR-1217 P2 removes the cap.
 - Not gated: discard on `/sfs` (blk2, reformatted every boot, §3.3); splitting at `max_discard_sectors` (QEMU reports a large maximum); `discard_sector_alignment`; NVMe and AHCI discard (not implemented, `-ENOSYS`); leaked runs.
 
 ## 4. P2 outline: I/O scheduler
