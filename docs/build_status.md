@@ -9060,3 +9060,10 @@ QEMU (TCG) only, not verified on real hardware.
 - Local: `smoke-schedclass` PASS, `[sched] C min_us=2076 max_us=4417
   ms4=49,1,0,0`; hygiene 11/11; zero warnings; `kernel.bin` unchanged at
   1,831,488 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1188 Amendment 10 (arm C instrumentation, CPU 2's timer)
+- `schedtest` arm C prints one more data line, `[sched] C2 ms= tirq= nzstop=
+  nzrefuse=`: CPU 2's timer interrupts and tickless stop/refuse counts across
+  the 50 sleeps, read through the existing probe op 7. Data only; the
+  sentinel and every assertion are unchanged. No kernel change. The arm C
+  chunk stays BLOCKED. QEMU (TCG) only, not verified on real hardware.
