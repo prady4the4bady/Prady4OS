@@ -595,7 +595,7 @@ Two P2 findings, both checked against the code and both real.
      - **O4 (guest):** the mount prints `[ext4] orphan list cycle ino=` and `[ext4] read-only: orphan list`; `[ext4] orphans freed` is forbidden.
      - **O5 (host):** after the boot, `debugfs testi` still says the inode is marked in use, and `dumpe2fs` still names it as the first orphan. Nothing was written.
    - **Vacuity check, before writing.** On the unfixed tree the mount frees the inode, then refuses: no cycle line, so O4 is red, and the inode is no longer in use, so O5 is red. On a correct tree both pass.
-   - **Mutant W32b:** skip the walk. Expected red on O4 (no cycle line) and O5 (inode freed). (Named W33 when written and run as branch `mut/e4p3b3-W33`; renamed because W33 is §16.4's link-count mutant; the source marker at the `e4_orphan_walk` call is renamed with it.)
+   - **Mutant W32b:** skip the walk. Expected red on O4 (no cycle line) and O5 (inode freed). (Named W33 when written and run as branch `mut/e4p3b3-W33`; renamed because W33 is §16.3's link-count mutant; the source marker at the `e4_orphan_walk` call is renamed with it.)
 
 ### 15.9 Review findings on #222 (CodeRabbit, `2754d56`)
 

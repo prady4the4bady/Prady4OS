@@ -861,8 +861,8 @@ Design only, written before the code. The arm C chunk stays BLOCKED (blocker rec
 | arm A `reads0` | 21,173,381 | 21,894,503 |
 
 - Every 2 ms sleep took 16 to 21 ms. A9's candidates predicted 8 to 12 ms for an unarmed one-shot (candidate 1) and 4 to 8 ms for a late one (candidates 2 and 3); neither fits.
-- 16 to 21 ms is what the tick path alone gives. `sys_nanosleep` blocks for `rem / 10 ms + 1` ticks, so a 2 ms sleep that no one-shot ends waits one to two tick periods, and phase-locked back-to-back sleeps settle near two. [Likely] from the code; it re-reads A9's candidate 1 ("about 10 ms") as about 20 ms.
-- Arm B is unaffected, so the tick itself still ends sleeps on time. The failure is that no one-shot ended any of the 50.
+- 16 to 21 ms is **not** explained by the tick path alone (corrected after CodeRabbit on #232, threads 4993517036 and 4993527010). `sys_nanosleep` blocks for `rem / 10 ms + 1` ticks, so a 2 ms sleep blocks for one tick, which wakes it within about 10 ms. With the deadline recheck, a tick that comes before the 2 ms deadline re-blocks it for one more tick, so the tick path alone gives up to about 12 ms (a first tick under 2 ms in, then one 10 ms period). [Likely] from the code. The observed 16 to 21 ms is beyond that bound, and its cause is not named.
+- Arm B is unaffected, so the tick itself still ends 25 ms sleeps on time. Which event ended each 2 ms sleep is unresolved: a late one-shot, or a delayed run after an on-time wake, is not excluded by this data (corrected after CodeRabbit 4993517039; the first text said no one-shot ended any of the 50).
 
 **I8. Two ways a whole boot loses every one-shot on CPU 2** (from the code; neither named):
 1. **CPU 2's timer is stopped or left in a spent one-shot.** `hrt_arm` reprograms the LAPIC only in `HR_PERIODIC` (when the deadline is before the next tick) or when the deadline is before `h->target`. If CPU 2 were left in a non-periodic phase (`HR_EARLY`, `HR_TAIL` or `HR_NOHZ`) with a `target` in the past, no later deadline is before it. The one-shot count would already be spent, so nothing would reprogram CPU 2's timer, and each sleep would end on another CPU's tick sweep.
