@@ -2560,6 +2560,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     extern void vblk_slotwait_selftest(void);
                     vblk_slotwait_selftest();
                 }
+                if (probe_enabled("iosched")) {      /* DDR-1219 A1 §7.3 */
+                    extern void vblk_iosched_selftest(void);
+                    vblk_iosched_selftest();
+                }
                 /* DDR-994: the yield-stall detector. Two arms, and arm A
                  * alone would be vacuous — it proves the reporter works, not
                  * that anything CALLS it. See vfs.c for why arm B uses a

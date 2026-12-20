@@ -9191,3 +9191,16 @@ QEMU (TCG) only, not verified on real hardware.
   code read `m->fs->trim` before the lock. Found while merging `dev/phase1`
   (#230) into `c23-trim-p1`. Not gated (an unmount cannot be scheduled into
   the window). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1219 Amendment 1 (C2.3 item 4 P2, I/O scheduler)
+- The virtio-blk slot wait list keeps arrival order; `slot_wake_one` picks a
+  waiter that has seen 4 grants since it first joined (oldest first), else
+  the highest `sched_eff_prio`, ties to the oldest ticket. Two `tcb` fields
+  (`blk_wait_tkt`, `blk_wait_g0`) with initialisers; a spurious-wake
+  re-queue keeps both.
+- `smoke-blkslot`: probe `iosched`, arms I1 (`order=0,1,2`), I0
+  (`order=3,1,4,0,2`), I2 (`order=1,2,3,4,0,5`) and `clean=1 tmo=0`. On the
+  FIFO tree I0 printed `0,1,2,3,4` and I2 `0,1,2,3,4,5`; I1 passes there and
+  gets its strength from mutant IO2. Mutants IO1 to IO3. The re-queue,
+  deadline and inherited priority are not gated. QEMU (TCG) only, not
+  verified on real hardware.
