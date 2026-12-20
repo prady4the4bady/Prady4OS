@@ -53,8 +53,13 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
 
 [Certain] Measured with QEMU 8.2.2's `qemu-io` on an ext4 host: a fresh 16 MiB `mkfs.sfs` image has 32 allocated 512-byte blocks (`stat -c %b`); after `fallocate`, 32768; after a 1 MiB discard, 30720, a drop of exactly 2048.
 
-**Boot 1** (`QEMU_PROBES=trim1`): the guest writes `/persist/KEEP.BIN` (64 KiB, a known pattern), writes `/persist/TRIM.BIN` (512 KiB), unlinks `TRIM.BIN`, then calls `SYS_FSTRIM("/persist")`.
-**Why 512 KiB, not 1 MiB** (corrected after the first local run, before the code commit). [Certain] Measured on the local build of this design with a 1 MiB `TRIM.BIN`: SFS printed `[sfs] trim T0 snaps=0 runs=253 sectors=2024`, T1 printed `r=2024 ok=0`, and the host saw the image drop from 32768 to 30752 allocated blocks (2016). The file's storage came back as one-block runs, and the in-memory free list holds at most 256 runs (`free_runs[256]`, `sfs.c:93`); the runs past the cap leaked (§1) and were never trimmed. The discards themselves reached the host (2016 of 2024 sectors; [Likely] one trimmed block was reused after the trim). A 512 KiB file (128 one-block runs) fits in the list beside the metadata runs. The cap is SFS's, recorded in §3.6; the free tree (DDR-1217 P2, parked) removes it.
+**Boot 1** (`QEMU_PROBES=trim1`): the guest writes and fsyncs `/persist/KEEP.BIN` (64 KiB, a known pattern), writes and fsyncs `/persist/TRIM.BIN` (512 KiB), unlinks `TRIM.BIN`, then calls `SYS_FSTRIM("/persist")`.
+**Measured before the code commit, and the two corrections they forced.**
+- [Certain] With a 1 MiB `TRIM.BIN` the trim reported `runs=253 sectors=2024` (T1 `r=2024 ok=0`); with 512 KiB, `runs=125 sectors=1000`. Both are exactly 3 blocks short of the file. An earlier draft of this section blamed the free list's 256-run cap; that was wrong (253 is under the cap), and is withdrawn.
+- [Certain] With a temporary trace of free-run reuse added to `alloc_run` (never committed), the same build found all 128 runs (`r=1024`) and no run was reused after the unlink: the shortfall depends on timing, not on the allocator.
+- [Likely] The mechanism: SFS defers buffered writes (DDR-1190 A3.17, `defer_reserve`). When the probe unlinked `TRIM.BIN`, its last pages could still be unallocated in the page cache, so fewer blocks were freed than the file's length. The kernel was right; the probe's assumption was wrong. **Correction 1:** the probe calls `SYS_FSYNC` on each file before closing it. With it, two consecutive runs both printed `runs=129 sectors=1032` (128 file blocks and one metadata run) and passed T0 to T3.
+- [Certain] In both runs the host saw a drop of exactly 1024 against 1032 trimmed: one trimmed block was reused by an allocation after the trim, which is legal. **Correction 2:** T3 requires a drop of at least 896 (seven-eighths of the file), not 1024, so a correct kernel that reuses a few trimmed blocks afterwards is not red. 896 is far from X4's 0. T1 still requires 1024: the trim itself must account for every freed block of the file.
+- The file stays 512 KiB: 1 MiB would be 256 one-block runs plus metadata runs, past the free list's 256 entries (§3.6).
 
 **Boot 2** (`QEMU_PROBES=trim2`), same image: the guest reads `KEEP.BIN`. The page cache starts empty, so the bytes come from the disk.
 
@@ -63,7 +68,7 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
 | T0 | kernel, boot 1 | `[sfs] trim T0 snaps=0 runs=` (printed by SFS `trim`) | the volume holds no snapshot, so `free_run` queued the freed runs (§1) |
 | T1 | guest, boot 1 | `PRADYOS_TRIM_T1 r=<n> ok=1 .`, `ok=1` iff `r >= 1024` | the freed 512 KiB was discarded, as the kernel reports it |
 | T2 | guest, boot 2 | `PRADYOS_TRIM_T2 keep=ok .` | `KEEP.BIN` is byte-exact after the trim: nothing live was discarded |
-| T3 | host, after boot 1 | `stat -c %b` before boot 1 minus after boot 1 is at least 1024 | the discards reached the host file: the device saw them, not only the kernel's counter |
+| T3 | host, after boot 1 | `stat -c %b` before boot 1 minus after boot 1 is at least 896 | the discards reached the host file: the device saw them, not only the kernel's counter |
 
 [Likely] The CI runner's filesystem punches holes on discard as this container's ext4 does. T3 is checked on the first correct-code CI run. If the runner's filesystem does not punch holes, the arm is redesigned before merge, never relaxed.
 
@@ -76,7 +81,7 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
 | X3 | the driver writes 0 in the discard segment's `sector` field | T2 (the discard lands on the volume's first megabyte: the superblock and early blocks; boot 2 cannot mount or read `KEEP.BIN`) |
 | X4 | the driver completes a discard without queueing it to the device | T3 (no hole; T1 still reports at least 1024) |
 
-**The arms are judged in the order T1, T2, T3.** T3 is measured right after boot 1 and judged after boot 2. Under X3 every run's discard starts at sector 0, so the runs' ranges overlap and may punch fewer than 1024 sectors: T3 can fail too, but T2 is judged first. X4 leaves the disk untouched, so T1 and T2 pass and T3 is the first red arm. X2 also leaves T3 short, but T1 is judged first. Each mutant's first red arm is its own.
+**The arms are judged in the order T1, T2, T3.** T3 is measured right after boot 1 and judged after boot 2. Under X3 every run's discard starts at sector 0, so the runs' ranges overlap and may punch fewer than 896 sectors: T3 can fail too, but T2 is judged first. X4 leaves the disk untouched, so T1 and T2 pass and T3 is the first red arm. X2 also leaves T3 short, but T1 is judged first. Each mutant's first red arm is its own.
 
 ### 3.5 Vacuity, written before the code
 
@@ -85,7 +90,7 @@ On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok
 ### 3.6 Size and not gated
 
 - Size: [Guessing] about 2 KiB of `kernel.bin`. The binding build has 44,480 B of headroom (`LOCKDEP=1`, run 50557166518).
-- **Limit:** runs past the free list's 256 entries leak and are not trimmed (§3.3's measurement). Not a defect of P1; DDR-1217 P2 removes the cap.
+- **Limit:** runs past the free list's 256 entries leak and are not trimmed. Not a defect of P1; DDR-1217 P2 removes the cap.
 - Not gated: discard on `/sfs` (blk2, reformatted every boot, §3.3); splitting at `max_discard_sectors` (QEMU reports a large maximum); `discard_sector_alignment`; NVMe and AHCI discard (not implemented, `-ENOSYS`); leaked runs.
 
 ## 4. P2 outline: I/O scheduler
