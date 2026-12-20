@@ -1239,11 +1239,7 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
     for (uint64_t lb = onb; lb < nnb; lb++)
         if (e4_bmap_x(c, in, (uint32_t)lb, 0))
             goto fail;                             /* mapped past the size */
-    if (osize % bs && nsize > osize) {             /* §18.12 fix 1a (W62: drop) */
-        int un = 0;                                /* the old last block's tail is zeroed */
-        if (!e4_bmap_x(c, in, (uint32_t)(onb - 1), &un) || un)
-            goto fail;                             /* a hole or uninitialised */
-    }
+    /* MUTANT W62: the old last block is not checked */
     r = -ENOSPC;
     if (nnb - onb > e4_sb_free(c))
         goto fail;
