@@ -1189,6 +1189,10 @@ V0 has no mutant: it is the control (below), and a mutant that broke the seed wo
 - **Not gated**, added to §6: the check of an inode a transaction takes (`e4_itxn`; every operation reads the inode through the checked path first, so no arm reaches a bad inode only there); the inode bitmap check (V4 aborts the journal, so no later write arm reaches an inode bitmap); the seed on a read-only mount and with `INCOMPAT_CSUM_SEED` (no gate mounts a `metadata_csum` volume read-only, and the gate image has no `csum_seed`); readdir and the emptiness scan (V2 reaches the directory check through lookup).
 - QEMU (TCG) only, not verified on real hardware.
 
+### 19.6 `ext4_readdir` checks its block read (the gap §18.13 handed to P3d)
+
+[Certain] from the code after merging §18.13. `ext4_readdir` does not check `e4_read_block`, and a failed leaf read maps to 0 like a hole. On a failed directory-block read the scratch page keeps the previous block. If that block was an earlier block of the same directory, it passes A12's checksum check (the checksum covers the block, the inode number and the generation, all unchanged), and its entries are listed twice. **Fix:** `ext4_readdir` returns `-EIO` when `e4_read_block` fails, and when a block maps to 0 with `lkerr` set (after clearing `lkerr` before its loop), as `ext4_read` does (§18.13). **Not gated:** no gate injects a device read error.
+
 ### 19.5 Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: boot 9 is added and smoke-probepack's count rises by one program. No system call is added. The on-disk structures are ext4's own, unchanged.
