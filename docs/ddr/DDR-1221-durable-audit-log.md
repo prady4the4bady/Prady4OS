@@ -86,6 +86,8 @@ Revoking the cap in the boot table still stops the flusher at its next re-open, 
 
 **Seen while debugging, not changed here.** With `QEMU_SFS2` and `QEMU_NO_EXT4`, disk 3 is the `/persist` SFS image, and `main.c`'s early `vfs_mount(3)` (meant for ext4) mounts it a second time, so two SFS contexts share one device. DDR-1218 §18.12 recorded the same `vfs_mount` behaviour for ext4. The audit log writes only through the `/persist` mount. The duplicate mount is a separate defect for its own DDR, not part of P1.
 
+**Second finding in the same local runs: the probe's buffer (gate code, not the kernel).** After the §2.6 fix, `SYS_SYNC` returned 0 but A1 to A3 still printed `mine=0`, `segs=0` and `recs=0`. A temporary debug line showed the log open on `fd=3` with `end=327840` (4,098 records), and the first `SYS_READ` returning `-14` (`EFAULT`). [Certain] `audittest`'s 4,000-byte record buffer was `static`, and `user/user.ld` links every probe into one read-and-execute segment (W^X by construction, no writable segment), so the kernel's copy-out to that buffer is refused. `scan()` also read an open failure and a read error as an empty log, which hid both faults. **Fix (gate):** the buffer moves to the stack (8 MiB, `USER_STACK_SIZE`); `scan()` fails with `AUDITTEST FAIL: open log` or `AUDITTEST FAIL: read log` instead of reporting an empty log.
+
 **Gate.** A1 to A3 already fail on the unfixed tree (the first sync returns `-2`), so the fix is gated by the existing arms. No mutant is added: deleting the fix is the measured failure above.
 
 ## 3. Gate: `smoke-auditlog` (new), two boots on `/persist`
