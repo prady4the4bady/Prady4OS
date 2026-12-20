@@ -9258,3 +9258,13 @@ QEMU (TCG) only, not verified on real hardware.
   `r=100 size=6244`. Mutant W62. The backstop alone and the leaf fix are
   not gated. Every P3c mutant rebuilt as `mut/e4p3c6-*`. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.13 (CodeRabbit review 6432019481 on #233)
+
+- `e4_leaf_get` sets `lkerr` when the leaf block read fails; `e4_dir_lookup`
+  and `ext4_read` turn that into a lookup failure with `-EIO` and an `-EIO`
+  read, not a hole and a short success.
+- `ext4_read` returns `-EIO` when a data-block read fails, instead of
+  copying the scratch page.
+- Not gated: both need a device read error on one chosen block. QEMU (TCG)
+  only, not verified on real hardware.
