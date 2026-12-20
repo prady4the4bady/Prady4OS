@@ -70,6 +70,24 @@ Checklist: C2.3 "durable on-disk audit log (unblocked by SFS large files)".
 - **The file is writable in P1.** Any task with `CAP_FS_WRITE` on `/persist` can append to or unlink `AUDIT.LOG`. Reserving it to the kernel is P2 (a VFS refusal keyed on the file's ident, not its name, so a hard link cannot get round it). P1 records this and does not claim tamper-resistance.
 - **Growth is unbounded in P1.** About 80 bytes per audit entry. Rotation is P2.
 
+### 2.6 Correction: the re-open is authorised against the table that holds the cap (found in the first local run)
+
+[Certain] measured on the first local `smoke-auditlog` run (debug build, not pushed): boot 1 printed `[auditlog] on /persist/AUDIT.LOG header=0 periodic=0`, then the probe's first `SYS_SYNC` returned `-2`, and a debug line showed `vfs_open` returning -1 inside `alog_refresh` on the /persist mount.
+
+**Mechanism** ([Certain] from the code). `vfs_open` checks its cap with `cap_ok`, which is `cap_authorize(current_thread->caps, cap, ...)` (`kernel/fs/vfs/vfs.c`). `auditlog_init` runs on the boot thread and keeps that thread's cap. `SYS_SYNC` runs the flush on the calling task's thread, whose cap table does not hold that handle, so the re-open in §2.3 item 2 is refused. A kernel thread does not help: `sched_create` gives each new thread an empty table (`kernel/proc/sched.c`, `cap_table_create`), so the periodic thread (§2.3 item 3) would be refused the same way. The writes are not affected: `vfs_write_prepaid` takes no cap.
+
+**Fix.** The cap check stays; it runs against the table the cap was minted in:
+
+- `auditlog_init` keeps a reference to the boot thread's cap table (`cap_table_get`), beside the cap.
+- A new `vfs_open_as(table, cap, mnt, path, out)` is `vfs_open` with the cap checked in the given table instead of the caller's, on the given mount, with no `/persist`-style routing (`vfs_route` depends on the caller). `open_r` and it share one body.
+- `alog_refresh` re-opens with `vfs_open_as(boot table, cap, ...)`.
+
+Revoking the cap in the boot table still stops the flusher at its next re-open, so the log gains no authority it did not have at mount time. No other caller uses `vfs_open_as`.
+
+**Seen while debugging, not changed here.** With `QEMU_SFS2` and `QEMU_NO_EXT4`, disk 3 is the `/persist` SFS image, and `main.c`'s early `vfs_mount(3)` (meant for ext4) mounts it a second time, so two SFS contexts share one device. DDR-1218 §18.12 recorded the same `vfs_mount` behaviour for ext4. The audit log writes only through the `/persist` mount. The duplicate mount is a separate defect for its own DDR, not part of P1.
+
+**Gate.** A1 to A3 already fail on the unfixed tree (the first sync returns `-2`), so the fix is gated by the existing arms. No mutant is added: deleting the fix is the measured failure above.
+
 ## 3. Gate: `smoke-auditlog` (new), two boots on `/persist`
 
 A fresh `mkfs_sfs` image in the `QEMU_SFS2` slot, as `smoke-trim` and `smoke-snap`. Probe `audittest` (pack, built twice, `-DAUDIT_PHASE`) does the work and runs `auditverify`'s checks itself, linked with `sha256_user.o`.
