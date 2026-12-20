@@ -1163,7 +1163,7 @@ static int unlink_last_dot(const char *path) {
 
 int vfs_unlink(cap_t cap, int mnt, const char *path) {
     char *b;
-    int r = unlink_last_dot(path);                 /* W44b: drop this check */
+    int r = 0; (void)unlink_last_dot; /* MUTANT W44b */
     if (r != 0)
         return r;
     r = vfs_route(&mnt, &path, &b);
