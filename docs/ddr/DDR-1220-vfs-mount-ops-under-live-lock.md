@@ -39,6 +39,30 @@ What does not change: every return code a caller sees for a live mount, the orde
 
 [Likely] under 200 bytes of `kernel.bin`: one extra compare per entry point. Measured in CI on the code commit.
 
+## 7. Amendment 1 (Codex on #230, `76b6451`): three readers the first scan missed
+
+Codex found that `open_desc_r`, the path behind every ordinary `open` and `open(O_CREAT)`, still reads `m->fs->create` and `m->fs->open` before the lock and then takes only `mnt_lock_live`. [Certain] from the code. §1's list was therefore not "every function": it was built from the functions named in `vfs_open`, `vfs_create` and the other wrappers, and `vfs_open_desc` was missed.
+
+**Re-audit, by call site this time.** Every `mnt_get` call in `vfs.c` (24) was read from the call to the first use of `m->fs`:
+
+- Seventeen follow §3 already (the fourteen locked entry points, `vfs_ident`, `vfs_shared_write`, `vfs_fs_name`).
+- `vfs_getattr`, `vfs_setmode`, `vfs_fsync` and `vfs_unmount` take the lock first and read `m->fs` only under it. After `mnt_lock_live` succeeds, `used` and `ctx` are set; `vfs_unmount` clears them and the table under the same lock, so the table read is live and stays so until the unlock. Unchanged.
+- Three read the table before any lock:
+  1. **`open_desc_r`**: as above.
+  2. **`vfs_pcache_probe(VFS_PC_FSKIND)`** reads `m->fs->name` with no lock.
+  3. **`vfs_pcache_probe(VFS_PC_NCWATCH)`** calls `nc_on(m)` and reads `m->fs->ident` before its `mnt_lock_live`.
+
+  Both probe ops are test-only (`SYS_PCACHE_PROBE`), but a NULL load in the kernel is a defect wherever it is.
+
+**Fix, same rules as §3.**
+1. `open_desc_r` loads `fs = mnt_fs(m)` once, answers `!fs` as `!m` (`-EINVAL` on the create path, `-1` on the open path, as today), tests `fs->create` or `fs->open`, and takes `mnt_lock_same(m, fs)`.
+2. `VFS_PC_FSKIND` reads `fs = mnt_fs(m)` and answers 0 (neither FAT32 nor SFS) for a missing table.
+3. `VFS_PC_NCWATCH` takes `mnt_lock_live` first and tests `nc_on(m)` and `m->fs->ident` under the lock; `-ENOSYS` is still the answer when either is missing, now with the lock released first.
+
+The helpers named in §1 (`nc_on`, `pc_on`, `pc_ab_on`, `fkey`) were re-checked at every call site: each runs after its function's `mnt_lock_live` or `mnt_lock_same`, except `NCWATCH`'s, which item 3 moves.
+
+**Not gated**, for §4's reason. Twenty-one readers in all now load the table once or read it only under the lock.
+
 ## 6. Stop-list check
 
 No key, trust root, boot loader, KASLR, gate, mutant, `gate_shards.txt`, workflow, branch protection or checklist change. No new system call, no on-disk change. One feature: the mount driver table read discipline in `vfs.c`.
