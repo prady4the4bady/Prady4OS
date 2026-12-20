@@ -99,7 +99,7 @@ int auditlog_flush(void) {
         return 0;
     kmutex_lock(&g_alog_mx);
     int rc = alog_refresh();
-    uint64_t next = g_alog_next;                          /* L3: 1 */
+    uint64_t next = 1; /* MUTANT L3: each flush starts at 1 */
     while (!rc) {
         uint64_t first = 0;
         int n = aether_audit_read_raw(next, g_alog_raw, (int)AUDITLOG_BATCH - 1, &first);
