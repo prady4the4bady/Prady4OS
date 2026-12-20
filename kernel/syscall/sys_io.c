@@ -536,7 +536,7 @@ static long sys_fsync(long a_fd, long a2, long a3, long a4, long a5, long a6) {
 /* DDR-1221 §2.3: sync includes the durable audit log, flushed first. */
 static long sys_sync(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
-    int a = auditlog_flush();                      /* L1: 0 */
+    int a = 0; /* MUTANT L1: SYS_SYNC does not flush the audit log */
     int r = vfs_sync_all();
     return a ? a : r;
 }
