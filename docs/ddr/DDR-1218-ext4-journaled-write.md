@@ -762,6 +762,15 @@ Two of §15.9's fixes apply to `rename` as well, which P3a adds.
 
 **Not gated**, for §15.9's reasons (no such file in the gate image, no block-device fault injection). Added to §16.4's list.
 
+### 16.7 Review findings on #224 (CodeRabbit, `76243db`), fixed in P3b's tree
+
+Both are Minor, so they did not start a push on #224 (the review rule). They are fixed in the next push of this code, P3b's branch, which carries P3a's ext4.c and vfs.c.
+
+1. **`link` reports a source read failure as a missing file.** `e4_resolve` sets `c->lkerr` when a read fails during the walk (§15.9 item 5). `ext4_link` returned `-ENOENT` for every failed source lookup. It now returns `-EIO` when `c->lkerr` is set and `-ENOENT` otherwise, as `ext4_open` does (§15.9 item 2).
+2. **A held rename destination closed during the rename keeps its storage until the next mount.** `rename_r` sees the destination held and passes `dst_held` 1, so ext4 puts the replaced inode on its orphan list in the rename's commit. If the last close lands between that check and the post-rename `ino_find`, the VFS inode is gone with its orphan flag clear, so no `release` runs. The inode stays on ext4's orphan list until mount recovery frees it. `unlink_r` covers the same race. The fix: after a successful rename with `dorph` set, `rename_r` calls `m->fs->release(m->ctx, &dv)` when `ino_find` finds no inode. When a name remains (result 1), `dorph` is cleared first, so that path is unchanged. The old comment ("A destination closed meanwhile keeps its storage") becomes the fix's comment.
+
+**Not gated**: item 1 needs a read error at a chosen block (no fault injection on the virtio-blk path, §15.8 item 1). Item 2 needs a close landing inside the rename, which no arm can schedule. Added to §16.4's list.
+
 ## 17. Amendment 10 (before P3b code): directories
 
 P3b gives ext4 `mkdir` and the removal of an empty directory (§16's split). Directory rename stays `-EISDIR`; it needs `..` rewritten and a loop check, and gets its own amendment. Every claim marked [Certain] was measured with e2fsprogs 1.47.0 on copies of the gate image.
