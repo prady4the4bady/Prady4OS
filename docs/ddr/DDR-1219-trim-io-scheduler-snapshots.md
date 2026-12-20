@@ -58,7 +58,7 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
 
 | Arm | Where | Line or check | What it shows |
 |---|---|---|---|
-| T0 | guest, boot 1 | `PRADYOS_TRIM_T0 snaps=0 .` | the volume holds no snapshot, so `free_run` queues the freed runs (§1) |
+| T0 | kernel, boot 1 | `[sfs] trim T0 snaps=0 runs=` (printed by SFS `trim`) | the volume holds no snapshot, so `free_run` queued the freed runs (§1) |
 | T1 | guest, boot 1 | `PRADYOS_TRIM_T1 r=<n> ok=1 .`, `ok=1` iff `r >= 2048` | the freed megabyte was discarded, as the kernel reports it |
 | T2 | guest, boot 2 | `PRADYOS_TRIM_T2 keep=ok .` | `KEEP.BIN` is byte-exact after the trim: nothing live was discarded |
 | T3 | host, after boot 1 | `stat -c %b` before boot 1 minus after boot 1 is at least 2048 | the discards reached the host file: the device saw them, not only the kernel's counter |
@@ -74,11 +74,11 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
 | X3 | the driver writes 0 in the discard segment's `sector` field | T2 (the discard lands on the volume's first megabyte: the superblock and early blocks; boot 2 cannot mount or read `KEEP.BIN`) |
 | X4 | the driver completes a discard without queueing it to the device | T3 (no hole; T1 still reports 2048) |
 
-X3 still punches 2048 sectors, so T3 passes under it, and X4 leaves the disk untouched, so T2 passes under it: each lands only on its own arm, apart from X2, which also leaves T3 short. The arm X2 is aimed at, T1, is checked first.
+**The arms are judged in the order T1, T2, T3.** T3 is measured right after boot 1 and judged after boot 2. Under X3 every run's discard starts at sector 0, so the runs' ranges overlap and may punch fewer than 2048 sectors: T3 can fail too, but T2 is judged first. X4 leaves the disk untouched, so T1 and T2 pass and T3 is the first red arm. X2 also leaves T3 short, but T1 is judged first. Each mutant's first red arm is its own.
 
 ### 3.5 Vacuity, written before the code
 
-On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok=0`); T3 sees no drop; T0 and T2 pass, as they must (they guard the setup and the data, not the trim). `QEMU_SFS2_IMG` and `QEMU_SFS2_DISCARD` do not exist yet, so the gate cannot start on today's harness.
+On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok=0`); T0's line is never printed (SFS has no `trim`); T3 sees no drop; T2 passes, as it must (it guards the data, not the trim). `QEMU_SFS2_IMG` and `QEMU_SFS2_DISCARD` do not exist yet, so the gate cannot start on today's harness.
 
 ### 3.6 Size and not gated
 
