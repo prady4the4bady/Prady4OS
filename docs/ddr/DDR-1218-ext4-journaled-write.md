@@ -639,7 +639,7 @@ One Major finding, checked against the code and real.
    - one block bitmap per block group the extents cover;
    - each group-descriptor block that covers one of those groups or the inode's group.
 
-   Four extents of up to 32768 blocks each can cover more groups than that leaves room for (with 1 KiB blocks, 8192 blocks per group, up to 20 groups). Release then fails with `-EFBIG` at every close and every mount. The inode stays on the orphan list and the volume stays read-only.
+   Four extents of up to 32768 blocks each can cover more groups than that leaves room for (a writable mount needs 4 KiB blocks, `e4j_init`; with the default 32768 blocks per group four extents cover at most 8 groups, and the count passes 16 when their descriptors sit in several descriptor blocks (64 groups each with 64-byte descriptors, 128 with 32-byte ones); with fewer blocks per group, `mke2fs -g`, many more groups). Release then fails with `-EFBIG` at every close and every mount. The inode stays on the orphan list and the volume stays read-only.
    - **Fix.** `e4_reclaim_ok` becomes `e4_reclaim_ok(c, ino, in)`. Besides its two existing refusals (an extent layout `e4_trim` cannot handle, an `i_file_acl` block), it counts that release transaction's blocks from the inode alone, without opening any of them:
      - 4 fixed blocks: the inode's table block, block 0, the inode bitmap, and the predecessor's table block, always counted;
      - one block bitmap per distinct group the extents cover;
@@ -648,7 +648,7 @@ One Major finding, checked against the code and real.
      It returns `-EFBIG` when the count passes `E4J_MAX`. `ext4_unlink` already calls it before writing anything whenever the unlink removes the last link, held or not, so a held unlink whose release could not fit returns `-EFBIG` with nothing written.
    - **Unheld unlinks keep their behaviour.** An unheld last-link unlink's transaction holds every block of that count except the predecessor's, plus the directory block, and often the parent's table block. So it is never smaller than the count, and the earlier refusal fires only where the old code would have failed with `-EFBIG` anyway.
    - **Carried up.** P3a's rename onto a held destination and P3c/P3d's versions of `e4_reclaim_ok` take the same count when this is merged up.
-   - **Not gated.** It needs a file whose extents cover more than about 11 block groups: an image of 100 MiB or more with 1 KiB blocks, against `smoke-fs-ext4w`'s small image. Joins §15.6's not-gated list.
+   - **Not gated.** With the default group size it needs a volume of several GiB with scattered extents. A small-group image (`mke2fs -b 4096 -g 1024`, 4 MiB groups, about 64 MiB with a file of about 50 MiB) could reach it, and is a recorded follow-up arm, not built in P2b. Joins §15.6's not-gated list. (Corrected after merge: the first text gave a 1 KiB-block image, which mounts read-only.)
 
 ### 15.11 Review follow-up on #222 (CodeRabbit, `a146848`)
 
@@ -657,7 +657,7 @@ CodeRabbit confirmed §15.10 and raised one more case. It is real.
 1. **An open orphan can grow past the release limit after the unlink check.** §15.10 checks the reclaim count when the last name goes. The file is still open, though, and `e4_grow_write` can add extents in new block groups. Once the count passes `E4J_MAX`, release and mount recovery both refuse the inode, and the volume stays read-only.
    - **Fix.** `e4_grow_write` plans the new extents in the running transaction before writing any data (step 1). Right after the plan, if the inode's link count is 0 (an open orphan), it calls `e4_reclaim_ok(c, ino, in)` on the planned copy. If the count would pass the limit, the write returns `-EFBIG` and drops the transaction before step 2, so no data block, bitmap or size changes. Files that still have a name are not checked: their own unlink checks later, and refuses atomically.
    - **Other paths.** An in-place overwrite adds no extent, and truncate only removes extents, so neither can raise the count. P3c's depth-1 growth path goes through the same `e4_grow_write` and inherits the check when this is merged up.
-   - **Not gated**, for §15.10's reason (a file covering more than about 11 block groups). Joins §15.6's not-gated list.
+   - **Not gated**, for §15.10's reason (a multi-GiB volume at the default group size; the small-group follow-up arm would cover it). Joins §15.6's not-gated list.
 
 ## 16. Amendment 9 (before P3a code): P3 is split; P3a is `link` and `rename`
 
