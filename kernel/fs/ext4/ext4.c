@@ -1125,7 +1125,7 @@ static int e4_ext_append(struct ext4_ctx *c, uint32_t ino, uint8_t *in, uint32_t
     r = e4_alloc(c, e4_goal(c, ino, eh), &pb);
     if (r != 0)
         return r;
-    uint16_t cap = lp ? e4_leaf_max(c) : 4;        /* W49: no limit for a leaf */
+    uint16_t cap = lp ? 0xFFFF : 4; /* MUTANT W49: no limit for a leaf */
     r = e4_ext_add(eh, lb, pb, cap);
     if (r == 0 && lp)
         e4_leaf_csum(c, ino, in, eh);
