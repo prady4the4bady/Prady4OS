@@ -235,13 +235,17 @@ USER_E4W4_ELF   := build/e4wtest4.elf    # DDR-1218 A8: boot 7's crashed held un
 USER_TRIM_SRC   := user/trimtest.c       # DDR-1219 P1: TRIM on /persist (built 2x, -DTRIM_PHASE)
 USER_TRIM1_ELF  := build/trimtest1.elf
 USER_TRIM2_ELF  := build/trimtest2.elf
+USER_SNAP_SRC   := user/snaptest.c       # DDR-1219 P3: snapshots on /persist (built 2x, -DSNAP_PHASE)
+USER_SNAP1_ELF  := build/snaptest1.elf
+USER_SNAP2_ELF  := build/snaptest2.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
 # NAME=ELF; NAME is the pin name main.c's probe_spawn() asks for.
 PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   sha512test=$(USER_SHA512_ELF) aeadtest=$(USER_AEAD_ELF) ed25519test=$(USER_ED25519_ELF) \
   sha256test=$(USER_SHA256_ELF) shaketest=$(USER_SHAKE_ELF) mldsatest=$(USER_MLDSA_ELF) \
   e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF) e4wtest3=$(USER_E4W3_ELF) \
-  e4wtest4=$(USER_E4W4_ELF) trimtest1=$(USER_TRIM1_ELF) trimtest2=$(USER_TRIM2_ELF)
+  e4wtest4=$(USER_E4W4_ELF) trimtest1=$(USER_TRIM1_ELF) trimtest2=$(USER_TRIM2_ELF) \
+  snaptest1=$(USER_SNAP1_ELF) snaptest2=$(USER_SNAP2_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -388,7 +392,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -714,6 +718,10 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_TRIM1_ELF) build/trimtest1.o
 	$(CC) $(USER_C_CFLAGS) -DTRIM_PHASE=2 -c $(USER_TRIM_SRC) -o build/trimtest2.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_TRIM2_ELF) build/trimtest2.o
+	$(CC) $(USER_C_CFLAGS) -DSNAP_PHASE=1 -c $(USER_SNAP_SRC) -o build/snaptest1.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SNAP1_ELF) build/snaptest1.o
+	$(CC) $(USER_C_CFLAGS) -DSNAP_PHASE=2 -c $(USER_SNAP_SRC) -o build/snaptest2.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SNAP2_ELF) build/snaptest2.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_LOCKBOX_ELF) build/lockboxtest.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c kernel/crypto/hkdf.c -o build/hkdf_user.o
@@ -3046,6 +3054,28 @@ smoke-trim: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	  echo "[trim] T3: allocated blocks $$b0 -> $$b1 after boot 1 (drop $$d, want >= 896)"; \
 	  [ "$$d" -ge 896 ] || { echo "[trim] FAIL T3: the discards did not reach the image"; exit 1; }
 	@echo "[trim] PASS: T0 T1 T2 T3"
+
+# DDR-1219 §8.3: snapshots on SFS, two boots on a host-made image in the
+# QEMU_SFS2 slot (/persist), which nothing reformats between the boots. Boot 1
+# runs N0 to N6 and N5 in that order; boot 2 runs N7 on the same image.
+SNAP_D       := build/gatelogs/snap
+SNAP_SFS_IMG := build/snap_sfs.img
+smoke-snap: $(IMG) fat-image sfs-image $(MKFS_SFS)
+	@echo "[snap] snapshots on /persist, two boots (DDR-1219 P3)..."
+	@mkdir -p $(SNAP_D)
+	@rm -f $(SNAP_SFS_IMG)
+	$(MKFS_SFS) $(SNAP_SFS_IMG) --blocks 4096
+	TIMEOUT_S=120 QEMU_PROBES=snap1 QEMU_SFS2=1 QEMU_SFS2_IMG=$(SNAP_SFS_IMG) QEMU_NO_EXT4=1 \
+	SERIAL_LOG=$(CURDIR)/$(SNAP_D)/boot1.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SNAP_N0 r=-38 .\nPRADYOS_SNAP_N1 id=ok n=1 same=1 .\nPRADYOS_SNAP_N2 snap=v1 live=v2 .\nPRADYOS_SNAP_N3 wr=-9 .\nPRADYOS_SNAP_N4 bad=-2 nest=-2 .\nPRADYOS_SNAP_N6 snap2=v2x snap1=v1 .\nPRADYOS_SNAP_N5 made=14 full=-28 .\nPRADYOS_SNAP_DONE phase=1 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'SNAPTEST FAIL')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	TIMEOUT_S=120 QEMU_PROBES=snap2 QEMU_SFS2=1 QEMU_SFS2_IMG=$(SNAP_SFS_IMG) QEMU_NO_EXT4=1 \
+	SERIAL_LOG=$(CURDIR)/$(SNAP_D)/boot2.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SNAP_N7 n=16 snap=v1 .\nPRADYOS_SNAP_DONE phase=2 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'SNAPTEST FAIL')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[snap] PASS: N0 N1 N2 N3 N4 N6 N5 N7"
 
 # DDR-770: a host-provisioned SFS ROOT image carrying the real /etc/aether/config
 # (nested-dir provisioning, DDR-769). The kernel roots the AETHER daemon here

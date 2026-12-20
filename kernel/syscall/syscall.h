@@ -215,6 +215,7 @@
 #define SYS_FCHMOD         135 /* DDR-1216 P2: (fd, mode) -> 0 | -EBADF|-EPERM|-EROFS|-EIO */
 #define SYS_MKDIR          136 /* DDR-1218 A10: (path, mode) -> 0 | -ENOENT|-EEXIST|-EPERM|-ENOSYS|-EROFS|-ENOSPC|-EIO */
 #define SYS_FSTRIM         137 /* DDR-1219 §3.2: (mount_path) -> sectors | -ENOSYS|-EPERM|-EIO */
+#define SYS_SNAPSHOT       138 /* DDR-1219 §8.2: (path, op, arg); 0 create, 1 list, 2 open (read-only fd) */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */

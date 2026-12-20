@@ -211,6 +211,15 @@ struct vfs_fs_ops {
      * making its free list durable; the sectors discarded, or a negative
      * errno. Called under the mount lock. NULL: vfs_trim is -ENOSYS. */
     long (*trim)(void *ctx);
+    /* DDR-1219 §8.2: optional snapshots. snap: VFS_SNAP_CREATE returns the
+     * new id (> 0); VFS_SNAP_LIST copies the ids, oldest first, into ids
+     * (VFS_SNAP_MAX entries) and returns the count; a negative errno
+     * otherwise. open_version: the read-only handle of `path` as snapshot
+     * `id` holds it; its ident never equals the live file's. Both are
+     * called under the mount lock. NULL: -ENOSYS. */
+    long (*snap)(void *ctx, int op, uint64_t *ids);
+    int  (*open_version)(void *ctx, const char *path, uint64_t id,
+                         struct vfs_file *out);
 };
 
 void vfs_register(const struct vfs_fs_ops *ops);
@@ -317,5 +326,17 @@ int      vfs_fsync(const struct vfs_file *f);
 int      vfs_sync_all(void);
 /* DDR-1219 §3.2: trim the mount `path` resolves to (CAP_FS_WRITE). */
 long     vfs_trim(cap_t cap, int mnt, const char *path);
+/* DDR-1219 §8.2: snapshots of the mount `path` resolves to. create needs
+ * CAP_FS_WRITE, list CAP_FS_READ; `path` must be the mount root. */
+#define VFS_SNAP_CREATE 0
+#define VFS_SNAP_LIST   1
+#define VFS_SNAP_OPEN   2
+#define VFS_SNAP_MAX    16
+long     vfs_snapshot(cap_t cap, int mnt, const char *path, int op, uint64_t *ids);
+/* DDR-1219 §8.2: a description of `path` as snapshot `id` holds it
+ * (CAP_FS_READ); the caller installs it O_RDONLY. */
+struct vfs_ofd;
+int      vfs_open_snap(cap_t cap, int mnt, const char *path, uint64_t id,
+                       struct vfs_ofd **out);
 uint64_t vfs_pcache_shrink(uint64_t want);
 long     vfs_pcache_probe(int op, const struct vfs_file *f);

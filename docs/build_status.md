@@ -9204,3 +9204,26 @@ QEMU (TCG) only, not verified on real hardware.
   gets its strength from mutant IO2. Mutants IO1 to IO3. The re-queue,
   deadline and inherited priority are not gated. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-20 — DDR-1219 Amendment 2 (C2.3 item 4 P3, snapshot interface)
+
+- `SYS_SNAPSHOT` (138): `(path, op, arg)`, op 0 create (mount root, returns
+  the id), 1 list (16 ids, oldest first), 2 open (a read-only fd of a file as
+  the snapshot holds it). Create needs `CAP_FS_WRITE` and is refused to an
+  agent and a rollback task; list and open need `CAP_FS_READ`.
+- VFS: optional ops `snap` and `open_version`; `vfs_snapshot` writes the
+  mount's cached pages back under the mount lock before create;
+  `vfs_open_snap` binds the handle under the driver's ident of the version,
+  so it never shares a live file's inode or cached pages. The inode-table
+  binding is now one helper (`ino_bind`) shared with `open_desc_r`.
+- SFS: `sfs_snap` (create, list; `-ENOSPC` at 16 retained) and
+  `sfs_vopen_version` over the existing `sfs_snapshot` and
+  `sfs_open_version`.
+- New gate `smoke-snap` (shard 0), two boots on a fresh `mkfs.sfs` image at
+  `/persist`, probe `snaptest` (pack, built twice): N0 to N6 and N5 in boot 1,
+  N7 in boot 2. §8.8 corrects N2: SFS is append-only, so the first code's
+  in-place write returned `-38`; N2 truncates, appends `v2` and syncs.
+- Vacuity (the syscall unregistered): N0 `r=-38` passes, N1 printed
+  `id=bad n=-38 same=0`. With the code: PASS. Mutants SN1 to SN5. Not gated:
+  the agent and rollback refusals, a volume that fills while a snapshot is
+  held, nested paths. QEMU (TCG) only, not verified on real hardware.

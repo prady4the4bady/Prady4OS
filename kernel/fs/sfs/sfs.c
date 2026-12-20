@@ -3240,6 +3240,31 @@ static long sfs_trim(void *ctx) {
     return sectors;
 }
 
+/* DDR-1219 §8.2: create captures the root and publishes (sfs_snapshot);
+ * list copies the retained ids in creation order. Under the mount lock. */
+static long sfs_snap(void *ctx, int op, uint64_t *ids) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    if (op == VFS_SNAP_LIST) {
+        for (uint32_t i = 0; i < c->snapshot_count; i++)
+            ids[i] = c->snapshots[i].id;
+        return (long)c->snapshot_count;
+    }
+    if (c->in_txn)
+        return -EBUSY;                     /* an open transaction owns the tree */
+    if (c->snapshot_count >= SFS_MAX_SNAPSHOTS)   /* SN5: SFS_MAX_SNAPSHOTS - 1 */
+        return -ENOSPC;
+    uint64_t id = sfs_snapshot(c);
+    return id ? (long)id : -EIO;           /* 0: the publish failed, nothing kept */
+}
+
+/* DDR-1219 §8.2: a root-directory name only (the §8.1 limit). */
+static int sfs_vopen_version(void *ctx, const char *path, uint64_t id,
+                             struct vfs_file *out) {
+    return sfs_open_version((struct sfs_ctx *)ctx, path, id, out) ? -ENOENT : 0;
+}
+
 static const struct vfs_fs_ops sfs_ops = {
     .name       = "sfs",
     .mount      = sfs_mount,
@@ -3255,6 +3280,8 @@ static const struct vfs_fs_ops sfs_ops = {
     .getattr    = sfs_getattr,           /* DDR-1216 P2 */
     .setmode    = sfs_setmode,
     .trim       = sfs_trim,              /* DDR-1219 §3.2 */
+    .snap       = sfs_snap,              /* DDR-1219 §8.2 */
+    .open_version = sfs_vopen_version,
     .readdir    = sfs_readdir,
     .txn_begin  = sfs_txn_begin,
     .txn_commit = sfs_txn_commit,

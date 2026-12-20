@@ -3872,6 +3872,17 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
                     }
                 }
+                /* DDR-1219 §8.3: snapshots on /persist, two boots. Pack
+                 * probes, sovereign so /persist routes (as trim above). */
+                if (probe_enabled("snap1") || probe_enabled("snap2")) {
+                    const char *sn = probe_enabled("snap2") ? "snaptest2" : "snaptest1";
+                    struct tcb *st = probe_spawn(sn, "SNAPTEST");
+                    if (st) {
+                        st->is_sovereign = 1;         /* authority BEFORE the first run */
+                        sched_unblock(st);
+                        kputs("[user] ELF loaded (pack); snapshot probe spawned\r\n");
+                    }
+                }
                 if (probe_enabled("ftruncate")) {
                     struct tcb *tp = 0;
                     uint64_t tlen = (uint64_t)((uintptr_t)ftrunctest_elf_end - (uintptr_t)ftrunctest_elf);
