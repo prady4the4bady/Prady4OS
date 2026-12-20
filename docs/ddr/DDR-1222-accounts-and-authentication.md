@@ -226,7 +226,7 @@ It then sets the umask to 022, starts a thread (clone) that waits on a shared wo
 
 | Arm | Shows | Expected line |
 |---|---|---|
-| D1 | credentials after the drop | `PRADYOS_DAC_D1 r=1000,1000,1000 g=1000,1000,1000 .` |
+| D1 | credentials after the drop (two lines: the probe's line writer takes four pairs) | `PRADYOS_DAC_D1 r=1000,1000,1000 .` and `PRADYOS_DAC_D1G g=1000,1000,1000 .` |
 | D2 | `dac/s600` refuses read | `PRADYOS_DAC_D2 r=-13 .` |
 | D3 | `dac/s644` allows read, refuses write | `PRADYOS_DAC_D3 rd=0 wr=-13 .` |
 | D4 | `dac/mine` allows write | `PRADYOS_DAC_D4 wr=0 .` |
