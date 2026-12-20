@@ -9097,6 +9097,17 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated (no such file in the gate image, no block-device fault
   injection). QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-20 — DDR-1218 §16.7 (review findings on #224)
+
+- `ext4_link` returns `-EIO`, not `-ENOENT`, when the source lookup failed
+  on a block read (`c->lkerr`).
+- `rename_r` releases a held destination whose last close came between the
+  preflight and the rename (no inode left to orphan), as the unlink path
+  already does; its storage no longer waits for the next mount.
+- Not gated (needs block-device fault injection, or a close timed into the
+  window between preflight and rename). QEMU (TCG) only, not verified on
+  real hardware.
+
 ## 2026-12-19 — DDR-1218 §18.7 (§15.9 merged into P3c)
 
 - `e4_reclaim_ok` takes the context and asks `e4_feh`, so it accepts exactly
