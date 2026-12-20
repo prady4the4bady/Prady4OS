@@ -38,6 +38,7 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
 
 - `(mount_path) -> trimmed sectors (>= 0) | -errno`. Requires `CAP_FS_WRITE`; a rollback task gets `-EPERM` (DDR-1171). 137 is the next free number on the stack: [Certain] `origin/dev/phase1` ends at 135 (`SYS_FCHMOD`), and P3b (`c23-ext4w-p3b`) takes 136 (`SYS_MKDIR`). Re-verified against `kernel/syscall/syscall.h` on the base at code time.
 - The VFS gains an optional `trim(ctx)` op. A filesystem without it answers `-ENOSYS`: ext4, FAT32 and pdrive in P1.
+- **`vfs_trim` follows DDR-1220** (merged in #230 while P1 was stacked). It loads the mount's driver table once, with `mnt_fs`. It answers `-ENODEV` when there is no table and `-ENOSYS` when the table has no `trim`. It takes the lock with `mnt_lock_same`, which gives `-EIO` if the mount was unmounted or replaced in between. It then calls the `trim` it checked. The first P1 code read `m->fs->trim` before the lock, so an unmount between `mnt_get` and the read dereferenced a cleared table. [Certain] Found by reading the code while merging `dev/phase1` into `c23-trim-p1`; there is no failing artefact. Not gated: the window needs an unmount to land between two loads, which no gate can schedule (DDR-1220 gives the same reason for its own sites).
 - **SFS `trim`**, all under the mount lock, so no allocation can reuse a run while it is being discarded:
   1. commit the open transaction and `blk_flush` the device, so every run on the free list is free in the durable tree;
   2. `blk_discard` each run on the in-memory free list;
