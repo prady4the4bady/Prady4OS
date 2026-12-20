@@ -162,3 +162,95 @@ Not built until the operator answers. Proposed design, for review:
 - No V1 scope or checklist-order change.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 9. Amendment 1: P1 refined against the code (before any P1 code)
+
+§4 asked for this before the code. Read on `d81b54b`; nothing below is built yet.
+
+### 9.1 What the code does that §3 did not account for
+
+| Finding | Where | Consequence for P1 |
+|---|---|---|
+| Filesystems resolve whole paths: `fs->open(ctx, path)`; SFS walks components inside `sfs_walk` | `kernel/fs/vfs/vfs.c` `open_r`; `kernel/fs/sfs/sfs.c` `sfs_walk` | The VFS never sees the directories of a path, so §3.2's "search on every directory" needs a filesystem op |
+| `getattr` takes an open file, and SFS refuses to open a directory | `vfs.h` `getattr`; `sfs_open` (`if (sfs_is_dir(c, ino)) return -1`) | A directory's mode, uid and gid cannot be read today |
+| SFS has no `mkdir` op; only ext4 has one | `ext4.c` ops table (`.mkdir = ext4_mkdir`) | §4's 1777 and 0700 directories cannot be made on SFS |
+| `sfs_do_create` writes uid 0, gid 0 and mode 0644 or 0755; `create` has no owner or mode argument | `sfs.c` `sfs_do_create` | A new file cannot take the caller's ids, and setting them after the create would leave a window in which the file exists with a wider mode than asked |
+| `sfs_create` makes missing intermediate directories | `sfs_walk(..., make_dirs)` | Those directories need an owner and a mode too, and the create must be checked on the deepest directory that exists |
+| `sys_open` ignores its `mode` argument | `kernel/syscall/sys_file.c` `sys_open` (`(void)mode`) | `mode & ~umask` (§3.2) needs `sys_open` to pass it on |
+| `setmode` keeps `& 07777`, so the sticky bit (01000) is stored on SFS | `sfs_setmode` | §3.2's sticky rule needs no format change |
+| `fstat` reports `S_IFREG | mode` | `sys_file.c` | The arm lines below print `0100xxx` |
+
+### 9.2 Design additions
+
+1. **`pathattr(ctx, path, cb, arg)`**, an optional op. It walks `path` without creating anything and calls `cb(arg, mode, uid, gid, last)` for each existing directory from the root down: `last` is 1 for the directory that contains the final component. It returns `-ENOENT` at the first missing directory, or the first non-zero value `cb` returns. SFS builds it on `sfs_walk` and `sfs_attr`; ext4 on its directory lookup and `i_mode`, `i_uid`, `i_gid`. FAT32 has none, so it is checked on the final component only (the limit §3.2 already records).
+2. **`create_as(ctx, path, mode, uid, gid, out)`**, an optional op, and **`mkdir` gains `uid, gid`**. The inode is written with its owner and mode before the one commit `sfs_do_create` already makes, so no file is ever visible with a mode wider than asked. A filesystem without `create_as` (FAT32) gets plain `create`. Directories that `sfs_create` makes on the way take the caller's euid and egid and `0777 & ~umask`, and the caller needs write and search on the deepest directory that already exists.
+3. **SFS gets `mkdir`** on `sfs_do_create` with `is_dir` 1: `-EEXIST` if the name exists, mode `& 07777`, so 01777 is kept.
+4. **`setown(ctx, f, uid, gid)`**, an optional op for `SYS_FCHOWN`. SFS rewrites the inode copy-on-write as `sfs_put_mode` does. ext4 writes the low halves and the `osd2` high halves of `i_uid` and `i_gid` in one journalled inode update. Without it, `-EPERM`.
+5. **`sys_open` passes `mode`**: a new file gets `mode & ~umask & 07777`. **`SYS_UMASK(mask)`** sets `cred->umask` to `mask & 0777` and returns the old value.
+6. **The sticky-bit refusal is `-EPERM`**, as Linux returns, not `-EACCES` as §4's D6 line said.
+7. The checks run in the VFS after the capability check and before the filesystem op (`open_r`, `create_r`, `mkdir_r`, `unlink_r`, `rename_r`, `link_r`, `vfs_setmode`, the new `vfs_setown`), with one `pathattr` walk per path. For euid 0 the walk is skipped, so every current gate takes the same path as today.
+
+### 9.3 The gate, refined
+
+`smoke-dac`, one boot. The probe `user/dactest.c` works under `dac/` on the root mount (SFS). As uid 0 it sets the umask to 0 and prepares:
+
+| Path | Mode | Owner |
+|---|---|---|
+| `dac/t` (directory) | 01777 | 0:0 |
+| `dac/p` (directory) | 0700 | 0:0 |
+| `dac/p/x` | 0644 | 0:0 |
+| `dac/t/root` | 0644 | 0:0 |
+| `dac/s600` | 0600 | 0:0 |
+| `dac/s644` | 0644 | 0:0 |
+| `dac/g640` | 0640 | 0:1000 |
+| `dac/o640` | 0640 | 0:2000 |
+| `dac/mine` | 0644 | 1000:1000 |
+
+It then sets the umask to 022, starts a thread (clone) that waits on a shared word, and drops with `SYS_SETGROUPS(0)`, `SYS_SETRESGID(1000,1000,1000)` and `SYS_SETRESUID(1000,1000,1000)`, in that order.
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| D1 | credentials after the drop | `PRADYOS_DAC_D1 r=1000,1000,1000 g=1000,1000,1000 .` |
+| D2 | `dac/s600` refuses read | `PRADYOS_DAC_D2 r=-13 .` |
+| D3 | `dac/s644` allows read, refuses write | `PRADYOS_DAC_D3 rd=0 wr=-13 .` |
+| D4 | `dac/mine` allows write | `PRADYOS_DAC_D4 wr=0 .` |
+| D5 | `open("dac/t/new", O_CREAT, 0666)` makes a file owned by 1000 | `PRADYOS_DAC_D5 uid=1000 gid=1000 .` |
+| D6 | unlinking `dac/t/root` in the sticky directory | `PRADYOS_DAC_D6 r=-1 .` |
+| D7 | `SYS_SETRESUID(0,0,0)` after the drop | `PRADYOS_DAC_D7 r=-1 .` |
+| D8 | `fchmod` on an fd for `dac/s644` | `PRADYOS_DAC_D8 r=-1 .` |
+| D9 | opening `dac/p/x` through the 0700 directory | `PRADYOS_DAC_D9 r=-13 .` |
+| D10 | the group class: `dac/g640` readable, `dac/o640` not | `PRADYOS_DAC_D10 grp=0 oth=-13 .` |
+| D11 | the thread reads its credentials after the main thread's drop | `PRADYOS_DAC_D11 t=1000 .` |
+| D12 | a forked child reads its credentials | `PRADYOS_DAC_D12 c=1000 .` |
+| D13 | `SYS_UMASK(077)` returns 022, and a 0666 create under it gets 0600 | `PRADYOS_DAC_D13 old=022 mode=0100600 .` |
+
+Vacuity, before the code (every arm must fail on the unfixed tree):
+- D1, D4, D7, D11, D12 and D13 fail because the calls do not exist.
+- D2, D3's write, D6, D8 and D9 print 0, since nothing checks a mode.
+- D5 prints `uid=0`.
+- D10 prints `oth=0`.
+
+No arm passes vacuously.
+
+| Mutant | Change | Arm |
+|---|---|---|
+| A1 | `dac_ok` always allows | D2 `r=0` |
+| A2 | the group class is skipped | D10 `grp=-13` |
+| A3 | `SYS_SETRESUID` allows any value | D7 `r=0` |
+| A4 | `create_as` is passed uid 0 | D5 `uid=0` |
+| A5 | the sticky rule is dropped | D6 `r=0` |
+| A6 | `vfs_setmode` skips the owner check | D8 `r=0` |
+| A7 | the `pathattr` callback ignores every directory but the last | D9 `r=0` |
+| A8 | `fork` gives the child the root credential | D12 `c=0` |
+| A9 | `clone` copies the credential instead of sharing it | D11 `t=0` |
+| A10 | `sys_open` ignores the umask | D13 `mode=0100666` |
+
+Each mutant lands on a different arm. A1 also turns D3, D9 and D10 red; its own arm is D2, the first line it changes.
+
+### 9.4 Size and limits
+
+- [Guessing] The P1 code is 4 to 7 KiB of text. Against the `LOCKDEP=1` headroom on the current stack, it is measured at code time; if it does not fit, P1 stops and asks, as DDR-1215 did.
+- **Not gated:**
+  - ext4's `pathattr`, `create_as` and `setown`. The gate runs on SFS, and the ext4 write gate has no non-root step. They are recorded as such.
+  - The new-directory case of item 2. No arm creates through a missing directory as non-root.
+- Every limit in §6 stands.
