@@ -213,6 +213,7 @@
 #define SYS_FLOCK          133 /* DDR-1216 P1: (fd, op) -> 0 | -EAGAIN|-EINTR|-EINVAL|-EBADF|-ENOLCK */
 #define SYS_FCNTL          134 /* DDR-1216 P1: (fd, cmd, arg); F_GETLK/F_SETLK/F_SETLKW only */
 #define SYS_FCHMOD         135 /* DDR-1216 P2: (fd, mode) -> 0 | -EBADF|-EPERM|-EROFS|-EIO */
+#define SYS_FSTRIM         137 /* DDR-1219 §3.2: (mount_path) -> sectors | -ENOSYS|-EPERM|-EIO */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */

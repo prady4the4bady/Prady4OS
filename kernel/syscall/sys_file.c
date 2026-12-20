@@ -339,6 +339,20 @@ static long sys_link(long uold, long unew, long a3, long a4, long a5, long a6) {
     return vfs_link(t->fs_cap, t->root_mnt, oldp, newp);
 }
 
+/* DDR-1219 §3.2: discard a mount's free space. A rollback task may not. */
+static long sys_fstrim(long upath, long a2, long a3, long a4, long a5, long a6) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (t->rb_log)
+        return -EPERM;
+    if (t->root_mnt < 0)
+        return -ENOENT;
+    char p[PATH_MAX];
+    if (copyinstr(p, (const void __user *)(uintptr_t)upath, sizeof p, 0) < 0)
+        return -EFAULT;
+    return vfs_trim(t->fs_cap, t->root_mnt, p);
+}
+
 /* ---- DDR-1216 P1: flock and fcntl record locks ---------------------- */
 struct k_flock {                       /* x86_64 Linux layout (musl's)     */
     int16_t l_type, l_whence;
@@ -448,6 +462,7 @@ void sys_file_register(void) {
     syscall_register(SYS_FCNTL, sys_fcntl);
     syscall_register(SYS_FCHMOD, sys_fchmod);       /* DDR-1216 P2 */
     syscall_register(SYS_LINK, sys_link);           /* DDR-1213 P5.1 */
+    syscall_register(SYS_FSTRIM, sys_fstrim);       /* DDR-1219 §3.2 */
     syscall_register(SYS_OPEN,  sys_open);
     syscall_register(SYS_CLOSE, sys_close);
     syscall_register(SYS_FSTAT, sys_fstat);

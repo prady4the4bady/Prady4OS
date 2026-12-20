@@ -308,9 +308,23 @@ fi
 # highest blk index) only when QEMU_SFS2 is set. The smoke-sfs-persist gate uses
 # it to prove the kernel reads a file the host mkfs.sfs wrote; every other gate
 # omits it.
+# DDR-1219 §3.3: QEMU_SFS2_IMG names another image for this slot (smoke-trim's
+# build/trim_sfs.img), as QEMU_EXT4_IMG does for ext4; a named image that does
+# not exist is an error. QEMU_SFS2_DISCARD=1 adds discard=unmap to this drive
+# only, so the guest's discards reach the host file. Unset, both leave the
+# slot exactly as before.
+SFS2_IMG_PATH="${QEMU_SFS2_IMG:-build/mkfs_sfs.img}"
+if [ -n "${QEMU_SFS2_IMG:-}" ] && [ ! -f "$SFS2_IMG_PATH" ]; then
+    echo "[smoke] FAIL — QEMU_SFS2_IMG=$SFS2_IMG_PATH does not exist."
+    exit 1
+fi
+SFS2_DISCARD=""
+if [ -n "${QEMU_SFS2_DISCARD:-}" ]; then
+    SFS2_DISCARD=",discard=unmap"
+fi
 SFS2DISK=()
-if [ -n "${QEMU_SFS2:-}" ] && [ -f build/mkfs_sfs.img ]; then
-    SFS2DISK=(-drive if=none,format=raw,file=build/mkfs_sfs.img,id=sfs2
+if [ -n "${QEMU_SFS2:-}" ] && [ -f "$SFS2_IMG_PATH" ]; then
+    SFS2DISK=(-drive if=none,format=raw,file="${SFS2_IMG_PATH//,/,,}",id=sfs2${SFS2_DISCARD}
               -device virtio-blk-pci,drive=sfs2)
 fi
 # Optional host-provisioned SFS ROOT disk (DDR-770) — a mkfs.sfs image carrying a

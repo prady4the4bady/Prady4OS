@@ -2363,6 +2363,30 @@ int vfs_sync_all(void) {
     return rc;
 }
 
+/* DDR-1219 §3.2: the cached pages go to the filesystem first, then the
+ * filesystem commits, flushes and discards its free runs, all under the
+ * mount lock, so no allocation can reuse a run while it is discarded. */
+long vfs_trim(cap_t cap, int mnt, const char *path) {
+    char *b;
+    int r = vfs_route(&mnt, &path, &b);
+    route_free(b);
+    if (r)
+        return r;
+    struct vfs_mount *m = mnt_get(mnt);
+    if (!m)
+        return -ENODEV;
+    if (!m->fs->trim)
+        return -ENOSYS;
+    if (!cap_ok(cap, CAP_FS_WRITE))
+        return -EPERM;
+    if (!mnt_lock_live(m))
+        return -EIO;
+    int wr = g_pc ? pc_writeback_mount(m, mnt, 1) : 0;
+    long n = wr ? (long)wr : m->fs->trim(m->ctx);
+    mnt_unlock(m);
+    return n;
+}
+
 /* A3.7: COUNT, the filesystem reads the VFS made on f's mount; DISCARD, drop
  * every cached page of f's mount without writing it back. */
 long vfs_pcache_probe(int op, const struct vfs_file *f) {
