@@ -135,5 +135,6 @@ int cred_dac_ok(const struct cred *s, uint32_t mode, uint32_t uid, uint32_t gid,
         bits = (mode >> 3) & 7;
     else
         bits = mode & 7;
-    return ((uint32_t)want & bits) == (uint32_t)want;   /* A1: return 1 */
+    (void)bits; (void)want;
+    return 1;   /* MUTANT A1 */
 }
