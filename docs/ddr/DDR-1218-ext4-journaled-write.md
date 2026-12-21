@@ -1022,7 +1022,6 @@ No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-set
 - **Fix.** `e4_feh` checks every extent's `ee_len`, at depth 0 and in the leaf, and returns 0 with `-EFBIG` when any exceeds 32768, as `e4_eh_ok` does. Reads are unchanged: `e4_bmap_x` decodes uninitialised extents itself and does not use `e4_feh`.
 - **Not gated**, as §14.2's case: mkfs and `debugfs write` do not create uninitialised extents on the gate image.
 
-
 ### 18.10 Two path fixes carried from #228's review (CodeRabbit on `ec19e75`, threads 4992677284 and the review body)
 
 Both are Minor, so neither started a push on #228 (P3b). They are carried here, as #224's fixes went into P3b (§16.7). [Certain] from the code. `vfs_route` hands ext4 `"/"` for `/ext4` and `/ext4/` (its `rest` is empty or `"/"`), and ext4 has no name cache (no `lookup` op), so neither fix touches the VFS.
@@ -1076,7 +1075,6 @@ QEMU (TCG) only, not verified on real hardware.
 **Not gated:** fix 1 (needs an index entry rewritten to 0 with the inode checksum recomputed, which `debugfs` does not do); fix 2 (needs a leaf header rewritten to `eh_max = 339` with the leaf checksum recomputed, likewise). CodeRabbit's fourth finding (4993798864, Minor: with a full leaf and no free block, the append answers `-ENOSPC` before `-EFBIG`) is answered on its thread and not changed: both refuse without writing, and the order is not part of the contract.
 
 **Rebuilt mutants.** Fixes 2 and 3 change the code under test, so every P3c mutant is rebuilt on this section's head as `mut/e4p3c5-*`. The `mut/e4p3c4-*` branches are not evidence.
-
 ### 18.12 Two more review fixes on #233 (CodeRabbit review 6431458117 on `20ab320`, and the architecture finding it repeats from 6431133266)
 
 [Certain] from the code at `20ab320`; both predate P3c in part, as noted.
@@ -1116,6 +1114,132 @@ QEMU (TCG) only, not verified on real hardware.
 The write-path callers of `e4_bmap_x` (`e4_grow_write`, `e4_dir_scan`, `e4_dir_empty`) already refuse a 0 mapping (`-EFBIG`, `-EROFS`, `-EIO`) before touching a block, so a read error there is a refusal with a different code, not a wrong result. They are not changed. `ext4_readdir` also ignores its `e4_read_block` result; it predates P3c, is not part of this review, and is recorded here as a known gap for P3d's read-side work.
 
 **Not gated:** both fixes. They need a device read to fail on one chosen block, and no gate injects block-device errors. No mutant is added.
+
+## 19. Amendment 12 (before P3d code): P3d is read-side checksum verification; batching moves to P3e
+
+§16 named P3d as "read-side checksums and batching". Those are two features: one changes what a read trusts, the other how many operations a transaction holds. One feature per PR, so **P3d is read-side checksum verification (this amendment)** and **P3e is batching**, amended before its code. Directory rename still gets its own amendment, as §17 says. Every claim marked [Certain] was measured with e2fsprogs 1.47.0 on copies of the gate image.
+
+### 19.1 What P3d verifies
+
+On a volume with `metadata_csum` (RO_COMPAT 0x400) and `s_checksum_type` 1, the kernel checks these checksums each time it reads the object from the device, on a read-only mount as on a writable one:
+
+| Object | Where it is read | Checksum (as written since P1) |
+|---|---|---|
+| inode | every inode read, and the first time a transaction takes the inode (`e4_itxn`; the extending write, truncate and `fchmod` now take theirs through it too) | §2.2: crc32c over the inode with both checksum halves zeroed, seeded with the inode's seed |
+| directory block | lookup, readdir, and the scans for insert, removal and emptiness | §15.1: the tail's crc32c, seeded with the directory inode's seed |
+| extent leaf | `bmap` and the write paths of §18.1 | §18.1: the tail's crc32c, seeded with the file inode's seed |
+| block bitmap, inode bitmap | the first copy into a transaction (allocation and free); a group with `BLOCK_UNINIT` or `INODE_UNINIT` has no bitmap to check | §14.2 and §15.1: the descriptor's `bg_*_bitmap_csum_lo`/`_hi` |
+
+- **The seed** is computed at mount for every such volume: `s_checksum_seed` (0x270) when `INCOMPAT_CSUM_SEED` (0x2000) is set, else crc32c(~0, `s_uuid`), as now. A read-only mount computes it too; until P3d only the writable path did.
+- **A mismatch** makes the operation that met it return `-EIO`, prints one line, `[ext4] checksum mismatch <object> <number>` (the inode number, or the block number for the others), and, on a writable mount, aborts the journal (A3's abort: every later write is `-EROFS` until remount). This is the safer of the two choices the design allows: a volume known to hold one bad checksum is not written again until it is checked, while reads of good objects go on.
+- **A transaction's own inodes.** The first take of an inode in a transaction sees the device's bytes, so it is checked; a later take may see this transaction's own unfinished changes (rename takes one directory twice when both names share it), so the transaction keeps the numbers it has taken (at most 16) and checks each once. An inode the transaction just allocated is its own and is not checked: its slot may never have held a checksum.
+- **A directory block without a tail** (an htree node, which carries a `dx_tail` instead) is not checked: it has no dirent checksum. Write paths still refuse such blocks with `-EROFS` (§15.1).
+- **The line names** `inode`, `dir`, `leaf`, `bitmap` (a block bitmap) or `ibitmap` (an inode bitmap).
+- **Not verified in P3d:** the superblock and the group descriptors (a write mount already requires a clean state, §2.1; descriptors are rewritten with their checksum by every allocation), the journal (§2.3's replay verifies its own checksums), and data blocks (ext4 has no data checksums).
+
+### 19.2 Gate: `smoke-fs-ext4w` gains boot 9
+
+Boot 9 mounts a fresh copy of the gate image into which the host has put four faults, each in a different object, and runs phase 5 of the probe (`QEMU_PROBES=ext4w5`, pack name `e4wtest5`; the probe pack grows from 12 to 13 programs, so smoke-probepack's exact count becomes `n=13`). The host adds, before the faults: `/V1.TXT` (one line), and the directory `/VD` holding `F.TXT`.
+
+**Faults** ([Certain] measured; e2fsck -fn names each):
+
+| Fault | Host command | e2fsck -fn |
+|---|---|---|
+| inode `/V1.TXT` | debugfs `sif /V1.TXT checksum 0xBAD` | `passes checks, but checksum does not match inode` |
+| directory block of `/VD` | one byte of its tail checksum flipped (block from debugfs `blocks /VD`) | `Directory inode 36, block #0: directory passes checks but fails checksum.` |
+| leaf of `/XB.TXT` | one byte of its tail checksum flipped (block from debugfs `ex`) | `checksum does not match extent` |
+| block bitmap of group 0 | debugfs `set_bg 0 block_bitmap_csum 0`, then `set_bg 0 checksum calc` (so the descriptor stays valid) | `Group 0 block bitmap does not match checksum` |
+
+**Guest arms, boot 9 (phase 5), in this order:**
+
+| Arm | Line | What it shows |
+|---|---|---|
+| V0 | `PRADYOS_E4W_V0 rd=ok .` | the intact `/W2.TXT` reads back: verification passes good metadata |
+| V4 | `PRADYOS_E4W_V4 r=-5 .` | a one-block append to `/W2.TXT` needs the block bitmap, whose checksum is bad: `-EIO`, and the journal aborts |
+| V1 | `PRADYOS_E4W_V1 r=-2 .` | opening `/V1.TXT` reads its bad inode: the driver's open returns `-EIO` |
+| V2 | `PRADYOS_E4W_V2 r=-2 .` | opening `/VD/F.TXT` scans `/VD`'s bad block: the driver's open returns `-EIO` |
+| V3 | `PRADYOS_E4W_V3 r=-5 .` | reading `/XB.TXT` meets its bad leaf: `-EIO` |
+| V5 | `PRADYOS_E4W_V5 r=-30 .` | `fchmod` of the intact `/W1.TXT` after V4: `-EROFS`, the journal stayed aborted |
+
+**Correction (before the code):** V1 and V2 print `-2`, not `-5`. `sys_open` reports every failed open as `-ENOENT` (`kernel/syscall/sys_file.c`, DDR-744's create-if-absent: the plain open is tried first and any failure reads as absent). Passing the driver's error through is a system-call change outside P3d, so the arms keep `-2` and the boot's `[ext4] checksum mismatch inode` and `dir` lines name the cause. They stay discriminating: on the P3c tree and under W53 and W54 the open succeeds and prints a descriptor (`r>=0`). The faults are made by debugfs and by `tools/ci/flip_byte.py` (one byte XORed with 0xFF at the tail checksum's offset); the setup requires e2fsck -fn to name all four before the boot.
+
+V4 comes first among the faults because it is the only arm that writes: once the journal is aborted every write is `-EROFS`, so a later write arm could not reach its bitmap. V1 to V3 are reads and are verified whether or not the journal is aborted. The boot's sentinel also requires `[ext4] checksum mismatch` once for each of `bitmap`, `inode`, `dir`, `leaf`.
+
+### 19.3 Mutants (P3d), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| W53 | the inode checksum is not checked on read | V1 (the open returns a descriptor) |
+| W54 | the directory block checksum is not checked | V2 |
+| W55 | the leaf checksum is not checked | V3 (the read returns bytes) |
+| W56 | the block bitmap checksum is not checked | V4 (`r=4096`) |
+| W57 | a mismatch does not abort the journal | V5 (`r=0`) |
+
+V0 has no mutant: it is the control (below), and a mutant that broke the seed would turn every arm red at once, V0 first, and name no single check.
+
+**Vacuity, written before the code.** On the P3c tree:
+- V1, V2 and V3 fail: P3c reads without checking, so the opens succeed (V1 and V2 print a descriptor) and the read returns bytes.
+- V4 fails: P3c allocates through a bitmap without checking its checksum (`r=4096`).
+- V5 fails: nothing aborted the journal (`r=0`).
+- V0 passes on P3c, as it must: it is the control that verification does not refuse good metadata. Its strength comes from every other arm passing only on the fixed tree.
+
+### 19.4 Size and not gated
+
+- **Size:** about 1 to 2 KiB of `kernel.bin`, measured in CI on the code commit.
+- **Not gated**, added to §6: the check of an inode a transaction takes (`e4_itxn`; every operation reads the inode through the checked path first, so no arm reaches a bad inode only there); the inode bitmap check (V4 aborts the journal, so no later write arm reaches an inode bitmap); the seed on a read-only mount and with `INCOMPAT_CSUM_SEED` (no gate mounts a `metadata_csum` volume read-only, and the gate image has no `csum_seed`); readdir and the emptiness scan (V2 reaches the directory check through lookup).
+- QEMU (TCG) only, not verified on real hardware.
+
+### 19.6 `ext4_readdir` checks its block read (the gap §18.13 handed to P3d)
+
+[Certain] from the code after merging §18.13. `ext4_readdir` does not check `e4_read_block`, and a failed leaf read maps to 0 like a hole. On a failed directory-block read the scratch page keeps the previous block. If that block was an earlier block of the same directory, it passes A12's checksum check (the checksum covers the block, the inode number and the generation, all unchanged), and its entries are listed twice. **Fix:** `ext4_readdir` returns `-EIO` when `e4_read_block` fails, and when a block maps to 0 with `lkerr` set (after clearing `lkerr` before its loop), as `ext4_read` does (§18.13). **Not gated:** no gate injects a device read error.
+
+### 19.7 `e4_dir_scan` reports a leaf read failure as `-EIO` (CodeRabbit review 6432622038 on #233, outside the diff)
+
+[Certain] from the code. `e4_dir_scan` (unlink's scan of a parent directory, the only mutation caller that reaches a depth-1 parent) returns `-EROFS` when a block maps to 0. A failed leaf read also maps to 0, with `lkerr` set, so an I/O failure is reported as a read-only file system. **Fix:** clear `lkerr` on entry, and return `-EIO` for a zero mapping with `lkerr` set, as it already does with `vbad` set. Nothing has changed on disk before this scan, so only the returned value changes. **Not gated:** no gate injects a device read error.
+
+### 19.8 Three fixes from Codex review 6433369352 on #235 (P2, before any code)
+
+All three are confirmed against the code on `fa18e89`.
+
+1. **A plain directory block with no tail is accepted (thread 4995766052).** `e4_dblk_ok` returns 1 for any block whose last 12 bytes are not a dirent tail, so corrupting the tail marker (`b[bs-5]`, the 0xDE file type) skips the checksum and lookup and readdir accept the block. On a `metadata_csum` volume every block of a directory without `EXT4_INDEX_FL` carries a tail, and this driver writes one on every block it makes (`ext4_mkdir`, `ext4_create`'s new block). Fix: with checksums on, a block without a tail is accepted only in a directory with `EXT4_INDEX_FL` (its htree nodes carry no dirent tail); otherwise it is a mismatch. **Gated:** boot 9 makes `/VE` with `/VE/F.TXT` and inverts byte `bs-5` of `/VE`'s block. New arm **V6**, after V2: `PRADYOS_E4W_V6 r=-2 .` (the open fails; `sys_open` reports `-ENOENT`, as V2 does). On the unfixed code the open succeeds and V6 prints `r=0`, so the arm is not vacuous. Mutant **W63**: a block without a tail is accepted in every directory again; target V6 (`r=0`).
+2. **The inode checksum covers only the first 256 bytes (thread 4995766045).** `e4_inode_ok` copies at most 256 bytes, but the ext4 inode checksum covers the whole on-disk inode (`s_inode_size`). `ext4_mount` accepts larger inodes on a read-only mount, where every inode would then fail. Fix: compute the checksum over the whole inode without a copy, feeding zeros in place of the two checksum fields. The writable mount still requires 256-byte inodes (§12), so only read-only volumes change. **Not gated:** the gate images use 256-byte inodes; a second image is out of proportion for this.
+3. **`ext4_link` reports a bad directory checksum on the source path as `-ENOENT` (thread 4995766057).** `e4_resolve` sets `vbad` (and aborts the journal) but not `lkerr`, and `ext4_link` reads only `lkerr`. Fix: `-EIO` when either is set. **Not gated:** `ext4_link` refuses an aborted journal first, so only the first mismatch of a boot reaches this line, and boot 9's earlier arms abort the journal before any link could run.
+
+### 19.9 CodeRabbit on #235 (review 6433385025)
+
+Two of its inline findings repeat §19.8 items 2 and 3 (threads 4995779140, 4995779143). The rest, checked against the code on `89b42bc`:
+
+1. **`e4_orphan_free` keeps a transaction page after an inode checksum failure (thread 4995779145).** [Certain] from the code. `e4_itxn` takes the inode-table block with `e4j_get_r` before it checks the checksum, and on a mismatch returns 0 with the page still held. Every other caller of `e4_itxn` goes to its `fail` label, which calls `e4j_drop`; `e4_orphan_free` returns `r` directly. `e4_vbad` has aborted the journal, so no later commit or drop runs, and the page stays allocated until reboot. Fix: `goto fail`. **Not gated:** it needs an orphan whose inode turns bad between its unlink and its last close, and nothing in the gate measures the page count.
+2. **`ext4_readdir` reports a read failure during path resolution as -1 (thread 4995779151).** [Certain] from the code. The resolve-failure return tests only `vbad`; `e4_resolve` records a device read failure in `lkerr`. Fix: `-EIO` when `vbad` is set, or when nothing was found and `lkerr` is set, as `ext4_open` does (§15.9 item 2). **Not gated:** it needs a device read error.
+3. **`SYS_GETDENTS` reports a refused directory as its end (review body, Minor).** [Certain] from the code, and older than this PR. `sys_getdents` (`kernel/syscall/sys_file.c`) returns 0, "end of directory", for any nonzero `vfs_readdir` result, from every backend. This PR makes `-EIO` reachable on ext4, so a checksum-bad directory now lists as empty or short. **Not fixed here:** the fix changes a system call's results and every caller's loop, which is a separate change from read-side checksums. Recorded as a limit.
+4. **`sys_unlink` reports a refusal as absence (review body, Trivial).** Unchanged: `sys_unlink` collapses backend errors to `-ENOENT` on purpose, and smoke-fs-ext4w M3 and M5 depend on it.
+
+### 19.10 CodeRabbit on #235, second pass (review 6434517934, head `272da0f`)
+
+All three confirmed against the code on `272da0f`.
+
+1. **An undersized inode makes the §19.8 checksum read past the record (thread 4996705317).** [Certain] from the code. `ext4_mount` bounds `inode_size` only from above (`<= block_size`) and takes 128 when the field is 0. A volume that claims 64-byte inodes mounts read-only, and `e4_inode_ok` then computes `n - 0x7E`, which wraps, so `crc32c` reads far past the inode page. The copy-based code before §19.8 hashed only `n` bytes and did not do this; the defect is §19.8's. Fix: `ext4_mount` refuses an `inode_size` below 128 or not a power of two, as Linux does. Every admitted size is then 128 or at least 256, so `n - 0x7E` and, on the `i_checksum_hi` path (which needs `n > 128`), `n - 0x84` cannot wrap. **Not gated:** it needs an image with an invalid inode size.
+2. **`e4_dir_scan` refuses a damaged tail before checking the checksum (thread 4996705319).** [Certain] from the code. It calls `e4_dtail_ok` first and returns `-EROFS`, so a plain directory whose tail marker is damaged is refused without a mismatch line and without aborting the journal, unlike lookup and readdir. Fix: call `e4_dblk_ok` first; a checksum-enabled plain directory then gets `-EIO` and the abort, and the `-EROFS` refusal stays for volumes without checksums and for htree index nodes. **Not gated:** every mutation refuses an aborted journal before it scans, and boot 9's earlier arms abort it.
+3. **The htree exemption covers leaf blocks too (review body).** [Certain] from the ext4 layout. In an `EXT4_INDEX_FL` directory only the index nodes carry no dirent tail; its leaf blocks carry one. §19.8 item 1 exempted every block of such a directory, so a damaged leaf tail still skipped the checksum. Fix: a tailless block is accepted only when it has the shape of an index node: the root (`.` with `rec_len` 12, then `..` spanning the rest of the block) or an interior node (one entry with inode 0 spanning the whole block). Anything else is a mismatch. The index nodes' own `dx_tail` checksums stay unchecked, as before. **Not gated:** the gate images have no htree directory. Mutant W63 now restores acceptance of every tailless block; its target stays V6.
+
+### 19.11 CodeRabbit on #235, third pass (review 6434855695, head `c8debd9`)
+
+1. **A leaf that fails its header check reads as a hole (thread 4996980705, Major).** [Certain] from the code. `e4_leaf_get` returns 0 when `e4_leaf_hdr` rejects a freshly read leaf, without setting `lkerr` or `vbad`. `e4_bmap_x` then reports the block as unmapped, so `ext4_read` returns a short count with no error, and `e4_dir_lookup` skips the block, so a name in it reads as missing. The header check runs before the §19.1 checksum check, so damage to a leaf's first 12 bytes never reaches the checksum. Fix: set `lkerr` on both rejections in `e4_leaf_get` (the fresh read and the final check of a cached or transaction leaf), as §18.13 fix 1 does for a failed device read. Read and lookup then return `-EIO`, through the paths §18.13 and §19.6 already use. A header failure does not call `e4_vbad`: it is a structural failure, not a checksum mismatch, so the journal is not aborted. The write paths already fail closed on it: every write that touches a depth-1 file first calls `e4_feh`, which reads the leaf itself, checks the same header fields and returns `-EIO`. **Not gated:** boot 9's one leaf fault (V3) is aimed at the checksum. A second crafted depth-1 file with a damaged header, plus an arm and a mutant, costs more than this one flag on an error path.
+2. **`ext4_getattr` failures are hidden by `vfs_getattr` (review body, outside the diff, Minor).** [Certain] from the code. `vfs_getattr` (`kernel/fs/vfs/vfs.c:2287`) is `void`: it presets 0644, uid 0, gid 0 and ignores the driver's result, so an inode that fails its checksum reports those defaults to `fstat` (`kernel/syscall/sys_file.c:165`, its only caller) instead of an error. This predates P3d: a device read error had the same result. The preset is deliberate for drivers that store no owner or mode, which return -1, so the fix is a VFS interface change (propagate a negative errno other than -1, and have `fstat` return it), together with an ext4 change: `ext4_getattr` returns -1 on every failure today, so it must return `-EIO` when `e4_read_inode` fails (§19.12 item 2). **Recorded limit, not fixed here:** it is outside this PR's scope; both changes go to the next VFS change.
+
+### 19.12 CodeRabbit on #235, fourth pass (review 6435285505, head `d4a66ff`)
+
+1. **A volume's group geometry can make the bitmap checksums read past their page (thread 4997316849, Major).** [Certain] from the code. `ext4_mount` bounds the block and inode sizes but never `s_blocks_per_group`, `s_clusters_per_group` or `s_inodes_per_group`. The §19.1 block bitmap check in `e4_bitmap` hashes `s_clusters_per_group / 8` bytes and the inode bitmap check in `e4_ibitmap` hashes `inodes_per_group / 8` bytes, each from one 4096-byte transaction page, so a volume claiming 65536 per group makes `crc32c` read 4096 bytes past the page. The two checksum updaters from P2 (`e4_gd_csums`, `e4_ibm_csum`) have the same reach, but only after a bitmap scan has found a free bit; the §19.1 checks reach it on any first touch. Fix: `ext4_mount` refuses a volume whose blocks, clusters or inodes per group is 0 or more than 8 × the block size, as Linux does (one bitmap block per group). Every hash length is then at most one block. Valid volumes are unaffected: `mkfs.ext4` never exceeds that bound (wrong for BIGALLOC volumes; corrected in §19.13 item 2). **Not gated:** it needs an image with invalid group geometry.
+2. **The §19.11 item 2 follow-up omitted the ext4 half (thread 4997316843, Minor).** [Certain] from the code. `ext4_getattr` returns -1 on every failure, which is the value the planned VFS change keeps for "no metadata, use the defaults", so the VFS change alone would still hide a checksum failure. §19.11 item 2 now records that `ext4_getattr` must also return `-EIO` when `e4_read_inode` fails. Still a recorded limit.
+
+### 19.13 CodeRabbit on #235, fifth pass (review 6435857707, head `2eaf0e4`)
+
+1. **Journal replay can install a superblock whose geometry mount never checked (thread 4997761343, Major).** [Certain] from the code. The §19.12 bounds run on the superblock `ext4_mount` reads. Replay pass 2 then writes every logged block to its home location, block 0 included, without looking at it (`e4j_pass`), and `e4j_replay` re-reads block 0 into the page that the block bitmap check and the block allocator read blocks and clusters per group from (`e4_sb(c)`: `e4_bitmap`, `e4_alloc`, `e4_free`, `e4_reclaim_ok`; inodes per group is cached in `c->inodes_per_group` at mount). A crafted journal can therefore bring back the out-of-page reads and writes §19.12 closed. Replay without the JBD2 v3 flag checks neither tag nor commit checksums, so a forged transaction needs no valid checksum; orphan cleanup can reach the bitmap path during mount. Fix: before pass 2 writes a logged copy of block 0 home, it must carry the same geometry as the superblock mount checked: the 24 bytes at 0x14 (`s_first_data_block`, `s_log_block_size`, `s_log_cluster_size`, blocks, clusters and inodes per group), `s_magic` at 0x38 and `s_inode_size` at 0x58. A copy that differs fails replay with `-EIO`, nothing of it is written, and the mount stays read-only (`[ext4] read-only: replay`). Equality, not a re-run of the bounds, because the checked copy already passed them and no legitimate transaction changes per-group geometry; Linux's online resize changes the block and inode counts, which are not compared. Blocks written home earlier in the same pass stay written, as after a device error mid-replay; the journal still needs recovery and the next mount replays it again. **Recorded limit:** feature words are not compared, because Linux legitimately journals feature changes (for example `RO_COMPAT_LARGE_FILE`); the write decision stands on the copy read at mount. **Not gated:** it needs a crafted journal.
+2. **§19.12 refused valid BIGALLOC volumes (thread 4997761346, Major).** [Certain] from the code and Linux v6.12 `fs/ext4/super.c`. On a BIGALLOC volume each bitmap bit is a cluster, so blocks per group is clusters per group times the cluster ratio and legitimately exceeds 8 × the block size (4 KiB blocks, 16 KiB clusters: 131072 blocks and 32768 clusters per group). §19.12 refused those volumes outright; before it they mounted read-only (`RO_COMPAT_BIGALLOC`, 0x200, is outside `E4_RO_OK`, so the write path never runs on them). Fix: the blocks-per-group upper bound applies only without BIGALLOC; its zero check and the cluster and inode bounds stay. Blocks per group is read only by the allocators, which never run on a BIGALLOC volume. **Not gated:** the gate images do not use BIGALLOC.
+
+### 19.5 Stop-list check
+
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: boot 9 is added and smoke-probepack's count rises by one program. No system call is added. The on-disk structures are ext4's own, unchanged.
 
 ## 7. Stop-list check
 

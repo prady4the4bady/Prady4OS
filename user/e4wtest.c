@@ -1,5 +1,5 @@
 /* user/e4wtest.c -- DDR-1218 P1 (C2.3 item 2): ext4 journaled write, gate
- * smoke-fs-ext4w. Built four times (-DE4W_PHASE=1 to 4), all in the probe
+ * smoke-fs-ext4w. Built five times (-DE4W_PHASE=1 to 5), all in the probe
  * pack.
  * Runs on the system root, sovereign, and reaches the ext4 volume through
  * the /ext4 mount point (DDR-1213 P4). The probe REPORTS and the gate JUDGES
@@ -45,12 +45,24 @@
  * pattern bytes at offset 4096 of the empty /ext4/W6.TXT: one transaction
  * that allocates two blocks (never returns).
  *
+ * Phase 5 (boot 9, QEMU_PROBES=ext4w5; A12, P3d): the host put four bad
+ * checksums into a fresh image (/V1.TXT's inode, a block of /VD, the leaf of
+ * /XB.TXT, group 0's block bitmap).
+ *   V0   /ext4/W2.TXT (intact) read back: rd=ok.
+ *   V4   one block appended to W2.TXT needs the bad bitmap: r=-5.
+ *   V1   open /ext4/V1.TXT reads the bad inode; V2 open /ext4/VD/F.TXT scans
+ *        the bad block. sys_open reports any failed open as -ENOENT (-2),
+ *        so the kernel's [ext4] checksum mismatch line names the cause.
+ *   V3   /ext4/XB.TXT opens (its inode is intact); reading it meets the bad
+ *        leaf: r=-5.
+ *   V5   fchmod(/ext4/W1.TXT, 0640) after V4 aborted the journal: r=-30.
+ *
  * On the tree before DDR-1218, E1 is -EROFS, E2 has no driver write, C1's
  * hook does not exist, and nothing replays (J2, J3). */
 #include "pradyos.h"
 
 #ifndef E4W_PHASE
-#error "E4W_PHASE must be 1, 2, 3 or 4"
+#error "E4W_PHASE must be 1 to 5"
 #endif
 
 #define O_RDWR     0x2
@@ -621,6 +633,48 @@ static void arm_o0(void) {
     r = nsi(SYS_UNLINK, (long)"/ext4/O1.TXT", 0, 0);   /* never returns */
     say("PRADYOS_E4W_O0 returned r=", r, 0, 0, 0, 0);
 }
+#elif E4W_PHASE == 5
+/* A12 phase 5 (boot 9): reads and a write meet bad checksums (§19.2). */
+static void arm_v(void) {
+    long fd = ropen("/ext4/W2.TXT");
+    int ok = size_of(fd) == 4096;
+    {
+        char g_buf[BUF];
+        nsi(SYS_PCACHE_PROBE, PC_DISCARD, fd, 0);  /* from the device */
+        nsi(SYS_LSEEK, fd, 0, SEEK_SET);
+        if (nsi(SYS_READ, fd, (long)g_buf, BUF) != BUF)
+            ok = 0;
+        for (long i = 0; ok && i < BUF; i++)
+            if (g_buf[i] != 'B')
+                ok = 0;
+    }
+    say(ok ? "PRADYOS_E4W_V0 rd=ok" : "PRADYOS_E4W_V0 rd=bad", NONE, 0, 0, 0, 0);
+    say("PRADYOS_E4W_V4 r=", put_pat(fd, 4096, 4096), 0, 0, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    long r = nsi(SYS_OPEN, (long)"/ext4/V1.TXT", 0, 0);
+    say("PRADYOS_E4W_V1 r=", r, 0, 0, 0, 0);
+    if (r >= 0) nsi(SYS_CLOSE, r, 0, 0);
+    r = nsi(SYS_OPEN, (long)"/ext4/VD/F.TXT", 0, 0);
+    say("PRADYOS_E4W_V2 r=", r, 0, 0, 0, 0);
+    if (r >= 0) nsi(SYS_CLOSE, r, 0, 0);
+    r = nsi(SYS_OPEN, (long)"/ext4/VE/F.TXT", 0, 0);   /* §19.8 item 1 */
+    say("PRADYOS_E4W_V6 r=", r < 0 ? r : 0, 0, 0, 0, 0);
+    if (r >= 0) nsi(SYS_CLOSE, r, 0, 0);
+    fd = nsi(SYS_OPEN, (long)"/ext4/XB.TXT", 0, 0);
+    if (fd < 0)
+        fail("XB open ", fd);
+    {
+        char g_buf[BUF];
+        nsi(SYS_PCACHE_PROBE, PC_DISCARD, fd, 0);
+        nsi(SYS_LSEEK, fd, 0, SEEK_SET);
+        r = nsi(SYS_READ, fd, (long)g_buf, BUF);
+    }
+    say("PRADYOS_E4W_V3 r=", r, 0, 0, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    fd = ropen("/ext4/W1.TXT");
+    say("PRADYOS_E4W_V5 r=", nsi(SYS_FCHMOD, fd, 0640, 0), 0, 0, 0, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
 #else
 /* A7 phase 3 (boot 5): the crash hook, then an extending write. */
 static void arm_r0(void) {
@@ -664,6 +718,8 @@ void _start(void) {
     arm_r1();
 #elif E4W_PHASE == 4
     arm_o0();
+#elif E4W_PHASE == 5
+    arm_v();                                       /* A12 */
 #else
     arm_r0();
 #endif
