@@ -9357,3 +9357,15 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: an invalid inode size, a first-mismatch mutation scan, and an
   htree directory are all outside the gate images. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.11 (P3d, CodeRabbit third pass on #235)
+
+- `e4_leaf_get` sets `lkerr` when a leaf fails its header check, so a leaf
+  with a damaged header is a read error (`-EIO` from read and lookup), not a
+  hole that reads short or hides a name. It is not a checksum mismatch and
+  does not abort the journal; writes already refuse it in `e4_feh`.
+- Recorded limit: `vfs_getattr` is `void` and presets 0644/0/0, so an ext4
+  inode that fails its checksum reports those defaults to `fstat`. The fix is
+  a VFS interface change, left to the next VFS PR.
+- Not gated: boot 9's leaf fault targets the checksum, not the header. QEMU
+  (TCG) only, not verified on real hardware.

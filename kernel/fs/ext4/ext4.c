@@ -306,8 +306,10 @@ static const uint8_t *e4_leaf_get(struct ext4_ctx *c, uint32_t ino, const uint8_
                 c->lkerr = 1;                      /* §18.13 fix 1: not a hole */
                 return 0;
             }
-            if (!e4_leaf_hdr(c, b))
+            if (!e4_leaf_hdr(c, b)) {
+                c->lkerr = 1;                      /* §19.11 item 1: not a hole */
                 return 0;
+            }
             if (!e4_leaf_ok(c, ino, in, b)) {      /* A12 §19.1 */
                 e4_vbad(c, "leaf", pb);
                 return 0;
@@ -316,7 +318,11 @@ static const uint8_t *e4_leaf_get(struct ext4_ctx *c, uint32_t ino, const uint8_
         }
         lf = (const uint8_t *)(uintptr_t)c->leafbuf;
     }
-    return e4_leaf_hdr(c, lf) ? lf : 0;
+    if (!e4_leaf_hdr(c, lf)) {
+        c->lkerr = 1;                              /* §19.11 item 1 */
+        return 0;
+    }
+    return lf;
 }
 
 /* Map a file's logical block to a physical block via its extent tree, of
