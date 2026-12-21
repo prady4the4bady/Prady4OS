@@ -38,6 +38,7 @@
 #define E4_INCOMPAT_OK          0x2C6u   /* filetype extent 64bit flex_bg recover */
 #define E4_INCOMPAT_FILETYPE    0x2u     /* §15.9 item 3: required to write */
 #define E4_RO_METADATA_CSUM     0x400u
+#define E4_RO_BIGALLOC          0x200u   /* §19.13 item 2: never writable */
 #define E4_RO_OK                0x46Bu   /* sparse large huge dir_nlink extra_isize csum */
 #define JBD2_MAGIC              0xC03B3998u
 #define JBD2_DESCRIPTOR         1u
@@ -456,6 +457,16 @@ static uint8_t *e4_sb(struct ext4_ctx *c) {
     return (uint8_t *)(uintptr_t)c->j.sbpg + 1024;
 }
 
+/* §19.13 item 1: a logged copy of block 0 must carry the geometry mount
+ * checked: the 24 bytes at 0x14 (first data block, block and cluster size,
+ * blocks, clusters and inodes per group), s_magic and s_inode_size. Until
+ * e4j_replay re-reads it, c->j.sbpg holds the copy mount checked. */
+static int e4_sb_geom_same(struct ext4_ctx *c, const uint8_t *b0) {
+    const uint8_t *a = e4_sb(c), *b = b0 + 1024;
+    return memcmp(a + 0x14, b + 0x14, 24) == 0 && rd16(a, 0x38) == rd16(b, 0x38) &&
+           rd16(a, 0x58) == rd16(b, 0x58);
+}
+
 static void e4_sb_csum_at(uint8_t *sb) {
     wr32(sb, 0x3FC, crc32c(~0u, sb, 0x3FC));
 }
@@ -713,6 +724,8 @@ static int e4j_pass(struct ext4_ctx *c, int pass, uint32_t *ntx, uint32_t *nblk,
                             revoked = 1;    /* A5: JBD2 tid_geq, wrap-aware */
                     if (!revoked) {
                         if (fl & JBD2_TAG_ESCAPE) wbe32(db, 0, JBD2_MAGIC);
+                        if (home == 0 && !e4_sb_geom_same(c, db))
+                            return -EIO;    /* §19.13 item 1: replay fails, read-only */
                         if (e4_write_block(c, home, db) != 0)
                             return -EIO;
                         blocks++;
@@ -2965,7 +2978,8 @@ static int ext4_mount(struct blk_device *bd, void **ctx) {
     uint32_t gmax = c->block_size * 8u;          /* §19.12 item 1: one bitmap block */
     if (c->block_size > 4096u || c->inode_size > c->block_size ||
         c->inode_size < 128 || (c->inode_size & (c->inode_size - 1)) ||   /* §19.10 item 1 */
-        rd32(sb, 0x20) == 0 || rd32(sb, 0x20) > gmax ||   /* blocks per group */
+        rd32(sb, 0x20) == 0 ||                           /* blocks per group */
+        (!(rd32(sb, 0x64) & E4_RO_BIGALLOC) && rd32(sb, 0x20) > gmax) ||   /* §19.13 item 2 */
         rd32(sb, 0x24) == 0 || rd32(sb, 0x24) > gmax ||   /* clusters per group */
         c->inodes_per_group == 0 || c->inodes_per_group > gmax) {
         pmm_free_page(sp);
