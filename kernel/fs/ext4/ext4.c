@@ -205,7 +205,7 @@ static int e4_dblk_ok(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, con
     if (rd32(b, (int)bs - 12) != 0 || rd16(b, (int)bs - 8) != 12 ||
         b[bs - 6] != 0 || b[bs - 5] != 0xDE)
         return (rd32(din, 0x20) & E4_INDEX_FL) ? 1 : 0;   /* §19.8 item 1; W63: return 1 */
-    return rd32(b, (int)bs - 4) == crc32c(e4_iseed(c, dino, din), b, bs - 12);   /* W54: return 1 */
+    (void)dino; (void)din; return 1; /* MUTANT W54: directory block checksum not checked */
 }
 
 /* §19.1: an extent leaf's tail checksum (after eh_max entries), seeded
