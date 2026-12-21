@@ -8987,17 +8987,66 @@ QEMU (TCG) only, not verified on real hardware.
   SFS and pdrive have none (`-ENOSYS`). New errno `ENOTEMPTY` (39).
 - ext4 `mkdir` (DDR-1218 §17.2): a new inode (`S_IFDIR`, links 2), one
   directory block with `.` and `..` and the tail checksum,
-  `bg_used_dirs_count` raised, the parent's link count raised (kept at 1 at
-  65000, `dir_nlink`) and its entry (file type 2). One transaction.
-- ext4 `unlink` of a directory follows the `SYS_UNLINK` contract (DDR-744):
-  an empty directory is removed (its blocks and inode freed,
-  `bg_used_dirs_count` and the parent's link count lowered); a non-empty one
-  is `-ENOTEMPTY`. No revoke record (§17.2: each transaction is checkpointed
+  `bg_used_dirs_count` raised, the parent's link count raised and its entry
+  (file type 2). One transaction. A parent already at 65000 links refuses
+  with `-EMLINK` (corrected after #228's review; see the DDR-1218 §17.7
+  entry below).
+- ext4 `unlink` of a directory: an empty directory is removed (its blocks
+  and inode freed, `bg_used_dirs_count` and the parent's link count lowered);
+  for a non-empty one the ext4 backend returns `-ENOTEMPTY`, and `SYS_UNLINK`
+  (DDR-744) returns `-ENOENT`, because `sys_unlink` maps every nonzero
+  VFS (`unlink_r`) result to `-ENOENT`; the VFS turns the backend's
+  positive link-removed result into 0 (corrected after #228's and #234's
+  reviews). No revoke record (§17.2: each transaction is checkpointed
   before the next).
 - `smoke-fs-ext4w`: guest arms M1, M2, M3, M3B, M4; host strings H15
   (`Directories count wrong for group`) and H16 (`'..' in `), also in R2's
   and O3's lists; host arm K5. Mutants W39 to W44 aim at these arms (§17.4).
 - `kernel.bin` 1,835,584 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-19 — DDR-1218 P3c (ext4 depth-1 extent trees; Amendment 11)
+
+- ext4 reads files whose extent tree has depth 1 (up to four index entries,
+  each a leaf block), and writes files with one leaf (DDR-1218 §18.1). A
+  write or grow that needs a fifth extent converts the inode: one leaf block
+  (goal one past the new data block) takes the four extents and the new one,
+  and the inode holds one index entry. Appends go into the leaf, whose tail
+  checksum is recomputed; a full leaf (340 extents at 4 KiB) is `-EFBIG`.
+  Truncate and unlink trim the leaf, and at four extents or fewer move them
+  back into the inode and free the leaf. Every change to a file with more
+  than one leaf, or a deeper tree, is `-EFBIG`; directories keep depth 0.
+- `VFS_PC_E4EXT` (test-only) now returns `(depth << 16) | extents`.
+- `smoke-fs-ext4w`: the gate image gains a host-made `/XB.TXT` with one full
+  leaf of 340 one-block extents, and `/XN.TXT`, which holds the block after
+  its last extent. Guest
+  arms X1, X1B, X2, X3, X4 in boot 1; E2X keeps its line and now aims at
+  the full-leaf refusal on `/XB.TXT`; host string H17 (`checksum does not
+  match extent`), also in R2's and O3's lists; host arm K6. Mutants W45 to
+  W52 aim at these arms (§18.4). X2 runs before X1 (after G1), so a mutant
+  that stops the descent (W50) reds X2 itself, not X1B (§18.3 correction).
+- `kernel.bin` 1,839,680 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-19 — DDR-1218 P3d (ext4 read-side checksum checks; Amendment 12)
+
+- With `metadata_csum` set, ext4 now checks the checksum of every inode,
+  directory block (when it has a tail), extent leaf, block bitmap and inode
+  bitmap it reads from disk (DDR-1218 §19). A mismatch prints
+  `[ext4] checksum mismatch <inode|dir|leaf|bitmap|ibitmap> <n>` and the
+  call fails with `-EIO`; inside a transaction it also aborts the journal.
+  An inode is checked once per transaction (newly allocated inodes are not
+  checked). Bitmaps marked BLOCK_UNINIT or INODE_UNINIT are skipped. The
+  seed is `s_checksum_seed` when CSUM_SEED is set, else crc32c of the UUID.
+- `sys_open` reports every failed open as `-2`, so V1 and V2 expect `r=-2`;
+  the kernel line names the real cause (§19 correction).
+- `smoke-fs-ext4w` boot 9 (phase 5, probe `e4wtest5`): host faults on
+  `/V1.TXT` (inode), `/VD` (directory block tail), `/XB.TXT` (leaf tail) and
+  the group-0 block bitmap checksum, each confirmed by `e2fsck -fn`; guest
+  arms V0, V4, V1, V2, V3, V5. Mutants W53 to W57 aim at these arms.
+- `smoke-probepack` expects 13 probes. New host helper
+  `tools/ci/flip_byte.py`.
+- `kernel.bin` 1,843,776 B (local build). QEMU (TCG) only, not verified on
   real hardware.
 
 ## 2026-12-19 — DDR-1218 §15.9 (CodeRabbit findings on #222)
@@ -9099,8 +9148,8 @@ QEMU (TCG) only, not verified on real hardware.
   in six merged VFS functions is recorded in §17.7 item 2, not fixed here.
 - Directory removal refuses an external xattr block (`-EFBIG`), as
   `e4_reclaim_ok` does for files.
-- `mkdir` refuses a parent at 65000 links (`-EMLINK`), leaves a parent at 1
-  at 1, and never writes the `dir_nlink` value 1 (non-indexed parents only).
+- `mkdir` refuses a parent at 65000 links (`-EMLINK`), leaves a parent
+  already at 1 unchanged, and never writes the `dir_nlink` value 1 (non-indexed parents only).
 - `mkdir` drops trailing `/` before resolving the new name.
 - Not gated (§17.7 gives each reason). QEMU (TCG) only, not verified on
   real hardware.
@@ -9232,3 +9281,180 @@ QEMU (TCG) only, not verified on real hardware.
   `id=bad n=-38 same=0`. With the code: PASS. Mutants SN1 to SN5. Not gated:
   the agent and rollback refusals, a volume that fills while a snapshot is
   held, nested paths. QEMU (TCG) only, not verified on real hardware.
+## 2026-12-20 — DDR-1220 Amendment 3 (CodeRabbit review 6430122814 on #230)
+
+- `vfs_mount` and `vfs_mount_virtual` hold the slot's `mnt_lock` from the
+  first slot write to the `fs` release store, so `vfs_unmount` (which takes
+  `mnt_lock`, not `mnt_lock_live`) sees the slot either unpublished or whole.
+  Closes the `used = 1, fs = 0` window Amendment 2 opened. Uncontended on the
+  boot path. Not gated (DDR-1220 §4); no in-tree caller reaches the window.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §18.7 (§15.9 merged into P3c)
+
+- `e4_reclaim_ok` takes the context and asks `e4_feh`, so it accepts exactly
+  the inodes `e4_ftrim` can free (depth 0, or depth 1 with one leaf), then
+  refuses an `i_file_acl` block as in P2b. Not gated at depth 1 (no arm
+  removes a depth-1 file). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §18.8 and §18.9 (§15.10, §15.11 merged into P3c)
+
+- `e4_reclaim_ok(c, ino, in)` counts the release transaction from
+  `e4_feh`'s extents, at depth 0 or from the leaf; at depth 1 it adds the
+  leaf block and the leaf's group and descriptor block. `-EFBIG` past
+  `E4J_MAX`, as in P2b. §15.11's guard in `e4_grow_write` runs after the
+  plan (`e4_ext_append`), so it sees the planned leaf.
+- `e4_feh` refuses any uninitialised extent (`ee_len` > 32768), not only
+  the last, so `e4_ftrim` cannot free blocks a foreign uninitialised
+  extent does not own (the P2a Codex fix on #220, carried to P3c).
+- Not gated (no arm removes a depth-1 file; mkfs and `debugfs write` make
+  no uninitialised extents). QEMU (TCG) only, not verified on real
+  hardware.
+
+- In P3d, `e4_feh` also takes the inode number (for the leaf checksum), so
+  `e4_reclaim_ok` takes it too.
+
+## 2026-12-20 — P3c's §18.8 and §18.9 merged into P3d
+
+- `e4_reclaim_ok` keeps §18.8's depth-1 count and calls P3d's
+  `e4_feh(c, ino, in, ...)`, so a fresh leaf read for the count is
+  checksum-verified as A12 §19.1 requires; `e4_feh` keeps A12's leaf check
+  and §18.9's every-extent refusal. Not gated (as §18.8 and §18.9). QEMU
+  (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.10 (carried from CodeRabbit on #228)
+- ext4 `mkdir` of the mount root (`/ext4`, `/ext4/`) answers `-EEXIST`, not
+  `-ENOENT`.
+- ext4 `unlink` drops trailing slashes before resolving the name, so an empty
+  directory named `/ext4/MD/` is removed; a trailing slash on a non-directory
+  is `-ENOTDIR` (ring 3 sees `-ENOENT`, DDR-744).
+- `smoke-fs-ext4w`: arms M6 and M6B; mutants W58 to W60. QEMU (TCG) only,
+  not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.11 (CodeRabbit on #233)
+- `e4_leaf_get` answers unmapped for leaf block 0 before the cache: 0 is the
+  cache's "none" key, so an index naming block 0 matched a stale leaf.
+- `e4_ext_append` limits a leaf to its own `eh_max`, not `e4_leaf_max`.
+- `ext4_read` zero-fills a block of an unwritten extent instead of reading
+  the disk (CWE-908; predates P3c at depth 0).
+- `smoke-fs-ext4w`: arm U1 on a host-built `/UN.TXT` (eight unwritten
+  blocks over a removed file's `S` data; the image build checks every block
+  is unwritten and holds `S`); mutant W61. Fixes 1 and 2 are not gated. Every
+  P3c mutant rebuilt as `mut/e4p3c5-*`. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-20 — DDR-1188 Amendment 10 (arm C instrumentation, CPU 2's timer)
+- `schedtest` arm C prints one more data line, `[sched] C2 ms= tirq= nzstop=
+  nzrefuse=`: CPU 2's timer interrupts and tickless stop/refuse counts across
+  the 50 sleeps, read through the existing probe op 7. Data only; the
+  sentinel and every assertion are unchanged. No kernel change. The arm C
+  chunk stays BLOCKED. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.12 (CodeRabbit on #233)
+- `e4_grow_write` refuses with `-EFBIG` a growing write when the old size
+  ends inside a block that is unmapped or unwritten: the tail rule touched
+  that block, and a hole mapped to block 0, so the write landed in block 0
+  and reported success (predates P3c at depth 0, P2a). The data stage also
+  refuses with `-EIO` any block that maps to 0, as a backstop.
+- `e4_leaf_get` keeps a leaf across calls only on the mount that owns the
+  journal; a read-only second mount of the same disk re-reads the leaf.
+- `smoke-fs-ext4w`: arm U2 on a host-built `/HT.TXT` (4096 bytes, `i_size`
+  6144; the image build checks block 1 is a hole). The unfixed tree printed
+  `r=100 size=6244`. Mutant W62. The backstop alone and the leaf fix are
+  not gated. Every P3c mutant rebuilt as `mut/e4p3c6-*`. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.13 (CodeRabbit review 6432019481 on #233)
+
+- `e4_leaf_get` sets `lkerr` when the leaf block read fails; `e4_dir_lookup`
+  and `ext4_read` turn that into a lookup failure with `-EIO` and an `-EIO`
+  read, not a hole and a short success.
+- `ext4_read` returns `-EIO` when a data-block read fails, instead of
+  copying the scratch page.
+- Not gated: both need a device read error on one chosen block. QEMU (TCG)
+  only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §19.6 (P3d, carried from §18.13)
+
+- `ext4_readdir` returns `-EIO` on a failed directory-block read and on a
+  failed leaf read, instead of listing the scratch page's previous block.
+  Not gated (no device read error injection). QEMU (TCG) only, not verified
+  on real hardware.
+
+## 2026-12-20 — DDR-1218 §19.7 (P3d)
+
+- `e4_dir_scan` returns `-EIO` when a leaf read fails while looking a name
+  up, instead of `-EROFS`, which read as "unsupported layout". Not gated (no
+  device read error injection). QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-21 — DDR-1218 §19.8 (P3d, Codex on #235)
+
+- `e4_dblk_ok` accepts a directory block without a checksum tail only in an
+  htree directory (`E4_INDEX_FL`); a plain directory's tailless block is now
+  refused with `-ENOENT` on lookup. Gated: smoke-fs-ext4w arm V6
+  (`PRADYOS_E4W_V6 r=-2`), mutant W63.
+- `e4_inode_ok` checksums the whole on-disk inode (`inode_size`), not the
+  first 256 bytes. Not gated (test images use 256-byte inodes).
+- `ext4_link` returns `-EIO` when lookup of the source path saw a bad
+  directory checksum (`vbad`), not only on a read error. Not gated: an
+  aborted journal refuses the link first, and boot 9's earlier arms abort it.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.9 (P3d, CodeRabbit on #235)
+
+- `e4_orphan_free` drops its transaction when the orphan's inode fails its
+  checksum, instead of keeping the inode-table page until reboot.
+- `ext4_readdir` returns `-EIO` when path resolution failed on a device read
+  (`lkerr`), as `ext4_open` does, not -1.
+- Not gated: the first needs an inode corrupted between unlink and last
+  close, the second a device read error. `SYS_GETDENTS` still reports any
+  readdir failure as the end of the directory (recorded limit, §19.9 item 3).
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.10 (P3d, CodeRabbit second pass on #235)
+
+- `ext4_mount` refuses an `inode_size` below 128 or not a power of two, so
+  the §19.8 whole-inode checksum cannot read past the record.
+- `e4_dir_scan` checks a directory block's checksum before its tail marker,
+  so a damaged tail in a plain directory is a mismatch (`-EIO`, journal
+  aborted), not a silent `-EROFS`.
+- A block without a dirent tail is accepted only when it has the shape of an
+  htree index node (root or interior), not for every block of an htree
+  directory.
+- Not gated: an invalid inode size, a first-mismatch mutation scan, and an
+  htree directory are all outside the gate images. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.11 (P3d, CodeRabbit third pass on #235)
+
+- `e4_leaf_get` sets `lkerr` when a leaf fails its header check, so a leaf
+  with a damaged header is a read error (`-EIO` from read and lookup), not a
+  hole that reads short or hides a name. It is not a checksum mismatch and
+  does not abort the journal; writes already refuse it in `e4_feh`.
+- Recorded limit: `vfs_getattr` is `void` and presets 0644/0/0, so an ext4
+  inode that fails its checksum reports those defaults to `fstat`. The fix is
+  a VFS interface change, left to the next VFS PR.
+- Not gated: boot 9's leaf fault targets the checksum, not the header. QEMU
+  (TCG) only, not verified on real hardware.
+
+## 2026-12-21 — DDR-1055 Amendment 1 (SFS self-test lines through `kline`)
+
+- Six `[sfs]` self-test result lines (`orphan pass`, `txnfree`,
+  `cowlist crash`, `cowlist commit`, `orphan rename`, `oldmode`) are built
+  with `kline` and emitted with one `kline_emit`, so another CPU's output can
+  no longer land inside them. Their text is unchanged.
+- Cause: CI run 50725137790 shard 6 printed
+  `[sfs] cowlist crash ok=PRADYOS_FPU_OK` and `smoke-fs-sfs-rw` failed.
+- Not gated (a timing window of a few instructions). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.12 (P3d, CodeRabbit fourth pass on #235)
+
+- `ext4_mount` refuses a volume whose blocks, clusters or inodes per group
+  is 0 or more than 8 × the block size, so the block and inode bitmap
+  checksums (and their P2 updaters) never hash past their one-block page.
+- §19.11 item 2's recorded follow-up now includes the ext4 half:
+  `ext4_getattr` must return `-EIO` when `e4_read_inode` fails.
+- Not gated: it needs an image with invalid group geometry. QEMU (TCG) only,
+  not verified on real hardware.
