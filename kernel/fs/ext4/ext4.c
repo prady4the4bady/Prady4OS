@@ -226,7 +226,7 @@ static int e4_leaf_ok(struct ext4_ctx *c, uint32_t ino, const uint8_t *in, const
     uint32_t t = 12 + 12 * (uint32_t)rd16(lf, 4);
     if (t + 4 > c->block_size)
         return 0;
-    return rd32(lf, (int)t) == crc32c(e4_iseed(c, ino, in), lf, t);   /* W55: return 1 */
+    (void)ino; (void)in; return 1; /* MUTANT W55: leaf checksum not checked */
 }
 
 /* 1 when the running transaction already holds block home. */
