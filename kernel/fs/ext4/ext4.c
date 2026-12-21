@@ -156,7 +156,7 @@ static int e4_vbad(struct ext4_ctx *c, const char *obj, uint64_t n) {
     kline_s(&k, "[ext4] checksum mismatch "); kline_s(&k, obj);
     kline_s(&k, " "); kline_d(&k, n); kline_s(&k, "\r\n"); kline_emit(&k);
     if (c->j.on && !c->j.abort) {
-        c->j.abort = 1;                           /* W57: drop this */
+        /* MUTANT W57: a mismatch does not abort the journal */
         kline a; kline_init(&a);
         kline_s(&a, "[ext4] journal aborted: read-only until remount\r\n");
         kline_emit(&a);
