@@ -214,7 +214,7 @@ static int e4_dblk_ok(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, con
         return 1;
     if (rd32(b, (int)bs - 12) != 0 || rd16(b, (int)bs - 8) != 12 ||
         b[bs - 6] != 0 || b[bs - 5] != 0xDE)
-        return (rd32(din, 0x20) & E4_INDEX_FL) && e4_dx_node(b, bs);   /* W63: return 1 */
+        { (void)e4_dx_node(b, bs); return 1; } /* MUTANT W63: a tailless block is accepted in every directory */
     return rd32(b, (int)bs - 4) == crc32c(e4_iseed(c, dino, din), b, bs - 12);   /* W54: return 1 */
 }
 
