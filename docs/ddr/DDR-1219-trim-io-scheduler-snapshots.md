@@ -92,7 +92,18 @@ On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok
 
 - Size: [Guessing] about 2 KiB of `kernel.bin`. The binding build has 44,480 B of headroom (`LOCKDEP=1`, run 50557166518).
 - **Limit:** runs past the free list's 256 entries leak and are not trimmed. Not a defect of P1; DDR-1217 P2 removes the cap.
-- Not gated: discard on `/sfs` (blk2, reformatted every boot, §3.3); splitting at `max_discard_sectors` (QEMU reports a large maximum); `discard_sector_alignment`; NVMe and AHCI discard (not implemented, `-ENOSYS`); leaked runs.
+- Not gated: discard on `/sfs` (blk2, reformatted every boot, §3.3); splitting at `max_discard_sectors` (QEMU reports a large maximum); `discard_sector_alignment` (§3.7); NVMe and AHCI discard (not implemented, `-ENOSYS`); leaked runs.
+
+### 3.7 Codex on #238 (review 6438766243, P2): honour `discard_sector_alignment`
+
+**Finding.** [Certain] §3.1 says the driver reads `discard_sector_alignment` (config offset 44), but the P1 code reads only `max_discard_sectors` (offset 36). `vblk_discard` sends every range as given and splits it at the maximum, so a device that advertises an alignment larger than SFS's 8-sector block can get a discard whose start or length is not a multiple of it. The virtio spec gives the field so the driver can split on it (virtio 1.1 §5.2.4); a device may reject a misaligned discard, and `sfs_trim` stops at the first error, so the runs after it are not trimmed. Found by reading the code against §3.1; there is no failing artefact. QEMU's default alignment divides SFS's 4 KiB blocks, which is why `smoke-trim` passes.
+
+**Change (the safest of the choices: discard less, never more).**
+1. At probe, read offset 44; 0 means no constraint (alignment 1). Round `max_discard` down to a multiple of the alignment; if that leaves 0, the device cannot take one aligned piece and discard is turned off (`has_discard = 0`, so `blk_discard` answers `-ENOSYS`).
+2. `vblk_discard` discards only the aligned interior of `[lba, lba + count)`: the start is rounded up and the end down to the alignment. A range with no aligned interior sends nothing. Discard is advisory (§3.1), so leaving the unaligned edges in place is legal; sending a misaligned range is not.
+3. The `discard` op returns the sectors it sent (`>= 0`) or a negative errno, as a `long` (a `u32` count does not fit an `int`). `blk_discard` and the partition op pass it through, and `sfs_trim` adds what each call returns, not what it asked for, so `SYS_FSTRIM`'s count is the sectors actually sent (§3.2 item 3).
+
+**Gate.** Unchanged. Under QEMU's default alignment every SFS run is aligned, so T1 still reads `r=1032` (all of it sent). Not gated: the clipping itself (no gate attaches a device with a large `discard_granularity`) and the turn-off in item 1. **Vacuity:** a gate arm for the clip would need a second `smoke-trim` device configuration; not added in P1.
 
 ## 4. P2 outline: I/O scheduler
 
