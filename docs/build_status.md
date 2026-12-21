@@ -9204,5 +9204,7 @@ QEMU (TCG) only, not verified on real hardware.
 - Gate `smoke-dac` (shard 9, strict): arms D1, D1G, D2–D13 from `dactest`, a
   pack probe under `/sfs/dac`, in `smnt_pid` so the SFS self-test unmount
   waits for it (A1 item 17). Mutants A1–A10, one arm each (DDR-1222 §9.3).
+- smoke-probepack's exact count is `n=13`: `dactest` is a pack program
+  (A1 item 18; first seen in mutant A1's CI run 50692776820).
 - `kernel.bin` 1,847,872 B. Local: smoke-dac, smoke-vfs, smoke-shell PASS,
   hygiene 11/11. QEMU (TCG) only, not verified on real hardware.
