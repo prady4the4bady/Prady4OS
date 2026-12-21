@@ -9385,8 +9385,22 @@ QEMU (TCG) only, not verified on real hardware.
 
 - `ext4_mount` refuses a volume whose blocks, clusters or inodes per group
   is 0 or more than 8 × the block size, so the block and inode bitmap
-  checksums (and their P2 updaters) never hash past their one-block page.
+  checksums (and their P2 updaters) never hash past their one-block page
+  (for a superblock replay re-reads, only with §19.13 item 1).
 - §19.11 item 2's recorded follow-up now includes the ext4 half:
   `ext4_getattr` must return `-EIO` when `e4_read_inode` fails.
 - Not gated: it needs an image with invalid group geometry. QEMU (TCG) only,
   not verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.13 (P3d, CodeRabbit fifth pass on #235)
+
+- Journal replay refuses a logged copy of block 0 whose geometry (first data
+  block, block and cluster size, blocks, clusters and inodes per group,
+  magic, inode size) differs from the superblock mount checked: replay fails
+  with `-EIO` before writing it and the mount stays read-only. §19.12's
+  bounds therefore also hold for the superblock replay re-reads.
+- The §19.12 blocks-per-group upper bound applies only without BIGALLOC, so
+  valid BIGALLOC volumes mount read-only again as before §19.12.
+- Recorded limit: feature words are not compared on replay. Not gated: it
+  needs a crafted journal or a BIGALLOC image. QEMU (TCG) only, not verified
+  on real hardware.
