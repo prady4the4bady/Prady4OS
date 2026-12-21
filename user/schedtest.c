@@ -398,6 +398,10 @@ static void arm_c(void) {
     long hb[4] = { 0, 0, 0, 0 };                    /* A9: <4, 4-8, 8-12, >=12 ms */
     uint64_t mn = ~0ull, mx = 0;
     long pinned = pin(C_CPU);
+    /* A10 I9: CPU 2's timer interrupts and tickless stops across the loop. */
+    long ci0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 0);
+    long cs0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 1), cr0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 2);
+    uint64_t ct0 = mono();
     for (int i = 0; i < C_TRIES; i++) {
         struct ts req = { 0, (long)C_NS };
         uint64_t w0 = v->wall_time_ns;
@@ -415,10 +419,15 @@ static void arm_c(void) {
         if (d < mn) mn = d;
         if (d > mx) mx = d;
     }
+    uint64_t ct1 = mono();
+    long ci1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 0);
+    long cs1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 1), cr1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 2);
     nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
     say("[sched] C early=%d of %d slept=%d nowall=%d\n", early, (long)C_TRIES, slept, nowall);
     say("[sched] C min_us=%d max_us=%d ms4=%d,%d,%d,%d\n", (long)(mn / 1000), (long)(mx / 1000),
         hb[0], hb[1], hb[2], hb[3]);
+    say("[sched] C2 ms=%d tirq=%d nzstop=%d nzrefuse=%d\n",    /* A10 I9: data only */
+        (long)((ct1 - ct0) / MS), ci1 - ci0, cs1 - cs0, cr1 - cr0);
     say("PRADYOS_SCHED_C early_ok=%d pin_ok=%d\n", (long)(early >= C_MIN), pinned);
 }
 
