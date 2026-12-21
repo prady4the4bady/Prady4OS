@@ -264,3 +264,22 @@ pair.
 The fix is the same shape and belongs in `user/include/pradyos.h`: a line builder
 that emits ONE `write(2)`. Deliberately a separate change, with its own gate
 evidence, rather than widening a commit whose measurement is already complete.
+
+## 10. Amendment 1 (2026-12-21) — six SFS self-test result lines added since §5
+
+**Artefact.** CI run [50725137790](https://github.com/prady4the4bady/Prady4OS/actions/runs/50725137790), job `build-and-boot (shard 6)`, head `c8debd9` (#235, an ext4-only change): `smoke-fs-sfs-rw` failed with `required pattern '[sfs] cowlist crash ok=1' not found`. The capture holds `[sfs] cowlist crash ok=PRADYOS_FPU_OK`: another CPU's `PRADYOS_FPU_OK` line landed between `kputs("[sfs] cowlist crash ok=")` and `kputdec(ok)`. [Certain] from the capture.
+
+**Mechanism.** §2's, unchanged. `kernel/fs/sfs/sfs.c` gained six self-test result lines after §5's enumeration (DDR-1213, DDR-1216, DDR-1217), each assembled from several `kputs`/`kputdec` calls, each individually atomic but not as a line:
+
+| Line (sfs.c on `83380ab`) | Text |
+|---|---|
+| 2210 | `[sfs] orphan pass n=` |
+| 2908 | `[sfs] txnfree a_ok=` |
+| 2945 | `[sfs] cowlist crash ok=` |
+| 3009 | `[sfs] cowlist commit ok= … sb= … jr=` |
+| 3078 | `[sfs] orphan rename ok=` |
+| 3119 | `[sfs] oldmode ok= … m1= … m2=` |
+
+**Fix.** §4's: each line is built with `kline` and emitted with one `kline_emit`. The text of every line is unchanged byte for byte. The `[sfs] mount ctx=` and `[sfs] umount ctx=` trace lines are left as they are: no gate requires them, and their `live=` counter is updated inside the print.
+
+**Not gated:** the splice needs another CPU to print in a window of a few instructions, so no gate can make it happen on demand; the evidence is that the six lines still match their gates, and the absence of this failure across later runs. QEMU (TCG) only, not verified on real hardware.
