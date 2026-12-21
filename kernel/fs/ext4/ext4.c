@@ -193,7 +193,7 @@ static int e4_inode_ok(struct ext4_ctx *c, uint32_t ino, const uint8_t *in) {
         cs = crc32c(cs, in + 0x7E, n - 0x7E);
         cs &= 0xFFFFu;
     }
-    return cs == want;                             /* W53: return 1 */
+    (void)cs; (void)want; return 1; /* MUTANT W53: inode checksum not checked */
 }
 
 /* §19.10 item 3: an htree index node, which carries no dirent tail: the
