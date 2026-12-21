@@ -157,6 +157,7 @@
 6	smoke-shake	90	strict
 6	smoke-sfs-persist	90	strict
 6	smoke-trim	240	strict
+0	smoke-snap	240	strict
 6	smoke-rename	90	strict
 6	smoke-fpu	60	strict
 0	smoke-auditlog	240	strict

@@ -2566,6 +2566,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     extern void vblk_slotwait_selftest(void);
                     vblk_slotwait_selftest();
                 }
+                if (probe_enabled("iosched")) {      /* DDR-1219 A1 §7.3 */
+                    extern void vblk_iosched_selftest(void);
+                    vblk_iosched_selftest();
+                }
                 /* DDR-994: the yield-stall detector. Two arms, and arm A
                  * alone would be vacuous — it proves the reporter works, not
                  * that anything CALLS it. See vfs.c for why arm B uses a
@@ -3851,10 +3855,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * VFS_PC_E4CRASH probe op both need it). Phase 1 ends in the
                  * crash hook; phase 2 checks what the mount replayed. */
                 if (probe_enabled("ext4w") || probe_enabled("ext4w2") || probe_enabled("ext4w3") ||
-                    probe_enabled("ext4w4")) {
+                    probe_enabled("ext4w4") || probe_enabled("ext4w5")) {
                     const char *pn = probe_enabled("ext4w2") ? "e4wtest2"   /* A7: ext4w3 */
                                    : probe_enabled("ext4w3") ? "e4wtest3"
                                    : probe_enabled("ext4w4") ? "e4wtest4"   /* A8 */
+                                   : probe_enabled("ext4w5") ? "e4wtest5"   /* A12 */
                                    : "e4wtest1";
                     struct tcb *ew = probe_spawn(pn, "E4WTEST");
                     if (ew) {
@@ -3885,6 +3890,17 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         al->is_sovereign = 1;         /* authority BEFORE the first run */
                         sched_unblock(al);
                         kputs("[user] ELF loaded (pack); audit log probe spawned\r\n");
+                    }
+                }
+                /* DDR-1219 §8.3: snapshots on /persist, two boots. Pack
+                 * probes, sovereign so /persist routes (as trim above). */
+                if (probe_enabled("snap1") || probe_enabled("snap2")) {
+                    const char *sn = probe_enabled("snap2") ? "snaptest2" : "snaptest1";
+                    struct tcb *st = probe_spawn(sn, "SNAPTEST");
+                    if (st) {
+                        st->is_sovereign = 1;         /* authority BEFORE the first run */
+                        sched_unblock(st);
+                        kputs("[user] ELF loaded (pack); snapshot probe spawned\r\n");
                     }
                 }
                 if (probe_enabled("ftruncate")) {
