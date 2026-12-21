@@ -9330,3 +9330,14 @@ QEMU (TCG) only, not verified on real hardware.
   directory checksum (`vbad`), not only on a read error. Not gated: an
   aborted journal refuses the link first, and boot 9's earlier arms abort it.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.9 (P3d, CodeRabbit on #235)
+
+- `e4_orphan_free` drops its transaction when the orphan's inode fails its
+  checksum, instead of keeping the inode-table page until reboot.
+- `ext4_readdir` returns `-EIO` when path resolution failed on a device read
+  (`lkerr`), as `ext4_open` does, not -1.
+- Not gated: the first needs an inode corrupted between unlink and last
+  close, the second a device read error. `SYS_GETDENTS` still reports any
+  readdir failure as the end of the directory (recorded limit, §19.9 item 3).
+  QEMU (TCG) only, not verified on real hardware.

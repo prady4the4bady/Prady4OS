@@ -171,8 +171,8 @@ static uint32_t e4_iseed(struct ext4_ctx *c, uint32_t ino, const uint8_t *in) {
     return crc32c(crc32c(c->j.fsseed, le, 4), in + 0x64, 4);
 }
 
-/* §19.1: inode ino's stored checksum against its bytes (both halves
- * zeroed in a copy). 1 when it matches or the volume has no checksums. */
+/* §19.1: inode ino's stored checksum against its bytes, with both checksum
+ * fields read as zero. 1 when it matches or the volume has no checksums. */
 static int e4_inode_ok(struct ext4_ctx *c, uint32_t ino, const uint8_t *in) {
     if (!c->vcs)
         return 1;
@@ -2181,7 +2181,7 @@ static int e4_orphan_free(struct ext4_ctx *c, uint32_t ino) {
     int r = 0;
     uint8_t *in = e4_itxn(c, ino, &r);
     if (!in)
-        return r;
+        goto fail;                                 /* §19.9 item 1 */
     uint32_t next = rd32(in, 0x14);
     uint8_t *sb = e4_sb_txn(c, &r);
     if (!sb)
@@ -2855,7 +2855,10 @@ static int ext4_readdir(void *ctx, const char *path, int index, char *name, uint
     uint8_t *inode = (uint8_t *)(uintptr_t)inp;
     int is_dir = 0;
     uint32_t ino = e4_resolve(c, path, inode, &is_dir);
-    if (!ino || !is_dir) { pmm_free_page(inp); return c->vbad ? -EIO : -1; }
+    if (!ino || !is_dir) {
+        pmm_free_page(inp);
+        return (c->vbad || (!ino && c->lkerr)) ? -EIO : -1;   /* §19.9 item 2 */
+    }
 
     uint64_t dsize = rd32(inode, 4) | ((uint64_t)rd32(inode, 108) << 32);
     uint64_t nblocks = (dsize + c->block_size - 1) / c->block_size;
