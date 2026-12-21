@@ -9369,3 +9369,14 @@ QEMU (TCG) only, not verified on real hardware.
   a VFS interface change, left to the next VFS PR.
 - Not gated: boot 9's leaf fault targets the checksum, not the header. QEMU
   (TCG) only, not verified on real hardware.
+
+## 2026-12-21 — DDR-1055 Amendment 1 (SFS self-test lines through `kline`)
+
+- Six `[sfs]` self-test result lines (`orphan pass`, `txnfree`,
+  `cowlist crash`, `cowlist commit`, `orphan rename`, `oldmode`) are built
+  with `kline` and emitted with one `kline_emit`, so another CPU's output can
+  no longer land inside them. Their text is unchanged.
+- Cause: CI run 50725137790 shard 6 printed
+  `[sfs] cowlist crash ok=PRADYOS_FPU_OK` and `smoke-fs-sfs-rw` failed.
+- Not gated (a timing window of a few instructions). QEMU (TCG) only, not
+  verified on real hardware.
