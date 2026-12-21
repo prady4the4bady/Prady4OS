@@ -9317,3 +9317,16 @@ QEMU (TCG) only, not verified on real hardware.
   up, instead of `-EROFS`, which read as "unsupported layout". Not gated (no
   device read error injection). QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-21 — DDR-1218 §19.8 (P3d, Codex on #235)
+
+- `e4_dblk_ok` accepts a directory block without a checksum tail only in an
+  htree directory (`E4_INDEX_FL`); a plain directory's tailless block is now
+  refused with `-ENOENT` on lookup. Gated: smoke-fs-ext4w arm V6
+  (`PRADYOS_E4W_V6 r=-2`), mutant W63.
+- `e4_inode_ok` checksums the whole on-disk inode (`inode_size`), not the
+  first 256 bytes. Not gated (test images use 256-byte inodes).
+- `ext4_link` returns `-EIO` when lookup of the source path saw a bad
+  directory checksum (`vbad`), not only on a read error. Not gated: an
+  aborted journal refuses the link first, and boot 9's earlier arms abort it.
+  QEMU (TCG) only, not verified on real hardware.

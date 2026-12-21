@@ -657,6 +657,9 @@ static void arm_v(void) {
     r = nsi(SYS_OPEN, (long)"/ext4/VD/F.TXT", 0, 0);
     say("PRADYOS_E4W_V2 r=", r, 0, 0, 0, 0);
     if (r >= 0) nsi(SYS_CLOSE, r, 0, 0);
+    r = nsi(SYS_OPEN, (long)"/ext4/VE/F.TXT", 0, 0);   /* §19.8 item 1 */
+    say("PRADYOS_E4W_V6 r=", r < 0 ? r : 0, 0, 0, 0, 0);
+    if (r >= 0) nsi(SYS_CLOSE, r, 0, 0);
     fd = nsi(SYS_OPEN, (long)"/ext4/XB.TXT", 0, 0);
     if (fd < 0)
         fail("XB open ", fd);

@@ -1603,23 +1603,25 @@ smoke-fs-ext4w: $(IMG) fat-image sfs-image ext4w-image
 	@: ---- boot 9: DDR-1218 A12 V0 to V5, four checksum faults the host put into a fresh image
 	$(MAKE) --no-print-directory ext4w-image
 	@img=$(EXT4W_IMG); echo 'one line' > $(E4W_D)/v1.txt; \
-	  printf 'write %s /V1.TXT\nmkdir /VD\nwrite %s /VD/F.TXT\n' $(E4W_D)/v1.txt $(E4W_D)/v1.txt | debugfs -w -f - $$img > $(E4W_D)/v-setup.txt 2>&1; \
+	  printf 'write %s /V1.TXT\nmkdir /VD\nwrite %s /VD/F.TXT\nmkdir /VE\nwrite %s /VE/F.TXT\n' $(E4W_D)/v1.txt $(E4W_D)/v1.txt $(E4W_D)/v1.txt | debugfs -w -f - $$img > $(E4W_D)/v-setup.txt 2>&1; \
 	  vd=$$(debugfs -R 'blocks /VD' $$img 2>/dev/null | awk '{print $$1}'); \
+	  ve=$$(debugfs -R 'blocks /VE' $$img 2>/dev/null | awk '{print $$1}'); \
 	  lf=$$(debugfs -R 'ex /XB.TXT' $$img 2>/dev/null | awk '$$1 == "0/" {print $$8; exit}'); \
-	  [ -n "$$vd" ] && [ -n "$$lf" ] || { echo "[ext4w] FAIL V setup: /VD block=$$vd /XB.TXT leaf=$$lf"; cat $(E4W_D)/v-setup.txt; exit 1; }; \
+	  [ -n "$$vd" ] && [ -n "$$ve" ] && [ -n "$$lf" ] || { echo "[ext4w] FAIL V setup: /VD block=$$vd /VE block=$$ve /XB.TXT leaf=$$lf"; cat $(E4W_D)/v-setup.txt; exit 1; }; \
 	  printf 'sif /V1.TXT checksum 0xBAD\nset_bg 0 block_bitmap_csum 0\nset_bg 0 checksum calc\n' | debugfs -w -f - $$img >> $(E4W_D)/v-setup.txt 2>&1; \
 	  python3 -I tools/ci/flip_byte.py $$img $$(( vd * 4096 + 4092 )) && python3 -I tools/ci/flip_byte.py $$img $$(( lf * 4096 + 4092 )) \
+	    && python3 -I tools/ci/flip_byte.py $$img $$(( ve * 4096 + 4091 )) \
 	    || { echo "[ext4w] FAIL V setup: byte flips"; exit 1; }; \
 	  e2fsck -fn $$img > $(E4W_D)/v-fsck.txt 2>&1; \
 	  for w in 'checksum does not match inode' 'directory passes checks but fails checksum' 'checksum does not match extent' 'block bitmap does not match checksum'; do \
 	    grep -q "$$w" $(E4W_D)/v-fsck.txt || { echo "[ext4w] FAIL V setup: e2fsck -fn does not report: $$w"; cat $(E4W_D)/v-fsck.txt; exit 1; }; done; \
-	  echo "[ext4w] V setup: bad checksums in /V1.TXT's inode, /VD block $$vd, /XB.TXT leaf $$lf, group 0's block bitmap (e2fsck -fn names all four)"
+	  echo "[ext4w] V setup: bad checksums in /V1.TXT's inode, /VD block $$vd, /XB.TXT leaf $$lf, group 0's block bitmap (e2fsck -fn names all four); /VE block $$ve has no tail"
 	TIMEOUT_S=120 QEMU_PROBES=ext4w5 QEMU_EXT4_IMG=$(EXT4W_IMG) \
 	SERIAL_LOG=$(CURDIR)/$(E4W_D)/boot9.log KEEP_SERIAL=1 \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_V0 rd=ok .\nPRADYOS_E4W_V4 r=-5 .\nPRADYOS_E4W_V1 r=-2 .\nPRADYOS_E4W_V2 r=-2 .\nPRADYOS_E4W_V3 r=-5 .\nPRADYOS_E4W_V5 r=-30 .\n[ext4] checksum mismatch bitmap \n[ext4] checksum mismatch inode \n[ext4] checksum mismatch dir \n[ext4] checksum mismatch leaf \nPRADYOS_E4W_DONE phase=5 .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_E4W_V0 rd=ok .\nPRADYOS_E4W_V4 r=-5 .\nPRADYOS_E4W_V1 r=-2 .\nPRADYOS_E4W_V2 r=-2 .\nPRADYOS_E4W_V6 r=-2 .\nPRADYOS_E4W_V3 r=-5 .\nPRADYOS_E4W_V5 r=-30 .\n[ext4] checksum mismatch bitmap \n[ext4] checksum mismatch inode \n[ext4] checksum mismatch dir \n[ext4] checksum mismatch leaf \nPRADYOS_E4W_DONE phase=5 .')" \
 	FORBIDDEN_SENTINEL="$$(printf 'E4W FAIL\n[ext4] crash-after-commit\n[ext4] replay\n[ext4] read-only\n[ext4] orphan\n[ext4] release failed')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[ext4w] V0 V4 V1 V2 V3 V5 ok: each fault refused with its own mismatch line, the journal stayed aborted"
+	@echo "[ext4w] V0 V4 V1 V2 V6 V3 V5 ok: each fault refused with its own mismatch line, the journal stayed aborted"
 	@echo "[ext4w] PASS: E1 E2 G1 X2 U1 U2 G2 X1 X1B E2X X3 X4 G3 G4 G5 N1 N2 N3 N4 K1 K2 K3 Q1 Q2 Q3 Q4 M1 M2 M3 M3B M4 M6 M6B C1 N5 J1 H17 H9 H4 H12 H1 H7 H2 H3 H8 H15 H11 H5 H10 H13 H16 H14 H6 E3 E4 N6 K4 K5 K6 E7 J2 E6 E5 J3 J4 E8 R1 R2 O1 O2 O3 O4 O5"
 
 smoke-rootmount: $(IMG) fat-image sfs-image ext4-image

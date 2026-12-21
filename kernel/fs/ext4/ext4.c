@@ -176,26 +176,35 @@ static uint32_t e4_iseed(struct ext4_ctx *c, uint32_t ino, const uint8_t *in) {
 static int e4_inode_ok(struct ext4_ctx *c, uint32_t ino, const uint8_t *in) {
     if (!c->vcs)
         return 1;
-    uint8_t t[256];
-    uint32_t n = c->inode_size < 256 ? c->inode_size : 256;
-    memcpy(t, in, n);
-    int hi = n > 128 && rd16(t, 0x80) >= 4;      /* i_extra_isize */
-    uint32_t want = rd16(t, 0x7C) | (hi ? (uint32_t)rd16(t, 0x82) << 16 : 0);
-    wr16(t, 0x7C, 0);
-    if (hi) wr16(t, 0x82, 0);
-    uint32_t cs = crc32c(e4_iseed(c, ino, in), t, n);
-    if (!hi) cs &= 0xFFFFu;
+    /* §19.8 item 2: the whole on-disk inode, with zeros in place of the two
+     * checksum fields, fed in pieces so no copy caps its size. */
+    static const uint8_t z2[2] = { 0, 0 };
+    uint32_t n = c->inode_size;
+    int hi = n > 128 && rd16(in, 0x80) >= 4;     /* i_extra_isize */
+    uint32_t want = rd16(in, 0x7C) | (hi ? (uint32_t)rd16(in, 0x82) << 16 : 0);
+    uint32_t cs = crc32c(e4_iseed(c, ino, in), in, 0x7C);
+    cs = crc32c(cs, z2, 2);
+    if (hi) {
+        cs = crc32c(cs, in + 0x7E, 0x82 - 0x7E);
+        cs = crc32c(cs, z2, 2);
+        cs = crc32c(cs, in + 0x84, n - 0x84);
+    } else {
+        cs = crc32c(cs, in + 0x7E, n - 0x7E);
+        cs &= 0xFFFFu;
+    }
     return cs == want;                             /* W53: return 1 */
 }
 
 /* §19.1: a directory block's tail checksum, seeded with directory dino's
- * seed. A block without a tail (an htree node, or no checksums) is not
- * checked: it carries no dirent checksum. */
+ * seed. Without checksums nothing is checked. A block without a tail is
+ * accepted only in an htree directory, whose nodes carry none (§19.8). */
 static int e4_dblk_ok(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, const uint8_t *b) {
     uint32_t bs = c->block_size;
-    if (!c->vcs || rd32(b, (int)bs - 12) != 0 || rd16(b, (int)bs - 8) != 12 ||
-        b[bs - 6] != 0 || b[bs - 5] != 0xDE)
+    if (!c->vcs)
         return 1;
+    if (rd32(b, (int)bs - 12) != 0 || rd16(b, (int)bs - 8) != 12 ||
+        b[bs - 6] != 0 || b[bs - 5] != 0xDE)
+        return (rd32(din, 0x20) & E4_INDEX_FL) ? 1 : 0;   /* §19.8 item 1; W63: return 1 */
     return rd32(b, (int)bs - 4) == crc32c(e4_iseed(c, dino, din), b, bs - 12);   /* W54: return 1 */
 }
 
@@ -2344,7 +2353,7 @@ static int ext4_link(void *ctx, const char *old_path, const char *new_path) {
     uint8_t *din = (uint8_t *)(uintptr_t)dp, *s = (uint8_t *)(uintptr_t)sp;
     int isd = 0;
     uint32_t ino = e4_resolve(c, old_path, (uint8_t *)(uintptr_t)ip, &isd);
-    r = c->lkerr ? -EIO : -ENOENT;          /* §16.7 item 1 */
+    r = (c->lkerr || c->vbad) ? -EIO : -ENOENT;   /* §16.7 item 1; §19.8 item 3 */
     if (!ino)
         goto out;
     r = -EPERM;
