@@ -9343,3 +9343,17 @@ QEMU (TCG) only, not verified on real hardware.
   close, the second a device read error. `SYS_GETDENTS` still reports any
   readdir failure as the end of the directory (recorded limit, §19.9 item 3).
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.10 (P3d, CodeRabbit second pass on #235)
+
+- `ext4_mount` refuses an `inode_size` below 128 or not a power of two, so
+  the §19.8 whole-inode checksum cannot read past the record.
+- `e4_dir_scan` checks a directory block's checksum before its tail marker,
+  so a damaged tail in a plain directory is a mismatch (`-EIO`, journal
+  aborted), not a silent `-EROFS`.
+- A block without a dirent tail is accepted only when it has the shape of an
+  htree index node (root or interior), not for every block of an htree
+  directory.
+- Not gated: an invalid inode size, a first-mismatch mutation scan, and an
+  htree directory are all outside the gate images. QEMU (TCG) only, not
+  verified on real hardware.

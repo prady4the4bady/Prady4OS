@@ -195,16 +195,26 @@ static int e4_inode_ok(struct ext4_ctx *c, uint32_t ino, const uint8_t *in) {
     return cs == want;                             /* W53: return 1 */
 }
 
+/* §19.10 item 3: an htree index node, which carries no dirent tail: the
+ * root ("." with rec_len 12, then ".." spanning the rest of the block) or an
+ * interior node (one entry with inode 0 spanning the whole block). */
+static int e4_dx_node(const uint8_t *b, uint32_t bs) {
+    if (rd32(b, 0) == 0 && rd16(b, 4) == bs)
+        return 1;
+    return rd16(b, 4) == 12 && b[6] == 1 && b[8] == '.' &&
+           rd16(b, 16) == bs - 12 && b[18] == 2 && b[20] == '.' && b[21] == '.';
+}
+
 /* §19.1: a directory block's tail checksum, seeded with directory dino's
  * seed. Without checksums nothing is checked. A block without a tail is
- * accepted only in an htree directory, whose nodes carry none (§19.8). */
+ * accepted only as an htree index node (§19.8, §19.10). */
 static int e4_dblk_ok(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, const uint8_t *b) {
     uint32_t bs = c->block_size;
     if (!c->vcs)
         return 1;
     if (rd32(b, (int)bs - 12) != 0 || rd16(b, (int)bs - 8) != 12 ||
         b[bs - 6] != 0 || b[bs - 5] != 0xDE)
-        return (rd32(din, 0x20) & E4_INDEX_FL) ? 1 : 0;   /* §19.8 item 1; W63: return 1 */
+        return (rd32(din, 0x20) & E4_INDEX_FL) && e4_dx_node(b, bs);   /* W63: return 1 */
     return rd32(b, (int)bs - 4) == crc32c(e4_iseed(c, dino, din), b, bs - 12);   /* W54: return 1 */
 }
 
@@ -1802,10 +1812,10 @@ static int e4_dir_scan(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, ui
             return (c->vbad || (!p && c->lkerr)) ? -EIO : -EROFS;
         if (e4_read_block(c, p, s) != 0)
             return -EIO;
+        if (!e4_dblk_ok(c, dino, din, s))          /* A12 §19.1; §19.10 item 2 */
+            return e4_vbad(c, "dir", p);
         if (!e4_dtail_ok(s, bs))
             return -EROFS;
-        if (!e4_dblk_ok(c, dino, din, s))          /* A12 §19.1 */
-            return e4_vbad(c, "dir", p);
         int o = e4_dir_at(s, bs, mode, name, n, prev);
         if (o == -2)
             return -EIO;
@@ -2946,7 +2956,8 @@ static int ext4_mount(struct blk_device *bd, void **ctx) {
 
     /* The scratch buffers are single 4 KiB pages, so only block sizes up to
      * 4096 (and a sane inode size) are supported. */
-    if (c->block_size > 4096u || c->inode_size > c->block_size) {
+    if (c->block_size > 4096u || c->inode_size > c->block_size ||
+        c->inode_size < 128 || (c->inode_size & (c->inode_size - 1))) {   /* §19.10 item 1 */
         pmm_free_page(sp);
         kfree(c);
         return -1;
