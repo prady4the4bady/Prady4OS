@@ -3242,7 +3242,7 @@ static long sfs_trim(void *ctx) {
     if (sfs_barrier(c) != 0)
         return -EIO;
     long sectors = 0;
-    for (uint32_t i = 0; i < c->free_run_count; i++) {
+    for (uint32_t i = 0; i < c->free_run_count && 0; i++) { /* MUTANT X2 */
         uint64_t lba = c->free_runs[i].start * SFS_SECTORS_PER_BLOCK;
         uint32_t n   = c->free_runs[i].count * SFS_SECTORS_PER_BLOCK;
         int r = c->bd->discard(c->bd, lba, n);
