@@ -1018,7 +1018,7 @@ static uint8_t *e4_bitmap(struct ext4_ctx *c, const uint8_t *d, int *r) {
         uint32_t cs = crc32c(c->j.fsseed, bm, rd32(e4_sb(c), 0x24) / 8);
         uint32_t want = rd16(d, 0x18) | (hi ? (uint32_t)rd16(d, 0x38) << 16 : 0);
         if (!hi) cs &= 0xFFFFu;
-        if (cs != want) {                         /* W56: if (0) */
+        if (0 && cs != want) {                    /* MUTANT W56: block bitmap not checked */
             *r = e4_vbad(c, "bitmap", bb);
             return 0;
         }
