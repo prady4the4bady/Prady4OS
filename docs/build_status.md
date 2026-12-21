@@ -9380,3 +9380,13 @@ QEMU (TCG) only, not verified on real hardware.
   `[sfs] cowlist crash ok=PRADYOS_FPU_OK` and `smoke-fs-sfs-rw` failed.
 - Not gated (a timing window of a few instructions). QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.12 (P3d, CodeRabbit fourth pass on #235)
+
+- `ext4_mount` refuses a volume whose blocks, clusters or inodes per group
+  is 0 or more than 8 × the block size, so the block and inode bitmap
+  checksums (and their P2 updaters) never hash past their one-block page.
+- §19.11 item 2's recorded follow-up now includes the ext4 half:
+  `ext4_getattr` must return `-EIO` when `e4_read_inode` fails.
+- Not gated: it needs an image with invalid group geometry. QEMU (TCG) only,
+  not verified on real hardware.

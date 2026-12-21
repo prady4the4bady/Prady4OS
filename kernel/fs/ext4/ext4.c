@@ -2962,8 +2962,12 @@ static int ext4_mount(struct blk_device *bd, void **ctx) {
 
     /* The scratch buffers are single 4 KiB pages, so only block sizes up to
      * 4096 (and a sane inode size) are supported. */
+    uint32_t gmax = c->block_size * 8u;          /* §19.12 item 1: one bitmap block */
     if (c->block_size > 4096u || c->inode_size > c->block_size ||
-        c->inode_size < 128 || (c->inode_size & (c->inode_size - 1))) {   /* §19.10 item 1 */
+        c->inode_size < 128 || (c->inode_size & (c->inode_size - 1)) ||   /* §19.10 item 1 */
+        rd32(sb, 0x20) == 0 || rd32(sb, 0x20) > gmax ||   /* blocks per group */
+        rd32(sb, 0x24) == 0 || rd32(sb, 0x24) > gmax ||   /* clusters per group */
+        c->inodes_per_group == 0 || c->inodes_per_group > gmax) {
         pmm_free_page(sp);
         kfree(c);
         return -1;
