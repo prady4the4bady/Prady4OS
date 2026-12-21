@@ -8995,7 +8995,9 @@ QEMU (TCG) only, not verified on real hardware.
   and inode freed, `bg_used_dirs_count` and the parent's link count lowered);
   for a non-empty one the ext4 backend returns `-ENOTEMPTY`, and `SYS_UNLINK`
   (DDR-744) returns `-ENOENT`, because `sys_unlink` maps every nonzero
-  backend result to `-ENOENT` (corrected after #228's review). No revoke record (§17.2: each transaction is checkpointed
+  VFS (`unlink_r`) result to `-ENOENT`; the VFS turns the backend's
+  positive link-removed result into 0 (corrected after #228's and #234's
+  reviews). No revoke record (§17.2: each transaction is checkpointed
   before the next).
 - `smoke-fs-ext4w`: guest arms M1, M2, M3, M3B, M4; host strings H15
   (`Directories count wrong for group`) and H16 (`'..' in `), also in R2's
