@@ -2207,8 +2207,10 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
         }
         c->orphan_count = kept;
         int prc = sfs_commit(c);
-        kputs("[sfs] orphan pass n="); kputdec(n);
-        kputs(prc == 0 ? "\r\n" : " commit failed\r\n");
+        kline k; kline_init(&k);                   /* DDR-1055 A1 */
+        kline_s(&k, "[sfs] orphan pass n="); kline_d(&k, n);
+        kline_s(&k, prc == 0 ? "\r\n" : " commit failed\r\n");
+        kline_emit(&k);
     }
 
     /* DDR-953 STEP 1-A: record every ctx birth (pointer + its bd). */
@@ -2905,7 +2907,10 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
                 kputs("[sfs] txnfree FAIL reason=steps\r\n");
             } else {
                 ok = st_crc(c, "A8", r, &crc2) == 0 && crc2 == crc_a;
-                kputs("[sfs] txnfree a_ok="); kputdec((uint64_t)ok); kputs("\r\n");
+                kline k; kline_init(&k);           /* DDR-1055 A1 */
+                kline_s(&k, "[sfs] txnfree a_ok="); kline_d(&k, (uint64_t)ok);
+                kline_s(&k, "\r\n");
+                kline_emit(&k);
             }
         }
         sfs_umount(c);
@@ -2942,7 +2947,10 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
                          !st_listed(c, a0, an) && !st_listed(c, ai, 1);
                     sfs_umount(c);
                 }
-                kputs("[sfs] cowlist crash ok="); kputdec((uint64_t)ok); kputs("\r\n");
+                kline k; kline_init(&k);           /* DDR-1055 A1 */
+                kline_s(&k, "[sfs] cowlist crash ok="); kline_d(&k, (uint64_t)ok);
+                kline_s(&k, "\r\n");
+                kline_emit(&k);
             }
         }
     }
@@ -3006,8 +3014,11 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
             ok = jl != 0 && jl == sl && st_listed(c, d0, dn) &&
                  !st_listed(c, b0, bn) && !st_listed(c, bi, 1);
             sfs_umount(c);
-            kputs("[sfs] cowlist commit ok="); kputdec((uint64_t)ok);
-            kputs(" sb="); kputdec(sl); kputs(" jr="); kputdec(jl); kputs("\r\n");
+            kline k; kline_init(&k);               /* DDR-1055 A1 */
+            kline_s(&k, "[sfs] cowlist commit ok="); kline_d(&k, (uint64_t)ok);
+            kline_s(&k, " sb="); kline_d(&k, sl); kline_s(&k, " jr="); kline_d(&k, jl);
+            kline_s(&k, "\r\n");
+            kline_emit(&k);
         }
     }
     if (ok) result |= 64;
@@ -3075,7 +3086,10 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
                  !st_listed(c, b0, bn) && !st_listed(c, bi, 1) &&
                  st_disk_orphans(c, 0) == 0;
             sfs_umount(c);
-            kputs("[sfs] orphan rename ok="); kputdec((uint64_t)ok); kputs("\r\n");
+            kline k; kline_init(&k);               /* DDR-1055 A1 */
+            kline_s(&k, "[sfs] orphan rename ok="); kline_d(&k, (uint64_t)ok);
+            kline_s(&k, "\r\n");
+            kline_emit(&k);
         }
         if (ok) result |= 1024;
     }
@@ -3116,8 +3130,11 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
                  m2 == 0600 && u2 == 0 && g2 == 0 && stored;
             sfs_umount(c);
         }
-        kputs("[sfs] oldmode ok="); kputdec((uint64_t)ok);
-        kputs(" m1="); kputdec(m1); kputs(" m2="); kputdec(m2); kputs("\r\n");
+        kline k; kline_init(&k);                   /* DDR-1055 A1 */
+        kline_s(&k, "[sfs] oldmode ok="); kline_d(&k, (uint64_t)ok);
+        kline_s(&k, " m1="); kline_d(&k, m1); kline_s(&k, " m2="); kline_d(&k, m2);
+        kline_s(&k, "\r\n");
+        kline_emit(&k);
         if (ok) result |= 2048;
     }
 
