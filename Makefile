@@ -252,7 +252,8 @@ USER_DAC_SRC    := user/dactest.c        # DDR-1222 P1: credentials and access c
 USER_DAC_ELF    := build/dactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
 # NAME=ELF; NAME is the pin name main.c's probe_spawn() asks for.
-PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
+# Deferred (=): some of the names below are defined further down.
+PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   sha512test=$(USER_SHA512_ELF) aeadtest=$(USER_AEAD_ELF) ed25519test=$(USER_ED25519_ELF) \
   sha256test=$(USER_SHA256_ELF) shaketest=$(USER_SHAKE_ELF) mldsatest=$(USER_MLDSA_ELF) \
   e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF) e4wtest3=$(USER_E4W3_ELF) \
@@ -261,7 +262,10 @@ PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   snaptest1=$(USER_SNAP1_ELF) snaptest2=$(USER_SNAP2_ELF) \
   audittest1=$(USER_AUD1_ELF) audittest2=$(USER_AUD2_ELF) \
   dactest=$(USER_DAC_ELF) \
-  dmnttest=$(USER_DMNT_ELF)
+  dmnttest=$(USER_DMNT_ELF) \
+  vfstest=$(USER_VFS_ELF) agstest=$(USER_AGS_ELF) privacynettest=$(USER_PRIVNET_ELF) \
+  ftrunctest=$(USER_FTRUNC_ELF) auditchaintest=$(USER_ACH_ELF) \
+  dnstest1=$(USER_DNS1_ELF) dnstest2=$(USER_DNS2_ELF) dnstest3=$(USER_DNS3_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -4640,7 +4644,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=21\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=29\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

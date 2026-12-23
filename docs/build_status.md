@@ -9599,3 +9599,15 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: AHCI disks, and an installed disk that is not the only
   disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-23 — DDR-1215 Amendment 3: probe pack batch 2
+
+- Eight test programs leave `kernel.bin` for `build/probes.pack`: `vfstest`,
+  `agstest`, `privacynettest`, `ftrunctest`, `dnstest1` to `dnstest3`,
+  `auditchaintest`. All were already started only on request.
+- `kernel.bin`: 1,876,560 B to 1,770,064 B (local build). LOCKDEP=1:
+  1,897,040 B to 1,790,544 B.
+- `probe_spawn_args` passes an `argv` to a pack program (`VFSTEST3`,
+  `VFSTEST4`). Mutant K4 drops it; red on `smoke-vfs`.
+- `smoke-probepack`'s exact count is `n=29`. No new gate: each program is run
+  by its own. QEMU (TCG) only, not verified on real hardware.
