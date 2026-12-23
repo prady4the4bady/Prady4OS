@@ -115,7 +115,7 @@ void fwcfg_init(void) {
         uint8_t v = 0;
         fwcfg_select(dsel);
         fwcfg_read(&v, 1);
-        g_testdisks = v == '1';          /* UD6: 1 */
+        g_testdisks = 1; (void)v;        /* MUTANT UD6 */
     }
     if (!sel)
         return;                          /* file absent: no probes selected */
