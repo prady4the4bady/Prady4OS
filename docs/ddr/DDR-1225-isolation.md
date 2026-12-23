@@ -82,7 +82,7 @@ An agent spawned by a filtered process gets the filter through DDR-1222 Amendmen
 
 ### 2.6 Cost
 
-One load, one bit test and one branch per system call, reported as an instruction count from the built kernel, not as a time (CLAUDE.md, non-negotiable 15).
+In the source: one load, one bit test and one branch per system call. In the built kernel, which is compiled without optimisation, an allowed call executes **46 more instructions**: 10 in `syscall_dispatch`, 9 in each of two calls to `this_cpu`, and 18 in `cred_sc_denied` (counted from the disassembly of `build/kernel.elf`, default build). That is a count, not a time (CLAUDE.md, non-negotiable 15). An `io_uring` entry executes a similar check of its own.
 
 ## 3. P2, P3, P5, P6: scope only
 
@@ -99,3 +99,93 @@ One load, one bit test and one branch per system call, reported as an instructio
 ## 5. Stop-list check
 
 No key, secret, credential or trust root: P1 adds a bit mask to `struct cred` and authenticates nobody. No boot loader, KASLR, workflow or merge setting. No gate, mutant or `gate_shards` entry is loosened; one gate is added. Checklist scope and order do not change; §0 orders phases inside C3.2.
+
+## 6. Amendment 1: P2a, process namespaces (before the code)
+
+P2 is split, one feature per PR: **P2a** process namespaces (this section), **P2b** the hostname (§6.8). Code starts after DDR-1222 Amendment 4 and DDR-1215 batch 2 are in: the first makes another process's `cred` safe to read under the scheduler lock, the second makes room.
+
+### 6.1 State
+
+```c
+struct pidns {
+    uint32_t refs;      /* credentials that point here */
+    uint32_t next;      /* the next number to give out, from 1; never reused */
+    uint32_t init_tgid; /* global number of number 1; 0 before it exists */
+    uint32_t ended;     /* number 1 has exited: nobody can join */
+};
+```
+
+- `struct cred` gains `ns` (the namespace this process is in, NULL for the root one) and `ns_kids` (the one its next children go into, normally the same). Both hold a reference. All threads of a process share them.
+- `struct tcb` gains `nsnum` (this thread's own number) and `nstgid` (its process's), both 0 in the root namespace and set explicitly in `sched_create_state`.
+- The kernel keeps using global numbers for itself: audit records, agent slots, locks, surfaces, log lines. Only values that cross to or from ring 3 are translated.
+
+### 6.2 The call
+
+`SYS_UNSHARE(flags)`, `flags = NS_PID` (1); anything else is `-EINVAL`. It creates a namespace for the caller's **future children**. The caller stays where it is, because a process whose own number changes under it would break every program that remembers it. The first child is number 1.
+
+- **euid 0 only** (`-EPERM`). An unprivileged use can be allowed later; it would need a limit on how many there are.
+- **One level.** A process that is already in a namespace, or has already asked for one, gets `-EPERM`. Nesting needs one number per level for each process and has no user in V1.
+
+### 6.3 The one translation
+
+Two functions in `sched.c`, both called with the scheduler lock held:
+
+- `ns_num(viewer, t)`: the number of `t` as `viewer` sees it. Root viewer: the global number. Same namespace: `nsnum`. Otherwise 0, "not visible".
+- `find_user_num_locked(viewer, num)`: the live user thread that `viewer` knows by `num`, or NULL.
+
+| Direction | Where |
+|---|---|
+| number out | `SYS_GETPID`, `SYS_FORK`, `SYS_THREAD_CREATE`, the return value of `SYS_WAIT4`, `SYS_GETPROCS` (number and parent), a signal's sender and a dead child's number in the signal information, `F_GETLK`'s `l_pid`, `SYS_SPAWN_AGENT`, `SYS_SPAWN_TASK`, `SYS_AGENT_METRICS` |
+| number in | `SYS_KILL`, `SYS_KILL_AGENT`, `SYS_WAIT4`, `SYS_CHECKPOINT_AGENT`, `SYS_RESUME_AGENT`, `SYS_SCHED_GRANT` |
+
+- **Not visible reads as absent:** `-ESRCH`, or `-ECHILD` from `SYS_WAIT4`, exactly as for a number that was never used, so the answer does not reveal that the process exists. `SYS_GETPROCS` skips such rows, and its index counts visible rows only.
+- **A parent outside** reads as 0, for number 1 and in signal information.
+- `SYS_READ_AUDIT`, `SYS_VERIFY_AUDIT` and `SYS_DMESG` carry global numbers in their contents. They describe the whole machine, so inside a namespace they are refused with `-EPERM`.
+- The functions have no default that lets a number through. A new call that takes a process number must use them.
+
+### 6.4 Life and death
+
+1. **Joining.** A new process gets its number under the scheduler lock, in the same step that checks `ended`. If the namespace has ended, the creation is refused (`-ENOMEM`), so nobody can slip in behind the sweep below.
+2. **Number 1 exits.** Under the same lock `ended` is set and every other member gets `SIGKILL`. Members may outlive number 1 briefly; they cannot create anything.
+3. **Orphans** inside go to number 1, not to the machine's `init`. When number 1 itself is the one exiting, its children go to `init`, which reaps them.
+4. **Agents** follow the same rule: one spawned by a member is a member.
+
+### 6.5 What it does not do
+
+- The kernel can still be reached: this hides and protects processes from each other by number. The system call filter (P1) limits what a member may ask for.
+- Descriptors, shared mappings and capabilities inherited across the `fork` keep working. Whoever builds a sandbox closes them first.
+- Number 1 has no special protection from its own members: with matching ids they can kill it, which ends the namespace.
+- `SYS_SYSINFO`, `SYS_MEMINFO`, `SYS_PSI` and `SYS_SURFACE_POLL` still show machine-wide totals and window titles.
+
+### 6.6 Gate `smoke-pidns` (a pack program)
+
+The probe (root namespace, uid 0) starts a helper H that stays outside and holds a file lock, then unshares and forks. All results are printed by the probe or by number 1, with values.
+
+| Arm | Shows | Expected | Without the code under test |
+|---|---|---|---|
+| N0 | control: outside, the probe can signal-check, list and lock-query H | all succeed | same |
+| N1 | number 1 reads 1 from `SYS_GETPID`, its child reads 2, a thread of the child also reads 2; the outer `fork` returned a global number | `1 2 2`, outer above 2 | global numbers |
+| N2 | `SYS_GETPROCS` inside lists the members only; outside it lists them too | exact counts | H and `init` are listed |
+| N3 | `SYS_KILL` and `SYS_KILL_AGENT` inside on H's global number; H still answers after | `-ESRCH` twice, H alive | H is killed |
+| N4 | `SYS_WAIT4`, `SYS_CHECKPOINT_AGENT`, `SYS_RESUME_AGENT` inside on H's number | `-ECHILD`, `-ESRCH`, `-ESRCH` | H is frozen |
+| N5 | `F_GETLK` inside: on H's lock, then on a member's | 0, then the member's inside number | two global numbers |
+| N6 | an orphaned grandchild's parent, read inside | 1 | 0 or a global number |
+| N7 | number 1 exits with two members alive; the probe polls until both are gone; H is untouched | gone, H alive | both stay |
+| N8 | `SYS_UNSHARE` from inside; as uid 1000; with an unknown flag | `-EPERM`, `-EPERM`, `-EINVAL` | 0 |
+| N9 | `SYS_READ_AUDIT` and `SYS_DMESG` inside, as uid 0 | `-EPERM` twice | data |
+
+H's global number is always above the number of members, and N3 and N4 print it, so a number that happens to exist inside cannot make an arm pass.
+
+**Mutants**, one per decision: X1 `find_user_num_locked` falls back to the global lookup (N3, N4); X2 `SYS_GETPROCS` does not skip (N2); X3 `SYS_GETPID` returns the global number (N1); X4 `F_GETLK` returns the global number (N5); X5 orphans go to `init` (N6); X6 no sweep when number 1 exits (N7); X7 no check in `SYS_UNSHARE` (N8); X8 the logs are not refused (N9).
+
+**Not gated:** the join against `ended` (6.4 item 1). It needs a `fork` on one CPU at the moment number 1 exits on another.
+
+### 6.7 IPC
+
+The checklist also names an IPC namespace. [Certain] from the code: there is nothing for one to separate. SysV `shmget` accepts `IPC_PRIVATE` only, `shm_open` accepts `SHM_ANON` only, both return capability handles, and there are no message queues, named semaphores or named sockets. A process reaches a shared segment only by inheriting it. So P2 builds nothing for it, and the checklist item is not ticked on the strength of this paragraph: the operator is asked on #45 whether it counts as met, or stays open until an object with a name exists. Any such object added later must hang off the namespace from its first version.
+
+### 6.8 P2b, the hostname
+
+One string per hostname namespace (at most 64 bytes, default `pradyos`), held by `struct cred` with a reference; `NS_HOST` (2) gives the caller its own copy at once, since a changed name breaks nothing. `SYS_HOSTNAME(buf, len, set)` reads it (anyone) or sets it (euid 0). Arms: a name set inside is not seen outside, and the reverse; uid 1000 cannot set; a child inherits. Its own amendment gives the arms and mutants in full.
+
+QEMU (TCG) only, not verified on real hardware.
