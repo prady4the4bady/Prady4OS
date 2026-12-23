@@ -9508,3 +9508,17 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: AHCI disks, and an installed disk that is not the only
   disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-23 — DDR-1226: SFS refuses to move a directory into itself
+
+- Before: `rename("/d", "/d/x")` on SFS returned 0 and `/d` was gone with
+  everything in it: one commit wrote the new name inside the directory and
+  removed its only link to the root. PRISM's `mv docs docs/old` did this on any
+  SFS root. FAT32 and ext4 were not affected (both refuse directory renames).
+- `sfs_rename` now returns `-EINVAL` when the new path goes through the old one,
+  before anything is written.
+- Arm D5S in `smoke-vfs` (SFS volume). On the unfixed code it printed
+  `self=0 deep=-2 keep=0 mv=0`; expected `self=-22 deep=-22 keep=1 mv=1`.
+  Mutants R1 to R3.
+- A volume already damaged this way is not repaired. QEMU (TCG) only, not
+  verified on real hardware.
