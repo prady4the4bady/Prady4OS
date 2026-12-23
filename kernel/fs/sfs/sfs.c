@@ -3250,7 +3250,7 @@ static long sfs_trim(void *ctx) {
             /* DDR-1219 §3.8: a timed-out discard may still be queued to the
              * device. Leak the run (swap-remove): reused, it could be zeroed.
              * The commit takes it off the list on disk too. */
-            c->free_runs[i] = c->free_runs[--c->free_run_count];
+            /* MUTANT X5: the failed run stays listed */
             (void)sfs_publish(c, 0, SFS_CRASH_NONE);
             return r;
         }
