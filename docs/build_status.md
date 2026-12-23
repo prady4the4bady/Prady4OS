@@ -9248,13 +9248,18 @@ QEMU (TCG) only, not verified on real hardware.
   (`blk_wait_tkt`, `blk_wait_g0`) with initialisers; a spurious-wake
   re-queue keeps both.
 - `smoke-blkslot`: probe `iosched`, arms I1 (`order=0,1,2`), I0
-  (`order=3,1,4,0,2`), I2 (`order=1,2,3,4,0,5`) and `clean=1 tmo=0`. On the
+  (`order=3,1,4,0,2`), I2 (`order=1,2,3,4,0,5`) and `clean=1 err=0`. On the
   FIFO tree I0 printed `0,1,2,3,4` and I2 `0,1,2,3,4,5`; I1 passes there and
-  gets its strength from mutant IO2. Mutants IO1 to IO3. The re-queue,
+  gets its strength from mutant IO2. Mutants IO1 to IO4. `err` counts
+  every read that failed or did not finish (#244 review). The re-queue,
   deadline and inherited priority are not gated. QEMU (TCG) only, not
   verified on real hardware.
 - The probe's lines are built with `kline` and printed in one call each
   (DDR-1055), so another thread cannot split a line the gate requires.
+- After a read that timed out, the probe no longer frees the slot the device
+  still owns, and runs no further arm; its real-time readers return to the
+  normal class before they end; the trace covers its own disk only (#244
+  review; measured with a stall injected by hand, DDR-1219 §7.3; not gated).
 
 ## 2026-12-20 — DDR-1219 Amendment 2 (C2.3 item 4 P3, snapshot interface)
 
@@ -9544,7 +9549,8 @@ QEMU (TCG) only, not verified on real hardware.
   #242), whatever those disks held. Found by reading the code; no failing artefact.
 - `boot_test.sh`, the other runners and every direct QEMU run that attaches
   disks now pass the fw_cfg file `opt/org.pradyos/testdisks`. With it, boot is
-  unchanged. Without it (real hardware, or QEMU without the marker), attached
+  unchanged, except that a single disk with a zero first sector is not mounted.
+  Without it (real hardware, or QEMU without the marker), attached
   disks that are neither one blank disk nor a PRADYOS installation are not
   mounted or written: the root and the scratch volume are RAM disks registered
   after them.
@@ -9566,3 +9572,17 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: AHCI disks, and an installed disk that is not the only
   disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-23 — DDR-1226: SFS refuses to move a directory into itself
+
+- Before: `rename("/d", "/d/x")` on SFS returned 0 and `/d` was gone with
+  everything in it: one commit wrote the new name inside the directory and
+  removed its only link to the root. PRISM's `mv docs docs/old` did this on any
+  SFS root. FAT32 and ext4 were not affected (both refuse directory renames).
+- `sfs_rename` now returns `-EINVAL` when the new path goes through the old one,
+  before anything is written.
+- Arm D5S in `smoke-vfs` (SFS volume). On the unfixed code it printed
+  `self=0 deep=-2 keep=0 mv=0`; expected `self=-22 deep=-22 keep=1 mv=1`.
+  Mutants R1 to R3.
+- A volume already damaged this way is not repaired. QEMU (TCG) only, not
+  verified on real hardware.
