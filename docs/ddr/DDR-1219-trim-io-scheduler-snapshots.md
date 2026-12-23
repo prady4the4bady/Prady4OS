@@ -131,6 +131,10 @@ On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok
 
 **Not gated:** a real device that completes a timed-out discard after the run is reused, and the failure of the commit after the drop.
 
+**Two limits, recorded after review on #238 (not fixed; nothing reaches them today):**
+- If an unmount system call is ever added, this double failure must be closed first: the discard fails, the commit after it fails, and the volume is mounted again in the same boot, which reads the old list.
+- An SFS image on the fourth disk is mounted twice at boot (`ext4_mnt`, then `/persist`), and the two contexts do not share allocator state. No writer uses the first one. A writer there would be unsafe with or without TRIM.
+
 ## 4. P2 outline: I/O scheduler
 
 The slot wait list becomes ordered by the waiter's scheduling class (DDR-1188: real-time before normal before idle), FIFO within a class, with aging: a waiter passed over for more than a fixed number of grants is promoted, so idle-class I/O cannot starve. Its gate must be deterministic under TCG: a probe that forces one free slot and records the grant order of queued waiters of known classes, rather than a timing measurement. Arms, mutants and vacuity go in Amendment 1, before P2's code.
