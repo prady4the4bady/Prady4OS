@@ -111,9 +111,25 @@ On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok
 
 **Change (the safest of the choices: leak, never reuse).** When a run's discard returns an error, `sfs_trim` removes that whole run from `free_runs` before it returns the error. The run is leaked, which SFS already treats as safe (§3.2). This is done for every error, not only a timeout: `discard` does not say which one it was. A device that fails every discard loses one run per `SYS_FSTRIM` call, and each such call reports the error.
 
-**Limit, not fixed.** The free list on disk still names the run until the next commit saves the list without it. An unmount and remount with no commit in between, in the same boot, would read it back while the discard could still be queued. A new boot resets the device, so the request cannot outlive it.
+**The free list on disk (CodeRabbit's reply 5027574141).** [Certain] `sfs_umount` saves nothing, so after the change above the published list on disk still names the run, and a remount in the same boot would load it back. Nothing can reach that today: there is no unmount system call, and `vfs_unmount` is called only by the installer, on the partition it has just formatted, and by boot self-tests. It costs one line to close, so it is closed: after dropping the run, `sfs_trim` publishes a commit, which saves the list without it. It then returns the discard's error, whatever the commit returned. If the commit fails too, the mount is marked failed, as after any failed commit, and refuses later writes; a remount after that could still read the old list. A new boot resets the device, so the request cannot outlive it.
 
-**Not gated:** no gate can make QEMU hold a discard past the driver's timeout. The success path is unchanged, so T0 to T3 and X1 to X4 are unchanged. **Vacuity:** every existing arm passes with and without this change.
+**Gate: arm T4, in `smoke-fs-sfs-rw`.** The first version of this section said no gate can test this, because QEMU cannot be made to hold a discard. That was wrong: CodeRabbit pointed out that a fake `discard` op tests the error path. A boot self-test on the scratch disk, `sfs_selftest_trimfail`:
+1. formats and mounts, writes a 64 KiB file (one 16-block run) and unlinks it, so the run is on the free list;
+2. replaces the device's `discard` op with one that returns `-EIO` for that run and reports success for any other, calls `sfs_trim`, and restores the op;
+3. checks the run in memory, unmounts without a commit, mounts again and checks the list loaded from disk.
+
+| Line | What it shows |
+|---|---|
+| `[sfs] trimfail set=1 eio=1 mem=1 disk=1 keep=1 .` | `set`: the run was on the free list before the trim. `eio`: the trim returned the error. `mem`, `disk`: the run is on neither list after it. `keep`: the file's freed inode block is still on the list loaded from disk, so the trim dropped one run, not the list |
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| X5 | the failed run is not dropped | T4 (`mem=0`) |
+| X6 | no commit after the drop | T4 (`mem=1 disk=0`) |
+
+**Vacuity:** on the tree before this section (`b905599`) the run stays on both lists, so T4 prints `mem=0 disk=0` and fails. On `35d928c`, which drops the run but does not commit, it prints `mem=1 disk=0` and fails.
+
+**Not gated:** a real device that completes a timed-out discard after the run is reused, and the failure of the commit after the drop.
 
 ## 4. P2 outline: I/O scheduler
 
