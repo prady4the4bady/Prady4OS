@@ -37,6 +37,7 @@
 #include "vmm.h"
 #include "console.h"
 #include "string.h"
+#include "rgroup.h"  /* DDR-1225 P5a: who read this */
 
 /* ---- HBA memory registers (offsets in the ABAR window) ------------------ */
 #define HBA_CAP         0x00
@@ -210,7 +211,10 @@ static int issue(struct ahci_disk *d, uint8_t cmd, uint64_t lba,
 static int ahci_read(struct blk_device *bd, uint64_t lba, void *buf,
                      uint32_t count) {
     struct ahci_disk *d = (struct ahci_disk *)bd->drv;
-    return issue(d, ATA_READ_DMA_EX, lba, (uint64_t)(uintptr_t)buf, count, 0);
+    int r = issue(d, ATA_READ_DMA_EX, lba, (uint64_t)(uintptr_t)buf, count, 0);
+    if (r == 0)
+        rg_io_charge((uint64_t)count * SECTOR);   /* DDR-1225 §12.3 */
+    return r;
 }
 
 static int ahci_write(struct blk_device *bd, uint64_t lba, const void *buf,

@@ -18,6 +18,7 @@
 #include "lapic.h"   /* DDR-714C1: lapic_id() — MSI-X destination (the BSP) */
 #include "percpu.h" /* DDR-976: read the destination AP's tick counter */
 #include "string.h" /* DDR-1208: bounce copies */
+#include "rgroup.h" /* DDR-1225 P5a: who read this */
 
 extern void irq_register(unsigned irq, void (*fn)(void));   /* kernel/idt.c */
 
@@ -629,7 +630,10 @@ static int vblk_rw(struct blk_device *bd, uint64_t lba, uint64_t p, uint32_t cou
     return 0;
 }
 static int vblk_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t count) {
-    return vblk_rw(bd, lba, (uint64_t)(uintptr_t)buf, count, VIRTIO_BLK_T_IN);
+    int r = vblk_rw(bd, lba, (uint64_t)(uintptr_t)buf, count, VIRTIO_BLK_T_IN);
+    if (r == 0)
+        rg_io_charge((uint64_t)count * SECTOR);   /* DDR-1225 §12.3; J10 */
+    return r;
 }
 static int vblk_write(struct blk_device *bd, uint64_t lba, const void *buf, uint32_t count) {
     return vblk_rw(bd, lba, (uint64_t)(uintptr_t)buf, count, VIRTIO_BLK_T_OUT);

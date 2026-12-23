@@ -20,6 +20,7 @@
 #include "console.h"
 #include "irq.h"        /* DDR-774b: msix_register */
 #include "lapic.h"      /* DDR-774b: lapic_id for the MSI-X message address */
+#include "rgroup.h"     /* DDR-1225 P5a: who read this */
 
 /* BAR0-relative controller registers (NVMe 1.x). */
 #define NVME_CAP   0x00      /* u64: MQES[15:0], DSTRD[35:32], TO[31:24] */
@@ -299,7 +300,10 @@ static int nvme_bd_flush(struct blk_device *bd) {
 }
 
 static int nvme_bd_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t count) {
-    return nvme_io((struct nvme *)bd->drv, 0, lba, (uint64_t)(uintptr_t)buf, count);
+    int r = nvme_io((struct nvme *)bd->drv, 0, lba, (uint64_t)(uintptr_t)buf, count);
+    if (r == 0)
+        rg_io_charge((uint64_t)count * 512);      /* DDR-1225 §12.3 */
+    return r;
 }
 static int nvme_bd_write(struct blk_device *bd, uint64_t lba, const void *buf, uint32_t count) {
     return nvme_io((struct nvme *)bd->drv, 1, lba, (uint64_t)(uintptr_t)buf, count);

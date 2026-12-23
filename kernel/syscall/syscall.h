@@ -228,6 +228,7 @@
 #define SYS_HOSTNAME       148 /* DDR-1225 P2b: (buf, len, set); 0: read -> its length | -EINVAL|-EFAULT; 1: set -> 0 | -EINVAL|-EFAULT|-EPERM */
 #define SYS_MOUNTNS        149 /* DDR-1225 P3: (path, hide, flags 0) -> 0 | -EINVAL|-EFAULT|-EPERM|-ENOENT|-ENOTDIR|-ENOSYS|-ENAMETOOLONG|-EAGAIN|-ENOMEM; path becomes the caller's /, only ever narrows */
 #define SYS_USERMAP        150 /* DDR-1225 P4b: (base, count) -> 0 | -EINVAL|-EPERM; ids 0..count-1 inside are base.. outside, and all six ids become 0 inside; once, for good */
+#define SYS_RGROUP         151 /* DDR-1225 P5a: (cpu, mem 0, io) -> 0 | -EINVAL|-EPERM|-EBUSY|-ENOMEM; the caller and all it starts share these rates: thousandths of a CPU, disk bytes a second; once, for good */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */

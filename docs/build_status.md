@@ -9736,3 +9736,26 @@ QEMU (TCG) only, not verified on real hardware.
 - Limits: one range, never nested; an id outside the range cannot be named from
   inside. Not gated: listed in DDR-1225 §11.6. QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-23 — DDR-1225 P5a (C3.2): resource groups, CPU and disk rates
+
+- `SYS_RGROUP(cpu, mem, io)` (151) makes a group and puts the calling process in
+  it. The process and everything it starts then share two limits: CPU time, in
+  thousandths of one CPU, and disk bytes a second. It is for good. `mem` must be
+  0 until P5b.
+- What a group has used is one number per limit: the time by which it has paid
+  for all of it. CPU time is charged when a CPU leaves a member and at each tick;
+  disk reads in the drivers; writes when they are made (`vfs_write`, and a shared
+  mapping when it is set up).
+- A thread of a group in debt sleeps at the start of its next system call or on
+  the way back to ring 3, where it holds no kernel lock. So a group in debt does
+  not hold up anybody else inside the kernel.
+- Only uid 0 of the machine may call it, once, with a single thread.
+- New gate `smoke-rgroup` (shard 2), arms G0 to G8, one pack program on the FAT
+  disk; `smoke-probepack`'s exact count is `n=36`. Mutants J1 to J16.
+- Cost for a process in no group: 42 more instructions for a system call, 71 for
+  a switch between threads, 88 for a timer tick, 48 for a disk read (counted in
+  the default build's machine code).
+- Limits: the kernel's own work for a group (write-back) is not counted; one
+  level, no leaving and no changing a limit. Not gated: listed in DDR-1225 §12.6.
+  QEMU (TCG) only, not verified on real hardware.

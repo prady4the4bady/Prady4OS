@@ -77,6 +77,11 @@ struct percpu {
     uint64_t nohz_base;    /* ticks before the stop's entry (cpu_now, CodeRabbit on #150) */
     uint64_t nohz_t0;      /* CLOCK_MONOTONIC at the stop's entry                      */
     volatile uint32_t nohz_gen; /* odd while entry writes base/t0; readers retry      */
+
+    /* DDR-1225 P5a: CLOCK_MONOTONIC from which the running thread's CPU time
+     * is not charged yet. Only meaningful while that thread is in a resource
+     * group. Written here, interrupts off. */
+    uint64_t rg_in;
 };
 
 /* Another CPU's entry by roster index (the BSP writes an AP's mailbox). */

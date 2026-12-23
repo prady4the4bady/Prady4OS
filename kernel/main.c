@@ -3798,6 +3798,21 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] userns probe FAILED to load\r\n");
                     }
                 }
+                /* DDR-1225 P5a: C3.2, gate smoke-rgroup. On the FAT disk, where a
+                 * write over cached bytes waits for the kernel's own thread and a
+                 * file can be mapped shared; so NOT in smnt_pid. Sovereign: G6
+                 * empties the page cache. */
+                if (probe_enabled("rgroup")) {
+                    struct tcb *rp = probe_spawn("rgrouptest", "RGROUPTEST");
+                    if (rp) {
+                        rp->root_mnt = mnt;           /* FAT root before unblock */
+                        rp->is_sovereign = 1;         /* authority BEFORE the first run */
+                        sched_unblock(rp);
+                        kputs("[user] ELF loaded (pack); rgroup probe spawned\r\n");
+                    } else {
+                        kputs("[user] rgroup probe FAILED to load\r\n");
+                    }
+                }
                 /* DDR-1225 P4a: C3.2, gate smoke-netns. One program, twice in
                  * turn: an ordinary process, then a sovereign one. */
                 if (probe_enabled("netns")) {

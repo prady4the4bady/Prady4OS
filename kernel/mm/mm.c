@@ -5,6 +5,7 @@
 #include "string.h"
 #include "shm.h"
 #include "spinlock.h"
+#include "rgroup.h"
 
 /* DDR-1190 A2.3: every mm from mm_create to its destroying mm_put. The lock
  * covers the links, the hand and the count; it is never held across a sleep. */
@@ -113,6 +114,7 @@ struct mm *mm_create(uint64_t cr3) {
     mm->stack_top = USER_STACK_TOP; /* elf_build_image's draw is stored here    */
     mm->refs      = 1;
     mm->live      = 1;
+    mm->grp       = rg_inherit();   /* DDR-1225 P5a: the creator's */
     ring_link(mm);                  /* DDR-1190 A2.3 */
     return mm;
 }
@@ -135,6 +137,7 @@ void mm_put(struct mm *mm) {
     shm_release_vmas(mm);              /* DDR-1178 A2.2: exit is a detach */
     if (mm->cr3)
         vmm_destroy_address_space(mm->cr3);
+    rg_put(mm->grp);                   /* DDR-1225 P5a */
     kfree(mm);
 }
 

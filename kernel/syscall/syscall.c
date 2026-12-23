@@ -22,6 +22,7 @@
 #include "aether.h"       /* AETHER syscalls + per-agent rate limit (Layer 6) */
 #include "percpu.h"       /* DDR-SMP-3a: %gs:0 probe from syscall context */
 #include "swap.h"         /* DDR-1190 A4.10: swap_wset_repay */
+#include "rgroup.h"       /* DDR-1225 P5a: rg_pay, rgroup_register */
 
 void sys_aether_register(void);   /* kernel/syscall/sys_aether.c */
 void sys_socket_register(void);   /* kernel/syscall/sys_socket.c (ADR-027) */
@@ -174,6 +175,7 @@ long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
      * path (signal_deliver), so a task that never syscalls is still stopped. */
     if (current_thread && aether_budget_time(current_thread) < 0)
         sched_exit(137);                         /* never returns */
+    rg_pay();                                    /* DDR-1225 §12.4; J6: not here */
     /* DDR-837: an operator checkpoint. The thread blocks ITSELF here, which is
      * already a known-safe boundary (the rate limiter above kills a thread at
      * this same point). Setting THREAD_BLOCKED from the checkpointing CPU would
@@ -269,6 +271,7 @@ void syscall_init(void) {
     syscall_register(SYS_EXIT, sys_exit);
     sys_io_register();                   /* SYS_READ / SYS_WRITE (slice 3) */
     sys_cred_register();                 /* DDR-1222 P1a */
+    rgroup_register();                   /* DDR-1225 P5a */
     sys_file_register();                 /* SYS_OPEN / SYS_CLOSE / SYS_FSTAT (slice 4) */
     sys_proc_register();                 /* SYS_LSEEK / SYS_GETCWD (slice 5) */
     sys_mmap_register();                  /* SYS_MMAP / SYS_MUNMAP (slice 6) */

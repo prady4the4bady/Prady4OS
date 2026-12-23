@@ -21,6 +21,8 @@
 #include "sched.h"          /* struct vm_area, VM_AREA_MAX */
 #include "kmutex.h"         /* DDR-1181 §3.3: the mm lock */
 
+struct rgroup;
+
 struct mm {
     uint64_t       cr3;                 /* page-table root; 0 = none           */
     struct vm_area vma[VM_AREA_MAX];    /* anonymous mmap regions (5b)         */
@@ -52,6 +54,9 @@ struct mm {
     uint32_t       wset_owed;           /* DDR-1190 A4.10: 1 when reclaim's first
                                          * phase could not lock this over-limit
                                          * mm; its own thread repays (atomic) */
+    struct rgroup *grp;                 /* DDR-1225 P5a: NULL = in no group. Set
+                                         * by mm_create or once by SYS_RGROUP; it
+                                         * holds a reference (atomic) */
 };
 
 /* Take/release the current thread's mm lock. A kernel thread has no mm and

@@ -2,6 +2,7 @@
 #include "sched.h"
 #include "cred.h"            /* DDR-1222 P1a */
 #include "mm.h"           /* DDR-1181: struct mm */
+#include "rgroup.h"       /* DDR-1225 P5a: CPU time by group */
 #include "shm.h"          /* DDR-1178 A2 */
 #include "uaccess.h"      /* DDR-1181 P1c: CLEARTID */
 #include "futex.h"        /* DDR-1181 A1.3: CLEARTID wake */
@@ -2612,6 +2613,7 @@ static void schedule_locked(uint64_t fl) {
      * preemption look like a yield. Either way the field is cleared. */
     uint32_t yld = prev->psi_yld & 2u;
     prev->psi_yld = 0;
+    rg_cpu_charge(prev, pc);       /* DDR-1225 §12.3; J2: not here */
 
 #if ZANCHOR_TEST
     /* DDR-1201 sec.5: before the pick, so no thread popped from this CPU's queue
@@ -2763,6 +2765,7 @@ static void schedule_locked(uint64_t fl) {
         g_user_on_ap = 1;          /* cap-4 proof: a ring-3 thread claimed by an AP
                                     * (flag only — no console I/O under the lock) */
     current_thread = next;
+    rg_cpu_start(next, pc);    /* DDR-1225 §12.3 */
     if (next->is_user) {       /* point the CPU at this thread's ring-0 stack */
         uint64_t ktop = next->kstack_base + STACK_SIZE;
         tss_set_rsp0(ktop);
@@ -3414,6 +3417,7 @@ void sched_tick(void) {
     if (!current_thread)
         return;                    /* scheduler not up yet */
     current_thread->run_ticks++;
+    rg_cpu_charge(current_thread, pc);   /* DDR-1225 §12.3 */
     if (pc)
         psi_tick(pc);              /* DDR-1188 A6: before any early return below */
 

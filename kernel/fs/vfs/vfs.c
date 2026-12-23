@@ -15,6 +15,7 @@
 #include "ext4.h"       /* DDR-1218 §3: VFS_PC_E4CRASH */
 #include "fwcfg.h"      /* DDR-1218 §3: probe_enabled */
 #include "cred.h"       /* DDR-1222 P1b: discretionary checks */
+#include "rgroup.h"     /* DDR-1225 P5a: who wrote this */
 
 static const struct vfs_fs_ops *g_fs[VFS_MAX_FS];
 static unsigned                 g_nfs;
@@ -1979,8 +1980,10 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
     if (len && m->fs->ident)               /* DDR-1189 A6.3 (D9d) */
         tc_drop_file(mi, fkey(m, f));
     mnt_unlock(m);
-    if (r > 0)
+    if (r > 0) {
         current_thread->fs_write_budget -= (uint64_t)r;
+        rg_io_charge((uint64_t)r);         /* DDR-1225 §12.3; J9: at the disk */
+    }
     return r;
 }
 
@@ -2050,6 +2053,7 @@ int vfs_write_prepay(uint64_t len) {
     if (current_thread->fs_write_budget < len)
         return -EAGAIN;              /* DDR-1089: the bucket's own answer */
     current_thread->fs_write_budget -= len;
+    rg_io_charge(len);           /* DDR-1225 §12.3; J12: not here */
     return 0;
 }
 

@@ -21,6 +21,7 @@
 #include "uaccess.h"
 #include "aether.h"     /* DDR-1170: time budget on the ring-3 timer return */
 #include "futex.h"      /* DDR-1181 A1.3: futex_kick */
+#include "rgroup.h"     /* DDR-1225 P5a: rg_pay */
 
 extern void signal_sigreturn(struct regs *saved);   /* arch/x86_64/usermode.asm */
 
@@ -184,6 +185,7 @@ void signal_deliver(struct regs *r) {
      * budget is charged by the dispatcher already; checking again is harmless. */
     if (t->is_user && aether_budget_time(t) < 0)
         sched_exit(137);                         /* never returns */
+    rg_pay();                                    /* DDR-1225 §12.4; J5: not here */
     if (!t->is_user || t->sig_active)
         return;
     uint64_t d = deliverable(t);
