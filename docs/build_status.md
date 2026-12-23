@@ -9506,6 +9506,11 @@ QEMU (TCG) only, not verified on real hardware.
   is built with `kline` and printed in one call, so another thread cannot
   split it. Same text; not gated.
 - DDR-1219 §3.8: when a run's discard fails, `sfs_trim` drops that run from
-  the free list before it returns the error. A timed-out discard can still be
-  queued, and could zero the run after reuse. The run leaks instead. Not
-  gated: no gate can hold a discard past the driver's timeout.
+  the free list and commits, so the list on disk loses it too, then returns
+  the error. A timed-out discard can still be queued, and could zero the run
+  after reuse. The run leaks instead.
+- New arm T4 in `smoke-fs-sfs-rw` (`sfs_selftest_trimfail`, a fake `discard`
+  op that fails for one run): `[sfs] trimfail set=1 eio=1 mem=1 disk=1
+  keep=1 .`. Mutants X5 (no drop) and X6 (no commit). Not gated: a real late
+  discard, and a failure of that commit. QEMU (TCG) only, not verified on
+  real hardware.
