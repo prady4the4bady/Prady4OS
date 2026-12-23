@@ -306,3 +306,16 @@ None of this is on `dev/phase1`: C3.1's checks and these calls first meet on thi
 7. **Size.** On `bb3acc04` the `LOCKDEP=1` build is 1,897,024 B, 3,520 B under the 1,900,544 B gate. The next DDR-1215 batch (§6 there, approved in its §10 item 1) goes in before any chunk after C3.1 that adds kernel code.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 11. Amendment 3: a spawned agent keeps its spawner's ids (before the code)
+
+**The hole.** [Certain] from the code at `8a8b0723`. `SYS_SPAWN_AGENT` is open to the daemon and to any agent; `SYS_SPAWN_TASK` to a sovereign. Both create the child through `aether_spawn_agent_hook`, and `sched_create_state` gives every new thread `cred_new_root()`. `fork` then replaces that with a copy of the parent's (§2.1); the hook does not. A process that dropped to uid 1000 therefore gets a child running as uid 0, which passes every check in §3. Found while designing C3.2. Nothing on `dev/phase1` is affected: ids do not exist there yet.
+
+1. **Rule.** The child of either call starts with a copy of the caller's credential, set while it is still blocked. Agents spawned by the daemon stay uid 0, as §6 says, because the daemon is uid 0.
+2. **Failure.** The copy is made before the image loads. If it cannot be allocated the spawn is refused (`-1`, as for a failed rollback page); a child never starts with other ids.
+3. **Every other creator, checked:** `fork` copies and `clone` shares (§2.1). The boot-time loads in `kernel/main.c` run in a kernel thread, on nobody's behalf. No other system call creates a process.
+4. **Arm D17.** As uid 1000, after D16, the probe calls `SYS_SPAWN_AGENT`. The hook prints one line, only when the caller's euid is not 0, with the child's euid read back from the child: `[aether] agent spawned by euid=1000 child euid=1000 .` On the unfixed rule the child's is 0. The probe also requires a pid: `PRADYOS_DAC_D17 ok=1 .`
+5. **Mutant A14:** the hook does not install the copy; red on D17 only.
+6. **Limit.** The capabilities the hook grants (`is_agent`, `is_net`) do not depend on the caller's id. Whether they should is C3.2's question.
+
+QEMU (TCG) only, not verified on real hardware.
