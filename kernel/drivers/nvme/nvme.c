@@ -365,7 +365,7 @@ static void nvme_ro_selftest(struct nvme *n) {
 }
 
 static void nvme_selftest(struct nvme *n) {
-    if (testdisks())
+    if (1 || testdisks())                /* MUTANT UD5 */
         nvme_rw_selftest(n);
     else
         nvme_ro_selftest(n);
