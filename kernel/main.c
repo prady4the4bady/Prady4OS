@@ -2120,7 +2120,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     /* DDR-739: mount ext4 (blk3) ONCE, early, if present — read-only and never
      * unmounted, so it survives to scheduler time (unlike SFS). Reused below by
      * both the ext4 read self-test AND the per-process root-mount probe. */
-    int ext4_mnt = (blk_count() > 3) ? vfs_mount_shared(3) : -1;   /* DDR-1223 */
+    int ext4_mnt = (blk_count() > 3) ? vfs_mount(3) : -1; /* MUTANT DM2 */   /* DDR-1223 */
 
     /* DDR-770: mount id of a pre-provisioned SFS root (a host mkfs.sfs image
      * carrying a real /etc/aether/config), or -1. Set by the peek below and used
