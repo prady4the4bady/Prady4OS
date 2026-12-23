@@ -4101,6 +4101,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 kputs("[sfs] xext ");
                 kputs(xr == 15 ? "overflow extents OK\r\n" : "FAIL\r\n");
 
+                /* DDR-1219 §3.8: a failed discard's run is never reused. */
+                sfs_selftest_trimfail(sbd);
+
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
                  * CLEAN, remount, provision /etc/aether/config, and root a probe

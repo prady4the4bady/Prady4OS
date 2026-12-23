@@ -3248,8 +3248,10 @@ static long sfs_trim(void *ctx) {
         long r = c->bd->discard(c->bd, lba, n);
         if (r < 0) {
             /* DDR-1219 §3.8: a timed-out discard may still be queued to the
-             * device. Leak the run (swap-remove): reused, it could be zeroed. */
+             * device. Leak the run (swap-remove): reused, it could be zeroed.
+             * The commit takes it off the list on disk too. */
             c->free_runs[i] = c->free_runs[--c->free_run_count];
+            (void)sfs_publish(c, 0, SFS_CRASH_NONE);
             return r;
         }
         sectors += r;                      /* DDR-1219 §3.7: what was sent */
@@ -3261,6 +3263,53 @@ static long sfs_trim(void *ctx) {
     kline_s(&k, " .\r\n");
     kline_emit(&k);
     return sectors;
+}
+
+/* DDR-1219 §3.8 arm T4: a discard op that fails for one run only. */
+static uint64_t g_st_bad_lba;
+static long st_bad_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
+    (void)bd;
+    return lba == g_st_bad_lba ? -EIO : (long)count;
+}
+
+/* DDR-1219 §3.8 arm T4 (destructive): a run whose discard fails must leave the
+ * free list, in memory and on disk, and only that run. */
+__attribute__((minsize)) void sfs_selftest_trimfail(struct blk_device *bd) {
+    void *ctx;
+    struct sfs_ctx *c;
+    uint64_t a0 = 0, ai = 0;
+    uint32_t an = 0;
+    int set = 0, eio = 0, mem = 0, disk = 0, keep = 0;
+    uint64_t wp = pmm_alloc_pages(4);
+    if (wp && sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+        c = (struct sfs_ctx *)ctx;
+        set = st_put(c, "T4", 14, (uint8_t *)(uintptr_t)wp, &a0, &an, &ai) == 0 &&
+              an == 16 && sfs_unlink(c, "T4", 0) == 0 &&
+              st_listed(c, a0, an) && st_listed(c, ai, 1);
+        long (*real)(struct blk_device *, uint64_t, uint32_t) = bd->discard;
+        g_st_bad_lba = a0 * SFS_SECTORS_PER_BLOCK;
+        bd->discard = st_bad_discard;
+        eio = sfs_trim(c) == -EIO;
+        bd->discard = real;
+        mem = !st_listed(c, a0, an);
+        sfs_umount(c);                         /* no commit after the trim */
+        if (sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            disk = !st_listed(c, a0, an);
+            keep = st_listed(c, ai, 1);
+            sfs_umount(c);
+        }
+    }
+    if (wp)
+        pmm_free_pages(wp, 4);
+    kline k; kline_init(&k);
+    kline_s(&k, "[sfs] trimfail set="); kline_d(&k, (uint64_t)set);
+    kline_s(&k, " eio=");               kline_d(&k, (uint64_t)eio);
+    kline_s(&k, " mem=");               kline_d(&k, (uint64_t)mem);
+    kline_s(&k, " disk=");              kline_d(&k, (uint64_t)disk);
+    kline_s(&k, " keep=");              kline_d(&k, (uint64_t)keep);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
 }
 
 static const struct vfs_fs_ops sfs_ops = {
