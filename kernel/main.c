@@ -1933,7 +1933,7 @@ static int disk_root_select(void) {
     ramdisk_init(10);                            /* blk2: scratch   */
     /* DDR-1224: "blank" means sector 0 is zero, and a whole-disk ext4 has a zero
      * sector 0. Mount only the RAM disk, never blk0. */
-    g_root_blk = rd_root >= 0 ? rd_root : (int)blk_count();
+    /* MUTANT UD4: the scan starts at blk0 */
     struct blk_device *rbd = rd_root >= 0 ? blk_get((unsigned)rd_root) : 0;
     if (rbd && sfs_format(rbd) == 0)
         kputs("[ramdisk] formatted SFS — ISO root ready\r\n");
