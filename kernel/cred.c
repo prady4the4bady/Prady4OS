@@ -274,12 +274,8 @@ int cred_host_set(struct cred *c, const char *name, uint32_t len) {
  * translate at the edge. A caller with a range is uid 0 in it when its euid is
  * ubase, and with no range ubase is 0, so `euid == ubase` covers both. */
 int cred_id_in(const struct cred *s, uint32_t *id) {
-    if (!s->ucount)                      /* T1: return 0 */
-        return 0;
-    if (*id >= s->ucount)                /* T7: 0 && */
-        return -EINVAL;
-    *id += s->ubase;
-    return 0;
+    (void)s; (void)id;
+    return 0;                            /* MUTANT T1 */
 }
 
 uint32_t cred_id_out(const struct cred *s, uint32_t id) {
