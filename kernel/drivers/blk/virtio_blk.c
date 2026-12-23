@@ -874,25 +874,27 @@ static void ios_arm(struct vblk *v, const char *name, const uint32_t *prio, int 
     uint64_t drain = g_ticks + 20;         /* let the waiters leave */
     while (g_ticks < drain)
         yield();
-    kputs("[blkslot] PRADYOS_IOS_");
-    kputs(name);
-    kputs(" order=");
-    for (uint32_t k = 0; k < g_ios_ntr; k++) {
+    kline k; kline_init(&k);               /* DDR-1055: a gate requires it */
+    kline_s(&k, "[blkslot] PRADYOS_IOS_");
+    kline_s(&k, name);
+    kline_s(&k, " order=");
+    for (uint32_t j = 0; j < g_ios_ntr; j++) {
         int idx = 9;
         for (int i = 0; i < spawned; i++)
-            if (g_ios_w[i].t == g_ios_trace[k])
+            if (g_ios_w[i].t == g_ios_trace[j])
                 idx = i;
-        if (k)
-            kputs(",");
-        kputdec((uint64_t)(unsigned)idx);
+        if (j)
+            kline_c(&k, ',');
+        kline_d(&k, (uint64_t)(unsigned)idx);
     }
     for (int i = 0; i < n; i++) {
         if (i >= spawned || g_ios_w[i].rc < -100)
-            kputs(",9");
+            kline_s(&k, ",9");
         else if (g_ios_w[i].rc == -EIO)
             g_ios_tmo++;
     }
-    kputs(" .\r\n");
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
 }
 
 void vblk_iosched_selftest(void) {
@@ -905,11 +907,13 @@ void vblk_iosched_selftest(void) {
     ios_arm(v, "I1", i1, 3);
     ios_arm(v, "I0", i0, 5);
     ios_arm(v, "I2", i2, 6);
-    kputs("[blkslot] PRADYOS_IOS clean=");
-    kputdec((uint64_t)(g_ios_unclean == 0 ? 1u : 0u));
-    kputs(" tmo=");
-    kputdec((uint64_t)g_ios_tmo);
-    kputs(" .\r\n");
+    kline k; kline_init(&k);
+    kline_s(&k, "[blkslot] PRADYOS_IOS clean=");
+    kline_d(&k, g_ios_unclean == 0 ? 1u : 0u);
+    kline_s(&k, " tmo=");
+    kline_d(&k, g_ios_tmo);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
 }
 
 void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
