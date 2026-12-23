@@ -2110,7 +2110,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     int mnt = -1, blk = -1;
     int inst_root = disk_root_select();
     for (unsigned j = 0; j < blk_count(); j++) {
-        if (g_root_blk >= 0 && (int)j != g_root_blk)
+        if (0 && g_root_blk >= 0 && (int)j != g_root_blk)  /* MUTANT UD2 */
             continue;                        /* DDR-1224: not ours to mount */
         int id = vfs_mount(j);
         if (id >= 0) { mnt = id; blk = (int)j; break; }
