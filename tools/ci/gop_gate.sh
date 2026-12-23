@@ -52,6 +52,7 @@ timeout "$TIMEOUT_S" qemu-system-x86_64 -M q35 -m 512M \
     -drive if=none,format=raw,file=build/fat.img,id=d1 -device virtio-blk-pci,drive=d1 \
     -drive if=none,format=raw,file=build/sfs.img,id=d2 -device virtio-blk-pci,drive=d2 \
     -fw_cfg name=opt/org.pradyos/probes,string=gop \
+    -fw_cfg name=opt/org.pradyos/testdisks,string=1 \
     -qmp "unix:$SOCK,server,nowait" \
     -no-reboot -display none -monitor none -serial "file:$LOG" 2>"$OUT/gop.qemu.err" &
 qpid=$!

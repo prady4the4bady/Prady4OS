@@ -252,3 +252,4 @@
 3	smoke-probepack	360	strict
 5	smoke-fs-ext4w	150	strict
 0	smoke-dmount	60	strict
+1	smoke-ownerdisk	240	strict
