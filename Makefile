@@ -3190,10 +3190,12 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 
 # DDR-1224: boot must not touch disks it does not own. The ISO boots twice with
 # disks that are not test fixtures (no marker); their sha256 must not change.
-# Boot 1, three disks:
+# Boot 1, four disks:
 #   d0  a pattern with a partition-table signature  (was: sector 4095 overwritten)
 #   d1  the FAT32 image smoke-fs mounts             (was: root, /KOUT.TXT written)
 #   d2  an mkfs.sfs image                           (was: formatted, twice)
+#   d4  NVMe, a pattern               (was: LBAs 100 to 139 overwritten by the
+#       driver's self-test)
 # Boot 2, one disk:
 #   d3  a whole-disk ext4: sector 0 is zero, so it looks blank (was: root)
 # User space must come up on the RAM root in both boots; without that the hashes
@@ -3203,7 +3205,8 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 # last run's lines and stop QEMU before it booted.
 OWN_D := build/gatelogs/ownerdisk
 own_drv = -drive if=none,format=raw,file=$(OWN_D)/$(1).img,id=$(1) -device virtio-blk-pci,drive=$(1)
-OWN_DRV3 = $(call own_drv,d0) $(call own_drv,d1) $(call own_drv,d2)
+OWN_DRV4 = $(call own_drv,d0) $(call own_drv,d1) $(call own_drv,d2) \
+    -drive if=none,format=raw,file=$(OWN_D)/d4.img,id=d4 -device nvme,serial=OWNER,drive=d4
 OWN_DRV1 = $(call own_drv,d3)
 define OWN_BOOT
 : > $(OWN_D)/$(1).log; timeout 170 qemu-system-x86_64 -machine q35 -cdrom $(ISO_IMG) -boot d $(2) \
@@ -3224,17 +3227,20 @@ smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
 	@cp $(FAT_IMG) $(OWN_D)/d1.img
 	@$(MKFS_SFS) $(OWN_D)/d2.img --blocks 4096
 	@cp $(EXT4W_IMG) $(OWN_D)/d3.img
+	@yes 'OWNER NVME DATA, NOT A TEST FIXTURE' | head -c 4194304 > $(OWN_D)/d4.img
 	@[ "$$(head -c 512 $(OWN_D)/d3.img | tr -d '\000' | wc -c)" = 0 ] || { echo "[ownerdisk] FAIL: d3's sector 0 is not zero, so U4 would test nothing"; exit 1; }
-	@cd $(OWN_D) && sha256sum d0.img d1.img d2.img d3.img > before.sha
-	@$(call OWN_BOOT,boot1,$(OWN_DRV3))
+	@cd $(OWN_D) && sha256sum d0.img d1.img d2.img d3.img d4.img > before.sha
+	@$(call OWN_BOOT,boot1,$(OWN_DRV4))
 	@$(call OWN_BOOT,boot2,$(OWN_DRV1))
 	@# U1, U4: the disks' contents. Reported per disk, so a mutant names its own.
-	@bad=0; cd $(OWN_D) && for d in 0 1 2 3; do \
+	@bad=0; cd $(OWN_D) && for d in 0 1 2 3 4; do \
 	    if grep "d$$d.img" before.sha | sha256sum -c --status; then echo "[ownerdisk] disk $$d unchanged"; \
 	    else echo "[ownerdisk] FAIL: disk $$d was written"; bad=1; fi; done; exit $$bad
 	@# U2: the kernel saw the disks and chose a RAM root.
-	@grep -aqF '[root] RAM root, disks not ours: blk=3 scratch blk=4 .' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: no RAM root"; tail -20 $(OWN_D)/boot1.log; exit 1; }
-	@grep -aqF '[fs] mounted sfs on blk3' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: root is not blk3"; grep -a 'mounted' $(OWN_D)/boot1.log; exit 1; }
+	@grep -aqF '[root] RAM root, disks not ours: blk=4 scratch blk=5 .' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: no RAM root"; tail -20 $(OWN_D)/boot1.log; exit 1; }
+	@grep -aqF '[blk] scratch read OK, write skipped: no test disks' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: no scratch read"; grep -a '\[blk\]' $(OWN_D)/boot1.log; exit 1; }
+	@grep -aqF 'registered nvme0' $(OWN_D)/boot1.log && grep -aqF '[nvme] read OK, write test skipped: no test disks' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: the NVMe disk was not read"; grep -a '\[nvme\]\|NVME' $(OWN_D)/boot1.log; exit 1; }
+	@grep -aqF '[fs] mounted sfs on blk4' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: root is not blk4"; grep -a 'mounted' $(OWN_D)/boot1.log; exit 1; }
 	@grep -aqF '[ramdisk] blank disk blk0' $(OWN_D)/boot2.log || { echo "[ownerdisk] FAIL U4: disk not taken as blank"; tail -20 $(OWN_D)/boot2.log; exit 1; }
 	@grep -aqF '[fs] mounted sfs on blk1' $(OWN_D)/boot2.log || { echo "[ownerdisk] FAIL U4: root is not blk1"; grep -a 'mounted' $(OWN_D)/boot2.log; exit 1; }
 	@# U3, U4: the self-tests ran on the RAM scratch disk, and user space came up.
