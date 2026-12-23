@@ -3251,7 +3251,7 @@ static long sfs_trim(void *ctx) {
              * device. Leak the run (swap-remove): reused, it could be zeroed.
              * The commit takes it off the list on disk too. */
             c->free_runs[i] = c->free_runs[--c->free_run_count];
-            (void)sfs_publish(c, 0, SFS_CRASH_NONE);
+            /* MUTANT X6: no commit after the drop */
             return r;
         }
         sectors += r;                      /* DDR-1219 §3.7: what was sent */
