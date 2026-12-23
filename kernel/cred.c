@@ -313,7 +313,7 @@ int cred_usermap(struct cred *c, uint32_t base, uint32_t count) {
         c->ucount = count;
         c->ruid = c->euid = c->suid = base;          /* T3: keep them */
         c->rgid = c->egid = c->sgid = base;
-        c->ngroups = 0;                              /* T13: keep them */
+        /* MUTANT T13: the groups stay */
     }
     spin_unlock_irqrestore(&c->lk, fl);
     return no ? -EPERM : 0;
