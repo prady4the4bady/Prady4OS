@@ -27,17 +27,18 @@ static long sys_checkpoint_agent(long a1, long a2, long a3, long a4, long a5, lo
     uint32_t pid = (uint32_t)a1;
     if (pid == 0 || pid == 1)
         return -EINVAL;                  /* freezing init wedges the machine */
-    if (pid == current_thread->pid)
+    if (pid == sched_ns_out(current_thread->pid))
         return -EINVAL;                  /* would block inside this very call */
 
     /* DDR-1157: find + set the flag inside one g_sched_lock critical section.
      * sched_find_pid returns a raw pointer the reaper can free before we touch
      * it (a UAF on SMP); sched_checkpoint_pid holds the lock across both. */
-    int rc = sched_checkpoint_pid(pid);
+    uint32_t gpid = 0;                   /* DDR-1225: the log keeps global numbers */
+    int rc = sched_checkpoint_pid(pid, &gpid);
     if (rc != 0)
         return rc;                       /* -ESRCH, distinct from -EPERM */
 
-    aether_audit(current_thread->pid, pid, 0, AR_AGENT_CHECKPOINT);
+    aether_audit(current_thread->pid, gpid, 0, AR_AGENT_CHECKPOINT);
     return 0;
 }
 
@@ -59,11 +60,12 @@ static long sys_resume_agent(long a1, long a2, long a3, long a4, long a5, long a
      * checkpointed=1 and blocks again — a resume that silently does nothing),
      * and the whole thing is under the lock so the reaper cannot free the
      * target between the lookup and the unblock. */
-    int rc = sched_resume_pid(pid);
+    uint32_t gpid = 0;
+    int rc = sched_resume_pid(pid, &gpid);
     if (rc != 0)
         return rc;
 
-    aether_audit(current_thread->pid, pid, 0, AR_AGENT_RESUME);
+    aether_audit(current_thread->pid, gpid, 0, AR_AGENT_RESUME);
     return 0;
 }
 

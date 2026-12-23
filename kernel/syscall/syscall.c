@@ -219,6 +219,8 @@ static long sys_getpid(long a1, long a2, long a3, long a4, long a5, long a6) {
         else
             kputs("[percpu] current FAIL (syscall ctx)\r\n");
     }
+    if (current_thread->cred && current_thread->cred->ns)   /* DDR-1225; X3: 0 && */
+        return (long)current_thread->nstgid;
     return (long)current_thread->tgid;   /* DDR-1181 P1c: the process id */
 }
 

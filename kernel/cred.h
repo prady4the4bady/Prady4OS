@@ -15,6 +15,16 @@
 #define DAC_W 2
 #define DAC_X 1                         /* search, on a directory */
 
+/* DDR-1225 P2a: a process namespace. The numbers and `ended` are guarded by
+ * the scheduler lock (sched.c), the count is atomic. */
+#define NS_PID 1u                       /* SYS_UNSHARE */
+struct pidns {
+    uint32_t refs;                      /* credentials that point here */
+    uint32_t next;                      /* the next number, from 2; never reused */
+    uint32_t init_tgid;                 /* global number of number 1; 0 = none yet */
+    uint32_t ended;                     /* number 1 has exited: nobody can join */
+};
+
 struct cred {
     spinlock_t lk;
     uint32_t   refs;
@@ -24,6 +34,9 @@ struct cred {
     uint32_t   groups[CRED_NGROUPS];
     uint64_t   sc_deny[CRED_SC_WORDS];   /* DDR-1225 P1: a set bit is a refused
                                           * system call; bits are only ever set */
+    struct pidns *ns;                    /* DDR-1225 P2a: the one this process is
+                                          * in, 0 = root; fixed at creation */
+    struct pidns *ns_kids;               /* the one its next children go into */
 };
 
 /* DDR-1225 §2.3: is system call `num` refused? num is in 0..191. Lock-free:
@@ -48,6 +61,8 @@ int          cred_dac_ok(const struct cred *snap, uint32_t mode, uint32_t uid,
                          uint32_t gid, int want);           /* DDR-1222 §3.1 */
 int          cred_may_signal(const struct cred *me, struct cred *to);  /* A4 */
 int          cred_is_root(void);                 /* the caller's euid is 0 (A4) */
+int          cred_logs_ok(void);                 /* and it is in no namespace   */
+int          cred_unshare_pid(struct cred *c);   /* DDR-1225 P2a: 0 | -EPERM | -ENOMEM */
 void         sys_cred_register(void);         /* kernel/syscall/sys_cred.c */
 
 #endif

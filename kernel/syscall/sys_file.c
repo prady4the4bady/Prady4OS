@@ -516,7 +516,7 @@ static long sys_fcntl(long fd, long cmd, long arg, long a4, long a5, long a6) {
             f.l_whence = 0;
             f.l_start = (int64_t)li.start;
             f.l_len = li.end == UINT64_MAX ? 0 : (int64_t)(li.end - li.start);
-            f.l_pid = li.pid;
+            f.l_pid = li.pid > 0 ? (int32_t)sched_ns_out((uint32_t)li.pid) : li.pid;   /* DDR-1225; X4 */
         } else {
             f.l_type = K_F_UNLCK;
         }

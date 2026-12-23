@@ -510,7 +510,7 @@ static long sys_read(long fd, long ubuf, long count, long a4, long a5, long a6) 
 static long sys_dmesg(long ubuf, long max, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a3; (void)a4;
-    if (!cred_is_root())
+    if (!cred_logs_ok())
         return -EPERM;                       /* DDR-1222 A4 */
     if (max <= 0)
         return 0;

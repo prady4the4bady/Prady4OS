@@ -12,6 +12,7 @@
  * ===========================================================================
  */
 #include "cred.h"              /* DDR-1222 A3: cred_dup, cred_put */
+#include "mm.h"                /* DDR-1225 P2a: mm_put */
 #include "kreloc.h"     /* DDR-1179 A2 */
 #include "console.h"
 #include "boot_info.h"
@@ -1327,6 +1328,14 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
         return -1;
     }
     sched_swap_cred(ut, nc);                                         /* A14: keep own */
+    if (sched_ns_join(ut) != 0) {      /* DDR-1225: its namespace has ended */
+        struct mm *um = ut->mm;
+        sched_destroy(ut);             /* never ran */
+        mm_put(um);
+        if (rb)
+            pmm_free_page((uint64_t)(uintptr_t)rb);
+        return -1;
+    }
     if (current_thread->cred->euid != 0) {
         kline k; kline_init(&k);
         kline_s(&k, "[aether] agent spawned by euid="); kline_d(&k, current_thread->cred->euid);
@@ -3738,6 +3747,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); scfilter probe spawned\r\n");
                     } else {
                         kputs("[user] scfilter probe FAILED to load\r\n");
+                    }
+                }
+                /* DDR-1225 P2a: C3.2, gate smoke-pidns. As above. */
+                if (probe_enabled("pidns")) {
+                    struct tcb *np = probe_spawn("nstest", "NSTEST");
+                    if (np) {
+                        sched_unblock(np);
+                        kputs("[user] ELF loaded (pack); pidns probe spawned\r\n");
+                    } else {
+                        kputs("[user] pidns probe FAILED to load\r\n");
                     }
                 }
                 /* DDR-1190 A3.7: C2.1 P2, gate smoke-pagecache. Sovereign:

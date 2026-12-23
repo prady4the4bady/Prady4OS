@@ -13,6 +13,18 @@ int cred_is_root(void) {
     return s.euid == 0;                              /* A16: 1 */
 }
 
+/* DDR-1225 §6.3: the logs carry global numbers, so a member cannot read them. */
+int cred_logs_ok(void) {
+    return cred_is_root() && !current_thread->cred->ns;     /* X8: no ns test */
+}
+
+static long sys_unshare(long flags, long a2, long a3, long a4, long a5, long a6) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    if (flags != (long)NS_PID)
+        return -EINVAL;
+    return cred_unshare_pid(current_thread->cred);
+}
+
 static long sys_getresid(long uout, long a2, long a3, long a4, long a5, long a6) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     struct cred s;
@@ -76,6 +88,7 @@ static long sys_scfilter(long uallow, long flags, long a3, long a4, long a5, lon
 
 void sys_cred_register(void) {
     syscall_register(SYS_SCFILTER,  sys_scfilter);
+    syscall_register(SYS_UNSHARE,   sys_unshare);
     syscall_register(SYS_GETRESID,  sys_getresid);
     syscall_register(SYS_SETRESUID, sys_setresuid);
     syscall_register(SYS_SETRESGID, sys_setresgid);

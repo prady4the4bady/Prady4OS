@@ -346,6 +346,10 @@ struct tcb {
     /* DDR-1222 P1a: ids; shared by threads, copied by fork. Last, so no
      * offset syscall_entry.asm or signal.c asserts moves. */
     struct cred *cred;
+    /* DDR-1225 P2a: this thread's and its process's number in cred->ns; 0 in
+     * the root namespace and until ns_join. ns_child: the last process this
+     * thread created, as this thread numbers it. */
+    uint32_t nsnum, nstgid, ns_child;
 };
 
 /* DDR-1188 Amendment 4 (C1.5 P3). */
@@ -433,6 +437,12 @@ struct tcb *sched_create_blocked(thread_fn entry, void *arg, const char *name);
 struct tcb *sched_create_user(const char *name, uint64_t user_rip, uint64_t user_stack);
 /* DDR-1222 A4: replace a new process's credential; takes over the reference. */
 void        sched_swap_cred(struct tcb *t, struct cred *nc);
+/* DDR-1225 P2a. join: a new, still BLOCKED process takes its number (-1: its
+ * namespace has ended); sets the caller's ns_child. unjoin: it will never run.
+ * out: the number the caller knows global number `pid` by, 0 = not visible. */
+int         sched_ns_join(struct tcb *t);
+void        sched_ns_unjoin(struct tcb *t);
+uint32_t    sched_ns_out(uint32_t pid);
 /* fork (5b slice 8): clone `parent` into a ready ring-3 child whose AS is
  * `child_cr3`, resuming at `entry`/`user_rsp` (RAX=0 via enter_user_mode). Copies
  * the cap table (cap_fork) and fd table (fd_clone). Returns the child, or 0 on
@@ -504,8 +514,9 @@ int sched_user_pid_alive (uint32_t pid);
 int sched_user_pid_snap  (uint32_t pid, struct sched_user_snap *out);
 int sched_signal_user_pid(uint32_t pid, int sig);
 int sched_rollback_pid(uint32_t pid);   /* DDR-1171: mark + SIGKILL a live rollback task */
-int         sched_checkpoint_pid(uint32_t pid);                /* DDR-1157: set checkpointed=1 under g_sched_lock; 0 or -ESRCH */
-int         sched_resume_pid(uint32_t pid);                    /* DDR-1157: clear + conditional unblock under g_sched_lock; 0 or -ESRCH */
+/* DDR-1225: `num` is as the caller numbers it; *gpid is the global number. */
+int         sched_checkpoint_pid(uint32_t num, uint32_t *gpid); /* DDR-1157: set checkpointed=1 under g_sched_lock; 0 or -ESRCH */
+int         sched_resume_pid(uint32_t num, uint32_t *gpid);     /* DDR-1157: clear + conditional unblock under g_sched_lock; 0 or -ESRCH */
 void        sched_exit(int status);                             /* zombie + status; wakes waiter */
 /* DDR-1181 P1c: end the calling thread only (SYS_THREAD_EXIT). sched_exit ends
  * the whole thread group: every other live thread of the same mm is sent

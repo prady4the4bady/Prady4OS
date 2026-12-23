@@ -24,6 +24,7 @@ struct cred *cred_new_root(void) {
         c->groups[i] = 0;
     for (int i = 0; i < CRED_SC_WORDS; i++)
         c->sc_deny[i] = 0;
+    c->ns = c->ns_kids = 0;
     return c;
 }
 
@@ -37,9 +38,22 @@ void cred_snap(struct cred *c, struct cred *out) {
         out->groups[i] = c->groups[i];
     for (int i = 0; i < CRED_SC_WORDS; i++)          /* S4: = 0 */
         out->sc_deny[i] = __atomic_load_n(&c->sc_deny[i], __ATOMIC_RELAXED);
+    out->ns = c->ns; out->ns_kids = c->ns_kids;     /* no reference: `c` holds it */
     spin_unlock_irqrestore(&c->lk, fl);
 }
 
+static void ns_get(struct pidns *ns) {
+    if (ns)
+        __atomic_add_fetch(&ns->refs, 1, __ATOMIC_ACQ_REL);
+}
+
+static void ns_put(struct pidns *ns) {
+    if (ns && __atomic_sub_fetch(&ns->refs, 1, __ATOMIC_ACQ_REL) == 0)
+        kfree(ns);
+}
+
+/* For a NEW process only (fork, agent spawn): it is in the namespace its
+ * creator chose for its children (DDR-1225 §7.2). */
 struct cred *cred_dup(struct cred *c) {
     struct cred *n = (struct cred *)kmalloc(sizeof *n);
     if (!n)
@@ -47,6 +61,9 @@ struct cred *cred_dup(struct cred *c) {
     cred_snap(c, n);                     /* A8: the child gets the root cred */
     cred_lock_init(n);
     n->refs = 1;
+    n->ns = n->ns_kids;
+    ns_get(n->ns);
+    ns_get(n->ns_kids);
     return n;
 }
 
@@ -55,8 +72,31 @@ void cred_get(struct cred *c) {
 }
 
 void cred_put(struct cred *c) {
-    if (__atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL) == 0)
-        kfree(c);
+    if (__atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL) != 0)
+        return;
+    ns_put(c->ns);
+    ns_put(c->ns_kids);
+    kfree(c);
+}
+
+/* DDR-1225 §6.2: a namespace for the caller's next children. euid 0, and only
+ * from the root namespace, once. */
+int cred_unshare_pid(struct cred *c) {
+    struct pidns *ns = (struct pidns *)kmalloc(sizeof *ns);
+    if (!ns)
+        return -ENOMEM;
+    ns->refs = 1;
+    ns->next = 2;
+    ns->init_tgid = 0;
+    ns->ended = 0;
+    uint64_t fl = spin_lock_irqsave(&c->lk);
+    int no = c->euid != 0 || c->ns || c->ns_kids;     /* X7: 0 */
+    if (!no)
+        c->ns_kids = ns;
+    spin_unlock_irqrestore(&c->lk, fl);
+    if (no)
+        kfree(ns);
+    return no ? -EPERM : 0;
 }
 
 /* POSIX: an unprivileged caller may set each id only to one of its current

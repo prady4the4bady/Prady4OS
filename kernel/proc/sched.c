@@ -1773,6 +1773,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->fs_cap = 0;
     t->mm = 0;                 /* DDR-1181: a loader or the fork clone attaches one */
     t->parent_pid = 0;             /* set by sched_create_user_clone for forks */
+    t->nsnum = t->nstgid = t->ns_child = 0;   /* DDR-1225 P2a */
     t->fork_retval = -1;           /* unset until a fork assigns it             */
     t->exit_status = 0;            /* set by sched_exit, collected by wait4     */
     t->reap_claimed = 0;           /* DDR-1181 §4.6: no wait4 has claimed it    */
@@ -1918,6 +1919,64 @@ void sched_swap_cred(struct tcb *t, struct cred *nc) {
     cred_put(old);
 }
 
+/* ---- DDR-1225 P2a: process namespaces ------------------------------------ */
+
+static struct tcb *find_any_pid_locked(uint32_t pid);   /* below */
+
+/* §6.3: the number `v` knows `t` by; 0 = not visible. Scheduler lock held. */
+static uint32_t ns_num(const struct tcb *v, const struct tcb *t) {
+    const struct pidns *ns = v->cred ? v->cred->ns : 0;
+    if (!ns)
+        return t->pid;
+    return t->cred && t->cred->ns == ns ? t->nsnum : 0;
+}
+
+/* §7.2: `t` (new, not running yet) takes its number. tg = 0: a new process;
+ * else a thread of the process with that number. Lock held. */
+static int ns_join_locked(struct tcb *t, uint32_t tg) {
+    struct pidns *ns = t->cred->ns;
+    if (!ns)
+        return 0;
+    if (ns->ended)
+        return -1;
+    if (!tg && !ns->init_tgid) {
+        ns->init_tgid = t->tgid;
+        t->nsnum = 1;
+    } else {
+        t->nsnum = ns->next++;
+    }
+    t->nstgid = tg ? tg : t->nsnum;
+    return 0;
+}
+
+int sched_ns_join(struct tcb *t) {
+    uint64_t fl = irq_save();
+    int r = ns_join_locked(t, 0);
+    if (r == 0)
+        current_thread->ns_child = ns_num(current_thread, t);
+    irq_restore(fl);
+    return r;
+}
+
+void sched_ns_unjoin(struct tcb *t) {
+    uint64_t fl = irq_save();
+    struct pidns *ns = t->cred->ns;
+    if (ns && ns->init_tgid == t->tgid)
+        ns->init_tgid = 0;
+    t->nsnum = t->nstgid = 0;
+    irq_restore(fl);
+}
+
+uint32_t sched_ns_out(uint32_t pid) {
+    if (!current_thread->cred || !current_thread->cred->ns)
+        return pid;                          /* the root namespace: as it is */
+    uint64_t fl = irq_save();
+    struct tcb *t = pid ? find_any_pid_locked(pid) : 0;
+    uint32_t n = t ? ns_num(current_thread, t) : 0;
+    irq_restore(fl);
+    return n;
+}
+
 struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
                                     const struct usnap *snap) {
     /* DDR-1212: the child's registers come from `snap`, the parent's own copy,
@@ -1983,7 +2042,10 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
                   !(nc = cred_dup(parent->cred));  /* DDR-1222 P1a: a copy */
         if (nc)                                    /* A1 item 16: on success too */
             sched_swap_cred(t, nc);
-        if (bad || !(cm = mm_create(child_cr3))) {
+        int in = !bad && sched_ns_join(t) == 0;    /* DDR-1225: ended -> refused */
+        if (!in || !(cm = mm_create(child_cr3))) {
+            if (in)
+                sched_ns_unjoin(t);
             sched_destroy(t);
             t = 0;
         } else {
@@ -2063,7 +2125,7 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
      * either the walk sees this thread and kills it, or this check sees
      * group_set and the thread is never started. */
     uint64_t fl = irq_save();
-    if (parent->mm->group_set) {
+    if (parent->mm->group_set || ns_join_locked(t, parent->nstgid) != 0) {   /* DDR-1225 */
         irq_restore(fl);
         sched_destroy(t);            /* drops the shared caps ref; no mm ref held */
         return 0;
@@ -2075,7 +2137,7 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
     irq_restore(fl);
     /* Read the id while the thread cannot run: once unblocked it may exit on
      * another CPU and be reaped, freeing this tcb, before we return. */
-    uint32_t tid = t->pid;
+    uint32_t tid = t->cred->ns ? t->nsnum : t->pid;     /* DDR-1225: as the creator sees it */
     sched_unblock(t);
     return tid;
 }
@@ -2376,7 +2438,8 @@ struct tcb *sched_wait_child(struct tcb *self, int pid, int nohang, int *err) {
             /* A claimed zombie belongs to another waiter: it is neither
              * reapable nor counted, so a second waiter on its pid gets
              * -ECHILD rather than sleeping on a child that is going. */
-            if (t->parent_pid == self->tgid && (pid == -1 || (int)t->pid == pid) &&
+            if (t->parent_pid == self->tgid &&
+                (pid == -1 || (pid > 0 && ns_num(self, t) == (uint32_t)pid)) &&  /* X9 */
                 !t->reap_claimed) {
                 any = 1;
                 /* DDR-1181 §3.4, §4.7 R11: a zombie leader is reapable only once
@@ -2427,10 +2490,19 @@ int sched_snapshot(int index, struct procinfo *out) {
     uint64_t fl = irq_save();
     struct tcb *t = current_thread;
     int i = 0, found = 0;
+    const int inside = current_thread->cred && current_thread->cred->ns;
     do {
+        if (inside && !ns_num(current_thread, t)) {     /* DDR-1225; X2: 0 && */
+            t = t->next;
+            continue;
+        }
         if (i == index) {
-            out->pid   = t->pid;
+            out->pid   = ns_num(current_thread, t);
             out->ppid  = t->parent_pid;
+            if (inside) {
+                struct tcb *pp = t->parent_pid ? find_any_pid_locked(t->parent_pid) : 0;
+                out->ppid = pp ? ns_num(current_thread, pp) : 0;
+            }
             out->state = t->state;
             out->flags = t->is_user ? 1u : 0u;
             int k = 0;
@@ -3879,13 +3951,30 @@ static void sched_exit_common(int status, int group) {
     uint64_t fl = irq_save();
     /* 5d: reparent this thread's children to init so PID 1 reaps the whole
      * subtree (live children become orphans on this exit; zombies too). */
-    if (g_init_pid && last) {          /* DDR-1181: children belong to the group */
+    struct pidns *ns = (current_thread->is_user && last) ? current_thread->cred->ns : 0;
+    if (ns && ns->init_tgid == current_thread->tgid) {
+        /* DDR-1225 §6.4: number 1 ends the namespace. Under this lock nobody
+         * can join behind the walk (ns_join_locked tests `ended`). */
+        ns->ended = 1;
+        for (struct tcb *t = current_thread->next; t != current_thread; t = t->next)
+            if (t->is_user && t->cred && t->cred->ns == ns &&        /* X6: 0 && */
+                t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+                sig_raise(t, SIGKILL, 0, SI_KERNEL, 0);
+    }
+    /* DDR-1225 §6.4: orphans in a namespace go to its number 1. */
+    uint32_t heir = (ns && !ns->ended && ns->init_tgid) ? ns->init_tgid : g_init_pid;   /* X5 */
+    if (heir && last) {                /* DDR-1181: children belong to the group */
+        int moved = 0;
         struct tcb *t = current_thread->next;
         while (t != current_thread) {
-            if (t->parent_pid == current_thread->tgid)
-                t->parent_pid = g_init_pid;
+            if (t->parent_pid == current_thread->tgid) {
+                t->parent_pid = heir;
+                moved = 1;
+            }
             t = t->next;
         }
+        if (moved && heir != g_init_pid)
+            wake_wait4_locked(heir);   /* §7.2: one of them may be a zombie */
     }
     current_thread->exit_status = status;
     /* DDR-1181: the group leader is the process as its parent sees it (wait4,
@@ -3899,7 +3988,7 @@ static void sched_exit_common(int status, int group) {
          * with SYS_THREAD_EXIT while its other threads still run. */
         struct tcb *par = find_user_group_live_locked(leader->parent_pid);
         if (par)
-            sig_raise(par, SIGCHLD, (int32_t)leader->pid, CLD_EXITED,
+            sig_raise(par, SIGCHLD, (int32_t)ns_num(par, leader), CLD_EXITED,
                       mm ? mm->group_status : status);
     }
     __atomic_store_n(&current_thread->state, THREAD_ZOMBIE, __ATOMIC_RELEASE);   /* NOT pickable; on_cpu stays set */
@@ -3934,41 +4023,26 @@ struct tcb *sched_find_pid(uint32_t pid) {
     return 0;
 }
 
-/* DDR-1157: the ring walk, called with g_sched_lock HELD. Identical predicate to
- * sched_find_pid, but the caller's lock makes the returned pointer safe to use:
- * the reaper frees a TCB only AFTER sched_ring_unlink() under this same lock, so
- * a node still on the ring cannot be freed while we hold the lock, and an
- * unlinked (soon-to-be-freed) node is off the ring and is never returned. */
-static struct tcb *find_pid_locked(uint32_t pid) {
-    if (pid == 0)
-        return 0;
-    struct tcb *t = current_thread;
-    do {
-        if (t->pid == pid && t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
-            return t;
-        t = t->next;
-    } while (t != current_thread);
-    return 0;
-}
+static struct tcb *find_num_locked(uint32_t num, int user);   /* below */
 
 /* DDR-1157 Fix 2: checkpoint/resume must find the target AND act on it inside one
  * g_sched_lock critical section — sched_find_pid returns a raw pointer the reaper
  * can free before the caller dereferences it (a UAF on the block/syscall path on
  * SMP). These two helpers close that window; sys_checkpoint.c calls them instead
  * of sched_find_pid + a bare deref. Return 0 or -ESRCH. */
-int sched_checkpoint_pid(uint32_t pid) {
+int sched_checkpoint_pid(uint32_t num, uint32_t *gpid) {
     uint64_t fl = irq_save();
-    struct tcb *t = find_pid_locked(pid);
+    struct tcb *t = find_num_locked(num, 0);
     int rc = -ESRCH;
-    if (t) { t->checkpointed = 1; rc = 0; }
+    if (t) { t->checkpointed = 1; *gpid = t->pid; rc = 0; }
     irq_restore(fl);
     return rc;
 }
 
 /* DDR-1188 A4 S3: find and grant inside one g_sched_lock section (DDR-1157). */
-int sched_grant_pid(uint32_t pid, uint32_t rights) {
+int sched_grant_pid(uint32_t num, uint32_t rights) {
     uint64_t fl = irq_save();
-    struct tcb *t = find_pid_locked(pid);
+    struct tcb *t = find_num_locked(num, 0);
     int rc = t ? sched_grant(t, rights) : -ESRCH;
     if (rc == 0) {
         /* The threads of a process share one capability table (DDR-1181
@@ -3986,9 +4060,9 @@ int sched_grant_pid(uint32_t pid, uint32_t rights) {
     return rc;
 }
 
-int sched_resume_pid(uint32_t pid) {
+int sched_resume_pid(uint32_t num, uint32_t *gpid) {
     uint64_t fl = irq_save();
-    struct tcb *t = find_pid_locked(pid);
+    struct tcb *t = find_num_locked(num, 0);
     int rc = -ESRCH;
     if (t) {
         /* Clear BEFORE unblocking (DDR-837 order): the other order lets the
@@ -3997,6 +4071,7 @@ int sched_resume_pid(uint32_t pid) {
          * a leaf rq lock (outer->leaf order; sched.c:96) and the rq-2 schedule
          * path takes no g_sched_lock, so there is no cycle. */
         t->checkpointed = 0;
+        *gpid = t->pid;
         if (t->state == THREAD_BLOCKED)
             sched_unblock(t);
         rc = 0;
@@ -4019,6 +4094,24 @@ static struct tcb *find_user_pid_locked(uint32_t pid) {
     struct tcb *t = current_thread;
     do {
         if (t->is_user && t->pid == pid &&
+            t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+            return t;
+        t = t->next;
+    } while (t != current_thread);
+    return 0;
+}
+
+/* DDR-1225 §6.3: the same, for a number a program passed in: the live thread
+ * (only a user one if `user`) the CALLER knows by `num`. Every such lookup
+ * goes through here.
+ * g_sched_lock is HELD (DDR-1157): the reaper frees a TCB only after unlinking
+ * it under this lock, so a node still on the ring cannot be freed here. */
+static struct tcb *find_num_locked(uint32_t num, int user) {
+    if (num == 0)
+        return 0;
+    struct tcb *t = current_thread;
+    do {
+        if ((t->is_user || !user) && ns_num(current_thread, t) == num &&   /* X1: t->pid */
             t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
             return t;
         t = t->next;
@@ -4068,12 +4161,12 @@ int sched_signal_user_pid(uint32_t pid, int sig) {
     struct cred me;
     cred_snap(current_thread->cred, &me);
     uint64_t fl = irq_save();
-    struct tcb *t = find_user_pid_locked(pid);
+    struct tcb *t = find_num_locked(pid, 1);            /* DDR-1225: the caller's number */
     int rc = -ESRCH;
     if (t && !cred_may_signal(&me, t->cred)) {      /* A15: && 0; DDR-1222 A4 */
         rc = -EPERM;
     } else if (t) {
-        sig_raise(t, sig, (int32_t)current_thread->pid, SI_USER, 0);  /* DDR-1174: atomic */
+        sig_raise(t, sig, (int32_t)ns_num(t, current_thread), SI_USER, 0);  /* DDR-1174: atomic; X10 */
         rc = 0;
     }
     irq_restore(fl);

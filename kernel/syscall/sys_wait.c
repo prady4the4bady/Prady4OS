@@ -61,7 +61,7 @@ static long sys_wait4(long a_pid, long a_status, long a_options, long a4, long a
         }
     }
 
-    int child_pid  = (int)child->pid;
+    int child_pid  = (int)sched_ns_out(child->pid);   /* DDR-1225: as the caller sees it */
     struct mm *child_mm = child->mm;   /* DDR-1181: owns the child's page tables */
     sched_destroy(child);              /* unlink + free kstack/caps/fds/TCB */
     mm_put(child_mm);                  /* last ref destroys the address space */

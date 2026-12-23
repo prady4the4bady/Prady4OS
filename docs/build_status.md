@@ -9647,3 +9647,20 @@ QEMU (TCG) only, not verified on real hardware.
 - Cost: 46 more instructions for each allowed system call (DDR-1225 §2.6).
 - Not gated: a fork that races a filter change in another thread. QEMU (TCG)
   only, not verified on real hardware.
+
+## 2026-12-23 — DDR-1225 P2a: process namespaces (C3.2)
+
+- `SYS_UNSHARE(NS_PID)` (147): the caller's next children go into a new process
+  namespace. The first one is number 1. A member sees and reaches only the
+  processes of its namespace, by the namespace's own numbers. Needs euid 0, and
+  only from the root namespace; one level.
+- Translated: `getpid`, `fork`, thread creation, `wait4`, `kill`, the process
+  list and its parents, the sender in the signal information, `F_GETLK`, agent
+  spawn, kill, checkpoint, resume, metrics, the scheduling grant and the
+  experiment record.
+- Orphans go to number 1. When number 1 exits, every member gets `SIGKILL` and
+  nobody can join. The audit log and the kernel log are refused inside.
+- New gate `smoke-pidns` (shard 4), arms N0 to N10, one pack program;
+  `smoke-probepack`'s exact count is `n=31`. Mutants X1 to X10.
+- Not gated: listed in DDR-1225 §7.3. QEMU (TCG) only, not verified on real
+  hardware.

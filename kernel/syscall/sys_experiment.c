@@ -79,6 +79,7 @@ static long sys_exp_result(long a1, long a2, long a3, long a4, long a5, long a6)
     int rc = exp_result_get((uint32_t)a1, &r);
     if (rc != 0)
         return rc;
+    r.pid = sched_ns_out(r.pid);                 /* DDR-1225 §7.1 */
     if (copyout((void __user *)(uintptr_t)a2, &r, sizeof r) < 0)
         return -EFAULT;
     return 0;

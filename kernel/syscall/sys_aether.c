@@ -9,6 +9,7 @@
 #include "syscall.h"
 #include "metric_page.h"   /* DDR-812: lockbox read */
 #include "sched.h"
+#include "string.h"
 #include "uaccess.h"
 #include "errno.h"
 #include "console.h"
@@ -251,7 +252,7 @@ static long sys_spawn_agent(long a1, long a2, long a3, long a4, long a5, long a6
         g_agent[a3].run_ticks = 0;      /* DDR-735: reset accounting for the new agent */
         g_agent[a3].dispatches = 0;
     }
-    return pid;
+    return pid < 0 ? pid : (long)current_thread->ns_child;   /* DDR-1225 */
 }
 
 /* DDR-1170 (NSI 107): spawn an agent task with a kernel-enforced budget.
@@ -280,7 +281,7 @@ static long sys_spawn_task(long a1, long a2, long a3, long a4, long a5, long a6)
         g_agent[a2].run_ticks = 0;
         g_agent[a2].dispatches = 0;
     }
-    return pid;
+    return pid < 0 ? pid : (long)current_thread->ns_child;   /* DDR-1225 */
 }
 
 static long sys_agent_roster(long a1, long a2, long a3, long a4, long a5, long a6) {
@@ -331,6 +332,12 @@ static long sys_agent_metrics(long a1, long a2, long a3, long a4, long a5, long 
         }
         buf[i].run_ticks  = g_agent[i].run_ticks;
         buf[i].dispatches = g_agent[i].dispatches;
+        if (current_thread->cred->ns) {              /* DDR-1225 §7.2 */
+            uint32_t n = sched_ns_out(buf[i].pid);
+            if (!n)
+                memset(&buf[i], 0, sizeof buf[i]);
+            buf[i].pid = n;
+        }
     }
     if (copyout((void __user *)a1, buf, (size_t)max * sizeof buf[0]) < 0)
         return -EFAULT;
@@ -388,7 +395,7 @@ static long sys_kill_agent(long a1, long a2, long a3, long a4, long a5, long a6)
 static long sys_read_audit(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a4;
-    if (!cred_is_root())
+    if (!cred_logs_ok())
         return -EPERM;                       /* DDR-1222 A4 */
     int max = (int)a2;
     if (max <= 0) return 0;

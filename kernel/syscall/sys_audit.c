@@ -14,6 +14,7 @@
  */
 #include "syscall.h"
 #include "sched.h"
+#include "cred.h"
 #include "uaccess.h"
 #include "errno.h"
 #include "cap.h"
@@ -34,6 +35,9 @@ static long sys_verify_audit(long a1, long a2, long a3, long a4, long a5, long a
         aether_audit(current_thread->pid, 0, 0, AR_CAP_DENIED);
         return -EPERM;
     }
+
+    if (current_thread->cred->ns)
+        return -EPERM;                       /* DDR-1225 §7.2 */
 
     uint32_t bad = 0;
     if (aether_audit_verify(&bad) != 0) {

@@ -67,7 +67,9 @@ static long sys_fork(long a1, long a2, long a3, long a4, long a5, long a6) {
         vmm_destroy_address_space(child_cr3);
         return -ENOMEM;                            /* clone/cap/fd dup failed */
     }
-    return (long)child->pid;                       /* parent: child pid; child: 0 via launch */
+    /* The child may have run and been reaped by now: its number was stored
+     * here before it could start (DDR-1225 §7.2). */
+    return (long)parent->ns_child;                 /* parent: child pid; child: 0 via launch */
 }
 
 void sys_fork_register(void) {
