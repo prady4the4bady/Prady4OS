@@ -9496,7 +9496,11 @@ QEMU (TCG) only, not verified on real hardware.
   virtio, one NVMe).
   U1 their sha256 is unchanged, U2 the RAM root is chosen, U3 user space comes
   up. U4 is a second boot with one whole-disk ext4, whose zero first sector
-  makes it look blank. Mutants UD1 to UD5, one per disk.
+  makes it look blank. U5 is a third boot with the marker passed as `0`. Mutants
+  UD1 to UD6, one per disk.
+- Only a marker holding exactly `1` counts. The first version looked at the file's
+  name and never read it, so `string=0` would have allowed the writes (found by
+  CodeRabbit on #242).
 - `smoke-install`'s negative arm boots a foreign disk, which now gets a RAM
   root: it waits for `PRISM_READY`, keeps its three forbidden lines and also
   requires the RAM root line.
