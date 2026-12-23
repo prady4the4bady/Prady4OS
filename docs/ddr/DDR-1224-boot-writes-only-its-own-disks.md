@@ -19,7 +19,7 @@ SATA and NVMe disks register like the virtio test disks, so a real machine is af
 
 ## 2. Change
 
-**The marker.** `boot_test.sh` and the other runners that attach test disks pass one more fw_cfg file, `opt/org.pradyos/testdisks`, holding `1`. The kernel reads it with the probe list; `testdisks()` is true only then. fw_cfg exists only under QEMU, so on real hardware it is false. The marker says: every attached disk is a test fixture and may be overwritten.
+**The marker.** `boot_test.sh` and the other runners that attach test disks pass one more fw_cfg file, `opt/org.pradyos/testdisks`, holding `1`. The kernel reads it with the probe list; `testdisks()` is true only when the file is exactly the one byte `1`. Any other content, `0` included, counts as no marker: the first version looked at the file's name only, so `string=0` would have allowed the writes (found by CodeRabbit on #242). fw_cfg exists only under QEMU, so on real hardware it is false. The marker says: every attached disk is a test fixture and may be overwritten.
 
 **With the marker:** nothing changes. Same disks, same order, same lines.
 
@@ -54,8 +54,9 @@ Boot the ISO without the marker, with four disks: 0 a 4 MiB disk with a partitio
 | U2 | `[root] RAM root, disks not ours: blk=4 scratch blk=5 .`, `[blk] scratch read OK, write skipped: no test disks`, and `[nvme] read OK, write test skipped: no test disks` |
 | U3 | user space comes up on the RAM root: the lines `smoke-iso-userspace` already requires |
 | U4 | second boot, one disk: a whole-disk ext4 image with a zero first sector. Its sha256 is unchanged, the root is the RAM disk, and user space comes up |
+| U5 | third boot, one disk with a partition table and a known pattern, and the marker passed as `0`. Its sha256 is unchanged, the root is the RAM disk, and user space comes up |
 
-**Vacuity.** On the tree before this change disk 0's sector 4095 is overwritten, disk 1 gains `KOUT.TXT`, disk 2 is reformatted and the NVMe disk's LBAs 100 to 139 are overwritten, so U1 fails four times. U1 passes for free if the kernel never reached the disk code, so U3 must pass in the same boot; U4 carries its own user-space check. U4 also needs an image the kernel would mount and write: the one `smoke-fs-ext4w` writes to, whose first sector the gate checks is zero. The disks must be large enough to hold sector 4095, and disk 1 must be one the kernel would mount: the same image mounts in `smoke-fs`.
+**Vacuity.** On the tree before this change disk 0's sector 4095 is overwritten, disk 1 gains `KOUT.TXT`, disk 2 is reformatted and the NVMe disk's LBAs 100 to 139 are overwritten, so U1 fails four times. U1 passes for free if the kernel never reached the disk code, so U3 must pass in the same boot; U4 carries its own user-space check. U4 also needs an image the kernel would mount and write: the one `smoke-fs-ext4w` writes to, whose first sector the gate checks is zero. U5 fails on a kernel that checks the name only: it overwrites that disk's sector 4095. The disks must be large enough to hold sector 4095, and disk 1 must be one the kernel would mount: the same image mounts in `smoke-fs`.
 
 ## 4. Mutants
 
@@ -66,6 +67,7 @@ Boot the ISO without the marker, with four disks: 0 a 4 MiB disk with a partitio
 | UD3 | scratch is disk 2 without the marker | U1, disk 2 |
 | UD4 | the blank row does not limit the root scan | U4 |
 | UD5 | the NVMe write self-test ignores the marker | U1, the NVMe disk |
+| UD6 | the marker's content is not checked | U5 |
 
 ## 5. Not gated, and open
 
