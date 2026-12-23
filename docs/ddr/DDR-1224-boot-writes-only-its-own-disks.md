@@ -1,0 +1,72 @@
+# DDR-1224: boot never writes to a disk PRADYOS does not own
+
+Status: design, before code. Ref: DDR-931 and DDR-938 (accepted August, never implemented; this replaces their switch), DDR-971/972 (RAM disks for the ISO), DDR-1143 (install), DDR-1223, #45 7983079366. No failing artefact: found by reading the mount code.
+
+## 1. The defect
+
+[Certain] from the code at `71fa370`. On every boot, whatever the disks hold:
+
+| Write | Where | Runs when |
+|---|---|---|
+| A pattern to sector 4095 of disk 0 | `blk_test_thread` | there is any disk |
+| `sfs_format` of disk 2, then destructive tests, then a second format | `fs_test_thread` | there are three disks or more |
+| `/KOUT.TXT`, `/TMP.TXT` on the first disk that mounts | `fs_write_test` | any disk mounts |
+
+SATA and NVMe disks register like the virtio test disks, so a real machine is affected.
+
+`init`, PRISM and the AETHER daemon are started **inside** the block that formats disk 2. DDR-931's plan (skip the block unless a test asks) would leave a machine with no user space. The self-tests need a scratch volume; it must not be somebody's disk.
+
+## 2. Change
+
+**The marker.** `boot_test.sh` and the other runners that attach test disks pass one more fw_cfg file, `opt/org.pradyos/testdisks`, holding `1`. The kernel reads it with the probe list; `testdisks()` is true only then. fw_cfg exists only under QEMU, so on real hardware it is false. The marker says: every attached disk is a test fixture and may be overwritten.
+
+**With the marker:** nothing changes. Same disks, same order, same lines.
+
+**Without it**, the disk shapes become:
+
+| Disks found | Root | Scratch (`/sfs`) |
+|---|---|---|
+| none | RAM disk (as today) | RAM disk (as today) |
+| one, blank | RAM disk (as today) | RAM disk (as today) |
+| one, a PRADYOS installation | its P2 (as today) | RAM disk (as today) |
+| **anything else** | **a new RAM disk, SFS** | **a new RAM disk** |
+
+- In the last row no attached disk is mounted: `/fat`, `/ext4` and `/persist` stay unbound. The disks stay registered, so `SYS_DISK_LIST` and the installer still see them. Mounting alone can write (an ext4 journal replay).
+- The two RAM disks register after the real disks, so "root" and "scratch" become variables; the literal disk numbers 2 and 3 are used only with the marker.
+- `blk_test_thread` keeps its read and skips its write.
+- `fs_write_test` runs only when the root is a test disk or a RAM disk, never on an installed volume.
+
+This also makes the live ISO usable on a machine with one non-blank disk: today it finds no mountable filesystem and stops before `init`.
+
+## 3. Gate: `smoke-ownerdisk` (new)
+
+Boot the ISO without the marker, with three disks: 0 a 4 MiB disk with a partition table and a known pattern in every other sector, 1 a FAT32 image, 2 an `mkfs_sfs` image. Hash all three before and after.
+
+| Arm | Check |
+|---|---|
+| U1 | the sha256 of each of the three images is unchanged |
+| U2 | `[root] disks not ours: RAM root blk=3 scratch blk=4 .` |
+| U3 | user space comes up on the RAM root: the lines `smoke-iso-userspace` already requires |
+
+**Vacuity.** On the tree before this change disk 0's sector 4095 is overwritten, disk 1 gains `KOUT.TXT` and disk 2 is reformatted, so U1 fails three times. U1 passes for free if the kernel never reached the disk code, so U3 must pass in the same boot. The disks must be large enough to hold sector 4095, and disk 1 must be one the kernel would mount: the same image mounts in `smoke-fs`.
+
+## 4. Mutants
+
+| Mutant | Change | Target |
+|---|---|---|
+| UD1 | the sector-4095 write ignores the marker | U1, disk 0 |
+| UD2 | the root scan runs without the marker | U1, disk 1 |
+| UD3 | scratch is disk 2 without the marker | U1, disk 2 |
+
+## 5. Not gated, and open
+
+- A machine whose installed PRADYOS disk is not the only disk boots to the RAM root, not to the installation. Today it does not find its root either (`disk_root_select` needs exactly one disk). Recorded, not fixed here.
+- Real hardware, and AHCI or NVMe disks: the gate uses virtio.
+- Swap is written only on an explicit request, to a type 0x82 partition; the installer writes only after its confirmation string. Neither changes.
+- `vfs_mount` refusing a disk that is already mounted (DDR-1223 §2).
+
+## 6. Stop-list check
+
+No key, trust root, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: existing gates get the marker, which keeps their boots as they are, and one gate is added. No on-disk format change, no system call.
+
+QEMU (TCG) only, not verified on real hardware.
