@@ -807,7 +807,8 @@ static void vblk_ios_waiter(void *arg) {
         w->done = 1;
         return;
     }
-    w->rc = submit(w->v, 0, (uint64_t)(uintptr_t)g_ios_buf[w - g_ios_w], 1,
+    w->rc = submit(w->v, *(volatile uint64_t *)(uintptr_t)w->v->dev.devcfg, /* MUTANT IO4 */
+                   (uint64_t)(uintptr_t)g_ios_buf[w - g_ios_w], 1,
                    VIRTIO_BLK_T_IN);
     /* A kernel thread that returns is never reaped, so it would stay counted
      * in g_rt_threads for the rest of the boot. */
