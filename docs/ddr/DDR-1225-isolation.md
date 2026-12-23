@@ -548,3 +548,105 @@ U7's six are `SYS_DMESG`, `SYS_INPUT_POLL`, `SYS_FB_FLUSH`, `SYS_UNSHARE`, `SYS_
 ### 11.7 Stop-list check
 
 It stores two numbers and authenticates nobody. No key, trust root, boot loader, KASLR, workflow or merge setting. No check becomes weaker for a process that has no range. One gate is added; `smoke-probepack`'s exact count rises by one.
+
+## 12. Amendment 7: P5a, resource groups: CPU and disk rates (before the code)
+
+A group holds processes and limits on what they use together. P5a adds the group and its two rates, CPU time and disk bytes, because one mechanism serves both. The memory limit is P5b, with its own amendment; it uses the same object and the same call.
+
+### 12.1 State
+
+`struct rgroup`: a reference count, the two limits, and for each limit one time, `due`: the moment by which the group has paid for everything it has used. Being in debt means `due` is in the future.
+
+`struct mm` gains a pointer to it, NULL for every process today. Threads share the `mm`, so they share the group. `mm_create` copies the creator's pointer, and it is the only place a process's `mm` is made: fork, program start and agent start all go through it, in the creator's context. Exec keeps the `mm`. Kernel threads have none and are never limited.
+
+### 12.2 The call
+
+`SYS_RGROUP(cpu, mem, io)` (151) makes a group and puts the calling process in it.
+
+- `cpu`: thousandths of one CPU, 1 to 64000 (so 1500 is one and a half CPUs, and 64000 is 64). `io`: disk bytes a second, 4096 to 2^40. 0 means no limit.
+- `-EINVAL`: a value outside its range, all three 0, or `mem` not 0 (until P5b).
+- `-EPERM`: not the real uid 0, or already in a group. One level, for good, and nobody inside can loosen it.
+- `-EBUSY`: another thread of the process is alive. With one thread, no fork can run beside the call and leave a child outside.
+- `-ENOMEM`: no memory for the object.
+
+A launcher forks, and the child calls this before `SYS_USERMAP`, after which it may not.
+
+### 12.3 Charging
+
+Using `n` units of a limit of `r` units a second moves `due` forward by `n / r`. An idle group saves up at most 100 ms: `due` counts as no earlier than 100 ms ago. That is one word per limit, changed by compare-and-swap, so a charge needs no lock and may happen anywhere, the scheduler included.
+
+| What | Where it is charged |
+|---|---|
+| CPU time, to the nanosecond | whenever a CPU stops running a member (`schedule_locked`), and at every tick |
+| Disk reads | `blk_read`, in the reader's context. A read from the page cache costs nothing |
+| Writes | `vfs_write`, by the bytes it accepted, and `vfs_write_prepay`, where a shared writable mapping pays for its pages: the two places ADR-032 already counts |
+
+Writes are charged when they are made and not when the disk gets them. Most reach the disk later, from the kernel's write-back thread, which belongs to no group.
+
+A tick-only charge would miss a process that sleeps just before each tick. That is why the switch charges too.
+
+### 12.4 Paying
+
+A thread whose group is in debt sleeps until `due`. It does so in two places only:
+
+1. at the start of a system call;
+2. in `signal_deliver`: on every timer tick's return to ring 3, and on the exit of a call when a signal waits.
+
+In both it holds no kernel lock. **So a group in debt never holds up anybody else inside the kernel**, and the scheduler's choice of the next thread does not change: a thread that may not run is simply asleep. Stopping it in the scheduler instead could stop it inside the kernel, with a lock everyone else needs.
+
+Only a signal that ends the process (`SIGKILL`, or `SIGTERM` or `SIGPIPE` with no handler) ends the sleep early. A signal with a handler waits for the debt.
+
+Both places are needed. A program that never makes a call is only seen at the tick, and one that is asleep at every tick is only seen at its calls.
+
+Over time a group gets exactly its rate. Within a short window it can be ahead by the 100 ms it saved, plus one tick for each thread that can run, plus the work of one system call: a single large read is not cut up, its price is paid afterwards.
+
+### 12.5 What it does not do
+
+- CPU time that the kernel's own threads spend for a group (write-back, freeing memory) is not counted. Interrupts that arrive while a member runs are counted to it.
+- Only file bytes are counted: not what a filesystem writes for its own records, and not sockets or pipes.
+- The page cache belongs to the machine. Whoever reads a page first pays for it.
+- A member that sleeps while holding something in ring 3 (a file lock, a futex) makes others who want it wait.
+- No nesting, no leaving, no changing a limit later, and no call that reports what a group has used.
+
+### 12.6 Gate `smoke-rgroup` (a pack program on the SFS disk, two CPUs)
+
+The program starts as uid 0 and sovereign (it empties the page cache for G6). It is in no group. Each arm is a new child that makes the call and does the work. Shares are measured in ring 3, from gaps in the time stamp counter, not from the kernel's own numbers. A spin of 20 ms after the work makes sure the last debt is paid before the clock is read.
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| G0 | refused: six bad values (all 0; `cpu` -1 and 64001; `mem` 1; `io` 4095 and 2^40 + 1); uid 1000; a second thread alive; a second call, after one with both limits at their highest | `val=6 uid=-1 thr=-16 again=-1` |
+| G1 | a program that never makes a call, for 2 s, in a group with 200: it gets 100 to 300 thousandths of a CPU. The same program in no group gets at least twice as much | `lim=1 free=1` |
+| G2 | a process in a group with 200 and its two children, all three spinning on two CPUs: together at most 300. A child calls `SYS_RGROUP` | `sum=1 kid=-1` |
+| G3 | a program that runs 3 ms and sleeps 1 ms, over and over, in a group with 200: at most 300 | `nap=1` |
+| G4 | a spinning process with 1 (one thousandth) owes about 10 s after its first tick: its counter stands still for 200 ms. Then it gets `SIGKILL`, and a second one `SIGTERM`: each is gone within 1 s | `owed=1 kill=1 term=1` |
+| G5 | 16 writes of 512 bytes at 8192 bytes a second: at least 700 ms. 512 KiB at 256 KiB a second: at least 1.5 s. The same 512 KiB in no group: under 750 ms. All overwrite a file of that length, so the kernel's thread does the disk's part later | `each=1 bulk=1 free=1` |
+| G6 | 512 KiB read from the disk at 256 KiB a second: at least 1.5 s. Read again, from the page cache: under 750 ms | `disk=1 again=1` |
+| G7 | a shared writable mapping of 512 KiB at 256 KiB a second: at least 1.5 s | `map=1` |
+| G8 | while a member owes 4 s for a write, a process outside writes to another file of the same filesystem within 1 s | `out=1` |
+
+The measured shares and times are printed on a line of their own, which the gate does not check.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| J1 | CPU time is never charged | G1 `lim`, G2 `sum`, G3, G4 `owed` |
+| J2 | CPU time is charged at the tick only | G3 |
+| J3 | a new process gets a group of its own with the same limits | G2 `sum` |
+| J4 | a new process is in no group | G2 `sum`, `kid` |
+| J5 | nobody pays on the way back to ring 3 | G1 `lim`, G2 `sum`, G4 `owed` |
+| J6 | nobody pays at the start of a call | G5 `each` |
+| J7 | `SIGKILL` does not end the sleep | G4 `kill` |
+| J8 | the other ending signals do not | G4 `term` |
+| J9 | writes are charged when the disk gets them | G5 `each`, `bulk` |
+| J10 | disk reads are not charged | G6 `disk` |
+| J11 | reads are charged in `vfs_read`, cached or not | G6 `again` |
+| J12 | a shared mapping is not charged | G7 |
+| J13 | a writer pays before it lets go of the mount lock | G8 |
+| J14 | a second call is allowed | G0 `again` |
+| J15 | any uid may call | G0 `uid` |
+| J16 | a second thread is not looked for | G0 `thr` |
+
+**Not gated:** each bad value by itself (one that is accepted shows as `val=5`); two CPUs charging the same group in the same instant; an agent started inside a group (it gets the group in `mm_create`, as in J4); the 100 ms an idle group saves up.
+
+### 12.7 Stop-list check
+
+It stores a few numbers per group. No key, trust root, boot loader, KASLR, workflow or merge setting. A process in no group behaves as before. One gate is added; `smoke-probepack`'s exact count rises by one.
