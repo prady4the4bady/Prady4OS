@@ -5289,15 +5289,15 @@ smoke-vfs: $(IMG) fat-image sfs-image ext4-image
 
 # DDR-1222 §9.3: credentials and discretionary access checks (C3.1 P1). One
 # boot; the probe prepares /sfs/dac as uid 0, drops to 1000:1000 and tries
-# each case. D1-D13; mutants A1-A10, each on its own arm.
-DAC_SENT := PRADYOS_DAC_D1 r=1000,1000,1000 .\nPRADYOS_DAC_D1G g=1000,1000,1000 .\nPRADYOS_DAC_D2 r=-13 .\nPRADYOS_DAC_D3 rd=0 wr=-13 .\nPRADYOS_DAC_D4 wr=0 .\nPRADYOS_DAC_D5 uid=1000 gid=1000 .\nPRADYOS_DAC_D6 r=-1 .\nPRADYOS_DAC_D7 r=-1 .\nPRADYOS_DAC_D8 r=-1 .\nPRADYOS_DAC_D9 r=-13 .\nPRADYOS_DAC_D10 grp=0 oth=-13 .\nPRADYOS_DAC_D11 t=1000 .\nPRADYOS_DAC_D12 c=1000 .\nPRADYOS_DAC_D13 old=022 mode=0100600 .\nPRADYOS_DAC_DONE .
+# each case. D1-D16; mutants A1-A13, each on its own arm.
+DAC_SENT := PRADYOS_DAC_D1 r=1000,1000,1000 .\nPRADYOS_DAC_D1G g=1000,1000,1000 .\nPRADYOS_DAC_D2 r=-13 .\nPRADYOS_DAC_D3 rd=0 wr=-13 .\nPRADYOS_DAC_D4 wr=0 .\nPRADYOS_DAC_D5 uid=1000 gid=1000 .\nPRADYOS_DAC_D6 r=-1 .\nPRADYOS_DAC_D7 r=-1 .\nPRADYOS_DAC_D8 r=-1 .\nPRADYOS_DAC_D9 r=-13 .\nPRADYOS_DAC_D10 grp=0 oth=-13 .\nPRADYOS_DAC_D11 t=1000 .\nPRADYOS_DAC_D12 c=1000 .\nPRADYOS_DAC_D13 old=022 mode=0100600 .\nPRADYOS_DAC_D14 r=-1 .\nPRADYOS_DAC_D15 root=0 r=-1 .\nPRADYOS_DAC_D16 r=-1 .\nPRADYOS_DAC_DONE .
 smoke-dac: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/dac.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=dac \
 	EXTRA_SENTINEL="$$(printf '$(DAC_SENT)')" \
 	FORBIDDEN_SENTINEL="$$(printf 'DACTEST FAIL\ndac probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[dac] PASS: D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D13"
+	@echo "[dac] PASS: D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D13 D14 D15 D16"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable

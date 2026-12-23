@@ -1543,6 +1543,13 @@ static int dac_sticky(const struct dac_w *w) {
     return 0;
 }
 
+/* DDR-1222 A2: snapshot create, snapshot open and trim are euid 0 only. */
+static int caller_root(void) {
+    struct cred cs;
+    cred_snap(current_thread->cred, &cs);
+    return cs.euid == 0;
+}
+
 /* A walk for a name change: 1 (no pathattr) refuses a non-root caller. */
 static int dac_change(struct vfs_mount *m, const struct cred *c, const char *path,
                       int sticky) {
@@ -2673,6 +2680,8 @@ long vfs_trim(cap_t cap, int mnt, const char *path) {
         return -ENOSYS;
     if (!cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
+    if (!caller_root())                    /* A13: delete */
+        return -EPERM;
     if (!mnt_lock_same(m, fs))
         return -EIO;
     int wr = g_pc ? pc_writeback_mount(m, mnt, 1) : 0;
@@ -2708,6 +2717,8 @@ long vfs_snapshot(cap_t cap, int mnt, const char *path, int op, uint64_t *ids) {
         return -ENOSYS;
     if (!cap_ok(cap, op == VFS_SNAP_CREATE ? CAP_FS_WRITE : CAP_FS_READ))
         return -EPERM;
+    if (op == VFS_SNAP_CREATE && !caller_root())   /* A11: delete */
+        return -EPERM;
     if (!root)
         return -EINVAL;
     if (!mnt_lock_same(m, fs))
@@ -2731,6 +2742,8 @@ static int open_snap_r(cap_t cap, int mnt, const char *path, uint64_t id,
     if (!fs->open_version)
         return -ENOSYS;
     if (!cap_ok(cap, CAP_FS_READ))
+        return -EPERM;
+    if (!caller_root())                    /* A12: delete */
         return -EPERM;
     /* kmalloc does not zero: both are cleared before use. */
     struct vfs_ofd *o = (struct vfs_ofd *)kmalloc(sizeof *o);

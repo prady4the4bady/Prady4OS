@@ -35,6 +35,12 @@
 #ifndef SYS_UMASK
 #define SYS_UMASK 145
 #endif
+#ifndef SYS_FSTRIM
+#define SYS_FSTRIM 137
+#endif
+#ifndef SYS_SNAPSHOT
+#define SYS_SNAPSHOT 138       /* (path, op, arg): 0 create, 1 list, 2 open */
+#endif
 #ifndef SYS_THREAD_CREATE
 #define SYS_THREAD_CREATE 110
 #endif
@@ -178,6 +184,17 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void dac_main(void) {
     mkfile("/sfs/dac/mine", 0644, 1000, 1000);
     nsi(SYS_UMASK, 022, 0, 0);
 
+    /* D15: an old version of a private file, opened once as uid 0. */
+    mkfile("/sfs/dacsnap", 0600, 0, 0);
+    long snap = nsi(SYS_SNAPSHOT, (long)"/sfs", 0, 0);
+    if (snap <= 0)
+        fail("snapshot ", snap);
+    long sroot = nsi(SYS_SNAPSHOT, (long)"/sfs/dacsnap", 2, snap);
+    if (sroot >= 0) {
+        nsi(SYS_CLOSE, sroot, 0, 0);
+        sroot = 0;
+    }
+
     /* D11's thread: a stack of four pages, its words at the bottom. */
     long stk = nsi6(SYS_MMAP, 0, 4 * 4096, 3, 0x22, -1, 0);
     if (stk < 0 && stk > -4096)
@@ -257,6 +274,15 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void dac_main(void) {
     attr(fd, &m, &u, &g);
     nsi(SYS_CLOSE, fd, 0, 0);
     say("PRADYOS_DAC_D13 old=0", octd((unsigned)old), " mode=0", octd(m), 0, 0, 0, 0);
+
+    say("PRADYOS_DAC_D14 r=", nsi(SYS_SNAPSHOT, (long)"/sfs", 0, 0), 0, 0, 0, 0, 0, 0);
+    long sv = nsi(SYS_SNAPSHOT, (long)"/sfs/dacsnap", 2, snap);
+    if (sv >= 0) {
+        nsi(SYS_CLOSE, sv, 0, 0);
+        sv = 0;
+    }
+    say("PRADYOS_DAC_D15 root=", sroot, " r=", sv, 0, 0, 0, 0);
+    say("PRADYOS_DAC_D16 r=", nsi(SYS_FSTRIM, (long)"/sfs", 0, 0), 0, 0, 0, 0, 0, 0);
 
     say("PRADYOS_DAC_DONE", NONE, 0, 0, 0, 0, 0, 0);
     nsi(SYS_EXIT, 0, 0, 0);

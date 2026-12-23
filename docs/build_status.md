@@ -9540,3 +9540,14 @@ QEMU (TCG) only, not verified on real hardware.
   (A1 item 18; first seen in mutant A1's CI run 50692776820).
 - `kernel.bin` 1,847,872 B. Local: smoke-dac, smoke-vfs, smoke-shell PASS,
   hygiene 11/11. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-23 — DDR-1222 Amendment 2 (C3.1: the DDR-1219 calls need euid 0)
+
+- Snapshot create, snapshot open and `SYS_FSTRIM` return `-EPERM` to a caller
+  whose euid is not 0. Found when the C2.3 stack was merged into this branch:
+  a snapshot open made no owner check, so uid 1000 could read an old version
+  of a 0600 file. Never on `dev/phase1`.
+- `smoke-dac` arms D14 (create), D15 (open, with the same open as uid 0 as a
+  control) and D16 (trim); mutants A11 to A13.
+- smoke-probepack's exact count is `n=20` with the C2.3 stack merged in.
+  QEMU (TCG) only, not verified on real hardware.
