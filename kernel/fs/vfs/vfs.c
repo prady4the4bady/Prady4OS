@@ -2602,7 +2602,7 @@ static int open_snap_r(cap_t cap, int mnt, const char *path, uint64_t id,
     }
     vf.mnt = mnt;
     int keyed = fs->ident != 0;
-    uint64_t key = keyed ? fs->ident(m->ctx, &vf) : 0;   /* SN4: vf.cookie */
+    uint64_t key = keyed ? (uint64_t)vf.cookie : 0; /* MUTANT SN4: the live file's key */
     struct vfs_inode *ino = ino_bind(m, &vf, key, keyed, fresh);
     mnt_unlock(m);
     o->file = &ino->f;
