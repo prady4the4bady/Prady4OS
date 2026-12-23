@@ -169,7 +169,7 @@ In the table, `O` is a normal-class waiter and `Rn` is real-time at priority n, 
 | I2 | O, R10, R10, R10, R10, R10 | `PRADYOS_IOS_I2 order=1,2,3,4,0,5 .` | aging: after 4 grants pass it, the normal waiter goes before the fifth real-time one |
 | — | — | `PRADYOS_IOS clean=1 tmo=0 .` | the list is empty after every arm, and no waiter timed out |
 
-The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. `PRADYOS_IOS FAIL` is forbidden. The gate's existing arms (`clean`, `notblocked`, `t9`, arm B) are unchanged.
+The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. Each is built with `kline` and printed in one `kline_emit` (DDR-1055), so another CPU cannot split a required line. [Certain] The P2 code up to `6f7edae` used several `kputs` calls; found by re-reading the diff before the PR opened, with no failing artefact. `PRADYOS_IOS FAIL` is forbidden. The gate's existing arms (`clean`, `notblocked`, `t9`, arm B) are unchanged.
 
 ### 7.4 Mutants (P2), each on its own arm
 
