@@ -9664,3 +9664,16 @@ QEMU (TCG) only, not verified on real hardware.
   `smoke-probepack`'s exact count is `n=31`. Mutants X1 to X10.
 - Not gated: listed in DDR-1225 §7.3. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-23 — DDR-1225 P2b: the hostname (C3.2)
+
+- `SYS_HOSTNAME` (148) reads or sets the caller's hostname; anyone may read,
+  setting needs euid 0. 1 to 63 letters, digits, `-` and `.`. The machine starts
+  as `pradyos` at every boot; the name is not stored.
+- `SYS_UNSHARE` also takes `NS_HOST` (2), alone or with `NS_PID`: the caller gets
+  its own copy at once, and its children share it.
+- One leaf lock guards every name, count and pointer (DDR-1225 §8.1).
+- New gate `smoke-hostname` (shard 5), arms H0 to H6, one pack program;
+  `smoke-probepack`'s exact count is `n=32`. Mutants Y1 to Y7.
+- Not connected: musl's `uname()` and `gethostname()`, and the shell. Not gated:
+  listed in DDR-1225 §8.3. QEMU (TCG) only, not verified on real hardware.

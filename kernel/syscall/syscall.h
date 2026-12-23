@@ -224,7 +224,8 @@
 #define SYS_FCHOWN         144 /* DDR-1222 P1b: (fd, uid, gid), -1 keeps -> 0 | -EBADF|-EPERM|-EROFS|-EIO */
 #define SYS_UMASK          145 /* DDR-1222 P1a: (mask) -> the old mask */
 #define SYS_SCFILTER       146 /* DDR-1225 P1: (const uint64_t allow[3], flags 0) -> 0 | -EINVAL|-EFAULT; only ever narrows */
-#define SYS_UNSHARE        147 /* DDR-1225 P2a: (NS_PID) -> 0 | -EINVAL|-EPERM|-ENOMEM; the next children get a new process namespace */
+#define SYS_UNSHARE        147 /* DDR-1225 P2: (NS_PID|NS_HOST) -> 0 | -EINVAL|-EPERM|-ENOMEM; NS_PID: the next children get a new process namespace; NS_HOST: an own hostname */
+#define SYS_HOSTNAME       148 /* DDR-1225 P2b: (buf, len, set); 0: read -> its length | -EINVAL|-EFAULT; 1: set -> 0 | -EINVAL|-EFAULT|-EPERM */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */

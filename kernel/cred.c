@@ -2,8 +2,20 @@
 #include "cred.h"
 #include "kheap.h"
 #include "lockdep.h"
+#include "string.h"
 #include "errno.h"
 #include "syscall.h"     /* DDR-1225: the three numbers that stay allowed */
+
+/* DDR-1225 P2b: hostnames. g_host_lk is a leaf lock and guards every name,
+ * every count and every `host` pointer: one thread can replace its process's
+ * `host` while another one reads it or forks. */
+struct hostns {
+    uint32_t refs;                       /* credentials; not used for g_host */
+    uint32_t len;
+    char     name[HOST_MAX + 1];
+};
+static spinlock_t g_host_lk = SPINLOCK_INIT;
+static struct hostns g_host = { 0, 7, "pradyos" };    /* the machine's */
 
 static void cred_lock_init(struct cred *c) {
     c->lk.v = 0;                         /* kmalloc does not zero */
@@ -25,6 +37,7 @@ struct cred *cred_new_root(void) {
     for (int i = 0; i < CRED_SC_WORDS; i++)
         c->sc_deny[i] = 0;
     c->ns = c->ns_kids = 0;
+    c->host = 0;
     return c;
 }
 
@@ -39,6 +52,7 @@ void cred_snap(struct cred *c, struct cred *out) {
     for (int i = 0; i < CRED_SC_WORDS; i++)          /* S4: = 0 */
         out->sc_deny[i] = __atomic_load_n(&c->sc_deny[i], __ATOMIC_RELAXED);
     out->ns = c->ns; out->ns_kids = c->ns_kids;     /* no reference: `c` holds it */
+    out->host = 0;                                   /* cred_dup sets it (§8.1) */
     spin_unlock_irqrestore(&c->lk, fl);
 }
 
@@ -50,6 +64,16 @@ static void ns_get(struct pidns *ns) {
 static void ns_put(struct pidns *ns) {
     if (ns && __atomic_sub_fetch(&ns->refs, 1, __ATOMIC_ACQ_REL) == 0)
         kfree(ns);
+}
+
+static void host_put(struct hostns *h) {
+    if (!h)
+        return;
+    uint64_t fl = spin_lock_irqsave(&g_host_lk);
+    uint32_t left = --h->refs;
+    spin_unlock_irqrestore(&g_host_lk, fl);
+    if (left == 0)
+        kfree(h);
 }
 
 /* For a NEW process only (fork, agent spawn): it is in the namespace its
@@ -64,6 +88,11 @@ struct cred *cred_dup(struct cred *c) {
     n->ns = n->ns_kids;
     ns_get(n->ns);
     ns_get(n->ns_kids);
+    uint64_t fl = spin_lock_irqsave(&g_host_lk);
+    n->host = c->host;                   /* Y3: 0 */
+    if (n->host)
+        n->host->refs++;
+    spin_unlock_irqrestore(&g_host_lk, fl);
     return n;
 }
 
@@ -76,27 +105,85 @@ void cred_put(struct cred *c) {
         return;
     ns_put(c->ns);
     ns_put(c->ns_kids);
+    host_put(c->host);
     kfree(c);
 }
 
-/* DDR-1225 §6.2: a namespace for the caller's next children. euid 0, and only
- * from the root namespace, once. */
-int cred_unshare_pid(struct cred *c) {
-    struct pidns *ns = (struct pidns *)kmalloc(sizeof *ns);
-    if (!ns)
+/* DDR-1225 §6.2, §8.2: NS_PID, a process namespace for the caller's next
+ * children (only from the root namespace, once); NS_HOST, its own copy of the
+ * hostname, at once. euid 0. With both flags, both or nothing. */
+int cred_unshare(struct cred *c, uint32_t flags) {
+    struct pidns *ns = 0;
+    struct hostns *h = 0;
+    if ((flags & NS_PID) && !(ns = (struct pidns *)kmalloc(sizeof *ns)))
         return -ENOMEM;
-    ns->refs = 1;
-    ns->next = 2;
-    ns->init_tgid = 0;
-    ns->ended = 0;
+    if ((flags & NS_HOST) && !(h = (struct hostns *)kmalloc(sizeof *h))) {
+        if (ns)
+            kfree(ns);
+        return -ENOMEM;
+    }
+    if (ns) {
+        ns->refs = 1;
+        ns->next = 2;
+        ns->init_tgid = 0;
+        ns->ended = 0;
+    }
     uint64_t fl = spin_lock_irqsave(&c->lk);
-    int no = c->euid != 0 || c->ns || c->ns_kids;     /* X7: 0 */
-    if (!no)
+    int no = c->euid != 0 || (ns && (c->ns || c->ns_kids));     /* X7, Y5 */
+    if (!no && ns)
         c->ns_kids = ns;
     spin_unlock_irqrestore(&c->lk, fl);
-    if (no)
-        kfree(ns);
-    return no ? -EPERM : 0;
+    if (no) {
+        if (ns)
+            kfree(ns);
+        if (h)
+            kfree(h);
+        return -EPERM;
+    }
+    if (h) {                             /* Y1: 0 && h; Y7: h && !ns */
+        fl = spin_lock_irqsave(&g_host_lk);
+        struct hostns *old = c->host;
+        memcpy(h, old ? old : &g_host, sizeof *h);
+        h->refs = 1;
+        c->host = h;
+        spin_unlock_irqrestore(&g_host_lk, fl);
+        host_put(old);
+    }
+    return 0;
+}
+
+uint32_t cred_host_get(struct cred *c, char *out) {
+    uint64_t fl = spin_lock_irqsave(&g_host_lk);
+    const struct hostns *h = c->host ? c->host : &g_host;       /* Y2 */
+    uint32_t n = h->len;
+    memcpy(out, h->name, HOST_MAX + 1);
+    spin_unlock_irqrestore(&g_host_lk, fl);
+    return n;
+}
+
+static int host_char(char ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+           (ch >= '0' && ch <= '9') || ch == '-' || ch == '.';
+}
+
+/* The name is checked before the authority (§8.2). */
+int cred_host_set(struct cred *c, const char *name, uint32_t len) {
+    if (len < 1 || len > HOST_MAX)
+        return -EINVAL;
+    for (uint32_t i = 0; i < len; i++)
+        if (!host_char(name[i]))         /* Y6: 0 && */
+            return -EINVAL;
+    struct cred me;
+    cred_snap(c, &me);
+    if (me.euid != 0)                    /* Y4: 0 && */
+        return -EPERM;
+    uint64_t fl = spin_lock_irqsave(&g_host_lk);
+    struct hostns *h = c->host ? c->host : &g_host;
+    memcpy(h->name, name, len);
+    h->name[len] = 0;
+    h->len = len;
+    spin_unlock_irqrestore(&g_host_lk, fl);
+    return 0;
 }
 
 /* POSIX: an unprivileged caller may set each id only to one of its current

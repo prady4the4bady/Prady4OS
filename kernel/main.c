@@ -3759,6 +3759,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] pidns probe FAILED to load\r\n");
                     }
                 }
+                /* DDR-1225 P2b: C3.2, gate smoke-hostname. As above. */
+                if (probe_enabled("hostname")) {
+                    struct tcb *hp = probe_spawn("hosttest", "HOSTTEST");
+                    if (hp) {
+                        sched_unblock(hp);
+                        kputs("[user] ELF loaded (pack); hostname probe spawned\r\n");
+                    } else {
+                        kputs("[user] hostname probe FAILED to load\r\n");
+                    }
+                }
                 /* DDR-1190 A3.7: C2.1 P2, gate smoke-pagecache. Sovereign:
                  * SYS_PCACHE_PROBE's DISCARD drops dirty pages unwritten. */
                 if (probe_enabled("pcache")) {

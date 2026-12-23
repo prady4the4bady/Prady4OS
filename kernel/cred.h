@@ -18,12 +18,16 @@
 /* DDR-1225 P2a: a process namespace. The numbers and `ended` are guarded by
  * the scheduler lock (sched.c), the count is atomic. */
 #define NS_PID 1u                       /* SYS_UNSHARE */
+#define NS_HOST 2u                      /* DDR-1225 P2b: alone or with NS_PID */
+#define HOST_MAX 63                     /* a hostname's length, without its NUL */
 struct pidns {
     uint32_t refs;                      /* credentials that point here */
     uint32_t next;                      /* the next number, from 2; never reused */
     uint32_t init_tgid;                 /* global number of number 1; 0 = none yet */
     uint32_t ended;                     /* number 1 has exited: nobody can join */
 };
+
+struct hostns;                          /* DDR-1225 P2b: cred.c */
 
 struct cred {
     spinlock_t lk;
@@ -37,6 +41,8 @@ struct cred {
     struct pidns *ns;                    /* DDR-1225 P2a: the one this process is
                                           * in, 0 = root; fixed at creation */
     struct pidns *ns_kids;               /* the one its next children go into */
+    struct hostns *host;                 /* DDR-1225 P2b: its hostname, 0 = the
+                                          * machine's; under cred.c's g_host_lk */
 };
 
 /* DDR-1225 §2.3: is system call `num` refused? num is in 0..191. Lock-free:
@@ -62,7 +68,9 @@ int          cred_dac_ok(const struct cred *snap, uint32_t mode, uint32_t uid,
 int          cred_may_signal(const struct cred *me, struct cred *to);  /* A4 */
 int          cred_is_root(void);                 /* the caller's euid is 0 (A4) */
 int          cred_logs_ok(void);                 /* and it is in no namespace   */
-int          cred_unshare_pid(struct cred *c);   /* DDR-1225 P2a: 0 | -EPERM | -ENOMEM */
+int          cred_unshare(struct cred *c, uint32_t flags);  /* DDR-1225 P2: 0 | -EPERM | -ENOMEM */
+uint32_t     cred_host_get(struct cred *c, char *out);      /* HOST_MAX + 1 bytes; the length */
+int          cred_host_set(struct cred *c, const char *name, uint32_t len);  /* 0 | -EINVAL | -EPERM */
 void         sys_cred_register(void);         /* kernel/syscall/sys_cred.c */
 
 #endif

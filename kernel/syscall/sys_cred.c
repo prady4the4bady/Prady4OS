@@ -20,9 +20,28 @@ int cred_logs_ok(void) {
 
 static long sys_unshare(long flags, long a2, long a3, long a4, long a5, long a6) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
-    if (flags != (long)NS_PID)
+    if (flags == 0 || (flags & ~(long)(NS_PID | NS_HOST)))
         return -EINVAL;
-    return cred_unshare_pid(current_thread->cred);
+    return cred_unshare(current_thread->cred, (uint32_t)flags);
+}
+
+/* DDR-1225 P2b: read (set 0) or set (set 1) the caller's hostname. */
+static long sys_hostname(long ubuf, long len, long set, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    char b[HOST_MAX + 1];
+    if (set == 0) {
+        long n = (long)cred_host_get(current_thread->cred, b);
+        if (len <= n)                    /* no room for the NUL */
+            return -EINVAL;
+        if (copyout((void __user *)(uintptr_t)ubuf, b, (size_t)n + 1) < 0)
+            return -EFAULT;
+        return n;
+    }
+    if (set != 1 || len < 1 || len > HOST_MAX)
+        return -EINVAL;
+    if (copyin(b, (const void __user *)(uintptr_t)ubuf, (size_t)len) < 0)
+        return -EFAULT;
+    return cred_host_set(current_thread->cred, b, (uint32_t)len);
 }
 
 static long sys_getresid(long uout, long a2, long a3, long a4, long a5, long a6) {
@@ -89,6 +108,7 @@ static long sys_scfilter(long uallow, long flags, long a3, long a4, long a5, lon
 void sys_cred_register(void) {
     syscall_register(SYS_SCFILTER,  sys_scfilter);
     syscall_register(SYS_UNSHARE,   sys_unshare);
+    syscall_register(SYS_HOSTNAME,  sys_hostname);
     syscall_register(SYS_GETRESID,  sys_getresid);
     syscall_register(SYS_SETRESUID, sys_setresuid);
     syscall_register(SYS_SETRESGID, sys_setresgid);
