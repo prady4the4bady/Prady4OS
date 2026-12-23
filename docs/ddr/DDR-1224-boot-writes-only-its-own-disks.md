@@ -34,6 +34,8 @@ SATA and NVMe disks register like the virtio test disks, so a real machine is af
 - In the last row no attached disk is mounted: `/fat`, `/ext4` and `/persist` stay unbound. The disks stay registered, so `SYS_DISK_LIST` and the installer still see them. Mounting alone can write (an ext4 journal replay).
 - The two RAM disks register after the real disks, so "root" and "scratch" become variables; the literal disk numbers 2 and 3 are used only with the marker.
 - `blk_test_thread` keeps its read and skips its write.
+- **"Blank" is weaker than it sounds.** `disk_root_select` calls a single disk blank when its first sector is zero. An ext4 filesystem made on a whole disk has a zero first sector. Today the root scan then reaches that disk first and mounts it as `/`. In the blank row the scan is therefore limited to the RAM disk too, so a disk wrongly called blank is still neither mounted nor written.
+- If the page for reading sector 0 cannot be allocated, the disk is treated as not ours.
 - `fs_write_test` needs no switch: in the last row its root is the RAM disk. On an installed volume, which is PRADYOS's own, it stays as it is.
 
 This also makes the live ISO usable on a machine with one non-blank disk: today it finds no mountable filesystem and stops before `init`.
@@ -47,8 +49,9 @@ Boot the ISO without the marker, with three disks: 0 a 4 MiB disk with a partiti
 | U1 | the sha256 of each of the three images is unchanged |
 | U2 | `[root] disks not ours: RAM root blk=3 scratch blk=4 .` |
 | U3 | user space comes up on the RAM root: the lines `smoke-iso-userspace` already requires |
+| U4 | second boot, one disk: a whole-disk ext4 image with a zero first sector. Its sha256 is unchanged, the root is the RAM disk, and user space comes up |
 
-**Vacuity.** On the tree before this change disk 0's sector 4095 is overwritten, disk 1 gains `KOUT.TXT` and disk 2 is reformatted, so U1 fails three times. U1 passes for free if the kernel never reached the disk code, so U3 must pass in the same boot. The disks must be large enough to hold sector 4095, and disk 1 must be one the kernel would mount: the same image mounts in `smoke-fs`.
+**Vacuity.** On the tree before this change disk 0's sector 4095 is overwritten, disk 1 gains `KOUT.TXT` and disk 2 is reformatted, so U1 fails three times. U1 passes for free if the kernel never reached the disk code, so U3 must pass in the same boot; U4 carries its own user-space check. U4 also needs an image the kernel would mount and write: the one `smoke-fs-ext4w` writes to, whose first sector the gate checks is zero. The disks must be large enough to hold sector 4095, and disk 1 must be one the kernel would mount: the same image mounts in `smoke-fs`.
 
 ## 4. Mutants
 
@@ -57,9 +60,11 @@ Boot the ISO without the marker, with three disks: 0 a 4 MiB disk with a partiti
 | UD1 | the sector-4095 write ignores the marker | U1, disk 0 |
 | UD2 | the root scan runs without the marker | U1, disk 1 |
 | UD3 | scratch is disk 2 without the marker | U1, disk 2 |
+| UD4 | the blank row does not limit the root scan | U4 |
 
 ## 5. Not gated, and open
 
+- With seven or more attached disks the registry (8 entries) has no room for both RAM disks: boot writes to no attached disk, but stops before user space.
 - A machine whose installed PRADYOS disk is not the only disk boots to the RAM root, not to the installation. Today it does not find its root either (`disk_root_select` needs exactly one disk). Recorded, not fixed here.
 - Real hardware, and AHCI or NVMe disks: the gate uses virtio.
 - Swap is written only on an explicit request, to a type 0x82 partition; the installer writes only after its confirmation string. Neither changes.
