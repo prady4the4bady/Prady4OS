@@ -293,7 +293,7 @@ int cred_root_over(const struct cred *s, uint32_t a, uint32_t b) {
     if (s->euid == 0)
         return 1;
     return s->ucount && s->euid == s->ubase &&       /* T4, T5 */
-           a - s->ubase < s->ucount && b - s->ubase < s->ucount;       /* T12: || */
+           (a - s->ubase < s->ucount || b - s->ubase < s->ucount);     /* MUTANT T12 */
 }
 
 /* The three set calls translate under c->lk, the lock usermap takes: an id
