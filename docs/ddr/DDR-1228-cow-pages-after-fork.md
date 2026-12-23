@@ -65,7 +65,7 @@ Dropping `PTE_SW_COW` instead would need no new bit, and a later `mprotect(PROT_
 
 Read-only until step 2 is complete, because otherwise a third thread could already write to the new frame while another still reads the old one. When the frame stays the same, nothing changes and there is no shootdown.
 
-**D4. A page that is already writable is not an error.** `vmm_cow_fault` returns 0 when it finds the page present, of the user, and writable. The store is then tried again.
+**D4. A page that is already writable is not an error.** `vmm_cow_fault` returns 0 when it finds the page present, of the user, and writable. The store is then tried again. A fault that reports a reserved bit in the page's entry (error bit 3) no longer comes here: that entry is broken, and trying again would loop. It ends the process with the usual report.
 
 Not changed: who may write where. A page that was never writable (program text, read-only data) carries no mark and is refused as before (arm X).
 
@@ -84,9 +84,9 @@ Not changed: who may write where. A page that was never writable (program text, 
 | P | after `mprotect(PROT_READ)`, a system call is refused and a store ends the process | `rc=0 kread=-14 store=-1` |
 | Q | the same for a child forked after the `mprotect` | `store=-1` |
 | X | `read` into the program's own code is refused | `text=-14 st=0` |
-| G | one thread copies 4 KiB out of the kernel for 3 seconds while another calls `fork` in a loop | `bad=0 enough=1 st=0` |
+| G | one thread copies 4 KiB out of the kernel again and again while another calls `fork` in a loop, for at least 3 seconds | `bad=0 enough=1 st=0` |
 
-`enough` means at least 100 successful copies and 100 forks.
+`enough` means at least 100 successful copies and 100 forks. The arm goes on for up to 20 more seconds until it has them.
 
 | Mutant | Change | Red on |
 |---|---|---|
