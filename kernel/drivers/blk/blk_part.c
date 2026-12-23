@@ -60,7 +60,7 @@ static int part_flush(struct blk_device *bd) {
 
 /* DDR-1219 §3.1: a discard is forwarded with the partition's start added, as
  * read and write are, and refused past the partition's end. */
-static int part_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
+static long part_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
     struct blk_part *p = (struct blk_part *)bd->drv;
     if (!in_range(bd->capacity_sectors, lba, count))
         return -EINVAL;

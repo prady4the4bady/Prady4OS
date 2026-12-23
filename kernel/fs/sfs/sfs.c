@@ -3245,10 +3245,10 @@ static long sfs_trim(void *ctx) {
     for (uint32_t i = 0; i < c->free_run_count; i++) {
         uint64_t lba = c->free_runs[i].start * SFS_SECTORS_PER_BLOCK;
         uint32_t n   = c->free_runs[i].count * SFS_SECTORS_PER_BLOCK;
-        int r = c->bd->discard(c->bd, lba, n);
-        if (r)
+        long r = c->bd->discard(c->bd, lba, n);
+        if (r < 0)
             return r;
-        sectors += n;
+        sectors += r;                      /* DDR-1219 §3.7: what was sent */
     }
     kputs("[sfs] trim T0 snaps="); kputdec(c->snapshot_count);
     kputs(" runs=");               kputdec(c->free_run_count);

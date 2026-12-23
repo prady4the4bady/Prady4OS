@@ -42,7 +42,7 @@ int blk_flush(unsigned dev) {
 
 /* DDR-1219 §3.1: -ENOSYS, not 0, when the driver cannot discard, so a caller
  * never counts a discard that was not sent. */
-int blk_discard(unsigned dev, uint64_t lba, uint32_t count) {
+long blk_discard(unsigned dev, uint64_t lba, uint32_t count) {
     if (dev >= g_n)
         return -1;
     if (!g_blk[dev]->discard)

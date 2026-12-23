@@ -9444,3 +9444,15 @@ QEMU (TCG) only, not verified on real hardware.
 - Recorded limit: feature words are not compared on replay. Not gated: it
   needs a crafted journal or a BIGALLOC image. QEMU (TCG) only, not verified
   on real hardware.
+
+## 2026-12-23 — DDR-1219 §3.7: TRIM honours `discard_sector_alignment` (Codex on #238)
+
+- virtio-blk reads the config word at offset 44 (0 means no constraint) and
+  rounds the maximum discard down to a multiple of it. If no aligned piece
+  fits, discard is turned off and `blk_discard` answers `-ENOSYS`.
+- `vblk_discard` sends only the aligned interior of a range; the edges stay in
+  place (discard is advisory). The `discard` op now returns the sectors sent
+  (`long`), and `sfs_trim` counts those, not the sectors it asked for.
+- Not gated: under QEMU's default alignment every SFS run is aligned, so the
+  clip and the turn-off never happen in `smoke-trim`. QEMU (TCG) only, not
+  verified on real hardware.
