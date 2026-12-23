@@ -5,6 +5,7 @@
  * front buffer into the caller for direct drawing, and present it. With no
  * display up, all three return -ENODEV so a ring-3 program degrades cleanly.
  */
+#include "cred.h"
 #include "syscall.h"
 #include "sched.h"
 #include "mm.h"           /* DDR-1181 */
@@ -62,6 +63,8 @@ static long sys_fb_map_locked(long a1, long a2, long a3, long a4, long a5, long 
 static long sys_fb_flush(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a1; (void)a2; (void)a3; (void)a4;
+    if (!cred_is_root())
+        return -EPERM;                       /* DDR-1222 A4 */
     if (!display_fb(0, 0, 0, 0))
         return -ENODEV;
     return (display_present() == 0) ? 0 : -EIO;
@@ -69,6 +72,8 @@ static long sys_fb_flush(long a1, long a2, long a3, long a4, long a5, long a6) {
 
 /* DDR-1181 §3.3: mapping the framebuffer changes the caller's address space. */
 static long sys_fb_map(long a1, long a2, long a3, long a4, long a5, long a6) {
+    if (!cred_is_root())
+        return -EPERM;                       /* DDR-1222 A4 */
     struct tcb *t = current_thread;
     mm_lock(t);
     long rc = sys_fb_map_locked(a1, a2, a3, a4, a5, a6);

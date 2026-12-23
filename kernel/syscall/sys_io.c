@@ -5,6 +5,7 @@
  * and a bad user buffer is -EFAULT (the kernel never faults on the user buffer).
  * sys_read is a stub until the VFS read path lands in slice 4.
  */
+#include "cred.h"
 #include "sys_io.h"
 #include "sys_file.h"            /* DDR-782: O_APPEND (open flags, shared) */
 #include "syscall.h"
@@ -502,13 +503,15 @@ static long sys_read(long fd, long ubuf, long count, long a4, long a5, long a6) 
     return -EBADF;
 }
 
-/* SYS_DMESG (DDR-750): copy the recent kernel log to a user buffer. No cap
- * (diagnostic, like the other introspection syscalls). Capped at 4 KiB per call;
+/* SYS_DMESG (DDR-750): copy the recent kernel log to a user buffer. No cap,
+ * but euid 0 only (DDR-1222 A4). Capped at 4 KiB per call;
  * staged into a kernel buffer under klog's lock, then copyout (never a user
  * fault under the log lock). */
 static long sys_dmesg(long ubuf, long max, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a3; (void)a4;
+    if (!cred_is_root())
+        return -EPERM;                       /* DDR-1222 A4 */
     if (max <= 0)
         return 0;
     char kbuf[4096];

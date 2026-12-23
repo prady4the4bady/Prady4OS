@@ -1333,7 +1333,7 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
             pmm_free_page((uint64_t)(uintptr_t)rb);
         return -1;
     }
-    { struct cred *own = ut->cred; ut->cred = nc; cred_put(own); }   /* A14: keep own */
+    sched_swap_cred(ut, nc);                                         /* A14: keep own */
     if (current_thread->cred->euid != 0) {
         kline k; kline_init(&k);
         kline_s(&k, "[aether] agent spawned by euid="); kline_d(&k, current_thread->cred->euid);

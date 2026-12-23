@@ -137,3 +137,14 @@ int cred_dac_ok(const struct cred *s, uint32_t mode, uint32_t uid, uint32_t gid,
         bits = mode & 7;
     return ((uint32_t)want & bits) == (uint32_t)want;   /* A1: return 1 */
 }
+
+/* DDR-1222 A4 item 1, the POSIX rule. `me` is a snapshot of the caller's; the
+ * caller holds the lock that keeps `to` alive. */
+int cred_may_signal(const struct cred *me, struct cred *to) {
+    if (me->euid == 0)
+        return 1;
+    struct cred t;
+    cred_snap(to, &t);
+    return me->ruid == t.ruid || me->ruid == t.suid ||
+           me->euid == t.ruid || me->euid == t.suid;
+}
