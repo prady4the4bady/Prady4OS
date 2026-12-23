@@ -334,6 +334,10 @@ struct tcb {
      * copied from belong to whichever thread entered a syscall on that CPU
      * last. Initialised in sched_create_state. */
     struct usnap fork_snap;
+    /* DDR-1219 A1 §7.2: virtio-blk slot wait list ticket, and the unit's grant
+     * count when this thread first joined it. Initialised in sched_create_state. */
+    uint32_t   blk_wait_tkt;
+    uint32_t   blk_wait_g0;
 #if LOCKDEP
     /* DDR-1209 D3: the spinlocks this thread holds, checking build only. Last,
      * so no offset above it moves; initialised in sched_create_state. */

@@ -4514,16 +4514,16 @@ smoke-blkslot: $(IMG) fat-image sfs-image
 	@# on it cannot interfere with the boot/fat/sfs roots.
 	@dd if=/dev/zero of=build/blkslot.img bs=1M count=1 status=none
 	SERIAL_LOG=$(CURDIR)/build/gatelogs/blkslot.log KEEP_SERIAL=1 \
-	TIMEOUT_S=120 QEMU_PROBES=blkslotwait QEMU_BLKSCRATCH=1 QEMU_NO_EXT4=1 \
-	EXTRA_SENTINEL="PRADYOS_BLKSLOT clean=1 notblocked=0" \
-	FORBIDDEN_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=0')" \
+	TIMEOUT_S=120 QEMU_PROBES=blkslotwait,iosched QEMU_BLKSCRATCH=1 QEMU_NO_EXT4=1 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=1 notblocked=0\nPRADYOS_IOS_I1 order=0,1,2 .\nPRADYOS_IOS_I0 order=3,1,4,0,2 .\nPRADYOS_IOS_I2 order=1,2,3,4,0,5 .\nPRADYOS_IOS clean=1 err=0 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=0\nPRADYOS_IOS FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@l=$$(grep -ao 'PRADYOS_BLKSLOT clean=[0-9]* notblocked=[0-9]* t9=[0-9]*' build/gatelogs/blkslot.log | tail -1); \
 	 [ -n "$$l" ] || { echo "[blkslot] FAIL — probe never reported"; tail -20 build/gatelogs/blkslot.log; exit 1; }; \
 	 echo "$$l" | grep -q 't9=1' || { echo "[blkslot] FAIL — the 9th submitter did not time out with -EIO ($$l); the slot-wait path was not exercised, gate would be vacuous"; exit 1; }; \
 	 b=$$(grep -ao 'PRADYOS_BLKSLOT_B cleanb=[0-9]* t10=[0-9]*' build/gatelogs/blkslot.log | tail -1); \
 	 [ "$$b" = "PRADYOS_BLKSLOT_B cleanb=1 t10=1" ] || { echo "[blkslot] FAIL — arm B (DDR-1156 §8, no-sleep return): '$$b' (want cleanb=1 t10=1)"; exit 1; }; \
-	 echo "[blkslot] PASS — $$l"
+	 echo "[blkslot] PASS — $$l; DDR-1219 A1 iosched I1 I0 I2 and clean"
 
 smoke-yieldstall: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
