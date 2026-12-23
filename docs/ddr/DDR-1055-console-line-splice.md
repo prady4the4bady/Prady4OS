@@ -286,8 +286,8 @@ evidence, rather than widening a commit whose measurement is already complete.
 
 ## 11. Amendment 2 (2026-12-23) — SFS's `[sfs] trim T0` line
 
-**Finding.** [Certain] from the code at `b905599` (#238): `sfs_trim` builds its result line from seven `kputs`/`kputdec` calls, and `smoke-trim` requires `[sfs] trim T0 snaps=0 runs=`, which spans three of them. That is §2's mechanism and §10's artefact in a new line: another CPU's line can land inside the required text. Found by re-reading the diff; this line has not failed yet.
+**Finding.** [Certain] from the code at `b905599` (#238): `sfs_trim` builds its result line from seven `kputs`/`kputdec` calls, and `smoke-trim` requires `[sfs] trim T0 snaps=0 runs=`, which spans three of them. Each call is atomic on its own, but the line is not (§2). `smoke-trim` boots one CPU, so §10's cross-CPU case does not apply to it: there the timer interrupt can switch to another thread between two calls, and that thread can print. Found by re-reading the diff, and independently by CodeRabbit on #238 (review 6472991662), which named the single-CPU case; this line has not failed yet.
 
 **Fix.** §4's: one `kline`, one `kline_emit`. The text is unchanged byte for byte, so the gate's required pattern is unchanged. The longest form, with three 20-digit numbers, is under `KLINE_MAX`.
 
-**Not gated**, for §10's reason: no gate can make another CPU print inside a window of a few instructions. QEMU (TCG) only, not verified on real hardware.
+**Not gated**, for §10's reason: no gate can make another thread print inside a window of a few instructions. QEMU (TCG) only, not verified on real hardware.
