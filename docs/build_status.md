@@ -9677,3 +9677,17 @@ QEMU (TCG) only, not verified on real hardware.
   `smoke-probepack`'s exact count is `n=32`. Mutants Y1 to Y7.
 - Not connected: musl's `uname()` and `gethostname()`, and the shell. Not gated:
   listed in DDR-1225 §8.3. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-23 — DDR-1225 P3: the mount namespace (C3.2)
+
+- `SYS_MOUNTNS` (149) gives the calling process its own view of the file tree: a
+  directory becomes its `/`, and any of the mount points `/fat`, `/sfs`, `/ext4`
+  and `/persist` can be removed. A view only ever shrinks. uid 0 only; it covers
+  every thread at once and is inherited by new processes.
+- One place translates paths: `vfs_route` (`kernel/fs/vfs/vfs.c`). `..` stops at
+  the view's root, and a removed name is `-ENOENT`.
+- New gate `smoke-mountns` (shard 8), arms V0 to V11, one pack program;
+  `smoke-probepack`'s exact count is `n=33`. Mutants Z1 to Z11.
+- Limits: descriptors opened before the call keep working; the root is a name,
+  not a directory object; uid 0 inside keeps its other powers (DDR-1225 §9.4).
+  Not gated: listed in §9.5. QEMU (TCG) only, not verified on real hardware.

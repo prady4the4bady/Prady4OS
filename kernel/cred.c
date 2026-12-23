@@ -38,6 +38,7 @@ struct cred *cred_new_root(void) {
         c->sc_deny[i] = 0;
     c->ns = c->ns_kids = 0;
     c->host = 0;
+    c->mnt = 0;
     return c;
 }
 
@@ -52,7 +53,7 @@ void cred_snap(struct cred *c, struct cred *out) {
     for (int i = 0; i < CRED_SC_WORDS; i++)          /* S4: = 0 */
         out->sc_deny[i] = __atomic_load_n(&c->sc_deny[i], __ATOMIC_RELAXED);
     out->ns = c->ns; out->ns_kids = c->ns_kids;     /* no reference: `c` holds it */
-    out->host = 0;                                   /* cred_dup sets it (§8.1) */
+    out->host = 0; out->mnt = 0;                     /* cred_dup sets them (§8.1) */
     spin_unlock_irqrestore(&c->lk, fl);
 }
 
@@ -66,14 +67,43 @@ static void ns_put(struct pidns *ns) {
         kfree(ns);
 }
 
-static void host_put(struct hostns *h) {
-    if (!h)
-        return;
+static int last_ref(uint32_t *refs) {
     uint64_t fl = spin_lock_irqsave(&g_host_lk);
-    uint32_t left = --h->refs;
+    uint32_t left = --*refs;
     spin_unlock_irqrestore(&g_host_lk, fl);
-    if (left == 0)
+    return left == 0;
+}
+
+static void host_put(struct hostns *h) {
+    if (h && last_ref(&h->refs))
         kfree(h);
+}
+
+void mntns_put(struct mntns *m) {
+    if (m && last_ref(&m->refs))
+        kfree(m);
+}
+
+struct mntns *cred_mnt_get(struct cred *c) {
+    if (!__atomic_load_n(&c->mnt, __ATOMIC_RELAXED))
+        return 0;                        /* a process with no view of its own */
+    uint64_t fl = spin_lock_irqsave(&g_host_lk);
+    struct mntns *m = c->mnt;
+    if (m)
+        m->refs++;
+    spin_unlock_irqrestore(&g_host_lk, fl);
+    return m;
+}
+
+int cred_mnt_set(struct cred *c, struct mntns *was, struct mntns *m) {
+    uint64_t fl = spin_lock_irqsave(&g_host_lk);
+    int ok = c->mnt == was;              /* another thread may have moved it */
+    if (ok)
+        __atomic_store_n(&c->mnt, m, __ATOMIC_RELEASE);      /* Z10 */
+    spin_unlock_irqrestore(&g_host_lk, fl);
+    if (ok)
+        mntns_put(was);                  /* this credential's reference */
+    return ok;
 }
 
 /* For a NEW process only (fork, agent spawn): it is in the namespace its
@@ -92,6 +122,9 @@ struct cred *cred_dup(struct cred *c) {
     n->host = c->host;                   /* Y3: 0 */
     if (n->host)
         n->host->refs++;
+    n->mnt = c->mnt;                     /* Z4: 0 */
+    if (n->mnt)
+        n->mnt->refs++;
     spin_unlock_irqrestore(&g_host_lk, fl);
     return n;
 }
@@ -106,6 +139,7 @@ void cred_put(struct cred *c) {
     ns_put(c->ns);
     ns_put(c->ns_kids);
     host_put(c->host);
+    mntns_put(c->mnt);
     kfree(c);
 }
 

@@ -29,6 +29,19 @@ struct pidns {
 
 struct hostns;                          /* DDR-1225 P2b: cred.c */
 
+/* DDR-1225 P3: a process's view of the file tree (vfs.c, vfs_route). Never
+ * changed once made; the count is under cred.c's g_host_lk. */
+#define MNT_ROOT_MAX 256                /* VFS_PATH_MAX */
+struct mntns {
+    uint32_t refs;
+    int      mnt;                       /* the mount the root is on when mp is -1 */
+    int8_t   mp;                        /* or the mount point (g_mp entry) it is on */
+    uint8_t  hide;                      /* bit e: mount point e is not in this view */
+    uint8_t  moved;                     /* the root moved: no mount points at all */
+    uint16_t len;                       /* of root; 0: the mount's own root */
+    char     root[MNT_ROOT_MAX];        /* the root directory on that mount */
+};
+
 struct cred {
     spinlock_t lk;
     uint32_t   refs;
@@ -43,6 +56,8 @@ struct cred {
     struct pidns *ns_kids;               /* the one its next children go into */
     struct hostns *host;                 /* DDR-1225 P2b: its hostname, 0 = the
                                           * machine's; under cred.c's g_host_lk */
+    struct mntns *mnt;                   /* DDR-1225 P3: its view of the file tree,
+                                          * 0 = the whole one; under g_host_lk */
 };
 
 /* DDR-1225 §2.3: is system call `num` refused? num is in 0..191. Lock-free:
@@ -71,6 +86,9 @@ int          cred_logs_ok(void);                 /* and it is in no namespace   
 int          cred_unshare(struct cred *c, uint32_t flags);  /* DDR-1225 P2: 0 | -EPERM | -ENOMEM */
 uint32_t     cred_host_get(struct cred *c, char *out);      /* HOST_MAX + 1 bytes; the length */
 int          cred_host_set(struct cred *c, const char *name, uint32_t len);  /* 0 | -EINVAL | -EPERM */
+struct mntns *cred_mnt_get(struct cred *c);                 /* a reference, or 0 */
+int          cred_mnt_set(struct cred *c, struct mntns *was, struct mntns *m);  /* takes m over; 0 if it is not `was` any more */
+void         mntns_put(struct mntns *m);                    /* m may be 0 */
 void         sys_cred_register(void);         /* kernel/syscall/sys_cred.c */
 
 #endif

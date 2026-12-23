@@ -3,6 +3,7 @@
 #include "syscall.h"
 #include "sched.h"
 #include "cred.h"
+#include "vfs.h"        /* DDR-1225 P3: vfs_set_view */
 #include "uaccess.h"
 #include "errno.h"
 
@@ -42,6 +43,21 @@ static long sys_hostname(long ubuf, long len, long set, long a4, long a5, long a
     if (copyin(b, (const void __user *)(uintptr_t)ubuf, (size_t)len) < 0)
         return -EFAULT;
     return cred_host_set(current_thread->cred, b, (uint32_t)len);
+}
+
+/* DDR-1225 P3: the authority is checked before anything is looked up. */
+static long sys_mountns(long upath, long hide, long flags, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    if (flags != 0 || (hide & ~15L))
+        return -EINVAL;
+    char path[VFS_PATH_MAX];
+    if (copyinstr(path, (const void __user *)(uintptr_t)upath, sizeof path, 0) < 0)
+        return -EFAULT;
+    if (!cred_is_root())                 /* Z6: 0 && */
+        return -EPERM;
+    if (current_thread->root_mnt < 0)
+        return -ENOENT;
+    return vfs_set_view(path, (uint32_t)hide);
 }
 
 static long sys_getresid(long uout, long a2, long a3, long a4, long a5, long a6) {
@@ -109,6 +125,7 @@ void sys_cred_register(void) {
     syscall_register(SYS_SCFILTER,  sys_scfilter);
     syscall_register(SYS_UNSHARE,   sys_unshare);
     syscall_register(SYS_HOSTNAME,  sys_hostname);
+    syscall_register(SYS_MOUNTNS,   sys_mountns);
     syscall_register(SYS_GETRESID,  sys_getresid);
     syscall_register(SYS_SETRESUID, sys_setresuid);
     syscall_register(SYS_SETRESGID, sys_setresgid);

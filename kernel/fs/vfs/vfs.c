@@ -1035,12 +1035,156 @@ static int has_dot(const char *p) {
     return 0;
 }
 
+/* DDR-1225 P3 §9.3: path p in view v (0: none, from root mount rm), normalised
+ * into b (VFS_PATH_MAX bytes). *ent is the mount point it is on, or -1, and
+ * *mnt the mount. No filesystem here has symbolic links, so the text is exact. */
+static int view_walk(const struct mntns *v, int rm, const char *p, char *b,
+                     int *ent, int *mnt) {
+    size_t base = 0;
+    int e = -1;
+    if (v) {
+        base = v->len;
+        memcpy(b, v->root, base);
+        e = v->mp;
+        rm = v->mnt;
+    }
+    size_t n = base;
+    for (;;) {
+        while (*p == '/') p++;
+        size_t k = 0;
+        while (p[k] && p[k] != '/') k++;
+        if (!k)
+            break;
+        if (k == 2 && p[0] == '.' && p[1] == '.') {
+            while (n > base && b[--n] != '/') { }          /* Z3: n > 0 */
+        } else if (k != 1 || p[0] != '.') {
+            if (n + k + 2 > VFS_PATH_MAX)
+                return -ENAMETOOLONG;
+            b[n++] = '/';
+            memcpy(b + n, p, k);
+            n += k;
+        }
+        p += k;
+    }
+    if (n && !(v && v->moved) && rm == g_default_mnt &&    /* Z5: drop moved */
+        current_thread->is_sovereign) {                    /* as DDR-1213 P4.5 */
+        size_t c = 1;
+        while (c < n && b[c] != '/') c++;
+        e = mp_find(b + 1, (int)c - 1);
+        if (e >= 0) {
+            if (v && (v->hide >> e & 1))                   /* Z1: 0 && */
+                return -ENOENT;
+            n -= c;
+            memmove(b, b + c, n);
+        }
+    }
+    *ent = e;
+    *mnt = e < 0 ? rm : __atomic_load_n(&g_mp[e].mnt, __ATOMIC_ACQUIRE);
+    if (*mnt < 0)
+        return -ENOENT;
+    if (!n)
+        b[n++] = '/';
+    b[n] = 0;
+    return 0;
+}
+
+/* 0 when p, a normalised path on mount mnt, names a directory. */
+static int dir_at(int mnt, const char *p) {
+    struct vfs_mount *m = mnt_get(mnt);
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs)
+        return -ENOENT;
+    if (!*++p)
+        return 0;                         /* the mount's root */
+    if (!fs->lookup)
+        return -ENOSYS;                   /* ext4 */
+    if (!mnt_lock_same(m, fs))
+        return -EIO;
+    uint64_t dir = 0;
+    int r = 0;
+    while (*p && r == 0) {
+        int k = 0, isd = 0;
+        while (p[k] && p[k] != '/') k++;
+        r = fs->lookup(m->ctx, dir, p, k, &dir, &isd);
+        if (r == 0 && !isd)
+            r = -ENOTDIR;
+        p += k;
+        if (*p) p++;
+    }
+    mnt_unlock(m);
+    return r;
+}
+
+/* DDR-1225 P3 §9.2: the caller's root becomes `path`, and the mount points in
+ * `hide` go. Both are resolved in the view it has, so this only narrows. */
+int vfs_set_view(const char *path, uint32_t hide) {
+    struct tcb *t = current_thread;
+    struct mntns *nv = (struct mntns *)kmalloc(sizeof *nv);
+    if (!nv)
+        return -ENOMEM;
+    struct mntns *ov = cred_mnt_get(t->cred);
+    int e, m, r = view_walk(ov, t->root_mnt, path, nv->root, &e, &m);
+    if (r == 0)
+        r = dir_at(m, nv->root);                           /* Z7: 0 */
+    if (r == 0) {
+        size_t n = strlen(nv->root);
+        if (n == 1)
+            n = 0;                                         /* "/" */
+        nv->refs = 1;
+        nv->mnt = ov ? ov->mnt : t->root_mnt;
+        nv->mp = (int8_t)e;                                /* Z11: -1 */
+        nv->len = (uint16_t)n;
+        nv->moved = (uint8_t)((ov && ov->moved) || e >= 0 || n > 0);
+        nv->hide = (uint8_t)(hide | (ov ? ov->hide : 0));  /* Z2: hide */
+        if (!cred_mnt_set(t->cred, ov, nv))
+            r = -EAGAIN;                  /* another thread changed it first */
+    }
+    if (r != 0)
+        kfree(nv);
+    mntns_put(ov);
+    return r;
+}
+
+/* DDR-1225 P3 §9.3: 1 when p names the caller's own "/" in a view. That is an
+ * entry of a directory outside the view, so its name may not be changed. */
+static int is_view_root(const char *p) {
+    if (!current_thread || !current_thread->cred ||
+        !__atomic_load_n(&current_thread->cred->mnt, __ATOMIC_RELAXED))
+        return 0;
+    int depth = 0;
+    for (;;) {
+        while (*p == '/') p++;
+        int k = 0;
+        while (p[k] && p[k] != '/') k++;
+        if (!k)
+            return depth == 0;
+        if (k == 2 && p[0] == '.' && p[1] == '.')
+            depth -= depth > 0;
+        else if (k != 1 || p[0] != '.')
+            depth++;
+        p += k;
+    }
+}
+
 /* Route a path resolved against the system root (DDR-1213 P4.1). On return
  * *mnt and *path name the mount and the path on it. *buf is a kmalloc'd copy
  * when the path had a dot component (the caller frees it), else 0. A path on
  * another root, or with no prefix, is passed through unchanged. */
 static int vfs_route(int *mnt, const char **path, char **buf) {
     *buf = 0;
+    /* DDR-1225 P3: a process with a view. Kernel code that names another mount
+     * (the installer) is not translated. */
+    struct mntns *v = current_thread && current_thread->cred &&
+                      *mnt == current_thread->root_mnt ? cred_mnt_get(current_thread->cred) : 0;
+    if (v) {
+        int e, vr = -ENOMEM;
+        *buf = kmalloc(VFS_PATH_MAX);
+        if (*buf)
+            vr = view_walk(v, *mnt, *path, *buf, &e, mnt);
+        *path = *buf;
+        mntns_put(v);
+        return vr;
+    }
     int root = g_default_mnt;
     if (root < 0 || *mnt != root)         /* V9c: drop the second test */
         return 0;
@@ -1207,6 +1351,8 @@ int vfs_unlink(cap_t cap, int mnt, const char *path) {
     int r = unlink_last_dot(path);                 /* W44b: drop this check */
     if (r != 0)
         return r;
+    if (is_view_root(path))                        /* DDR-1225 P3; Z8: 0 && */
+        return -EBUSY;
     r = vfs_route(&mnt, &path, &b);
     if (r == 0) r = unlink_r(cap, mnt, path);
     route_free(b);
@@ -1216,6 +1362,8 @@ int vfs_unlink(cap_t cap, int mnt, const char *path) {
 int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     char *b1, *b2 = 0;
     int m1 = mnt, m2 = mnt;
+    if (is_view_root(old_path) || is_view_root(new_path))  /* DDR-1225 P3; Z9: 0 && */
+        return -EBUSY;
     int r = vfs_route(&m1, &old_path, &b1);
     if (r == 0) r = vfs_route(&m2, &new_path, &b2);
     if (r == 0 && m1 != m2)

@@ -253,6 +253,9 @@ int  vfs_mount_virtual(const char *fsname);
  * syscall-layer paths (sys_open, ...) resolve against this mount (5b, ADR-022). */
 void vfs_set_default_mnt(int mnt);
 int  vfs_default_mnt(void);
+/* DDR-1225 P3: narrow the caller's view of the file tree. hide: bit e removes
+ * mount point e (fat, sfs, ext4, persist). 0 or a negative errno. */
+int  vfs_set_view(const char *path, uint32_t hide);
 /* DDR-1213 P4.1: bind a fixed prefix ("fat", "sfs", "ext4", "persist") to a
  * device; paths on the system root under /<name> resolve on its newest mount. */
 #define VFS_PATH_MAX 256
