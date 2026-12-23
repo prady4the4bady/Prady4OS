@@ -323,7 +323,7 @@ static void slot_wake_one(struct vblk *v) {
     uint32_t wpr = 0;
     for (struct tcb *p = 0, *e = v->slot_head; e; p = e, e = e->blk_wait_next) {
         int aged = v->ios_grants - e->blk_wait_g0 >= IOS_AGE;      /* IO3: 0 */
-        uint32_t pr = sched_eff_prio(e);                            /* IO1: 0 */
+        uint32_t pr = 0; /* MUTANT IO1: the pick ignores priority */
         int better;
         if (!w)
             better = 1;
