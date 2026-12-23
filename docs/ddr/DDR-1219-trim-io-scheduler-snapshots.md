@@ -208,6 +208,17 @@ The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. Each is 
 
 **Read results (PR #244 review, before the fix).** The last line was `tmo=`, and it counted only `-EIO`, the slot-wait and completion timeouts. [Certain] `submit()` also returns `-1` when `virtq_add` fails and when the device reports an error. Both paths free the slot and wake the next waiter, so the grant order stays right and the gate would pass with every read failed. The line is now `err=`, the number of waiters whose read returned anything but 0 or did not finish. This is a stricter check. No failing run showed it; it was found by review.
 
+**Cleanup after a failed read (second PR #244 review, before the fix).** [Certain] from the code, on `46216cb`:
+
+1. When a read times out, `submit()` keeps its slot (`used` and `orphan` stay 1), because the device still owns the slot's header, status byte and bounce buffer (DDR-1208 D2). The probe's cleanup cleared `used` on all 8 slots without looking at `orphan`. The next arm's first reader would then reuse memory the device can still write, and the late completion would free that slot under it.
+2. A reader that had not finished by the arm's deadline kept its entry in the probe's table, which the next arm fills again.
+3. A real-time reader kept its class. A kernel thread that returns is never reaped, so each one stays counted in `g_rt_threads`, and every later timer tick takes the real-time path.
+4. The trace recorded grants on every disk, not only on the probe's.
+
+The gate is already red in cases 1 and 2 (`err=` is not 0), so they do not hide a failure; they damage the rest of that boot. Case 4 could make a good run red.
+
+The probe now takes the 8 slots only if none is in use or orphaned, and otherwise the arm does not run. During an arm only slot 0 carries real requests, so the cleanup frees slots 1 to 7 and leaves slot 0 to its last reader, or to the late completion. If an arm could not start, or one of its readers has not finished, no further arm runs: its line is missing and `err=` is not 0. A real-time reader returns to `SCHED_OTHER` before it reports that it is done. `slot_wake_one` records a grant only for the probe's disk.
+
 ### 7.4 Mutants (P2), each on its own arm
 
 | Mutant | Change | Target arm |
@@ -237,6 +248,7 @@ On today's tree (strict FIFO), with the probe and its trace added but `slot_wake
   - `SCHED_DEADLINE` and kmutex-inherited priority. Both reach the pick only through `sched_eff_prio`, which DDR-1188's gates cover.
   - A waiter whose priority changes while it waits: the pick reads the key when it picks.
   - NVMe and AHCI, which have no slot wait list.
+  - The probe's cleanup after a timed-out or unfinished read, and its trace ignoring other disks. Each needs a device that stalls, or a second busy disk; the gate's own disks do neither.
 - `IOS_AGE` is 4. It is a fixed constant, not a tunable.
 
 ### 7.7 Stop-list check
