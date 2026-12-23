@@ -275,3 +275,34 @@ Each mutant lands on a different arm. A1 also turns D3, D9 and D10 red; its own 
   - ext4 is narrowed by item 11 and builds none of those ops in P1.
   - The new-directory case of item 2. No arm creates through a missing directory as non-root.
 - Every limit in §6 stands.
+
+## 10. Amendment 2: the DDR-1219 calls and the owner checks (before the code)
+
+DDR-1219 adds three ways into a filesystem that §3.2 does not list. Read on the merge `bb3acc04`:
+
+| Call | What a non-root process can do without a check |
+|---|---|
+| `SYS_SNAPSHOT` open | Read an old version of any file in the SFS root directory, whatever its mode: `open_snap_r` never calls `dac_walk` |
+| `SYS_SNAPSHOT` create | Pin every block of the volume. Nothing in V1 deletes a snapshot, so this is a way to fill the disk, and 16 calls use up every slot |
+| `SYS_FSTRIM` | Discard every free run of a volume |
+
+None of this is on `dev/phase1`: C3.1's checks and these calls first meet on this branch.
+
+1. **All three need euid 0**, checked in the VFS after the capability check, and return `-EPERM` otherwise. This matches the rule for `SYS_FCHOWN` in P1. Snapshot list stays open: it returns ids only.
+2. **Why snapshot open is refused rather than checked.** The old version carries its own mode and owner, but the live file may since have been made private. Allowing a read by the old mode would undo that. Refusing is the stricter rule and can be relaxed later. It is recorded as a limit.
+3. **Arms**, after D13, with a file `/sfs/dacsnap` (0600, 0:0) and a snapshot, both made as uid 0:
+
+| Arm | Shows | Expected line | On the unfixed tree |
+|---|---|---|---|
+| D14 | snapshot create as uid 1000 | `PRADYOS_DAC_D14 r=-1 .` | an id above 0 |
+| D15 | opening `/sfs/dacsnap` from the snapshot as uid 1000 | `PRADYOS_DAC_D15 root=0 r=-1 .` | `r=0` |
+| D16 | `SYS_FSTRIM` on `/sfs` as uid 1000 | `PRADYOS_DAC_D16 r=-1 .` | the driver's answer: a count, or `-ENOSYS` (-38) |
+
+   `root=0` in D15 is the same open made as uid 0 before the drop. It shows that the name and the id are good, so `r=-1` can only be the refusal.
+
+4. **Mutants**, each removing one check: A11 (create, D14), A12 (open, D15), A13 (trim, D16).
+5. **The durable audit log is not affected.** Its flusher opens through `vfs_open_as`, which makes no owner check, so `SYS_SYNC` from a non-root process still writes the log. `/persist/AUDIT.LOG` is created 0644 root-owned: a non-root process can read it and cannot change it. That is recorded here as a limit, for C3.2 to decide.
+6. **Pack count.** With the DDR-1219 and DDR-1221 probes merged in, smoke-probepack's exact count is `n=20` (item 18 of Amendment 1).
+7. **Size.** On `bb3acc04` the `LOCKDEP=1` build is 1,897,024 B, 3,520 B under the 1,900,544 B gate. The next DDR-1215 batch (§6 there, approved in its §10 item 1) goes in before any chunk after C3.1 that adds kernel code.
+
+QEMU (TCG) only, not verified on real hardware.
