@@ -88,8 +88,9 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | io_uring (read/write, aligned ring) | partial | `smoke-sysiouring` | Batched I/O; no FSYNC/OPENAT/eventfd/chaining, index fields inert |
 | FAT32 r/w | gated | `smoke-fs`, `smoke-fs-rw`, `smoke-fat32-multicluster` | Boot volume, user binaries |
 | SFS (B+tree, dirs, unlink, GC, persistence, LZ4, journal) | gated | `smoke-sfs-*`, `smoke-fs-sfs-rw`, `smoke-mkfs-sfs` | Native filesystem and root |
-| SFS large files (>16 KiB from ring 3) | not started | none | DDR-1100: blocked on staging chunk and `inline_extents[4]` |
-| ext4 read / write | partial | `smoke-fs-ext4` (read) | Read Linux disks; write not started |
+| SFS large files (past four extents) | gated | `smoke-vfs-bigwrite`, `smoke-fs-sfs-rw` | #214, DDR-1217 P1; the on-disk free tree (P2) waits for the operator |
+| TRIM on SFS (`SYS_FSTRIM`, virtio-blk discard) | gated | `smoke-trim`, `smoke-fs-sfs-rw` | #238, DDR-1219 P1; gives freed space back to the disk |
+| ext4 read / write (journaled) | partial | `smoke-fs-ext4` (read), `smoke-fs-ext4w` (write) | Read and write Linux disks; DDR-1218 §12.4 is open, BIGALLOC volumes stay read-only |
 | virtio-blk multi-queue, MSI-X, integrity | gated | `smoke-blkmq`, `smoke-blk-integrity`, `smoke-msixap` | Disk I/O |
 | virtio-blk: a timed-out request keeps its memory with the device (per-slot bounce buffers; a timed-out slot is held until its late completion) (DDR-1208) | gated (emulated-verified; not verified on real hardware) | `smoke-vblklate` Q, B | A caller may free its buffer after `-EIO`; a late completion cannot write into reused memory |
 | AHCI, NVMe (poll mode) | gated | `smoke-ahci`, `smoke-nvme` | Real SATA / NVMe disks; NVMe completion IRQ deferred |
@@ -145,7 +146,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Agent executes its approved write (reads it back) | gated | `smoke-aether` | Agent does the work it was approved for |
 | Audit chain, tamper detection, cursor drain | gated | `smoke-auditchain`, `smoke-auditchain-tamper`, `smoke-shell` (audit) | Tamper-evident record |
 | Signed audit head (ML-DSA-44, per-install key) | gated | `smoke-ledger`, `smoke-install` | Off-box verification |
-| Durable on-disk audit log | not started | none | Blocked on the SFS large-file ceiling |
+| Durable on-disk audit log | not started | none | DDR-1221 on branch `c23-auditlog-p1`, not merged |
 | Signed goals (AGS, Ed25519) | gated | `smoke-ags` | Goal integrity |
 | Capabilities incl. CAP_OCR/SCENE/NET_BROWSE at submission | gated | `smoke-domcap`, `smoke-invariants` | Least privilege |
 | Egress allowlist, privacy mode (connect + I/O), egress audit | gated | `smoke-netallow`, `smoke-capnet`, `smoke-privacy-netfilter`, `smoke-egress-audit`, `smoke-sovereign-egress` | Agents reach only approved hosts |

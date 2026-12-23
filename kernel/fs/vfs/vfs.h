@@ -215,6 +215,10 @@ struct vfs_fs_ops {
 
 void vfs_register(const struct vfs_fs_ops *ops);
 int  vfs_mount(unsigned blk_index);    /* probe drivers on a disk -> mount id >= 0, or -1 */
+/* DDR-1223: the disk's live mount if it has one, else vfs_mount. The caller does
+ * not own a shared mount and must not unmount it. vfs_mounts_on: live mounts. */
+int  vfs_mount_shared(unsigned blk_index);
+int  vfs_mounts_on(unsigned blk_index);
 
 /* DDR-890 (item 40): mount a block-device-less filesystem BY NAME. Named rather
  * than probed, because every virtual filesystem would accept a NULL device and
