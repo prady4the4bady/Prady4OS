@@ -3,6 +3,7 @@
  * SYS_INPUT_POLL drains the PS/2 keyboard ring into a user buffer (non-blocking).
  * A ring-3 reader polls it, yielding between calls.
  */
+#include "cred.h"
 #include "syscall.h"
 #include "uaccess.h"
 #include "errno.h"
@@ -18,6 +19,8 @@ struct mouse_state { int32_t x, y; uint32_t buttons; int32_t wheel; };
 static long sys_input_poll(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a3; (void)a4;
+    if (!cred_is_root())
+        return -EPERM;                       /* DDR-1222 A4 */
     int max = (int)a2;
     if (max <= 0)
         return 0;
@@ -39,6 +42,8 @@ static long sys_input_poll(long a1, long a2, long a3, long a4, long a5, long a6)
 static long sys_key_poll(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a3; (void)a4;
+    if (!cred_is_root())
+        return -EPERM;                       /* DDR-1222 A4 */
     int max = (int)a2;
     if (max <= 0)
         return 0;
@@ -72,6 +77,8 @@ uint32_t sys_mouse_poll_btn_count(void) { return __atomic_load_n(&g_mouse_poll_b
 static long sys_mouse_poll(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a2; (void)a3; (void)a4;
+    if (!cred_is_root())
+        return -EPERM;                       /* DDR-1222 A4 */
     __atomic_add_fetch(&g_mouse_polls, 1, __ATOMIC_RELAXED);
     struct mouse_state ms;
     int x, y;

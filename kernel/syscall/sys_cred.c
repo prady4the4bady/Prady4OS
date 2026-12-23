@@ -6,6 +6,13 @@
 #include "uaccess.h"
 #include "errno.h"
 
+/* DDR-1222 A4 item 2: shared devices and the logs are euid 0 only. */
+int cred_is_root(void) {
+    struct cred s;
+    cred_snap(current_thread->cred, &s);
+    return s.euid == 0;                              /* A16: 1 */
+}
+
 static long sys_getresid(long uout, long a2, long a3, long a4, long a5, long a6) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     struct cred s;

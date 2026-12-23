@@ -1907,6 +1907,17 @@ void sched_fork_snap_take(struct tcb *t) {
     t->fork_snap.r14 = pc->u_r14;  t->fork_snap.r15 = pc->u_r15;
 }
 
+/* DDR-1222 A4 item 3: a new process can already be found by number, so its
+ * credential changes under the ring lock; the old one is freed after. Takes
+ * over the caller's reference to `nc`. */
+void sched_swap_cred(struct tcb *t, struct cred *nc) {
+    uint64_t fl = irq_save();
+    struct cred *old = t->cred;
+    t->cred = nc;
+    irq_restore(fl);
+    cred_put(old);
+}
+
 struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
                                     const struct usnap *snap) {
     /* DDR-1212: the child's registers come from `snap`, the parent's own copy,
@@ -1970,10 +1981,8 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
         struct cred *nc = 0;
         int bad = cap_fork(parent->caps, t->caps) != 0 || fd_clone(parent, t) != 0 ||
                   !(nc = cred_dup(parent->cred));  /* DDR-1222 P1a: a copy */
-        if (nc) {                                  /* A1 item 16: on success too */
-            cred_put(t->cred);
-            t->cred = nc;
-        }
+        if (nc)                                    /* A1 item 16: on success too */
+            sched_swap_cred(t, nc);
         if (bad || !(cm = mm_create(child_cr3))) {
             sched_destroy(t);
             t = 0;
@@ -2045,9 +2054,8 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
     t->caps = parent->caps;
     /* DDR-1222 P1a: and one credential, so a setresuid by any thread holds
      * for the whole process at once. */
-    cred_put(t->cred);
     cred_get(parent->cred);              /* A9: cred_dup(parent->cred) */
-    t->cred = parent->cred;
+    sched_swap_cred(t, parent->cred);
     /* §3.1: the shared address space. cr3 is the cached copy (tlb_shoot and the
      * context switch read it); both threads now hold the same value.
      * Joined under the topology lock, the same lock sched_exit's group-kill
@@ -4057,10 +4065,14 @@ int sched_user_pid_snap(uint32_t pid, struct sched_user_snap *out) {
 }
 
 int sched_signal_user_pid(uint32_t pid, int sig) {
+    struct cred me;
+    cred_snap(current_thread->cred, &me);
     uint64_t fl = irq_save();
     struct tcb *t = find_user_pid_locked(pid);
     int rc = -ESRCH;
-    if (t) {
+    if (t && !cred_may_signal(&me, t->cred)) {      /* A15: && 0; DDR-1222 A4 */
+        rc = -EPERM;
+    } else if (t) {
         sig_raise(t, sig, (int32_t)current_thread->pid, SI_USER, 0);  /* DDR-1174: atomic */
         rc = 0;
     }

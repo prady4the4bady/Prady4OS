@@ -254,7 +254,8 @@ USER_SCF_SRC    := user/scftest.c        # DDR-1225 P1: the system call filter
 USER_SCF_ELF    := build/scftest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
 # NAME=ELF; NAME is the pin name main.c's probe_spawn() asks for.
-PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
+# Deferred (=): some of the names below are defined further down.
+PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   sha512test=$(USER_SHA512_ELF) aeadtest=$(USER_AEAD_ELF) ed25519test=$(USER_ED25519_ELF) \
   sha256test=$(USER_SHA256_ELF) shaketest=$(USER_SHAKE_ELF) mldsatest=$(USER_MLDSA_ELF) \
   e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF) e4wtest3=$(USER_E4W3_ELF) \
@@ -263,7 +264,10 @@ PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   snaptest1=$(USER_SNAP1_ELF) snaptest2=$(USER_SNAP2_ELF) \
   audittest1=$(USER_AUD1_ELF) audittest2=$(USER_AUD2_ELF) \
   dactest=$(USER_DAC_ELF) scftest=$(USER_SCF_ELF) \
-  dmnttest=$(USER_DMNT_ELF)
+  dmnttest=$(USER_DMNT_ELF) \
+  vfstest=$(USER_VFS_ELF) agstest=$(USER_AGS_ELF) privacynettest=$(USER_PRIVNET_ELF) \
+  ftrunctest=$(USER_FTRUNC_ELF) auditchaintest=$(USER_ACH_ELF) \
+  dnstest1=$(USER_DNS1_ELF) dnstest2=$(USER_DNS2_ELF) dnstest3=$(USER_DNS3_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -4644,7 +4648,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=22\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=30\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"
@@ -5383,14 +5387,14 @@ smoke-vfs: $(IMG) fat-image sfs-image ext4-image
 # DDR-1222 §9.3: credentials and discretionary access checks (C3.1 P1). One
 # boot; the probe prepares /sfs/dac as uid 0, drops to 1000:1000 and tries
 # each case. D1-D16; mutants A1-A13, each on its own arm.
-DAC_SENT := PRADYOS_DAC_D1 r=1000,1000,1000 .\nPRADYOS_DAC_D1G g=1000,1000,1000 .\nPRADYOS_DAC_D2 r=-13 .\nPRADYOS_DAC_D3 rd=0 wr=-13 .\nPRADYOS_DAC_D4 wr=0 .\nPRADYOS_DAC_D5 uid=1000 gid=1000 .\nPRADYOS_DAC_D6 r=-1 .\nPRADYOS_DAC_D7 r=-1 .\nPRADYOS_DAC_D8 r=-1 .\nPRADYOS_DAC_D9 r=-13 .\nPRADYOS_DAC_D10 grp=0 oth=-13 .\nPRADYOS_DAC_D11 t=1000 .\nPRADYOS_DAC_D12 c=1000 .\nPRADYOS_DAC_D13 old=022 mode=0100600 .\nPRADYOS_DAC_D14 r=-1 .\nPRADYOS_DAC_D15 root=0 r=-1 .\nPRADYOS_DAC_D16 r=-1 .\nPRADYOS_DAC_DONE .
+DAC_SENT := PRADYOS_DAC_D1 r=1000,1000,1000 .\nPRADYOS_DAC_D1G g=1000,1000,1000 .\nPRADYOS_DAC_D2 r=-13 .\nPRADYOS_DAC_D3 rd=0 wr=-13 .\nPRADYOS_DAC_D4 wr=0 .\nPRADYOS_DAC_D5 uid=1000 gid=1000 .\nPRADYOS_DAC_D6 r=-1 .\nPRADYOS_DAC_D7 r=-1 .\nPRADYOS_DAC_D8 r=-1 .\nPRADYOS_DAC_D9 r=-13 .\nPRADYOS_DAC_D10 grp=0 oth=-13 .\nPRADYOS_DAC_D11 t=1000 .\nPRADYOS_DAC_D12 c=1000 .\nPRADYOS_DAC_D13 old=022 mode=0100600 .\nPRADYOS_DAC_D14 r=-1 .\nPRADYOS_DAC_D15 root=0 r=-1 .\nPRADYOS_DAC_D16 r=-1 .\nPRADYOS_DAC_D17 ok=1 .\n[aether] agent spawned by euid=1000 child euid=1000 .\nPRADYOS_DAC_D18 root=-1 agent=-1 own=0 st=7 .\nPRADYOS_DAC_D19 root=0 n=8 .\nPRADYOS_DAC_DONE .
 smoke-dac: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/dac.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=dac \
 	EXTRA_SENTINEL="$$(printf '$(DAC_SENT)')" \
 	FORBIDDEN_SENTINEL="$$(printf 'DACTEST FAIL\ndac probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[dac] PASS: D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D13 D14 D15 D16"
+	@echo "[dac] PASS: D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D13 D14 D15 D16 D17 D18 D19"
 
 # DDR-1225 P1: the system call filter. The arms are in the DDR's section 2.5.
 SCF_SENT := PRADYOS_SCF_F0 r=0 ok=1 st=0 .\nPRADYOS_SCF_F1 r=-1 kept=1 .\nPRADYOS_SCF_F2 again=0 r=-1 .\nPRADYOS_SCF_F3 n=2 wr=-1 rd=4 pipe=0 .\nPRADYOS_SCF_F4 r=-1 .\nPRADYOS_SCF_F5 before=1 after=-1 st=0 .\nPRADYOS_SCF_F6 ctl=1 n=0 st=0 .\nPRADYOS_SCF_F7 st=7 .\nPRADYOS_SCF_DONE .

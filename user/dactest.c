@@ -20,6 +20,9 @@
 #ifndef SYS_GETRESID
 #define SYS_GETRESID 139
 #endif
+#ifndef SYS_SPAWN_AGENT
+#define SYS_SPAWN_AGENT 35
+#endif
 #ifndef SYS_SETRESUID
 #define SYS_SETRESUID 140
 #endif
@@ -40,6 +43,9 @@
 #endif
 #ifndef SYS_SNAPSHOT
 #define SYS_SNAPSHOT 138       /* (path, op, arg): 0 create, 1 list, 2 open */
+#endif
+#ifndef SYS_KILL_AGENT
+#define SYS_KILL_AGENT 36
 #endif
 #ifndef SYS_THREAD_CREATE
 #define SYS_THREAD_CREATE 110
@@ -148,6 +154,21 @@ static long try_open(const char *path, long flags) {
     return fd;
 }
 
+/* D19: how many of the eight shared-device and log calls return -EPERM. The
+ * arguments ask for nothing, so the calls that are let through do no harm. */
+static long refused(void) {
+    long n = 0;
+    n += nsi(46, 0, 0, 0) == -1;              /* SYS_INPUT_POLL   */
+    n += nsi(96, 0, 0, 0) == -1;              /* SYS_KEY_POLL     */
+    n += nsi(47, 0, 0, 0) == -1;              /* SYS_MOUSE_POLL   */
+    n += nsi(44, 0, 0, 0) == -1;              /* SYS_FB_MAP       */
+    n += nsi(45, 0, 0, 0) == -1;              /* SYS_FB_FLUSH     */
+    n += nsi(52, -1, 0, 0) == -1;             /* SYS_SURFACE_CMAP */
+    n += nsi(73, 0, 0, 0) == -1;              /* SYS_DMESG        */
+    n += nsi(37, 0, 0, 0) == -1;              /* SYS_READ_AUDIT   */
+    return n;
+}
+
 /* D11: the thread waits until the main thread has dropped (word 1), then
  * reads its own credentials into word 2. */
 __attribute__((noreturn, force_align_arg_pointer))
@@ -194,6 +215,21 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void dac_main(void) {
         nsi(SYS_CLOSE, sroot, 0, 0);
         sroot = 0;
     }
+
+    /* D18: a child that stays uid 0 and exits 7 when a byte arrives. */
+    int go[2];
+    if (nsi(SYS_PIPE, (long)go, 0, 0) != 0)
+        fail("pipe ", 18);
+    long rootkid = nsi(SYS_FORK, 0, 0, 0);
+    if (rootkid == 0) {
+        char b = 0;
+        nsi(SYS_READ, go[0], (long)&b, 1);
+        nsi(SYS_EXIT, b == 'g' ? 7 : 8, 0, 0);
+        for (;;) { }
+    }
+    if (rootkid < 0)
+        fail("fork ", rootkid);
+    long refroot = refused();                 /* D19, as uid 0 */
 
     /* D11's thread: a stack of four pages, its words at the bottom. */
     long stk = nsi6(SYS_MMAP, 0, 4 * 4096, 3, 0x22, -1, 0);
@@ -283,6 +319,25 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void dac_main(void) {
     }
     say("PRADYOS_DAC_D15 root=", sroot, " r=", sv, 0, 0, 0, 0);
     say("PRADYOS_DAC_D16 r=", nsi(SYS_FSTRIM, (long)"/sfs", 0, 0), 0, 0, 0, 0, 0, 0);
+    /* D17 (A3): no roster slot (-1). The child's euid is in the kernel's line. */
+    say("PRADYOS_DAC_D17 ok=", nsi(SYS_SPAWN_AGENT, 0, (long)"test", -1) > 0, 0, 0, 0, 0, 0, 0);
+
+    /* D18 (A4): both kill calls against a uid 0 process, then our own child. */
+    long k0 = nsi(SYS_KILL, rootkid, 9, 0);
+    long k1 = nsi(SYS_KILL_AGENT, rootkid, 0, 0);
+    pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0)
+        for (;;) nap(50);
+    if (pid < 0)
+        fail("fork ", pid);
+    long k2 = nsi(SYS_KILL, pid, 9, 0);
+    if (k2 == 0)
+        nsi(SYS_WAIT4, pid, (long)&st, 0);
+    nsi(SYS_WRITE, go[1], (long)"g", 1);
+    st = -1;
+    nsi(SYS_WAIT4, rootkid, (long)&st, 0);
+    say("PRADYOS_DAC_D18 root=", k0, " agent=", k1, " own=", k2, " st=", st);
+    say("PRADYOS_DAC_D19 root=", refroot, " n=", refused(), 0, 0, 0, 0);
 
     say("PRADYOS_DAC_DONE", NONE, 0, 0, 0, 0, 0, 0);
     nsi(SYS_EXIT, 0, 0, 0);

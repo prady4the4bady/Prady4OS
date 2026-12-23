@@ -155,3 +155,14 @@ void cred_sc_filter(struct cred *c, const uint64_t *allow) {
     for (int i = 0; i < CRED_SC_WORDS; i++)          /* S2: a plain store */
         __atomic_fetch_or(&c->sc_deny[i], d[i], __ATOMIC_ACQ_REL);
 }
+
+/* DDR-1222 A4 item 1, the POSIX rule. `me` is a snapshot of the caller's; the
+ * caller holds the lock that keeps `to` alive. */
+int cred_may_signal(const struct cred *me, struct cred *to) {
+    if (me->euid == 0)
+        return 1;
+    struct cred t;
+    cred_snap(to, &t);
+    return me->ruid == t.ruid || me->ruid == t.suid ||
+           me->euid == t.ruid || me->euid == t.suid;
+}

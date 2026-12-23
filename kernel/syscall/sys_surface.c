@@ -5,6 +5,7 @@
  * same shared-physical model as SYS_FB_MAP, so the compositor composites straight
  * from the client's pixels with no copy. Bounded table of 16 surfaces.
  */
+#include "cred.h"
 #include "syscall.h"
 #include "sched.h"
 #include "mm.h"           /* DDR-1181 */
@@ -353,6 +354,8 @@ static long sys_surface_getkey(long a1, long a2, long a3, long a4, long a5, long
 static long sys_surface_cmap_locked(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a2; (void)a3; (void)a4;
+    if (!cred_is_root())
+        return -EPERM;                       /* DDR-1222 A4 */
     return sys_surface_map_ro((int)a1);
 }
 
