@@ -3226,8 +3226,8 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[dmount] PASS: B0 B1 B2 B3"
 
-# DDR-1224: boot must not touch disks it does not own. The ISO boots twice with
-# disks that are not test fixtures (no marker); their sha256 must not change.
+# DDR-1224: boot must not touch disks it does not own. The ISO boots three times
+# with disks that are not test fixtures (no marker, or one that says 0); their sha256 must not change.
 # Boot 1, four disks:
 #   d0  a pattern with a partition-table signature  (was: sector 4095 overwritten)
 #   d1  the FAT32 image smoke-fs mounts             (was: root, /KOUT.TXT written)
@@ -3236,7 +3236,9 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 #       driver's self-test)
 # Boot 2, one disk:
 #   d3  a whole-disk ext4: sector 0 is zero, so it looks blank (was: root)
-# User space must come up on the RAM root in both boots; without that the hashes
+# Boot 3, one disk, with the marker passed as 0, which must not count:
+#   d5  a pattern with a partition-table signature
+# User space must come up on the RAM root in every boot; without that the hashes
 # would match on a kernel that never reached the disk code. The generators
 # truncate their output, so every run starts from fresh images.
 # Each log is emptied before its boot: the wait loop would otherwise find the
@@ -3246,6 +3248,7 @@ own_drv = -drive if=none,format=raw,file=$(OWN_D)/$(1).img,id=$(1) -device virti
 OWN_DRV4 = $(call own_drv,d0) $(call own_drv,d1) $(call own_drv,d2) \
     -drive if=none,format=raw,file=$(OWN_D)/d4.img,id=d4 -device nvme,serial=OWNER,drive=d4
 OWN_DRV1 = $(call own_drv,d3)
+OWN_DRV0 = $(call own_drv,d5) -fw_cfg name=opt/org.pradyos/testdisks,string=0
 define OWN_BOOT
 : > $(OWN_D)/$(1).log; timeout 170 qemu-system-x86_64 -machine q35 -cdrom $(ISO_IMG) -boot d $(2) \
     -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
@@ -3262,16 +3265,18 @@ smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
 	@mkdir -p $(OWN_D)
 	@yes 'OWNER DATA, NOT A TEST FIXTURE' | head -c 4194304 > $(OWN_D)/d0.img
 	@printf '\125\252' | dd of=$(OWN_D)/d0.img bs=1 seek=510 conv=notrunc status=none
+	@cp $(OWN_D)/d0.img $(OWN_D)/d5.img
 	@cp $(FAT_IMG) $(OWN_D)/d1.img
 	@$(MKFS_SFS) $(OWN_D)/d2.img --blocks 4096
 	@cp $(EXT4W_IMG) $(OWN_D)/d3.img
 	@yes 'OWNER NVME DATA, NOT A TEST FIXTURE' | head -c 4194304 > $(OWN_D)/d4.img
 	@[ "$$(head -c 512 $(OWN_D)/d3.img | tr -d '\000' | wc -c)" = 0 ] || { echo "[ownerdisk] FAIL: d3's sector 0 is not zero, so U4 would test nothing"; exit 1; }
-	@cd $(OWN_D) && sha256sum d0.img d1.img d2.img d3.img d4.img > before.sha
+	@cd $(OWN_D) && sha256sum d0.img d1.img d2.img d3.img d4.img d5.img > before.sha
 	@$(call OWN_BOOT,boot1,$(OWN_DRV4))
 	@$(call OWN_BOOT,boot2,$(OWN_DRV1))
-	@# U1, U4: the disks' contents. Reported per disk, so a mutant names its own.
-	@bad=0; cd $(OWN_D) && for d in 0 1 2 3 4; do \
+	@$(call OWN_BOOT,boot3,$(OWN_DRV0))
+	@# U1, U4, U5: the disks' contents. Reported per disk, so a mutant names its own.
+	@bad=0; cd $(OWN_D) && for d in 0 1 2 3 4 5; do \
 	    if grep "d$$d.img" before.sha | sha256sum -c --status; then echo "[ownerdisk] disk $$d unchanged"; \
 	    else echo "[ownerdisk] FAIL: disk $$d was written"; bad=1; fi; done; exit $$bad
 	@# U2: the kernel saw the disks and chose a RAM root.
@@ -3281,10 +3286,11 @@ smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
 	@grep -aqF '[fs] mounted sfs on blk4' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: root is not blk4"; grep -a 'mounted' $(OWN_D)/boot1.log; exit 1; }
 	@grep -aqF '[ramdisk] blank disk blk0' $(OWN_D)/boot2.log || { echo "[ownerdisk] FAIL U4: disk not taken as blank"; tail -20 $(OWN_D)/boot2.log; exit 1; }
 	@grep -aqF '[fs] mounted sfs on blk1' $(OWN_D)/boot2.log || { echo "[ownerdisk] FAIL U4: root is not blk1"; grep -a 'mounted' $(OWN_D)/boot2.log; exit 1; }
-	@# U3, U4: the self-tests ran on the RAM scratch disk, and user space came up.
-	@for b in boot1 boot2; do for p in 'byte-exact OK' PRISM_READY 'aetherd:' PRADYOS_AGENT_DONE; do \
+	@grep -aqF '[root] RAM root, disks not ours: blk=1 scratch blk=2 .' $(OWN_D)/boot3.log || { echo "[ownerdisk] FAIL U5: no RAM root"; tail -20 $(OWN_D)/boot3.log; exit 1; }
+	@# U3, U4, U5: the self-tests ran on the RAM scratch disk, and user space came up.
+	@for b in boot1 boot2 boot3; do for p in 'byte-exact OK' PRISM_READY 'aetherd:' PRADYOS_AGENT_DONE; do \
 	    grep -aqF "$$p" $(OWN_D)/$$b.log || { echo "[ownerdisk] FAIL $$b: no '$$p'"; tail -30 $(OWN_D)/$$b.log; exit 1; }; done; done
-	@echo "[ownerdisk] PASS: U1 U2 U3 U4"
+	@echo "[ownerdisk] PASS: U1 U2 U3 U4 U5"
 
 # DDR-770: a host-provisioned SFS ROOT image carrying the real /etc/aether/config
 # (nested-dir provisioning, DDR-769). The kernel roots the AETHER daemon here
@@ -4577,7 +4583,7 @@ smoke-blkslot: $(IMG) fat-image sfs-image
 	@dd if=/dev/zero of=build/blkslot.img bs=1M count=1 status=none
 	SERIAL_LOG=$(CURDIR)/build/gatelogs/blkslot.log KEEP_SERIAL=1 \
 	TIMEOUT_S=120 QEMU_PROBES=blkslotwait,iosched QEMU_BLKSCRATCH=1 QEMU_NO_EXT4=1 \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=1 notblocked=0\nPRADYOS_IOS_I1 order=0,1,2 .\nPRADYOS_IOS_I0 order=3,1,4,0,2 .\nPRADYOS_IOS_I2 order=1,2,3,4,0,5 .\nPRADYOS_IOS clean=1 tmo=0 .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=1 notblocked=0\nPRADYOS_IOS_I1 order=0,1,2 .\nPRADYOS_IOS_I0 order=3,1,4,0,2 .\nPRADYOS_IOS_I2 order=1,2,3,4,0,5 .\nPRADYOS_IOS clean=1 err=0 .')" \
 	FORBIDDEN_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=0\nPRADYOS_IOS FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@l=$$(grep -ao 'PRADYOS_BLKSLOT clean=[0-9]* notblocked=[0-9]* t9=[0-9]*' build/gatelogs/blkslot.log | tail -1); \
@@ -5366,7 +5372,7 @@ smoke-pagecache: $(IMG) fat-image sfs-image
 # not a stale copy's 0); O4 a forked child's close leaves the parent's
 # description usable. Mutants V1 (fork copies), V2 (dup2 copies), V3 (the
 # first close frees) each turn their own arm red.
-VFS_SENT := PRADYOS_VFS_M1 ok=1 sfs=1 fat=1\nPRADYOS_VFS_M2 r=-18 kept=1\nPRADYOS_VFS_M3 ok=1 up=1 over=1\nPRADYOS_VFS_M3B up2=1\nPRADYOS_VFS_M3C dbl=1 hops=1\nPRADYOS_VFS_M5 r=-2\nPRADYOS_VFS_W5 r=-30\nPRADYOS_VFS_O1 off1=2 off2=2 len=2\nPRADYOS_VFS_O1D ab\nPRADYOS_VFS_O2 off=2 len=2 saw=1\nPRADYOS_VFS_O2D cp\nPRADYOS_VFS_O3 seek=0 got=100 same=1\nPRADYOS_VFS_O4 st=0 seek=0 rd=3 same=1\nPRADYOS_VFS_O4W wr=1 close=0\nPRADYOS_VFS_I1 unlink=0 got=8192 same=1\nPRADYOS_VFS_I2F unlink=0 old=1 new=1\nPRADYOS_VFS_I3 used=16 held=1 same=1\nPRADYOS_VFS_I4 grow=4096 got=4 same=1\nPRADYOS_VFS_I4B trunc=0 got=8 same=1\nPRADYOS_VFS_I7 size1=0 size2=0 rd=0\nPRADYOS_VFS_I11 got=8192 same=1 used=16\nPRADYOS_VFS_I13 rename=0 fd=1 b=1 a=1\nPRADYOS_VFS_I14 dirty0=1 dirty1=1 got=8192 same=1\nPRADYOS_VFS_D1 ok=1 bad=0\nPRADYOS_VFS_D2 miss=1 made=1 open=1\nPRADYOS_VFS_D3 rename=0 held=1 a=1\nPRADYOS_VFS_L4 r=-1 .\nPRADYOS_VFS_FL1F ex=-11 sh=-11 after=0\nPRADYOS_VFS_W4 r=-1 mode=0100644\nPRADYOS_VFS_DONE\nPRADYOS_VFS_I1B unlink=0 got=16384 same=1\nPRADYOS_VFS_I2S unlink=0 old=1 new=1\nPRADYOS_VFS_I5 size1=0 size2=0 rd=0\nPRADYOS_VFS_I6 ok=1 bad=0\nPRADYOS_VFS_D1S ok=1 bad=0\nPRADYOS_VFS_D2S miss=1 made=1 open=1\nPRADYOS_VFS_D3S rename=0 held=1 a=1\nPRADYOS_VFS_M4 r=-2\nPRADYOS_VFS_D4S r=-17 keep=1\nPRADYOS_VFS_L1 link=0 na=2 nb=2 same=1 .\nPRADYOS_VFS_L2 unlink=0 rd=1 n=1 .\nPRADYOS_VFS_L3 unlink=0 freed=1 .\nPRADYOS_VFS_L5 miss=1 link=0 open=1 .\nPRADYOS_VFS_L6 size=0 n=2 .\nPRADYOS_VFS_L7 got=1 .\nPRADYOS_VFS_L8 n=1 freed=1 .\nPRADYOS_VFS_L9 rename=0 a=1 b=1 n=2 .\nPRADYOS_VFS_FL1 ex=-11 sh=-11 after=0\nPRADYOS_VFS_FL2 sh1=0 sh2=0 ex=-11\nPRADYOS_VFS_FL3 un=0 other=0\nPRADYOS_VFS_FL4 other=0\nPRADYOS_VFS_FL5 woke=1\nPRADYOS_VFS_FL6 mid=-11 tail=0 gl=1\nPRADYOS_VFS_FL7 child=0\nPRADYOS_VFS_FL8 hole=0 left=-11 right=-11\nPRADYOS_VFS_FL9 dl=-35\nPRADYOS_VFS_FL10 after=0\nPRADYOS_VFS_FL11 r=-4\nPRADYOS_VFS_FL12 fl=0 px=0\nPRADYOS_VFS_FL13 child=-11 thr=0\nPRADYOS_VFS_FL14 got=0\nPRADYOS_VFS_FL15 held=-11 after=0\nPRADYOS_VFS_FL16 dl1=-35 dl2=-35 .\nPRADYOS_VFS_W1 mode=0100644 uid=0 gid=0\nPRADYOS_VFS_W2 r=0 mode=0100600\nPRADYOS_VFS_SFS_DONE
+VFS_SENT := PRADYOS_VFS_M1 ok=1 sfs=1 fat=1\nPRADYOS_VFS_M2 r=-18 kept=1\nPRADYOS_VFS_M3 ok=1 up=1 over=1\nPRADYOS_VFS_M3B up2=1\nPRADYOS_VFS_M3C dbl=1 hops=1\nPRADYOS_VFS_M5 r=-2\nPRADYOS_VFS_W5 r=-30\nPRADYOS_VFS_O1 off1=2 off2=2 len=2\nPRADYOS_VFS_O1D ab\nPRADYOS_VFS_O2 off=2 len=2 saw=1\nPRADYOS_VFS_O2D cp\nPRADYOS_VFS_O3 seek=0 got=100 same=1\nPRADYOS_VFS_O4 st=0 seek=0 rd=3 same=1\nPRADYOS_VFS_O4W wr=1 close=0\nPRADYOS_VFS_I1 unlink=0 got=8192 same=1\nPRADYOS_VFS_I2F unlink=0 old=1 new=1\nPRADYOS_VFS_I3 used=16 held=1 same=1\nPRADYOS_VFS_I4 grow=4096 got=4 same=1\nPRADYOS_VFS_I4B trunc=0 got=8 same=1\nPRADYOS_VFS_I7 size1=0 size2=0 rd=0\nPRADYOS_VFS_I11 got=8192 same=1 used=16\nPRADYOS_VFS_I13 rename=0 fd=1 b=1 a=1\nPRADYOS_VFS_I14 dirty0=1 dirty1=1 got=8192 same=1\nPRADYOS_VFS_D1 ok=1 bad=0\nPRADYOS_VFS_D2 miss=1 made=1 open=1\nPRADYOS_VFS_D3 rename=0 held=1 a=1\nPRADYOS_VFS_L4 r=-1 .\nPRADYOS_VFS_FL1F ex=-11 sh=-11 after=0\nPRADYOS_VFS_W4 r=-1 mode=0100644\nPRADYOS_VFS_DONE\nPRADYOS_VFS_I1B unlink=0 got=16384 same=1\nPRADYOS_VFS_I2S unlink=0 old=1 new=1\nPRADYOS_VFS_I5 size1=0 size2=0 rd=0\nPRADYOS_VFS_I6 ok=1 bad=0\nPRADYOS_VFS_D1S ok=1 bad=0\nPRADYOS_VFS_D2S miss=1 made=1 open=1\nPRADYOS_VFS_D3S rename=0 held=1 a=1\nPRADYOS_VFS_M4 r=-2\nPRADYOS_VFS_D4S r=-17 keep=1\nPRADYOS_VFS_D5S self=-22 deep=-22 keep=1 mv=1\nPRADYOS_VFS_L1 link=0 na=2 nb=2 same=1 .\nPRADYOS_VFS_L2 unlink=0 rd=1 n=1 .\nPRADYOS_VFS_L3 unlink=0 freed=1 .\nPRADYOS_VFS_L5 miss=1 link=0 open=1 .\nPRADYOS_VFS_L6 size=0 n=2 .\nPRADYOS_VFS_L7 got=1 .\nPRADYOS_VFS_L8 n=1 freed=1 .\nPRADYOS_VFS_L9 rename=0 a=1 b=1 n=2 .\nPRADYOS_VFS_FL1 ex=-11 sh=-11 after=0\nPRADYOS_VFS_FL2 sh1=0 sh2=0 ex=-11\nPRADYOS_VFS_FL3 un=0 other=0\nPRADYOS_VFS_FL4 other=0\nPRADYOS_VFS_FL5 woke=1\nPRADYOS_VFS_FL6 mid=-11 tail=0 gl=1\nPRADYOS_VFS_FL7 child=0\nPRADYOS_VFS_FL8 hole=0 left=-11 right=-11\nPRADYOS_VFS_FL9 dl=-35\nPRADYOS_VFS_FL10 after=0\nPRADYOS_VFS_FL11 r=-4\nPRADYOS_VFS_FL12 fl=0 px=0\nPRADYOS_VFS_FL13 child=-11 thr=0\nPRADYOS_VFS_FL14 got=0\nPRADYOS_VFS_FL15 held=-11 after=0\nPRADYOS_VFS_FL16 dl1=-35 dl2=-35 .\nPRADYOS_VFS_W1 mode=0100644 uid=0 gid=0\nPRADYOS_VFS_W2 r=0 mode=0100600\nPRADYOS_VFS_SFS_DONE
 smoke-vfs: $(IMG) fat-image sfs-image ext4-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/vfs.log KEEP_SERIAL=1 TIMEOUT_S=180 QEMU_PROBES=vfs \
