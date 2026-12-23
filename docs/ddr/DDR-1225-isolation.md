@@ -290,3 +290,105 @@ P is the probe (euid 0); C is its child.
 **Not gated:** freeing the last copy; a read that races `NS_HOST` in another thread; and a `fork` in another thread between the two steps of a call with both flags, whose child is in the new process namespace with the old name.
 
 QEMU (TCG) only, not verified on real hardware.
+
+
+## 9. Amendment 4: P3, the mount namespace (before the code)
+
+Completes §3's P3. [Certain] Removing mount-point entries alone would isolate little: only a sovereign process can use the four names at all (DDR-1213 P4.5), and everyone still sees the whole root volume. So a namespace here is a **view**: a root directory plus the set of mount points that are visible. Both can only shrink.
+
+### 9.1 State
+
+```c
+struct mntns {                /* never changed once made */
+    uint32_t refs;
+    int      mnt;             /* the mount the root is on, when `mp` is -1 */
+    int8_t   mp;              /* or the g_mp entry it is on */
+    uint8_t  hide;            /* bit e: entry e does not exist in this view */
+    uint8_t  moved;           /* the root is not the caller's old "/" */
+    uint16_t len;
+    char     root[256];       /* the root directory's text on that mount */
+};
+```
+
+`struct cred` gains `struct mntns *mnt`; 0 means no view of its own, which is every process today. The pointer and the counts are guarded by the hostname's leaf lock, for the same reason (§8.1): one thread may replace the view while another resolves a path. A view that another process shares is never edited; a call makes a new one.
+
+A root under a mount point is stored as the **entry**, not as the mount's number. [Certain] Numbers are reused after an unmount, so a stored number could later name a different volume. The entry follows its disk and reads as absent while nothing is mounted.
+
+### 9.2 The call
+
+`SYS_MOUNTNS(path, hide, flags)` (149), `flags` 0.
+
+- `path` becomes the caller's `/`. It is resolved in the caller's present view, so the new root is always at or below the old one.
+- `hide` is a set of names to remove: `fat` 1, `sfs` 2, `ext4` 4, `persist` 8. It is added to what is already removed.
+- When the root moves, all four mount points go, because they live in the old `/`.
+- Errors, in this order: an unknown bit or flag `-EINVAL`; a bad pointer `-EFAULT`; not euid 0 `-EPERM`, before anything is looked up, so the call cannot be used to test which names exist; then `-ENOENT`, `-ENOTDIR`, or `-ENOSYS` for a directory below the root of a filesystem without a one-component lookup (ext4). The root of an ext4 volume itself is allowed.
+- It takes effect at once for every thread of the process. New processes inherit it.
+
+### 9.3 The one translation
+
+`vfs_route` is the only place. Every path call of a process already goes through it with the process's own root mount: open, create, mkdir, unlink, rename, link, the directory list, trim, snapshots, `execve`, the program interpreter, and a rollback task's undo, which runs in the task itself. Such a task is an agent, not uid 0, so its view cannot change between a write and its undo. Kernel code that names another mount directly (the installer, the audit log at boot) is not translated.
+
+For a process with a view:
+
+1. The text is rebuilt after the view's root text: `.` is dropped and `..` stops at the view's root. [Certain] No filesystem here has symbolic links, so working on the text is exact.
+2. If the root has not moved and the caller is sovereign, a first component that names a mount point goes to that mount, or is `-ENOENT` when removed. It does not fall through to the root volume: SFS creates missing directories, so a create under a removed name would otherwise land there.
+3. The whole path, root included, must fit in 256 bytes (`-ENAMETOOLONG`), so a deep root shortens the names usable inside.
+
+`unlink` and `rename` refuse the view's own `/` with `-EBUSY`. It is an entry of a directory outside the view, and removing it would act there.
+
+### 9.4 What it does not do
+
+- **Descriptors opened before the call keep working**, as POSIX has it. No call here opens a path relative to a descriptor, so one gives its own file and nothing else. A launcher closes what it does not want to pass on.
+- **The root is a name, not a directory object.** If someone outside renames that directory and puts another in its place, the view shows the new one. Nobody inside can do that.
+- **uid 0 inside is still uid 0.** It can trim the volume or kill a process outside, unless other namespaces stop it. P4 is where that changes.
+- **Permissions are still checked from the volume's own root** (DDR-1222 §9.2). A process that is not uid 0 needs search permission on every directory above the view's root too, so whoever builds a view must allow it. This refuses too much, never too little.
+- **The vault is a file on the caller's root.** Only a sovereign process may use it, and only the kernel makes one. One that moved its own root would find no vault there. No vault code changes.
+- No mount call, and no way to add an entry.
+- The sovereign rule for the four names is unchanged.
+
+### 9.5 Gate `smoke-mountns` (a pack program)
+
+P is the probe: euid 0 and sovereign, so that `/sfs` and `/fat` resolve. It builds `/sfs/mns/out.txt`, and `/sfs/mns/box` holding `in.txt`, `sub/s.txt` and the empty directory `void`. It keeps a descriptor on `out.txt` and forks K before the first call.
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| V0 | control: `/fat/HELLO.TXT`, `/sfs/mns/out.txt`, `/sfs/../fat/HELLO.TXT` and `/ARGTEST.ELF` open | `n=4` |
+| V1 | refused, in a child: an unknown name bit, an unknown flag, a missing directory, a file, a bad pointer | `n=5` |
+| V2 | the call as uid 1000, in the same child | `r=-1` |
+| V3 | `/fat` removed: four spellings of `/fat/HELLO.TXT` fail; `/sfs/mns/out.txt` and `/HELLO.TXT` still open | `r=0 gone=4 left=2` |
+| V4 | a second call that removes nothing does not bring it back | `r=0 gone=1` |
+| V5 | the root moved to `/sfs`: `/mns/out.txt` has its own text; `/sfs/mns/out.txt` and `/HELLO.TXT` fail | `r=0 out=1 gone=2` |
+| V6 | the root moved again, to `/mns/box`: `/in.txt` has its own text, `/` lists three names; `/mns/out.txt` and `execve` of `/ARGTEST.ELF` fail | `r=0 in=1 list=3 gone=2` |
+| V7 | four `..` spellings of `out.txt` fail; one is then created, truncated and written, and the old descriptor still reads the outside text | `gone=4 keep=1` |
+| V8 | P's child opens `/in.txt` and not `/HELLO.TXT` | `in=1 out=0` |
+| V9 | a child starts a thread, then moves its root to `/sub`: the thread opens `/s.txt` and not `/../in.txt`; P still opens `/in.txt` | `r=0 s=1 up=0 keep=1` |
+| V10 | a child moves its root to the empty `/void`, removes `/` and renames `/`; P still lists `void` | `rm=-2 mv=-16 there=1` |
+| V11 | K, forked before all this, still opens the system root's `/HELLO.TXT` | `other=1` |
+
+On a tree without the call, V0 and V11 pass (they are controls) and every other arm fails. `rm` is -2 because `SYS_UNLINK` reports every refusal except two as `-ENOENT` (DDR-1222 §9.2 item 16).
+
+V5 uses `/sfs` itself on purpose. [Certain] Only a root that is a mount's own root could still reach the mount points by name; below that, the root's text comes first.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| Z1 | a removed name is not checked | V3 `gone=0` |
+| Z2 | a new view forgets what the old one had removed | V4 `gone=0` |
+| Z3 | `..` is not stopped at the view's root | V7 |
+| Z4 | a new process does not get the view | V8 `in=0` |
+| Z5 | a moved root keeps the mount points | V5 `gone=1` |
+| Z6 | no authority check | V2 `r=0` |
+| Z7 | the directory is not checked | V1 `n=3` |
+| Z8 | `unlink` may take the view's root | V10 `rm=0` |
+| Z9 | `rename` may take the view's root | V10 `mv` |
+| Z10 | a further call edits the shared view | V9 `keep=0` |
+| Z11 | the moved root is looked for on the caller's root mount | V5 `out=0` |
+
+An arm after the named one can also fail, because the arms build on each other's root.
+
+**Not gated:** a path that races the call in another thread; freeing the last view; a volume unmounted under a view; `-ENAMETOOLONG`; the program interpreter inside a view (it is opened by the same call as V6's `execve`); a non-root process inside a view (§9.4).
+
+### 9.6 Stop-list check
+
+No key, credential, trust root, boot loader, KASLR, workflow or merge setting. No gate or mutant is loosened; `smoke-probepack`'s exact count rises by the one new pack program. Checklist scope does not change: C3.2 names the mount namespace.
+
+QEMU (TCG) only, not verified on real hardware.
