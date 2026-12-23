@@ -193,7 +193,7 @@ void signal_deliver(struct regs *r) {
         __atomic_fetch_and(&t->sig_pending, ~(1ull << SIGKILL), __ATOMIC_ACQ_REL);
         sched_exit(-1);                          /* never returns */
     }
-    if (!d || t->sig_active)                     /* the rest waits for the handler */
+    if (!d)                     /* the rest waits for the handler */
         return;
     for (int sig = 1; sig < NSIG; sig++) {
         uint64_t bit = 1ull << sig;
