@@ -304,12 +304,13 @@ uint32_t vblk_wake_notblocked(void) {
     return __atomic_load_n(&g_vblk_wake_notblocked, __ATOMIC_RELAXED);
 }
 
-/* DDR-1219 A1 §7.3: the iosched probe's grant trace. Written only while
- * g_ios_on, under compl_lock; read by the probe after it clears g_ios_on. */
+/* DDR-1219 A1 §7.3: the iosched probe's grant trace, for the disk g_ios_on
+ * names only. Written under compl_lock; read by the probe after it clears
+ * g_ios_on. */
 #define IOS_TRACE 8
 static struct tcb *g_ios_trace[IOS_TRACE];
 static uint32_t g_ios_ntr;
-static volatile int g_ios_on;
+static struct vblk *volatile g_ios_on;
 
 /* DDR-1219 A1 §7.2: the pick. The list stays in arrival order; this walks
  * it and pops (a) the oldest-ticket waiter that has seen IOS_AGE grants since
@@ -346,7 +347,7 @@ static void slot_wake_one(struct vblk *v) {
         v->slot_tail = wp;
     w->blk_wait_next = 0;
     v->ios_grants++;
-    if (g_ios_on && g_ios_ntr < IOS_TRACE)       /* DDR-1219 A1: probe only */
+    if (g_ios_on == v && g_ios_ntr < IOS_TRACE)  /* DDR-1219 A1: probe only */
         g_ios_trace[g_ios_ntr++] = w;
     v->slot_free = 1;      /* DDR-955: signal that a slot is available */
     /* DDR-1156 §2: a correctly-waiting submitter is THREAD_BLOCKED here. Any
@@ -808,6 +809,10 @@ static void vblk_ios_waiter(void *arg) {
     }
     w->rc = submit(w->v, 0, (uint64_t)(uintptr_t)g_ios_buf[w - g_ios_w], 1,
                    VIRTIO_BLK_T_IN);
+    /* A kernel thread that returns is never reaped, so it would stay counted
+     * in g_rt_threads for the rest of the boot. */
+    if (w->prio)
+        sched_setsched_self(SCHED_OTHER, 0, 0, 0);
     w->done = 1;
 }
 
@@ -820,19 +825,38 @@ static int ios_depth(struct vblk *v) {
     return n;
 }
 
-static void ios_fixtures(struct vblk *v, int used) {
+/* Takes all the slots, or none (returns 0) if a request still holds one. After
+ * a timeout the device owns the slot's memory (DDR-1208 D2). */
+static int ios_take(struct vblk *v) {
+    int busy = 0;
     uint64_t fl = spin_lock_irqsave(&v->compl_lock);
-    for (int s = 0; s < VBLK_NREQ; s++) {
-        v->req[s].used = used; v->req[s].done = 0;
+    for (int s = 0; s < VBLK_NREQ; s++)
+        busy |= v->req[s].used | v->req[s].orphan;
+    for (int s = 0; s < VBLK_NREQ && !busy; s++) {
+        v->req[s].used = 1; v->req[s].done = 0;
         v->req[s].warned = 1; v->req[s].t0 = g_ticks; v->req[s].waiter = 0;
     }
-    v->slot_free = 0;
+    if (!busy)
+        v->slot_free = 0;
     spin_unlock_irqrestore(&v->compl_lock, fl);
+    return !busy;
+}
+
+static int ios_all_done(int n) {
+    int all = 1;
+    for (int i = 0; i < n; i++)
+        all &= g_ios_w[i].done;
+    return all;
 }
 
 extern int sched_grant(struct tcb *t, uint32_t rights);
-static void ios_arm(struct vblk *v, const char *name, const uint32_t *prio, int n) {
-    ios_fixtures(v, 1);
+/* Returns 0 when no other arm may run: this one could not start, or one of its
+ * readers is still in submit() with its g_ios_w entry. */
+static int ios_arm(struct vblk *v, const char *name, const uint32_t *prio, int n) {
+    if (!ios_take(v)) {
+        g_ios_err++;
+        return 0;
+    }
     int spawned = 0;
     for (int i = 0; i < n; i++) {
         struct ios_w *w = &g_ios_w[i];
@@ -851,26 +875,22 @@ static void ios_arm(struct vblk *v, const char *name, const uint32_t *prio, int 
     }
     uint64_t fl = spin_lock_irqsave(&v->compl_lock);
     g_ios_ntr = 0;
-    g_ios_on = 1;
+    g_ios_on = v;
     v->req[0].used = 0;                    /* free one fixture slot ... */
     slot_wake_one(v);                      /* ... and grant it */
     spin_unlock_irqrestore(&v->compl_lock, fl);
     uint64_t dl = g_ticks + 900;
-    for (;;) {
-        int all = 1;
-        for (int i = 0; i < spawned; i++)
-            all &= g_ios_w[i].done;
-        if (all || g_ticks >= dl)
-            break;
+    while (!ios_all_done(spawned) && g_ticks < dl)
         yield();
-    }
     fl = spin_lock_irqsave(&v->compl_lock);
     g_ios_on = 0;
     if (v->slot_head || v->slot_tail)
         g_ios_unclean++;
     v->slot_head = 0; v->slot_tail = 0;   /* never leave a dangling fixture */
+    for (int s = 1; s < VBLK_NREQ; s++)   /* slot 0 carried the reads: its last */
+        v->req[s].used = 0;               /* reader or a late completion frees it */
+    v->slot_free = 0;
     spin_unlock_irqrestore(&v->compl_lock, fl);
-    ios_fixtures(v, 0);
     uint64_t drain = g_ticks + 20;         /* let the waiters leave */
     while (g_ticks < drain)
         yield();
@@ -895,6 +915,7 @@ static void ios_arm(struct vblk *v, const char *name, const uint32_t *prio, int 
     }
     kline_s(&k, " .\r\n");
     kline_emit(&k);
+    return ios_all_done(spawned);
 }
 
 void vblk_iosched_selftest(void) {
@@ -904,9 +925,8 @@ void vblk_iosched_selftest(void) {
     static const uint32_t i0[] = { 0, 10, 0, 20, 10 };
     static const uint32_t i2[] = { 0, 10, 10, 10, 10, 10 };
     g_ios_err = 0; g_ios_unclean = 0;
-    ios_arm(v, "I1", i1, 3);
-    ios_arm(v, "I0", i0, 5);
-    ios_arm(v, "I2", i2, 6);
+    if (ios_arm(v, "I1", i1, 3) && ios_arm(v, "I0", i0, 5))
+        ios_arm(v, "I2", i2, 6);
     kline k; kline_init(&k);
     kline_s(&k, "[blkslot] PRADYOS_IOS clean=");
     kline_d(&k, g_ios_unclean == 0 ? 1u : 0u);

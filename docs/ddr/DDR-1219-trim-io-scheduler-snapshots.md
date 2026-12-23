@@ -219,6 +219,16 @@ The gate is already red in cases 1 and 2 (`err=` is not 0), so they do not hide 
 
 The probe now takes the 8 slots only if none is in use or orphaned, and otherwise the arm does not run. During an arm only slot 0 carries real requests, so the cleanup frees slots 1 to 7 and leaves slot 0 to its last reader, or to the late completion. If an arm could not start, or one of its readers has not finished, no further arm runs: its line is missing and `err=` is not 0. A real-time reader returns to `SCHED_OTHER` before it reports that it is done. `slot_wake_one` records a grant only for the probe's disk.
 
+Measured in local boots with the first read of arm I1 held back by hand until it timed out (the change that does this is not in the tree, and CI does not run it):
+
+| | probe at `46216cb` | probe with this fix |
+|---|---|---|
+| a slot the device still owned was claimed | yes, once | no |
+| arm I0 | `order=3,1,4,4,0,2` (reader 4 granted twice) | not run |
+| last line | `err=3` | `err=4` |
+
+Real-time threads left after the probe: 8 at `46216cb`; 0 with the fix, in a boot without the stall where all three arms ran.
+
 ### 7.4 Mutants (P2), each on its own arm
 
 | Mutant | Change | Target arm |

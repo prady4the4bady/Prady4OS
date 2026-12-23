@@ -9256,6 +9256,10 @@ QEMU (TCG) only, not verified on real hardware.
   verified on real hardware.
 - The probe's lines are built with `kline` and printed in one call each
   (DDR-1055), so another thread cannot split a line the gate requires.
+- After a read that timed out, the probe no longer frees the slot the device
+  still owns, and runs no further arm; its real-time readers return to the
+  normal class before they end; the trace covers its own disk only (#244
+  review; measured with a stall injected by hand, DDR-1219 §7.3; not gated).
 
 ## 2026-12-20 — DDR-1220 Amendment 3 (CodeRabbit review 6430122814 on #230)
 
