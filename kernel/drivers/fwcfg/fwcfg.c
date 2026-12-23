@@ -26,12 +26,14 @@
 
 #define PROBE_FILE_NAME "opt/org.pradyos/probes"
 #define PACK_FILE_NAME  "opt/org.pradyos/probepack"   /* DDR-1215 A1.2 */
+#define DISKS_FILE_NAME "opt/org.pradyos/testdisks"   /* DDR-1224 */
 
 static char     g_probes[FWCFG_PROBES_MAX + 1];   /* always NUL-terminated */
 static unsigned g_probes_len;
 /* DDR-1215 A1.2: the probe pack, found in the same directory walk. */
 static uint16_t g_pack_sel;
 static uint32_t g_pack_size;
+static int      g_testdisks;                  /* DDR-1224 */
 
 static void fwcfg_select(uint16_t key) { outw(FWCFG_PORT_SEL, key); }
 
@@ -69,6 +71,7 @@ void fwcfg_init(void) {
     g_probes_len = 0;
     g_pack_sel = 0;
     g_pack_size = 0;
+    g_testdisks = 0;
 
     /* Fail closed on anything that is not a fw_cfg device answering as QEMU. */
     uint8_t sig[4];
@@ -88,6 +91,8 @@ void fwcfg_init(void) {
      * directory must be walked in order — a matching entry cannot be seeked to. */
     uint16_t sel = 0;
     uint32_t size = 0;
+    uint16_t dsel = 0;                   /* DDR-1224: the test-disk marker */
+    uint32_t dsize = 0;
     for (uint32_t i = 0; i < count; i++) {
         uint8_t ent[4 + 2 + 2 + FWCFG_NAME_LEN];
         fwcfg_read(ent, sizeof ent);
@@ -101,6 +106,16 @@ void fwcfg_init(void) {
             g_pack_size = be32(ent);
             g_pack_sel  = be16(ent + 4);
         }
+        if (!dsel && name_matches(ent + 8, DISKS_FILE_NAME)) {
+            dsize = be32(ent);
+            dsel  = be16(ent + 4);
+        }
+    }
+    if (dsel && dsize == 1) {            /* DDR-1224: exactly "1", nothing else */
+        uint8_t v = 0;
+        fwcfg_select(dsel);
+        fwcfg_read(&v, 1);
+        g_testdisks = v == '1';          /* UD6: 1 */
     }
     if (!sel)
         return;                          /* file absent: no probes selected */
@@ -119,6 +134,8 @@ void fwcfg_init(void) {
     kputdec(g_probes_len);
     kputs("\r\n");
 }
+
+int testdisks(void) { return g_testdisks; }
 
 int probe_enabled(const char *name) {
     if (!g_probes_len || !name || !name[0])

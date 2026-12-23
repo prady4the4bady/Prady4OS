@@ -9471,5 +9471,39 @@ QEMU (TCG) only, not verified on real hardware.
   read and unlink across `/` and `/persist`. Mutants DM1 (B1) and DM2 (B0).
 - `boot_test.sh` gains the opt-in `QEMU_FAT_IMG`; `smoke-probepack` expects 16
   programs.
+- One case it does not cover: when disk 2 is the last disk and holds SFS, boot
+  mounts it for `/persist`, then reformats it and mounts it again. DDR-1224
+  (below) limits that to disks marked as test fixtures.
 - Not gated: the data loss itself, and `SYS_INSTALL` mounting between the
   search and the mount. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-23 — DDR-1224: boot never writes to a disk PRADYOS does not own
+
+- Before: every boot overwrote sector 4095 of disk 0, formatted disk 2 as SFS
+  twice, wrote `/KOUT.TXT` to the first disk that mounted, and overwrote LBAs
+  100 to 139 of an NVMe disk (its driver's self-test; found by CodeRabbit on
+  #242), whatever those disks held. Found by reading the code; no failing artefact.
+- `boot_test.sh`, the other runners and every direct QEMU run that attaches
+  disks now pass the fw_cfg file `opt/org.pradyos/testdisks`. With it, boot is
+  unchanged. Without it (real hardware, or QEMU without the marker), attached
+  disks that are neither one blank disk nor a PRADYOS installation are not
+  mounted or written: the root and the scratch volume are RAM disks registered
+  after them.
+- `init`, PRISM and the AETHER daemon start inside the block that formats the
+  scratch volume, so skipping it (DDR-931's plan) would have left no user
+  space. This replaces the switch in DDR-931 and DDR-938.
+- New gate `smoke-ownerdisk` (shard 1): the ISO with four disks holding data (three
+  virtio, one NVMe).
+  U1 their sha256 is unchanged, U2 the RAM root is chosen, U3 user space comes
+  up. U4 is a second boot with one whole-disk ext4, whose zero first sector
+  makes it look blank. U5 is a third boot with the marker passed as `0`. Mutants
+  UD1 to UD6, one per disk.
+- Only a marker holding exactly `1` counts. The first version looked at the file's
+  name and never read it, so `string=0` would have allowed the writes (found by
+  CodeRabbit on #242).
+- `smoke-install`'s negative arm boots a foreign disk, which now gets a RAM
+  root: it waits for `PRISM_READY`, keeps its three forbidden lines and also
+  requires the RAM root line.
+- Not gated: AHCI disks, and an installed disk that is not the only
+  disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
+  hardware.

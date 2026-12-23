@@ -20,7 +20,8 @@
 #           hold a value boot 1's RNG produced).
 #   U       boot 2 again, under OVMF: [uefi] handoff plus the same three.
 #   neg     a copy of pradyos.img alone (an MBR WITHOUT 'PRDI'): no
-#           [root] disk, and no blank-disk widening either.
+#           [root] disk, and no blank-disk widening either; the root is a
+#           RAM disk and PRISM starts (DDR-1224).
 #
 # DDR-1153 (the ledger seed in P2 sector 1) adds five arms:
 #   K1 host  P2 sector 1 is PRDYSEED v1; the seed, re-derived by
@@ -186,16 +187,18 @@ grep -aqF "[ledger] loaded fp=$FP" "$LU" || fail "arm U/K3: did not load the ins
 echo "[install] arm U ok (uefi, root=p2, mark=$N, ledger fp=$FP)"
 
 # ---- negative --------------------------------------------------------------
-cp build/pradyos.img "$D/neg.img"          # a COPY: blk_test_thread writes LBA 4095
+cp build/pradyos.img "$D/neg.img"          # a COPY: never boot the build output itself
 LN=$D/neg.log
-qemu_wait "$LN" 120 "[fs] no mountable filesystem found" -- \
+qemu_wait "$LN" 240 "PRISM_READY" "[root] RAM root, disks not ours:" -- \
     -machine q35 -drive "file=$D/neg.img,format=raw,if=none,id=d0" \
     -device virtio-blk-pci,drive=d0,bootindex=0 -device virtio-rng-pci
 grep -aqF 'NEXUS KERNEL OK' "$LN" || fail "neg: kernel did not boot"
 grep -aqF '[root] disk' "$LN" && fail "neg: a disk without PRDI was selected as root"
 grep -aqF 'blank disk blk0' "$LN" && fail "neg: a non-blank disk took the blank-disk widening"
 grep -aqF '[ledger] loaded' "$LN" && fail "neg/K4: loaded a ledger key from a disk that is not installed"
-echo "[install] neg ok (foreign MBR: no root selection, no ledger key)"
+grep -aqF '[root] RAM root, disks not ours: blk=1 scratch blk=2 .' "$LN" || fail "neg: no RAM root for a disk that is not ours (DDR-1224)"
+grep -aqF 'PRISM_READY' "$LN" || fail "neg: PRISM never started from the RAM root"
+echo "[install] neg ok (foreign MBR: RAM root, no root selection, no ledger key)"
 
 # ---- K5: a flipped seed byte must be REFUSED ----------------------------------
 cp "$DISK" "$D/bad.img"

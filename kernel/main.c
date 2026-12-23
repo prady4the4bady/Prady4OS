@@ -1389,6 +1389,14 @@ static void blk_test_thread(void *arg) {
     uint64_t w = pmm_alloc_page(), r = pmm_alloc_page();
     for (int i = 0; i < 512; i++)
         ((volatile uint8_t *)(uintptr_t)w)[i] = (uint8_t)(i * 7 + 3);
+    if (!testdisks()) {                  /* DDR-1224: not ours to write */
+        kputs(blk_read(0, BLK_SCRATCH_LBA, (void *)(uintptr_t)r, 1) == 0
+              ? "[blk] scratch read OK, write skipped: no test disks\r\n"
+              : "[blk] scratch read failed, write skipped: no test disks\r\n");
+        pmm_free_page(w);
+        pmm_free_page(r);
+        return;
+    }
     int wr = blk_write(0, BLK_SCRATCH_LBA, (void *)(uintptr_t)w, 1);
     int rd = blk_read(0, BLK_SCRATCH_LBA, (void *)(uintptr_t)r, 1);
     int ok = (wr == 0 && rd == 0);
@@ -1843,12 +1851,39 @@ static void ledger_seed_boot(uint64_t p2, uint8_t *buf) {
     memset(buf, 0, 512);
 }
 
+/* DDR-1224: attached disks that are neither test fixtures nor a PRADYOS
+ * installation are never mounted or written at boot. The root and the scratch
+ * volume are RAM disks registered after them. Without the marker, disk numbers
+ * therefore are not fixed: g_root_blk >= 0 means "mount only this one". */
+static int      g_root_blk = -1;
+static unsigned g_scratch_blk = 2;
+static int      g_ram_only;              /* no disk at all: the ISO's three RAM disks */
+
+static void ram_root(void) {
+    if (testdisks() || g_ram_only)
+        return;
+    int root = ramdisk_init(10), scratch = ramdisk_init(10);
+    struct blk_device *bd = root >= 0 ? blk_get((unsigned)root) : 0;
+    /* A number past the registry when a RAM disk failed: nothing is mounted. */
+    g_root_blk = bd && sfs_format(bd) == 0 ? root : (int)blk_count();
+    g_scratch_blk = scratch >= 0 ? (unsigned)scratch : blk_count();
+    kline k; kline_init(&k);
+    kline_s(&k, "[root] RAM root, disks not ours: blk="); kline_d(&k, (uint64_t)g_root_blk);
+    kline_s(&k, " scratch blk=");                       kline_d(&k, g_scratch_blk);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
 static int disk_root_select(void) {
-    if (blk_count() != 1)
+    if (blk_count() != 1) {
+        ram_root();
         return 0;
+    }
     uint64_t pg = pmm_alloc_page();
-    if (!pg)
+    if (!pg) {
+        ram_root();                          /* DDR-1224: unread is not ours */
         return 0;
+    }
     const uint8_t *s0 = (const uint8_t *)(uintptr_t)pg;
     int rd = blk_read(0, 0, (void *)(uintptr_t)pg, 1);
     int blank = rd == 0;
@@ -1891,11 +1926,16 @@ static int disk_root_select(void) {
         kputs("\r\n");
         return 1;
     }
-    if (!blank)
+    if (!blank) {
+        ram_root();
         return 0;
+    }
     kputs("[ramdisk] blank disk blk0 kept as boot-disk stand-in\r\n");
     int rd_root = ramdisk_init(10);              /* blk1: the root  */
     ramdisk_init(10);                            /* blk2: scratch   */
+    /* DDR-1224: "blank" means sector 0 is zero, and a whole-disk ext4 has a zero
+     * sector 0. Mount only the RAM disk, never blk0. */
+    g_root_blk = rd_root >= 0 ? rd_root : (int)blk_count();
     struct blk_device *rbd = rd_root >= 0 ? blk_get((unsigned)rd_root) : 0;
     if (rbd && sfs_format(rbd) == 0)
         kputs("[ramdisk] formatted SFS — ISO root ready\r\n");
@@ -2070,6 +2110,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     int mnt = -1, blk = -1;
     int inst_root = disk_root_select();
     for (unsigned j = 0; j < blk_count(); j++) {
+        if (g_root_blk >= 0 && (int)j != g_root_blk)
+            continue;                        /* DDR-1224: not ours to mount */
         int id = vfs_mount(j);
         if (id >= 0) { mnt = id; blk = (int)j; break; }
     }
@@ -2083,8 +2125,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     /* DDR-1213 P4.1: the operator's mount points (#45 7600369636 Q2). A
      * name binds to its device's newest mount as it is made below. */
     vfs_mount_point("fat", (unsigned)blk);
-    vfs_mount_point("sfs", 2);
-    vfs_mount_point("ext4", 3);
+    vfs_mount_point("sfs", g_scratch_blk);
+    if (g_root_blk < 0)
+        vfs_mount_point("ext4", 3);
     if (inst_root)
         install_mark_print(cap, mnt);        /* DDR-1143 arm P */
     kputs("[fs] mounted ");
@@ -2120,7 +2163,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     /* DDR-739: mount ext4 (blk3) ONCE, early, if present — read-only and never
      * unmounted, so it survives to scheduler time (unlike SFS). Reused below by
      * both the ext4 read self-test AND the per-process root-mount probe. */
-    int ext4_mnt = (blk_count() > 3) ? vfs_mount_shared(3) : -1;   /* DDR-1223 */
+    int ext4_mnt = (g_root_blk < 0 && blk_count() > 3) ? vfs_mount_shared(3) : -1;   /* DDR-1223 */
 
     /* DDR-770: mount id of a pre-provisioned SFS root (a host mkfs.sfs image
      * carrying a real /etc/aether/config), or -1. Set by the peek below and used
@@ -2190,10 +2233,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     /* SFS: format a blank disk in-kernel, mount it (FAT32 declines, SFS claims
      * it by superblock magic), then exercise the CoW B+tree — create 10 files,
      * look each up by name, and verify the inode numbers round-trip. */
-    if (blk_count() > 2) {
-        struct blk_device *sbd = blk_get(2);
+    if (blk_count() > g_scratch_blk) {
+        struct blk_device *sbd = blk_get(g_scratch_blk);
         if (sbd && sfs_format(sbd) == 0) {
-            int smnt = vfs_mount(2);
+            int smnt = vfs_mount(g_scratch_blk);
             /* DDR-967: pids of the ring-3 probes rooted at smnt (fsrm,
              * ftruncate, rename-sfs). The destructive self-test block further
              * down REFORMATS this volume, so it waits on these before
@@ -2203,7 +2246,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
             if (smnt >= 0) {
                 kputs("[sfs] mounted ");
                 kputs(vfs_fs_name(smnt));
-                kputs(" on blk2\r\n");
+                kputs(" on blk");
+                kputdec(g_scratch_blk);
+                kputs("\r\n");
 
                 uint32_t created[10];
                 char nm[8] = "FILE0";
@@ -4122,7 +4167,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * there (DDR-739 hand-rolled: load blocked, set root_mnt, unblock)
                  * — proving a process can durably root at a clean SFS volume. */
                 if (sfs_format(sbd) == 0) {
-                    int root_smnt = vfs_mount(2);
+                    int root_smnt = vfs_mount(g_scratch_blk);
                     if (root_smnt >= 0) {
                         /* DDR-761: the FULL AETHER boot policy (mode/task/slot +
                          * the CAP_NET allowlist row) now lives on the SFS root at
@@ -5465,6 +5510,7 @@ void kmain(struct boot_info *bi) {
          *
          * Order 6 = 256 KiB, order 10 = 4 MiB; ~8.25 MiB total against ~110 MiB
          * free. */
+        g_ram_only = 1;                              /* DDR-1224 */
         ramdisk_init(6);                             /* blk0: boot-disk stand-in */
         int rd_root = ramdisk_init(10);              /* blk1: the root           */
         ramdisk_init(10);                            /* blk2: SFS scratch        */
