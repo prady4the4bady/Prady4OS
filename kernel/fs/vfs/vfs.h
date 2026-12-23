@@ -263,9 +263,9 @@ int  vfs_mkdir(cap_t cap, int mnt, const char *path, uint32_t mode);   /* DDR-12
 int  vfs_links(const struct vfs_file *f);
 /* DDR-1216 P2: fstat's mode, uid and gid (defaults 0644, 0, 0), and
  * SYS_FCHMOD (CAP_FS_WRITE in the fd's capability). */
-void vfs_getattr(const struct vfs_file *f, uint32_t *mode, uint32_t *uid, uint32_t *gid);
+int  vfs_getattr(const struct vfs_file *f, uint32_t *mode, uint32_t *uid, uint32_t *gid);  /* 0 | -EIO, with the defaults */
 int  vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode);
-int  vfs_setown(cap_t cap, const struct vfs_file *f, uint32_t uid, uint32_t gid);  /* DDR-1222 P1b */
+int  vfs_setown(cap_t cap, const struct vfs_file *f, uint32_t uid, uint32_t gid);  /* DDR-1222 P1b; CRED_KEEP keeps one */
 int  vfs_unmount(int mnt);             /* release a mount (frees FS resources)   */
 /* DDR-866: set a file's length. Requires CAP_FS_WRITE — truncate destroys
  * data exactly as a write does, so it is gated as a write, not as metadata. */

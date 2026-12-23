@@ -537,13 +537,7 @@ static long sys_fchown(long fd, long uid, long gid, long a4, long a5, long a6) {
         return -EPERM;
     struct vfs_ofd *o = e->ofd;
     vfs_ofd_lock(o);
-    uint32_t md, u, g;
-    vfs_getattr(o->file, &md, &u, &g);
-    if ((uint32_t)uid != CRED_KEEP)
-        u = (uint32_t)uid;
-    if ((uint32_t)gid != CRED_KEEP)
-        g = (uint32_t)gid;
-    int r = vfs_setown(e->cap, o->file, u, g);
+    int r = vfs_setown(e->cap, o->file, (uint32_t)uid, (uint32_t)gid);
     vfs_ofd_unlock(o);
     return r;
 }
