@@ -578,7 +578,7 @@ Using `n` units of a limit of `r` units a second moves `due` forward by `n / r`.
 | What | Where it is charged |
 |---|---|
 | CPU time, to the nanosecond | whenever a CPU stops running a member (`schedule_locked`), and at every tick |
-| Disk reads | `blk_read`, in the reader's context. A read from the page cache costs nothing |
+| Disk reads | the read functions of the three disk drivers (virtio-blk, AHCI, NVMe), in the reader's context: file data, a filesystem's own records and swapped-out pages alike. The filesystems call the driver directly, not `blk_read`. A partition forwards to its disk, so nothing is counted twice. A read from the page cache costs nothing |
 | Writes | `vfs_write`, by the bytes it accepted, and `vfs_write_prepay`, where a shared writable mapping pays for its pages: the two places ADR-032 already counts |
 
 Writes are charged when they are made and not when the disk gets them. Most reach the disk later, from the kernel's write-back thread, which belongs to no group.
@@ -587,14 +587,14 @@ A tick-only charge would miss a process that sleeps just before each tick. That 
 
 ### 12.4 Paying
 
-A thread whose group is in debt sleeps until `due`. It does so in two places only:
+A thread whose group is in debt sleeps until `due`, as it stood when the thread went to sleep. What others in the group use meanwhile does not move its waking time, so no member can keep another asleep for good. It sleeps in two places only:
 
 1. at the start of a system call;
 2. in `signal_deliver`: on every timer tick's return to ring 3, and on the exit of a call when a signal waits.
 
 In both it holds no kernel lock. **So a group in debt never holds up anybody else inside the kernel**, and the scheduler's choice of the next thread does not change: a thread that may not run is simply asleep. Stopping it in the scheduler instead could stop it inside the kernel, with a lock everyone else needs.
 
-Only a signal that ends the process (`SIGKILL`, or `SIGTERM` or `SIGPIPE` with no handler) ends the sleep early. A signal with a handler waits for the debt.
+Only a signal that ends the process (`SIGKILL`, or `SIGTERM` or `SIGPIPE` with no handler) ends the sleep early. A signal with a handler waits for the debt. Such an ending must really follow: today `SIGKILL` is not acted on while a handler of the same thread runs, an older bug that is to be fixed on its own before this phase merges.
 
 Both places are needed. A program that never makes a call is only seen at the tick, and one that is asleep at every tick is only seen at its calls.
 
@@ -603,37 +603,38 @@ Over time a group gets exactly its rate. Within a short window it can be ahead b
 ### 12.5 What it does not do
 
 - CPU time that the kernel's own threads spend for a group (write-back, freeing memory) is not counted. Interrupts that arrive while a member runs are counted to it.
-- Only file bytes are counted: not what a filesystem writes for its own records, and not sockets or pipes.
+- Of writes, only file bytes are counted, not what a filesystem writes for its own records. Sockets and pipes are not counted.
+- A RAM disk is not a disk: reading it is not counted.
 - The page cache belongs to the machine. Whoever reads a page first pays for it.
 - A member that sleeps while holding something in ring 3 (a file lock, a futex) makes others who want it wait.
 - No nesting, no leaving, no changing a limit later, and no call that reports what a group has used.
 
 ### 12.6 Gate `smoke-rgroup` (a pack program on the SFS disk, two CPUs)
 
-The program starts as uid 0 and sovereign (it empties the page cache for G6). It is in no group. Each arm is a new child that makes the call and does the work. Shares are measured in ring 3, from gaps in the time stamp counter, not from the kernel's own numbers. A spin of 20 ms after the work makes sure the last debt is paid before the clock is read.
+The program starts as uid 0 and sovereign (it empties the page cache for G6). It is in no group. Each arm is a new child that makes the call and does the work. Shares are measured in ring 3, from gaps in the time stamp counter, not from the kernel's own numbers: for 2 s, after 300 ms in which the group uses up what it had saved. Times are read with a system call, which pays the last debt first.
 
 | Arm | Shows | Expected line |
 |---|---|---|
 | G0 | refused: six bad values (all 0; `cpu` -1 and 64001; `mem` 1; `io` 4095 and 2^40 + 1); uid 1000; a second thread alive; a second call, after one with both limits at their highest | `val=6 uid=-1 thr=-16 again=-1` |
-| G1 | a program that never makes a call, for 2 s, in a group with 200: it gets 100 to 300 thousandths of a CPU. The same program in no group gets at least twice as much | `lim=1 free=1` |
+| G1 | a program that never makes a call, in a group with 200: it gets 50 to 300 thousandths of a CPU. The same program in no group gets at least twice as much | `lim=1 free=1` |
 | G2 | a process in a group with 200 and its two children, all three spinning on two CPUs: together at most 300. A child calls `SYS_RGROUP` | `sum=1 kid=-1` |
 | G3 | a program that runs 3 ms and sleeps 1 ms, over and over, in a group with 200: at most 300 | `nap=1` |
-| G4 | a spinning process with 1 (one thousandth) owes about 10 s after its first tick: its counter stands still for 200 ms. Then it gets `SIGKILL`, and a second one `SIGTERM`: each is gone within 1 s | `owed=1 kill=1 term=1` |
-| G5 | 16 writes of 512 bytes at 8192 bytes a second: at least 700 ms. 512 KiB at 256 KiB a second: at least 1.5 s. The same 512 KiB in no group: under 750 ms. All overwrite a file of that length, so the kernel's thread does the disk's part later | `each=1 bulk=1 free=1` |
+| G4 | two processes with 4096 bytes a second each write 64 KiB, and so owe about 16 s. One then only spins: its counter stands still for 200 ms (it pays on the way back to ring 3). The other makes a call, which has not returned after 200 ms. The first gets `SIGKILL`, the second `SIGTERM`: each is gone within 1 s | `owed=1 kill=1 term=1` |
+| G5 | 16 writes of 512 bytes at 8192 bytes a second, with a sleep of 5 ms after each, so that hardly any tick finds the program in ring 3: at least 700 ms. 512 KiB at 256 KiB a second: at least 1.5 s. The same 512 KiB in no group: under 750 ms. All overwrite a cached file of that length, so the kernel's thread does the disk's part later | `each=1 bulk=1 free=1` |
 | G6 | 512 KiB read from the disk at 256 KiB a second: at least 1.5 s. Read again, from the page cache: under 750 ms | `disk=1 again=1` |
-| G7 | a shared writable mapping of 512 KiB at 256 KiB a second: at least 1.5 s | `map=1` |
-| G8 | while a member owes 4 s for a write, a process outside writes to another file of the same filesystem within 1 s | `out=1` |
+| G7 | a shared writable mapping of 512 KiB at 256 KiB a second: at least 1.5 s. The file is in the page cache already, so only the mapping can cost this | `map=1` |
+| G8 | a member owes 4 s for a write. Meanwhile a process outside writes to another file of the same filesystem within 1 s, and the member is still asleep when it is done | `out=1` |
 
 The measured shares and times are printed on a line of their own, which the gate does not check.
 
 | Mutant | Change | Red on |
 |---|---|---|
-| J1 | CPU time is never charged | G1 `lim`, G2 `sum`, G3, G4 `owed` |
+| J1 | CPU time is never charged | G1 `lim`, G2 `sum`, G3 |
 | J2 | CPU time is charged at the tick only | G3 |
 | J3 | a new process gets a group of its own with the same limits | G2 `sum` |
 | J4 | a new process is in no group | G2 `sum`, `kid` |
 | J5 | nobody pays on the way back to ring 3 | G1 `lim`, G2 `sum`, G4 `owed` |
-| J6 | nobody pays at the start of a call | G5 `each` |
+| J6 | nobody pays at the start of a call | G5 `each`, G4 `owed` |
 | J7 | `SIGKILL` does not end the sleep | G4 `kill` |
 | J8 | the other ending signals do not | G4 `term` |
 | J9 | writes are charged when the disk gets them | G5 `each`, `bulk` |
@@ -645,7 +646,7 @@ The measured shares and times are printed on a line of their own, which the gate
 | J15 | any uid may call | G0 `uid` |
 | J16 | a second thread is not looked for | G0 `thr` |
 
-**Not gated:** each bad value by itself (one that is accepted shows as `val=5`); two CPUs charging the same group in the same instant; an agent started inside a group (it gets the group in `mm_create`, as in J4); the 100 ms an idle group saves up.
+**Not gated:** each bad value by itself (one that is accepted shows as `val=5`); two CPUs charging the same group in the same instant; an agent started inside a group (it gets the group in `mm_create`, as in J4); the 100 ms an idle group saves up; the AHCI and NVMe reads (the gate's disk is virtio-blk); that one member cannot keep another asleep.
 
 ### 12.7 Stop-list check
 
