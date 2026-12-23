@@ -459,3 +459,92 @@ The machine's list holds `127.0.0.1:8007`, the kernel's own echo server, and `12
 ### 10.6 Stop-list check
 
 No key, credential, trust root, boot loader, KASLR, workflow or merge setting. The egress policy gets stricter only: no destination becomes reachable that is not today. One gate is added; `smoke-probepack`'s exact count rises by one.
+
+## 11. Amendment 6: P4b, user ids (before the code)
+
+Settles §4's user question. After this, a process can be uid 0 for its own files and processes and an ordinary user for everything else.
+
+### 11.1 State
+
+`struct cred` gains two words, `ubase` and `ucount`, both 0 for every process today. Ids 0 to `ucount - 1` inside stand for `ubase` to `ubase + ucount - 1` outside. There is no separate object: two processes with the same range are the same users, which is what sharing a range means.
+
+**The kernel keeps outside ids everywhere**, in `struct cred` and on disk. Only values that cross to or from ring 3 are translated. So every `euid == 0` check written before this section refuses uid 0 of a range with no change: its euid is `ubase`, never 0. That is the safe direction for a check somebody forgets.
+
+### 11.2 The call
+
+`SYS_USERMAP(base, count)` (150). In one step, under the credential's lock, the caller gets the range, all six ids become `base` (0 inside), and its supplementary groups are cleared. Threads share the credential, so it covers the whole process; children and agents inherit it.
+
+- `-EINVAL`: `base` 0, `count` 0 or above 65534, or a range that includes 4294967295 (the "keep" value).
+- `-EPERM`: not euid 0, which also refuses a second call, because inside a range the euid is never 0 (one level); or the calling thread is sovereign, because that flag grants things no range can limit. A launcher forks first: a child is never sovereign.
+- The launcher takes its other namespaces **before** this call. Afterwards it is not allowed to.
+
+### 11.3 The one translation
+
+| Direction | Where |
+|---|---|
+| in: `id < count` becomes `base + id`, anything else is `-EINVAL`; "-1 keeps" stays as it is | `SYS_SETRESUID`, `SYS_SETRESGID`, `SYS_SETGROUPS`, `SYS_FCHOWN` |
+| out: an id in the range becomes `id - base`, any other id 65534 ("somebody outside") | `SYS_GETRESID`, `SYS_GETGROUPS`, `SYS_FSTAT` |
+
+[Certain] That is every place an id crosses today: a search of the kernel's system calls for user and group ids finds these seven and no other. `count` stops at 65534 so that 65534 can never be somebody inside.
+
+The first three translate under the same lock that then stores the ids. Otherwise one thread's untranslated 0 could be stored after another thread's `SYS_USERMAP`, and the process would be the real uid 0 again. `SYS_FCHOWN` translates before the mount lock; `vfs_setown` therefore checks the new owner against the range again.
+
+### 11.4 What uid 0 inside may do
+
+One function, `cred_root_over(cred, a, b)`: true for the real uid 0, and for uid 0 of a range when both ids are in that range. It replaces the plain check in three places:
+
+1. the mode-bit check, on a file or directory whose owner and group are both in the range;
+2. `SYS_FCHMOD` and `SYS_FCHOWN` on such a file, for the second to an owner and group in the range;
+3. signals, to a process whose real and saved user ids are both in the range.
+
+Changing its own ids needs no such test: after the translation every id is in the range, so uid 0 inside may take any of them.
+
+Every other uid 0 check stays with the real one: the kernel log, the audit log, the framebuffer, input, screen surfaces, trim, snapshots, `SYS_UNSHARE`, `SYS_MOUNTNS`, setting the hostname, adding network rules, the sticky-directory rule, and files on filesystems that store no owner.
+
+### 11.5 What it does not do
+
+- Two launchers that hand out overlapping ranges give each other's programs access. PRADYOS keeps no list of ranges.
+- Capabilities do not change. They stay the authority (DDR-1222 §2.3), and an id still never grants what a capability does not.
+- Files made inside belong to high-numbered ids outside, and stay that way after the last process in the range is gone.
+- No nesting and no way out.
+- The sovereign refusal stops a launcher's mistake, not a process that wants the range: a second thread of a sovereign process is not sovereign itself. It gains nothing by it.
+
+### 11.6 Gate `smoke-userns` (a pack program on the SFS disk, which stores owners)
+
+The program starts as uid 0 and sovereign. It prepares the files and two outside processes, and a child C (not sovereign) makes the call with (100000, 1000) and does the rest.
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| U0 | refused: four bad ranges (`base` 0, `count` 0, `count` 65535, a range with the "keep" value); the sovereign program itself; uid 1000. Allowed: a range that ends one below the "keep" value | `val=4 uid=-1 top=0 sov=-1` |
+| U1 | C calls: its six ids and its number of supplementary groups (one before) as it sees them; a second call | `r=0 ids=0 grp=0 again=-1` |
+| U2 | a root file with mode 0600; one with mode 0644, and its owner as seen inside | `priv=-13 pub=1 uid=65534` |
+| U3 | a new file's owner and group, inside and outside | `in=0 gin=0 out=100000 gout=100000` |
+| U4 | a 0600 file of inside uid 7: opened, its mode changed, given to 9, given to 1000 (outside the range) | `rd=1 mode=0 own=9 far=-22` |
+| U5 | the 0644 root file: its mode changed, given to 5 | `mode=-1 own=-1` |
+| U6 | C's child: its uid, then uid 5, then back to 0; before that, uid 1000 | `inh=0 far=-22 set=5 back=-1` |
+| U7 | how many of six calls that need the real uid 0 are refused, inside and before the call | `n=6 was=0` |
+| U8 | a signal to inside uid 5; to a process with real uid 5 inside and saved uid 0; to a uid 0 process outside | `in=0 half=-1 out=-1` |
+
+U7's six are `SYS_DMESG`, `SYS_INPUT_POLL`, `SYS_FB_FLUSH`, `SYS_UNSHARE`, `SYS_MOUNTNS` and setting the hostname.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| T1 | ids going in are not translated | U4 `own`, U6 `set` |
+| T2 | ids coming out are not | U1 `ids=100000` |
+| T3 | the caller keeps its real uid 0 | U1 `ids=65534`, U2 `priv` |
+| T4 | uid 0 inside counts as uid 0 for every file and process | U2 `priv=1` |
+| T5 | uid 0 inside counts for none | U4 `rd=-13` |
+| T6 | uid 0 inside may signal anyone | U8 `out=0` |
+| T7 | an id outside the range is accepted | U6 `far=0` |
+| T8 | a second call is allowed | U1 `again=0` |
+| T9 | a new process loses the range | U6 `inh=100000` |
+| T10 | the six calls' shared check accepts uid 0 inside | U7 `n=2` |
+| T11 | a sovereign process may call | U0 `sov=0` |
+| T12 | one id in the range is enough | U8 `half=0` |
+| T13 | the old supplementary groups stay | U1 `grp=1` |
+
+**Not gated:** the two-thread race in §11.3 (another CPU inside a few instructions); each bad range by itself (one that is accepted shows as `val=3`); group ids going in (the same function as T1); an agent started inside (it gets the range through the copy T9 covers).
+
+### 11.7 Stop-list check
+
+It stores two numbers and authenticates nobody. No key, trust root, boot loader, KASLR, workflow or merge setting. No check becomes weaker for a process that has no range. One gate is added; `smoke-probepack`'s exact count rises by one.
