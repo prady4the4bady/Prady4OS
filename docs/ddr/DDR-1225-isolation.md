@@ -176,7 +176,7 @@ The probe (root namespace, uid 0) starts a helper H that stays outside and holds
 
 H's global number is always above the number of members, and N3 and N4 print it, so a number that happens to exist inside cannot make an arm pass.
 
-**Mutants**, one per decision: X1 `find_user_num_locked` falls back to the global lookup (N3, N4); X2 `SYS_GETPROCS` does not skip (N2); X3 `SYS_GETPID` returns the global number (N1); X4 `F_GETLK` returns the global number (N5); X5 orphans go to `init` (N6); X6 no sweep when number 1 exits (N7); X7 no check in `SYS_UNSHARE` (N8); X8 the logs are not refused (N9).
+**Mutants**, one per decision: X1 `find_num_locked` falls back to the global lookup (N3, N4); X2 `SYS_GETPROCS` does not skip (N2); X3 `SYS_GETPID` returns the global number (N1); X4 `F_GETLK` returns the global number (N5); X5 orphans go to `init` (N6); X6 no sweep when number 1 exits (N7); X7 no check in `SYS_UNSHARE` (N8); X8 the logs are not refused (N9).
 
 **Not gated:** the join against `ended` (6.4 item 1). It needs a `fork` on one CPU at the moment number 1 exits on another.
 
@@ -187,5 +187,61 @@ The checklist also names an IPC namespace. [Certain] from the code: there is not
 ### 6.8 P2b, the hostname
 
 One string per hostname namespace (at most 64 bytes, default `pradyos`), held by `struct cred` with a reference; `NS_HOST` (2) gives the caller its own copy at once, since a changed name breaks nothing. `SYS_HOSTNAME(buf, len, set)` reads it (anyone) or sets it (euid 0). Arms: a name set inside is not seen outside, and the reverse; uid 1000 cannot set; a child inherits. Its own amendment gives the arms and mutants in full.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 7. Amendment 2: P2a corrected against the code (before the code)
+
+Found by reading every place §6.3 names, before writing any code. No failing artefact: there is no code yet to fail. Where this section and §6 differ, this one holds.
+
+### 7.1 What §6 missed or got wrong
+
+1. **[Certain] One number leaves through a call §6.3 does not list.** `SYS_EXP_RESULT` copies out a record whose `pid` is the process that ran the experiment. It is translated like the others (0 when not visible).
+2. **[Certain] Two calls take a number that needs no translation.** `SYS_SET_MEM_LIMIT` ignores its first argument, and `SYS_MEM_SOFTLIMIT` refuses anything but 0. Both act on the caller only and stay as they are.
+3. **[Certain] Arm N4 could not fail.** `SYS_WAIT4` on H already answers `-ECHILD` today, because H is not the caller's child. `SYS_CHECKPOINT_AGENT`, `SYS_RESUME_AGENT` and `SYS_SCHED_GRANT` need an authority that `fork` does not pass on, so a member gets `-EPERM` with or without the code. N4 is replaced below; those three calls are translated but not gated.
+4. **[Certain] `SYS_KILL_AGENT` uses the same function as `SYS_KILL`** and also needs an authority a forked member does not have. N3 tests `SYS_KILL` only.
+5. **Signal numbers.** `SYS_KILL` accepts 1 to 31, not 0, so N0 checks reachability with `SIGCHLD`, which a process ignores by default.
+
+### 7.2 Decisions the code needs
+
+- **A new process joins through `cred_dup`.** It is called exactly where a new process gets its own credential (`fork` and the agent spawn), so the copy's `ns` and `ns_kids` are both the parent's `ns_kids`. A thread shares the credential and so the namespace. `cred_put` drops both references.
+- **The number is assigned in `ns_join`, under the scheduler lock.** Until then `nsnum` is 0, which reads as "not visible", so a half-built process cannot be found from inside. The first process to join while there is no number 1 becomes number 1; everyone else, threads included, takes the next number from 2. If the creation fails after joining and before it could run, a number 1 gives the place back.
+- **The creator's view of the new number is stored in the creator** (`ns_child`), under the same lock, before the child can run. `SYS_FORK`, `SYS_SPAWN_AGENT` and `SYS_SPAWN_TASK` return it, so they never read a child that may already have been reaped.
+- **Orphans given to number 1 wake it** if it sleeps in `SYS_WAIT4`, because one of them may already have ended. [Certain] The machine's `init` is not woken in the same case today; that is existing behaviour, is recorded here, and is not changed by this PR.
+- **`SYS_AGENT_METRICS`** gives an all-zero row for an agent the caller cannot see. `SYS_AGENT_ROSTER` returns one activity bit per slot and no number; it stays machine-wide, as do the roster slots that agent messages are addressed by (§6.5).
+- **`SYS_READ_AUDIT` and `SYS_DMESG`** use one check, `cred_logs_ok()`: euid 0 and not in a namespace. `SYS_VERIFY_AUDIT` also gets the namespace check; it needs an authority a member does not have, so that one is not gated.
+
+### 7.3 Gate `smoke-pidns`, replacing the table in §6.6
+
+| Arm | Shows | Expected line | Without the code under test |
+|---|---|---|---|
+| N0 | control, outside: the probe signals H with `SIGCHLD`, finds it in the list, and sees its lock with its number | `sig=0 list=1 lock=1` | same |
+| N1 | number 1 and its child read their own numbers, a thread of the child reads the child's; what `fork` and thread creation returned inside | `one=1 two=2 thr=2 fork=2 tid=3` | global numbers |
+| N2 | the list inside has exactly three rows, numbers 1, 2 and 3; outside, number 1 is listed under its global number | `n=3 sum=6 out=1` | every process |
+| N3 | `SIGKILL` from inside to H's global number; H still counts afterwards | `r=-3 alive=1` | `r=0 alive=0` |
+| N4 | number 1 waits for its child by the child's global number, then by the inside one | `glob=-10 num=2` | the global number works |
+| N5 | `F_GETLK` inside, on H's lock and then on a member's: type and holder | `t=1 pid=0 t2=1 pid2=2` | two global numbers |
+| N6 | the parent of an orphaned grandchild, read inside | `ppid=1` | 0 or a global number |
+| N7 | number 1 exits with two members alive; both stop counting; H does not | `gone=1 alive=1` | `gone=0` |
+| N8 | `SYS_UNSHARE` from inside; as uid 1000; with an unknown flag | `in=-1 uid=-1 flag=-22` | 0 |
+| N9 | `SYS_READ_AUDIT` and `SYS_DMESG` inside, as uid 0; the same two outside | `aud=-1 log=-1 ctl=1` | data |
+| N10 | the sender in the signal information: from outside, then from a member | `out=0 in=2` | two global numbers |
+
+The probe fails outright if H's global number is not above 20, so a number that exists inside cannot make N3 pass.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| X1 | `find_num_locked` looks up the global number | N3 |
+| X2 | `SYS_GETPROCS` does not skip | N2 |
+| X3 | `SYS_GETPID` returns the global number | N1 |
+| X4 | `F_GETLK` returns the global number | N5 |
+| X5 | orphans go to `init` | N6 |
+| X6 | no sweep when number 1 exits | N7 |
+| X7 | no check in `SYS_UNSHARE` | N8 |
+| X8 | the logs are not refused | N9 |
+| X9 | `SYS_WAIT4` compares the global number | N4 |
+| X10 | the sender in the signal information is the global number | N10 |
+
+**Not gated:** the join against `ended`; giving the place of number 1 back; the wake of a sleeping number 1; `SYS_EXP_RESULT`, `SYS_AGENT_METRICS`, `SYS_CHECKPOINT_AGENT`, `SYS_RESUME_AGENT`, `SYS_SCHED_GRANT`, `SYS_KILL_AGENT`, `SYS_VERIFY_AUDIT` and the two agent spawns inside a namespace, because no program that is a member can have the authority to call them unless it is a spawned agent.
 
 QEMU (TCG) only, not verified on real hardware.
