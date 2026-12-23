@@ -9480,8 +9480,9 @@ QEMU (TCG) only, not verified on real hardware.
 ## 2026-12-23 — DDR-1224: boot never writes to a disk PRADYOS does not own
 
 - Before: every boot overwrote sector 4095 of disk 0, formatted disk 2 as SFS
-  twice, and wrote `/KOUT.TXT` to the first disk that mounted, whatever those
-  disks held. Found by reading the code; no failing artefact.
+  twice, wrote `/KOUT.TXT` to the first disk that mounted, and overwrote LBAs
+  100 to 139 of an NVMe disk (its driver's self-test; found by CodeRabbit on
+  #242), whatever those disks held. Found by reading the code; no failing artefact.
 - `boot_test.sh`, the other runners and every direct QEMU run that attaches
   disks now pass the fw_cfg file `opt/org.pradyos/testdisks`. With it, boot is
   unchanged. Without it (real hardware, or QEMU without the marker), attached
@@ -9491,13 +9492,14 @@ QEMU (TCG) only, not verified on real hardware.
 - `init`, PRISM and the AETHER daemon start inside the block that formats the
   scratch volume, so skipping it (DDR-931's plan) would have left no user
   space. This replaces the switch in DDR-931 and DDR-938.
-- New gate `smoke-ownerdisk` (shard 1): the ISO with three disks holding data.
+- New gate `smoke-ownerdisk` (shard 1): the ISO with four disks holding data (three
+  virtio, one NVMe).
   U1 their sha256 is unchanged, U2 the RAM root is chosen, U3 user space comes
   up. U4 is a second boot with one whole-disk ext4, whose zero first sector
-  makes it look blank. Mutants UD1 to UD4, one per disk.
+  makes it look blank. Mutants UD1 to UD5, one per disk.
 - `smoke-install`'s negative arm boots a foreign disk, which now gets a RAM
   root: it waits for `PRISM_READY`, keeps its three forbidden lines and also
   requires the RAM root line.
-- Not gated: AHCI and NVMe disks, and an installed disk that is not the only
+- Not gated: AHCI disks, and an installed disk that is not the only
   disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
   hardware.

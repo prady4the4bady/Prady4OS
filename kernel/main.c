@@ -1390,7 +1390,9 @@ static void blk_test_thread(void *arg) {
     for (int i = 0; i < 512; i++)
         ((volatile uint8_t *)(uintptr_t)w)[i] = (uint8_t)(i * 7 + 3);
     if (!testdisks()) {                  /* DDR-1224: not ours to write */
-        kputs("[blk] write test skipped: no test disks\r\n");
+        kputs(blk_read(0, BLK_SCRATCH_LBA, (void *)(uintptr_t)r, 1) == 0
+              ? "[blk] scratch read OK, write skipped: no test disks\r\n"
+              : "[blk] scratch read failed, write skipped: no test disks\r\n");
         pmm_free_page(w);
         pmm_free_page(r);
         return;
