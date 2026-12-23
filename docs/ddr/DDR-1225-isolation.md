@@ -565,7 +565,7 @@ A group holds processes and limits on what they use together. P5a adds the group
 
 - `cpu`: thousandths of one CPU, 1 to 64000 (so 1500 is one and a half CPUs, and 64000 is 64). `io`: disk bytes a second, 4096 to 2^40. 0 means no limit.
 - `-EINVAL`: a value outside its range, all three 0, or `mem` not 0 (until P5b).
-- `-EPERM`: not the real uid 0, or already in a group. One level, for good, and nobody inside can loosen it.
+- `-EPERM`: the caller's effective uid is not the machine's 0 (a uid 0 inside a user namespace is not), or it is already in a group. One level, for good, and nobody inside can loosen it.
 - `-EBUSY`: another thread of the process is alive. With one thread, no fork can run beside the call and leave a child outside.
 - `-ENOMEM`: no memory for the object.
 
@@ -600,6 +600,15 @@ Both places are needed. A program that never makes a call is only seen at the ti
 
 Over time a group gets exactly its rate. Within a short window it can be ahead by the 100 ms it saved, plus one tick for each thread that can run, plus the work of one system call: a single large read is not cut up, its price is paid afterwards.
 
+**Cost for a process in no group**, as instructions run, counted by hand in the machine code of the default build (which is compiled without optimisation):
+
+| Event | Added |
+|---|---|
+| a system call | 42 |
+| a switch between two threads | 71 |
+| a timer tick that returns to ring 3 | 88 |
+| a disk read | 48 |
+
 ### 12.5 What it does not do
 
 - CPU time that the kernel's own threads spend for a group (write-back, freeing memory) is not counted. Interrupts that arrive while a member runs are counted to it.
@@ -609,32 +618,43 @@ Over time a group gets exactly its rate. Within a short window it can be ahead b
 - A member that sleeps while holding something in ring 3 (a file lock, a futex) makes others who want it wait.
 - No nesting, no leaving, no changing a limit later, and no call that reports what a group has used.
 
-### 12.6 Gate `smoke-rgroup` (a pack program on the SFS disk, two CPUs)
+### 12.6 Gate `smoke-rgroup` (a pack program on the FAT disk, two CPUs)
 
 The program starts as uid 0 and sovereign (it empties the page cache for G6). It is in no group. Each arm is a new child that makes the call and does the work. Shares are measured in ring 3, from gaps in the time stamp counter, not from the kernel's own numbers: for 2 s, after 300 ms in which the group uses up what it had saved. Times are read with a system call, which pays the last debt first.
+
+**Corrected while building the gate, before the code commit.** The first text put the files on the SFS disk and used 512 KiB. It is now the FAT disk with files of 64 KiB and 16 KiB:
+
+- SFS can neither overwrite in place nor map a file shared, so G5 and G7 cannot be written there.
+- Both filesystems read far more than a page from the disk to fill one page of the cache: G6's 16 KiB cost about 80 KiB. All of it is charged, as 12.3 says. Small files keep the gate short.
 
 | Arm | Shows | Expected line |
 |---|---|---|
 | G0 | refused: six bad values (all 0; `cpu` -1 and 64001; `mem` 1; `io` 4095 and 2^40 + 1); uid 1000; a second thread alive; a second call, after one with both limits at their highest | `val=6 uid=-1 thr=-16 again=-1` |
-| G1 | a program that never makes a call, in a group with 200: it gets 50 to 300 thousandths of a CPU. The same program in no group gets at least twice as much | `lim=1 free=1` |
-| G2 | a process in a group with 200 and its two children, all three spinning on two CPUs: together at most 300. A child calls `SYS_RGROUP` | `sum=1 kid=-1` |
-| G3 | a program that runs 3 ms and sleeps 1 ms, over and over, in a group with 200: at most 300 | `nap=1` |
-| G4 | two processes with 4096 bytes a second each write 64 KiB, and so owe about 16 s. One then only spins: its counter stands still for 200 ms (it pays on the way back to ring 3). The other makes a call, which has not returned after 200 ms. The first gets `SIGKILL`, the second `SIGTERM`: each is gone within 1 s | `owed=1 kill=1 term=1` |
-| G5 | 16 writes of 512 bytes at 8192 bytes a second, with a sleep of 5 ms after each, so that hardly any tick finds the program in ring 3: at least 700 ms. 512 KiB at 256 KiB a second: at least 1.5 s. The same 512 KiB in no group: under 750 ms. All overwrite a cached file of that length, so the kernel's thread does the disk's part later | `each=1 bulk=1 free=1` |
-| G6 | 512 KiB read from the disk at 256 KiB a second: at least 1.5 s. Read again, from the page cache: under 750 ms | `disk=1 again=1` |
-| G7 | a shared writable mapping of 512 KiB at 256 KiB a second: at least 1.5 s. The file is in the page cache already, so only the mapping can cost this | `map=1` |
-| G8 | a member owes 4 s for a write. Meanwhile a process outside writes to another file of the same filesystem within 1 s, and the member is still asleep when it is done | `out=1` |
+| G1 | a program that never makes a call, in a group with 200: it gets 50 to 300 thousandths of a CPU. The same program in no group gets more than 300, in the best of up to five tries of 1 s | `lim=1 free=1` |
+| G2 | a process in a group with 200 and its two children, all three spinning on two CPUs: together 50 to 300. A child calls `SYS_RGROUP` | `sum=1 kid=-1` |
+| G3 | a program that runs 3 ms and sleeps 1 ms, over and over, in a group with 100: 25 to 200 | `nap=1` |
+| G4 | two processes with 4096 bytes a second each write 64 KiB, and so owe about 16 s. One then only spins: 1 s after both began, its counter stands still for 200 ms (it pays on the way back to ring 3). The other makes a call, which has not returned by then. The first gets `SIGKILL`, the second `SIGTERM`: each is gone within 5 s | `owed=1 kill=1 term=1` |
+| G5 | 16 writes of 512 bytes at 8192 bytes a second, with a sleep of 5 ms after each, so that hardly any tick finds the program in ring 3: at least 700 ms. 64 KiB at 32 KiB a second: at least 1.5 s. The same 64 KiB in no group: under 750 ms. All overwrite a cached file of that length, so the kernel's thread does the disk's part later | `each=1 bulk=1 free=1` |
+| G6 | 16 KiB read from the disk at 16 KiB a second: at least 750 ms. Read again, from the page cache: under 500 ms | `disk=1 again=1` |
+| G7 | a shared writable mapping of 64 KiB at 32 KiB a second: at least 1.5 s. The file is in the page cache already, so only the mapping can cost this | `map=1` |
+| G8 | a member with 4096 bytes a second writes 16 KiB. Meanwhile a process outside writes 512 bytes to another file of the same filesystem in under 500 ms, and the member's next call has not returned when it is done | `out=1` |
 
-The measured shares and times are printed on a line of their own, which the gate does not check.
+G6 runs last, because it empties the page cache. The measured shares and times are printed on lines of their own, which the gate does not check. In the first passing boot (QEMU, local): `lim` 194, `free` 552, `sum` 190, `nap` 91; `each` 912 ms, `bulk` 1955, `map` 1958, `out` 10, `disk` 5088, `again` 1.
+
+Three notes on the test itself:
+
+- In G4 each process sets its flag before the write, not after. A tick that waited for the write to return comes before the program's next instruction and puts it to sleep there, so a flag set after the write would wait for the debt too.
+- In G6 the child writes to each page of its buffer before it reads into it. A page it still shares with its parent after `fork` is refused with `-EFAULT`: an older bug, recorded as DDR-1228.
+- `free` in G1 only shows that the machine can give more than the limit allows. It is not a measure of the limit.
 
 | Mutant | Change | Red on |
 |---|---|---|
 | J1 | CPU time is never charged | G1 `lim`, G2 `sum`, G3 |
-| J2 | CPU time is charged at the tick only | G3 |
+| J2 | CPU time is charged at the tick only | G3 (it gets 300, or up to 750 where the one-shot timer ends the 1 ms sleeps) |
 | J3 | a new process gets a group of its own with the same limits | G2 `sum` |
 | J4 | a new process is in no group | G2 `sum`, `kid` |
 | J5 | nobody pays on the way back to ring 3 | G1 `lim`, G2 `sum`, G4 `owed` |
-| J6 | nobody pays at the start of a call | G5 `each`, G4 `owed` |
+| J6 | nobody pays at the start of a call | G5 `each` and `bulk`, G4 `owed`, G6 `disk`, G7 |
 | J7 | `SIGKILL` does not end the sleep | G4 `kill` |
 | J8 | the other ending signals do not | G4 `term` |
 | J9 | writes are charged when the disk gets them | G5 `each`, `bulk` |
@@ -642,7 +662,7 @@ The measured shares and times are printed on a line of their own, which the gate
 | J11 | reads are charged in `vfs_read`, cached or not | G6 `again` |
 | J12 | a shared mapping is not charged | G7 |
 | J13 | a writer pays before it lets go of the mount lock | G8 |
-| J14 | a second call is allowed | G0 `again` |
+| J14 | a second call is allowed | G0 `again`, G2 `kid` |
 | J15 | any uid may call | G0 `uid` |
 | J16 | a second thread is not looked for | G0 `thr` |
 
