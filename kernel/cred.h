@@ -9,6 +9,7 @@
 #include "spinlock.h"
 
 #define CRED_NGROUPS 16
+#define CRED_SC_WORDS 3                 /* DDR-1225: 192 system calls */
 #define CRED_KEEP    0xFFFFFFFFu        /* "unchanged" in SYS_SETRES*ID */
 #define DAC_R 4                         /* DDR-1222 P1b: wanted access */
 #define DAC_W 2
@@ -21,7 +22,16 @@ struct cred {
     uint32_t   umask;
     uint32_t   ngroups;
     uint32_t   groups[CRED_NGROUPS];
+    uint64_t   sc_deny[CRED_SC_WORDS];   /* DDR-1225 P1: a set bit is a refused
+                                          * system call; bits are only ever set */
 };
+
+/* DDR-1225 §2.3: is system call `num` refused? num is in 0..191. Lock-free:
+ * one word, and a bit never goes back to 0. */
+static inline int cred_sc_denied(const struct cred *c, long num) {
+    return (int)((__atomic_load_n(&c->sc_deny[num >> 6], __ATOMIC_RELAXED) >>
+                  (num & 63)) & 1);
+}
 
 struct cred *cred_new_root(void);                /* ids 0, umask 022; refs 1   */
 struct cred *cred_dup(struct cred *c);           /* fork: a copy, refs 1       */
@@ -31,6 +41,7 @@ void         cred_snap(struct cred *c, struct cred *out);   /* consistent copy *
 int          cred_setresuid(struct cred *c, uint32_t r, uint32_t e, uint32_t s);
 int          cred_setresgid(struct cred *c, uint32_t r, uint32_t e, uint32_t s);
 int          cred_setgroups(struct cred *c, uint32_t n, const uint32_t *g);
+void         cred_sc_filter(struct cred *c, const uint64_t *allow);   /* DDR-1225 */
 uint32_t     cred_umask(struct cred *c, uint32_t mask);    /* returns the old */
 int          cred_in_group(const struct cred *snap, uint32_t gid);
 int          cred_dac_ok(const struct cred *snap, uint32_t mode, uint32_t uid,

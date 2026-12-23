@@ -3,6 +3,7 @@
 #include "kheap.h"
 #include "lockdep.h"
 #include "errno.h"
+#include "syscall.h"     /* DDR-1225: the three numbers that stay allowed */
 
 static void cred_lock_init(struct cred *c) {
     c->lk.v = 0;                         /* kmalloc does not zero */
@@ -21,6 +22,8 @@ struct cred *cred_new_root(void) {
     c->ngroups = 0;
     for (int i = 0; i < CRED_NGROUPS; i++)
         c->groups[i] = 0;
+    for (int i = 0; i < CRED_SC_WORDS; i++)
+        c->sc_deny[i] = 0;
     return c;
 }
 
@@ -32,6 +35,8 @@ void cred_snap(struct cred *c, struct cred *out) {
     out->ngroups = c->ngroups;
     for (int i = 0; i < CRED_NGROUPS; i++)
         out->groups[i] = c->groups[i];
+    for (int i = 0; i < CRED_SC_WORDS; i++)          /* S4: = 0 */
+        out->sc_deny[i] = __atomic_load_n(&c->sc_deny[i], __ATOMIC_RELAXED);
     spin_unlock_irqrestore(&c->lk, fl);
 }
 
@@ -136,4 +141,17 @@ int cred_dac_ok(const struct cred *s, uint32_t mode, uint32_t uid, uint32_t gid,
     else
         bits = mode & 7;
     return ((uint32_t)want & bits) == (uint32_t)want;   /* A1: return 1 */
+}
+
+/* DDR-1225 §2.2: refuse every number not in `allow`, on top of what is
+ * refused already. A process can always end and leave a signal handler. */
+void cred_sc_filter(struct cred *c, const uint64_t *allow) {
+    static const uint8_t keep[] = { SYS_EXIT, SYS_THREAD_EXIT, SYS_SIGRETURN };
+    uint64_t d[CRED_SC_WORDS];
+    for (int i = 0; i < CRED_SC_WORDS; i++)
+        d[i] = ~allow[i];
+    for (unsigned i = 0; i < sizeof keep; i++)       /* S5: drop this loop */
+        d[keep[i] >> 6] &= ~(1UL << (keep[i] & 63));
+    for (int i = 0; i < CRED_SC_WORDS; i++)          /* S2: a plain store */
+        __atomic_fetch_or(&c->sc_deny[i], d[i], __ATOMIC_ACQ_REL);
 }

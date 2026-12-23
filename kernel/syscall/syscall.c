@@ -143,6 +143,8 @@ static void gs_discipline_check(long num) {
     kputs("\r\n");
 }
 
+_Static_assert(MAX_SYSCALLS <= 64 * CRED_SC_WORDS, "DDR-1225: one filter bit per call");
+
 long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
                       long a5, long a6) {
     if (num < 0 || num >= MAX_SYSCALLS || !table[num])
@@ -180,6 +182,8 @@ long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
     while (current_thread && current_thread->checkpointed)
         sched_block();
     swap_wset_repay();                           /* DDR-1190 A4.10 */
+    if (current_thread && cred_sc_denied(current_thread->cred, num))   /* S1 */
+        return -EPERM;                           /* DDR-1225 §2.3 */
     return table[num](a1, a2, a3, a4, a5, a6);
 }
 

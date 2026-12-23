@@ -9599,3 +9599,18 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: AHCI disks, and an installed disk that is not the only
   disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-23 — DDR-1225 P1: system call filter (C3.2)
+
+- `SYS_SCFILTER` (146) takes a list of allowed system calls and refuses every
+  other one from then on; a later call can only narrow it. Exit, thread exit and
+  signal return are always allowed. It covers every thread, and `fork`, `execve`
+  and spawned agents keep it. A refused call returns `-EPERM` before its handler
+  runs.
+- The list is three words in `struct cred`, checked in `syscall_dispatch` and
+  again for each `io_uring` entry, which does not go through the dispatcher.
+- New gate `smoke-scfilter` (shard 9), arms F0 to F7, one pack program;
+  `smoke-probepack`'s exact count is `n=22` on this branch. Mutants S1 to S5.
+- Cost: 46 more instructions for each allowed system call (DDR-1225 §2.6).
+- Not gated: a fork that races a filter change in another thread. QEMU (TCG)
+  only, not verified on real hardware.

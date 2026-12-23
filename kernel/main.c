@@ -3745,6 +3745,17 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] dac probe FAILED to load\r\n");
                     }
                 }
+                /* DDR-1225 P1: C3.2, gate smoke-scfilter. A pack probe with no
+                 * special authority; it uses the root disk only. */
+                if (probe_enabled("scfilter")) {
+                    struct tcb *sf = probe_spawn("scftest", "SCFTEST");
+                    if (sf) {
+                        sched_unblock(sf);
+                        kputs("[user] ELF loaded (pack); scfilter probe spawned\r\n");
+                    } else {
+                        kputs("[user] scfilter probe FAILED to load\r\n");
+                    }
+                }
                 /* DDR-1190 A3.7: C2.1 P2, gate smoke-pagecache. Sovereign:
                  * SYS_PCACHE_PROBE's DISCARD drops dirty pages unwritten. */
                 if (probe_enabled("pcache")) {

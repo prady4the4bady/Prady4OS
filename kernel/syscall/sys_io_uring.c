@@ -22,6 +22,7 @@
 #include "uaccess.h"
 #include "console.h"
 #include "errno.h"
+#include "cred.h"       /* DDR-1225: the system call filter */
 #include "aether.h"     /* DDR-1170: per-task byte budget */
 #include "shm.h"        /* DDR-1178 A4.8 */
 
@@ -78,6 +79,14 @@ static long sys_io_uring_setup_locked(long a_entries, long a2, long a3, long a4,
 
 /* Run one submission entry; returns bytes transferred or a negative errno. */
 static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
+    /* DDR-1225 §2.3: an entry does a system call's work without going through
+     * syscall_dispatch, so it answers to that call's filter bit. */
+    long num = s->opcode == IORING_OP_WRITE ? SYS_WRITE
+             : s->opcode == IORING_OP_READ  ? SYS_READ : -1;
+    if (num < 0)
+        return -EINVAL;
+    if (cred_sc_denied(t->cred, num))                /* S3 */
+        return -EPERM;
     struct fd_entry *e = fd_get(t, s->fd);
     if (!e)
         return -EBADF;

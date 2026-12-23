@@ -55,7 +55,20 @@ static long sys_umask(long mask, long a2, long a3, long a4, long a5, long a6) {
     return (long)cred_umask(current_thread->cred, (uint32_t)mask);
 }
 
+/* DDR-1225 P1: give up system calls for good. */
+static long sys_scfilter(long uallow, long flags, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    uint64_t allow[CRED_SC_WORDS];
+    if (flags != 0)
+        return -EINVAL;
+    if (copyin(allow, (const void __user *)(uintptr_t)uallow, sizeof allow) < 0)
+        return -EFAULT;
+    cred_sc_filter(current_thread->cred, allow);
+    return 0;
+}
+
 void sys_cred_register(void) {
+    syscall_register(SYS_SCFILTER,  sys_scfilter);
     syscall_register(SYS_GETRESID,  sys_getresid);
     syscall_register(SYS_SETRESUID, sys_setresuid);
     syscall_register(SYS_SETRESGID, sys_setresgid);
