@@ -3158,8 +3158,8 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[dmount] PASS: B0 B1 B2 B3"
 
-# DDR-1224: boot must not touch disks it does not own. The ISO boots twice with
-# disks that are not test fixtures (no marker); their sha256 must not change.
+# DDR-1224: boot must not touch disks it does not own. The ISO boots three times
+# with disks that are not test fixtures (no marker, or one that says 0); their sha256 must not change.
 # Boot 1, four disks:
 #   d0  a pattern with a partition-table signature  (was: sector 4095 overwritten)
 #   d1  the FAT32 image smoke-fs mounts             (was: root, /KOUT.TXT written)
@@ -3168,7 +3168,9 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 #       driver's self-test)
 # Boot 2, one disk:
 #   d3  a whole-disk ext4: sector 0 is zero, so it looks blank (was: root)
-# User space must come up on the RAM root in both boots; without that the hashes
+# Boot 3, one disk, with the marker passed as 0, which must not count:
+#   d5  a pattern with a partition-table signature
+# User space must come up on the RAM root in every boot; without that the hashes
 # would match on a kernel that never reached the disk code. The generators
 # truncate their output, so every run starts from fresh images.
 # Each log is emptied before its boot: the wait loop would otherwise find the
@@ -3178,6 +3180,7 @@ own_drv = -drive if=none,format=raw,file=$(OWN_D)/$(1).img,id=$(1) -device virti
 OWN_DRV4 = $(call own_drv,d0) $(call own_drv,d1) $(call own_drv,d2) \
     -drive if=none,format=raw,file=$(OWN_D)/d4.img,id=d4 -device nvme,serial=OWNER,drive=d4
 OWN_DRV1 = $(call own_drv,d3)
+OWN_DRV0 = $(call own_drv,d5) -fw_cfg name=opt/org.pradyos/testdisks,string=0
 define OWN_BOOT
 : > $(OWN_D)/$(1).log; timeout 170 qemu-system-x86_64 -machine q35 -cdrom $(ISO_IMG) -boot d $(2) \
     -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
@@ -3194,16 +3197,18 @@ smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
 	@mkdir -p $(OWN_D)
 	@yes 'OWNER DATA, NOT A TEST FIXTURE' | head -c 4194304 > $(OWN_D)/d0.img
 	@printf '\125\252' | dd of=$(OWN_D)/d0.img bs=1 seek=510 conv=notrunc status=none
+	@cp $(OWN_D)/d0.img $(OWN_D)/d5.img
 	@cp $(FAT_IMG) $(OWN_D)/d1.img
 	@$(MKFS_SFS) $(OWN_D)/d2.img --blocks 4096
 	@cp $(EXT4W_IMG) $(OWN_D)/d3.img
 	@yes 'OWNER NVME DATA, NOT A TEST FIXTURE' | head -c 4194304 > $(OWN_D)/d4.img
 	@[ "$$(head -c 512 $(OWN_D)/d3.img | tr -d '\000' | wc -c)" = 0 ] || { echo "[ownerdisk] FAIL: d3's sector 0 is not zero, so U4 would test nothing"; exit 1; }
-	@cd $(OWN_D) && sha256sum d0.img d1.img d2.img d3.img d4.img > before.sha
+	@cd $(OWN_D) && sha256sum d0.img d1.img d2.img d3.img d4.img d5.img > before.sha
 	@$(call OWN_BOOT,boot1,$(OWN_DRV4))
 	@$(call OWN_BOOT,boot2,$(OWN_DRV1))
-	@# U1, U4: the disks' contents. Reported per disk, so a mutant names its own.
-	@bad=0; cd $(OWN_D) && for d in 0 1 2 3 4; do \
+	@$(call OWN_BOOT,boot3,$(OWN_DRV0))
+	@# U1, U4, U5: the disks' contents. Reported per disk, so a mutant names its own.
+	@bad=0; cd $(OWN_D) && for d in 0 1 2 3 4 5; do \
 	    if grep "d$$d.img" before.sha | sha256sum -c --status; then echo "[ownerdisk] disk $$d unchanged"; \
 	    else echo "[ownerdisk] FAIL: disk $$d was written"; bad=1; fi; done; exit $$bad
 	@# U2: the kernel saw the disks and chose a RAM root.
@@ -3213,10 +3218,11 @@ smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
 	@grep -aqF '[fs] mounted sfs on blk4' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: root is not blk4"; grep -a 'mounted' $(OWN_D)/boot1.log; exit 1; }
 	@grep -aqF '[ramdisk] blank disk blk0' $(OWN_D)/boot2.log || { echo "[ownerdisk] FAIL U4: disk not taken as blank"; tail -20 $(OWN_D)/boot2.log; exit 1; }
 	@grep -aqF '[fs] mounted sfs on blk1' $(OWN_D)/boot2.log || { echo "[ownerdisk] FAIL U4: root is not blk1"; grep -a 'mounted' $(OWN_D)/boot2.log; exit 1; }
-	@# U3, U4: the self-tests ran on the RAM scratch disk, and user space came up.
-	@for b in boot1 boot2; do for p in 'byte-exact OK' PRISM_READY 'aetherd:' PRADYOS_AGENT_DONE; do \
+	@grep -aqF '[root] RAM root, disks not ours: blk=1 scratch blk=2 .' $(OWN_D)/boot3.log || { echo "[ownerdisk] FAIL U5: no RAM root"; tail -20 $(OWN_D)/boot3.log; exit 1; }
+	@# U3, U4, U5: the self-tests ran on the RAM scratch disk, and user space came up.
+	@for b in boot1 boot2 boot3; do for p in 'byte-exact OK' PRISM_READY 'aetherd:' PRADYOS_AGENT_DONE; do \
 	    grep -aqF "$$p" $(OWN_D)/$$b.log || { echo "[ownerdisk] FAIL $$b: no '$$p'"; tail -30 $(OWN_D)/$$b.log; exit 1; }; done; done
-	@echo "[ownerdisk] PASS: U1 U2 U3 U4"
+	@echo "[ownerdisk] PASS: U1 U2 U3 U4 U5"
 
 # DDR-770: a host-provisioned SFS ROOT image carrying the real /etc/aether/config
 # (nested-dir provisioning, DDR-769). The kernel roots the AETHER daemon here
