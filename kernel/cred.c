@@ -283,10 +283,8 @@ int cred_id_in(const struct cred *s, uint32_t *id) {
 }
 
 uint32_t cred_id_out(const struct cred *s, uint32_t id) {
-    if (!s->ucount)                      /* T2: return id */
-        return id;
-    uint32_t in = id - s->ubase;
-    return in < s->ucount ? in : CRED_NOBODY;
+    (void)s;
+    return id;                           /* MUTANT T2 */
 }
 
 int cred_root_over(const struct cred *s, uint32_t a, uint32_t b) {
