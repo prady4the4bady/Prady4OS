@@ -51,6 +51,8 @@ A new `io_uring` operation must name its system call. The mapping is one functio
 
 - It filters numbers, not arguments. Which files or hosts a process may reach stays with capabilities, mode bits and the egress allowlist.
 - It does not take back what is already open or mapped. A writable shared mapping still changes its file with `SYS_WRITE` refused.
+- A filter covers what the process starts afterwards. If one thread sets it while another is inside `fork`, the child may have been copied before the change. A program that filters itself does it before it starts threads.
+- `SYS_SIGRETURN`'s exemption has no arm; F7 shows the shared rule with `SYS_EXIT`.
 - No program ships with a filter in P1. Giving the agent template one is P1b, with its own arm, so that a wrong list shows up alone.
 
 ### 2.5 Gate `smoke-scfilter` (a pack program; no new embedded bytes)
@@ -58,12 +60,12 @@ A new `io_uring` operation must name its system call. The mapping is one functio
 | Arm | Shows | On the unfixed tree |
 |---|---|---|
 | F0 | the call returns 0, and an allowed call still works | `-ENOSYS` |
-| F1 | a number left out returns `-1`, and its effect did not happen (`SYS_MKDIR`, then a check that the directory is absent) | the directory exists |
+| F1 | a number left out returns `-1`, and its effect did not happen (`SYS_UNLINK`, then the parent opens the file) | the file is gone |
 | F2 | a second call allowing everything does not bring it back | the call works |
 | F3 | with `SYS_WRITE` left out and `SYS_IO_URING_ENTER` allowed: a write entry completes `-1` and the pipe stays empty; a read entry in the same batch works | the write lands |
 | F4 | a forked child is refused the same number | works |
 | F5 | a filter set by one thread holds for a thread that was already running | works |
-| F6 | after `execve` the new program is refused the same number | works |
+| F6 | after `execve` the new program is refused the same number: `/EXECTEST.ELF` with its output on a pipe and `SYS_WRITE` left out leaves the pipe empty and exits 0; the same run without a filter, first, fills it | the pipe is filled |
 | F7 | with an empty allow list a child still exits, and the parent reads its status | the call does not exist |
 
 | Mutant | Change | Red on |
