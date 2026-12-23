@@ -9254,7 +9254,7 @@ QEMU (TCG) only, not verified on real hardware.
   deadline and inherited priority are not gated. QEMU (TCG) only, not
   verified on real hardware.
 - The probe's lines are built with `kline` and printed in one call each
-  (DDR-1055), so another CPU cannot split a line the gate requires.
+  (DDR-1055), so another thread cannot split a line the gate requires.
 
 ## 2026-12-20 — DDR-1220 Amendment 3 (CodeRabbit review 6430122814 on #230)
 
