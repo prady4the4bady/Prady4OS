@@ -214,6 +214,8 @@
 #define SYS_FCNTL          134 /* DDR-1216 P1: (fd, cmd, arg); F_GETLK/F_SETLK/F_SETLKW only */
 #define SYS_FCHMOD         135 /* DDR-1216 P2: (fd, mode) -> 0 | -EBADF|-EPERM|-EROFS|-EIO */
 #define SYS_MKDIR          136 /* DDR-1218 A10: (path, mode) -> 0 | -ENOENT|-EEXIST|-EPERM|-ENOSYS|-EROFS|-ENOSPC|-EIO */
+#define SYS_FSTRIM         137 /* DDR-1219 §3.2: (mount_path) -> sectors | -ENOSYS|-EPERM|-EIO */
+#define SYS_SNAPSHOT       138 /* DDR-1219 §8.2: (path, op, arg); 0 create, 1 list, 2 open (read-only fd) */
 #define SYS_GETRESID       139 /* DDR-1222 P1a: (uint32_t out[6]) -> 0 | -EFAULT; ruid euid suid rgid egid sgid */
 #define SYS_SETRESUID      140 /* DDR-1222 P1a: (r, e, s), -1 keeps -> 0 | -EPERM */
 #define SYS_SETRESGID      141 /* DDR-1222 P1a: (r, e, s), -1 keeps -> 0 | -EPERM */

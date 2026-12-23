@@ -2307,8 +2307,10 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
         }
         c->orphan_count = kept;
         int prc = sfs_commit(c);
-        kputs("[sfs] orphan pass n="); kputdec(n);
-        kputs(prc == 0 ? "\r\n" : " commit failed\r\n");
+        kline k; kline_init(&k);                   /* DDR-1055 A1 */
+        kline_s(&k, "[sfs] orphan pass n="); kline_d(&k, n);
+        kline_s(&k, prc == 0 ? "\r\n" : " commit failed\r\n");
+        kline_emit(&k);
     }
 
     /* DDR-953 STEP 1-A: record every ctx birth (pointer + its bd). */
@@ -3005,7 +3007,10 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
                 kputs("[sfs] txnfree FAIL reason=steps\r\n");
             } else {
                 ok = st_crc(c, "A8", r, &crc2) == 0 && crc2 == crc_a;
-                kputs("[sfs] txnfree a_ok="); kputdec((uint64_t)ok); kputs("\r\n");
+                kline k; kline_init(&k);           /* DDR-1055 A1 */
+                kline_s(&k, "[sfs] txnfree a_ok="); kline_d(&k, (uint64_t)ok);
+                kline_s(&k, "\r\n");
+                kline_emit(&k);
             }
         }
         sfs_umount(c);
@@ -3042,7 +3047,10 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
                          !st_listed(c, a0, an) && !st_listed(c, ai, 1);
                     sfs_umount(c);
                 }
-                kputs("[sfs] cowlist crash ok="); kputdec((uint64_t)ok); kputs("\r\n");
+                kline k; kline_init(&k);           /* DDR-1055 A1 */
+                kline_s(&k, "[sfs] cowlist crash ok="); kline_d(&k, (uint64_t)ok);
+                kline_s(&k, "\r\n");
+                kline_emit(&k);
             }
         }
     }
@@ -3106,8 +3114,11 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
             ok = jl != 0 && jl == sl && st_listed(c, d0, dn) &&
                  !st_listed(c, b0, bn) && !st_listed(c, bi, 1);
             sfs_umount(c);
-            kputs("[sfs] cowlist commit ok="); kputdec((uint64_t)ok);
-            kputs(" sb="); kputdec(sl); kputs(" jr="); kputdec(jl); kputs("\r\n");
+            kline k; kline_init(&k);               /* DDR-1055 A1 */
+            kline_s(&k, "[sfs] cowlist commit ok="); kline_d(&k, (uint64_t)ok);
+            kline_s(&k, " sb="); kline_d(&k, sl); kline_s(&k, " jr="); kline_d(&k, jl);
+            kline_s(&k, "\r\n");
+            kline_emit(&k);
         }
     }
     if (ok) result |= 64;
@@ -3175,7 +3186,10 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
                  !st_listed(c, b0, bn) && !st_listed(c, bi, 1) &&
                  st_disk_orphans(c, 0) == 0;
             sfs_umount(c);
-            kputs("[sfs] orphan rename ok="); kputdec((uint64_t)ok); kputs("\r\n");
+            kline k; kline_init(&k);               /* DDR-1055 A1 */
+            kline_s(&k, "[sfs] orphan rename ok="); kline_d(&k, (uint64_t)ok);
+            kline_s(&k, "\r\n");
+            kline_emit(&k);
         }
         if (ok) result |= 1024;
     }
@@ -3216,8 +3230,11 @@ __attribute__((minsize)) int sfs_selftest_journal(struct blk_device *bd) {
                  m2 == 0600 && u2 == 0 && g2 == 0 && stored;
             sfs_umount(c);
         }
-        kputs("[sfs] oldmode ok="); kputdec((uint64_t)ok);
-        kputs(" m1="); kputdec(m1); kputs(" m2="); kputdec(m2); kputs("\r\n");
+        kline k; kline_init(&k);                   /* DDR-1055 A1 */
+        kline_s(&k, "[sfs] oldmode ok="); kline_d(&k, (uint64_t)ok);
+        kline_s(&k, " m1="); kline_d(&k, m1); kline_s(&k, " m2="); kline_d(&k, m2);
+        kline_s(&k, "\r\n");
+        kline_emit(&k);
         if (ok) result |= 2048;
     }
 
@@ -3307,6 +3324,119 @@ static int sfs_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
     return dir ? -EISDIR : 0;
 }
 
+/* DDR-1219 §3.2: publish (so the runs freed since the last commit join
+ * free_runs, §1), flush, then discard every run on free_runs. Called under the
+ * mount lock: nothing can allocate a run while it is discarded. Runs that
+ * free_run leaked (a full list, or a snapshot present) are not on the list
+ * and are not discarded. The sectors discarded, or a negative errno. */
+static long sfs_trim(void *ctx) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    if (c->in_txn)
+        return -EBUSY;                     /* an open transaction owns the tree */
+    if (!c->bd->discard)
+        return -ENOSYS;
+    if (sfs_publish(c, 0, SFS_CRASH_NONE) != 0)
+        return -EIO;
+    if (sfs_barrier(c) != 0)
+        return -EIO;
+    long sectors = 0;
+    for (uint32_t i = 0; i < c->free_run_count; i++) {
+        uint64_t lba = c->free_runs[i].start * SFS_SECTORS_PER_BLOCK;
+        uint32_t n   = c->free_runs[i].count * SFS_SECTORS_PER_BLOCK;
+        long r = c->bd->discard(c->bd, lba, n);
+        if (r < 0) {
+            /* DDR-1219 §3.8: a timed-out discard may still be queued to the
+             * device. Leak the run (swap-remove): reused, it could be zeroed.
+             * The commit takes it off the list on disk too. */
+            c->free_runs[i] = c->free_runs[--c->free_run_count];
+            (void)sfs_publish(c, 0, SFS_CRASH_NONE);
+            return r;
+        }
+        sectors += r;                      /* DDR-1219 §3.7: what was sent */
+    }
+    kline k; kline_init(&k);               /* DDR-1055 A2: a gate requires it */
+    kline_s(&k, "[sfs] trim T0 snaps="); kline_d(&k, c->snapshot_count);
+    kline_s(&k, " runs=");               kline_d(&k, c->free_run_count);
+    kline_s(&k, " sectors=");            kline_d(&k, (uint64_t)sectors);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+    return sectors;
+}
+
+/* DDR-1219 §8.2: create captures the root and publishes (sfs_snapshot);
+ * list copies the retained ids in creation order. Under the mount lock. */
+static long sfs_snap(void *ctx, int op, uint64_t *ids) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    if (op == VFS_SNAP_LIST) {
+        for (uint32_t i = 0; i < c->snapshot_count; i++)
+            ids[i] = c->snapshots[i].id;
+        return (long)c->snapshot_count;
+    }
+    if (c->in_txn)
+        return -EBUSY;                     /* an open transaction owns the tree */
+    if (c->snapshot_count >= SFS_MAX_SNAPSHOTS)   /* SN5: SFS_MAX_SNAPSHOTS - 1 */
+        return -ENOSPC;
+    uint64_t id = sfs_snapshot(c);
+    return id ? (long)id : -EIO;           /* 0: the publish failed, nothing kept */
+}
+
+/* DDR-1219 §8.2: a root-directory name only (the §8.1 limit). */
+static int sfs_vopen_version(void *ctx, const char *path, uint64_t id,
+                             struct vfs_file *out) {
+    return sfs_open_version((struct sfs_ctx *)ctx, path, id, out) ? -ENOENT : 0;
+}
+
+/* DDR-1219 §3.8 arm T4: a discard op that fails for one run only. */
+static uint64_t g_st_bad_lba;
+static long st_bad_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
+    (void)bd;
+    return lba == g_st_bad_lba ? -EIO : (long)count;
+}
+
+/* DDR-1219 §3.8 arm T4 (destructive): a run whose discard fails must leave the
+ * free list, in memory and on disk, and only that run. */
+__attribute__((minsize)) void sfs_selftest_trimfail(struct blk_device *bd) {
+    void *ctx;
+    struct sfs_ctx *c;
+    uint64_t a0 = 0, ai = 0;
+    uint32_t an = 0;
+    int set = 0, eio = 0, mem = 0, disk = 0, keep = 0;
+    uint64_t wp = pmm_alloc_pages(4);
+    if (wp && sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+        c = (struct sfs_ctx *)ctx;
+        set = st_put(c, "T4", 14, (uint8_t *)(uintptr_t)wp, &a0, &an, &ai) == 0 &&
+              an == 16 && sfs_unlink(c, "T4", 0) == 0 &&
+              st_listed(c, a0, an) && st_listed(c, ai, 1);
+        long (*real)(struct blk_device *, uint64_t, uint32_t) = bd->discard;
+        g_st_bad_lba = a0 * SFS_SECTORS_PER_BLOCK;
+        bd->discard = st_bad_discard;
+        eio = sfs_trim(c) == -EIO;
+        bd->discard = real;
+        mem = !st_listed(c, a0, an);
+        sfs_umount(c);                         /* no commit after the trim */
+        if (sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            disk = !st_listed(c, a0, an);
+            keep = st_listed(c, ai, 1);
+            sfs_umount(c);
+        }
+    }
+    if (wp)
+        pmm_free_pages(wp, 4);
+    kline k; kline_init(&k);
+    kline_s(&k, "[sfs] trimfail set="); kline_d(&k, (uint64_t)set);
+    kline_s(&k, " eio=");               kline_d(&k, (uint64_t)eio);
+    kline_s(&k, " mem=");               kline_d(&k, (uint64_t)mem);
+    kline_s(&k, " disk=");              kline_d(&k, (uint64_t)disk);
+    kline_s(&k, " keep=");              kline_d(&k, (uint64_t)keep);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
 static const struct vfs_fs_ops sfs_ops = {
     .name       = "sfs",
     .mount      = sfs_mount,
@@ -3325,6 +3455,9 @@ static const struct vfs_fs_ops sfs_ops = {
     .create_as  = sfs_create_as,
     .mkdir      = sfs_mkdir,
     .pathattr   = sfs_pathattr,
+    .trim       = sfs_trim,              /* DDR-1219 §3.2 */
+    .snap       = sfs_snap,              /* DDR-1219 §8.2 */
+    .open_version = sfs_vopen_version,
     .readdir    = sfs_readdir,
     .txn_begin  = sfs_txn_begin,
     .txn_commit = sfs_txn_commit,

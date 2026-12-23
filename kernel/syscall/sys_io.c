@@ -17,6 +17,7 @@
 #include "console.h"
 #include "uaccess.h"
 #include "errno.h"
+#include "aether.h"               /* DDR-1221: auditlog_flush */
 #include "pmm.h"                 /* DDR-764: 4 KiB bounce page for FD_VFS writes */
 #include "aether.h"              /* DDR-1170: per-task byte budget */
 #include "shm.h"                 /* DDR-1178 A4.8: no growth of a mapped file */
@@ -532,9 +533,12 @@ static long sys_fsync(long a_fd, long a2, long a3, long a4, long a5, long a6) {
     return r;
 }
 
+/* DDR-1221 §2.3: sync includes the durable audit log, flushed first. */
 static long sys_sync(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
-    return vfs_sync_all();
+    int a = auditlog_flush();                      /* L1: 0 */
+    int r = vfs_sync_all();
+    return a ? a : r;
 }
 
 /* Sovereign only: DISCARD drops dirty pages unwritten, a test tool (A3.7). */

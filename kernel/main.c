@@ -2142,6 +2142,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
             if (magic == SFS_MAGIC) {
                 vfs_mount_point("persist", pi);   /* DDR-1213 P4.1 */
                 int pmnt = vfs_mount(pi);
+                /* DDR-1221: the durable audit log lives on /persist. The
+                 * probe auditlog1 keeps the periodic thread off (§2.3). */
+                if (pmnt >= 0)
+                    auditlog_init(cap, pmnt, !probe_enabled("auditlog1"));
                 struct vfs_file pf;
                 if (pmnt >= 0 && vfs_open(cap, pmnt, "/PERSIST.TXT", &pf) == 0) {
                     static const char mark[] = "PRADYOS-SFS-PERSIST-DDR768-OK";
@@ -2177,6 +2181,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         cbuf[3]=='e' && cbuf[4]=='=')
                         prov_mnt = pmnt;                /* keep this mount */
                 }
+            } else {
+                kputs("[auditlog] off: no /persist\r\n");   /* DDR-1221 */
             }
         }
     }
@@ -2559,6 +2565,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 if (probe_enabled("blkslotwait")) {  /* DDR-1156 §4 */
                     extern void vblk_slotwait_selftest(void);
                     vblk_slotwait_selftest();
+                }
+                if (probe_enabled("iosched")) {      /* DDR-1219 A1 §7.3 */
+                    extern void vblk_iosched_selftest(void);
+                    vblk_iosched_selftest();
                 }
                 /* DDR-994: the yield-stall detector. Two arms, and arm A
                  * alone would be vacuous — it proves the reporter works, not
@@ -3859,16 +3869,52 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * VFS_PC_E4CRASH probe op both need it). Phase 1 ends in the
                  * crash hook; phase 2 checks what the mount replayed. */
                 if (probe_enabled("ext4w") || probe_enabled("ext4w2") || probe_enabled("ext4w3") ||
-                    probe_enabled("ext4w4")) {
+                    probe_enabled("ext4w4") || probe_enabled("ext4w5")) {
                     const char *pn = probe_enabled("ext4w2") ? "e4wtest2"   /* A7: ext4w3 */
                                    : probe_enabled("ext4w3") ? "e4wtest3"
                                    : probe_enabled("ext4w4") ? "e4wtest4"   /* A8 */
+                                   : probe_enabled("ext4w5") ? "e4wtest5"   /* A12 */
                                    : "e4wtest1";
                     struct tcb *ew = probe_spawn(pn, "E4WTEST");
                     if (ew) {
                         ew->is_sovereign = 1;         /* authority BEFORE the first run */
                         sched_unblock(ew);
                         kputs("[user] ELF loaded (pack); ext4 write probe spawned\r\n");
+                    }
+                }
+                /* DDR-1219 §3.3: TRIM on /persist, two boots. Pack probes,
+                 * sovereign so /persist routes (as the ext4w probe above). */
+                if (probe_enabled("trim1") || probe_enabled("trim2")) {
+                    const char *tn = probe_enabled("trim2") ? "trimtest2" : "trimtest1";
+                    struct tcb *tt = probe_spawn(tn, "TRIMTEST");
+                    if (tt) {
+                        tt->is_sovereign = 1;         /* authority BEFORE the first run */
+                        sched_unblock(tt);
+                        kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
+                    }
+                }
+                /* DDR-1221 §3: the durable audit log. Pack probes, sovereign
+                 * (SYS_VERIFY_AUDIT is). Phase 1 runs with the periodic
+                 * flusher off; phase 2 with it on. */
+                if (probe_enabled("auditlog1") || probe_enabled("auditlog2")) {
+                    struct tcb *al = probe_spawn(probe_enabled("auditlog2") ? "audittest2"
+                                                                          : "audittest1",
+                                                 "AUDITTEST");
+                    if (al) {
+                        al->is_sovereign = 1;         /* authority BEFORE the first run */
+                        sched_unblock(al);
+                        kputs("[user] ELF loaded (pack); audit log probe spawned\r\n");
+                    }
+                }
+                /* DDR-1219 §8.3: snapshots on /persist, two boots. Pack
+                 * probes, sovereign so /persist routes (as trim above). */
+                if (probe_enabled("snap1") || probe_enabled("snap2")) {
+                    const char *sn = probe_enabled("snap2") ? "snaptest2" : "snaptest1";
+                    struct tcb *st = probe_spawn(sn, "SNAPTEST");
+                    if (st) {
+                        st->is_sovereign = 1;         /* authority BEFORE the first run */
+                        sched_unblock(st);
+                        kputs("[user] ELF loaded (pack); snapshot probe spawned\r\n");
                     }
                 }
                 if (probe_enabled("ftruncate")) {
@@ -4098,6 +4144,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 int xr = sfs_selftest_xext(sbd);
                 kputs("[sfs] xext ");
                 kputs(xr == 15 ? "overflow extents OK\r\n" : "FAIL\r\n");
+
+                /* DDR-1219 §3.8: a failed discard's run is never reused. */
+                sfs_selftest_trimfail(sbd);
 
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it

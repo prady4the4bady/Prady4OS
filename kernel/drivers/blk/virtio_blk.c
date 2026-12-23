@@ -25,6 +25,8 @@ extern void irq_register(unsigned irq, void (*fn)(void));   /* kernel/idt.c */
 #define VIRTIO_BLK_T_OUT      1
 #define VIRTIO_BLK_T_FLUSH    4           /* DDR-1143 §10.2 */
 #define VIRTIO_BLK_F_FLUSH    (1u << 9)   /* device has a volatile write cache */
+#define VIRTIO_BLK_T_DISCARD  11          /* DDR-1219 §3.1 */
+#define VIRTIO_BLK_F_DISCARD  (1u << 13)
 #define VIRTIO_BLK_F_SIZE_MAX (1u << 1)
 #define VIRTIO_BLK_F_SEG_MAX  (1u << 2)
 #define SECTOR 512u
@@ -78,6 +80,10 @@ struct vblk {
      * an unbounded number of waiters, which is the whole defect. */
     struct tcb           *slot_head;       /* oldest waiter, or 0 */
     struct tcb           *slot_tail;       /* newest waiter, or 0 */
+    /* DDR-1219 A1 §7.2: tickets handed to waiters, and grants made (one per
+     * slot_wake_one pop). Under compl_lock; g_inst is BSS, so 0 at start. */
+    uint32_t              ios_tkt;
+    uint32_t              ios_grants;
     spinlock_t            compl_lock; /* DDR-714C3/BLK-1: guards the vq + all slot
                                        * state — submit and completion now overlap
                                        * across CPUs (short, non-sleeping sections) */
@@ -105,6 +111,11 @@ struct vblk {
      * without it is write-through by the virtio spec, so flush returns 0
      * without sending a request. */
     int                   has_flush;
+    /* DDR-1219 §3.1: 1 iff VIRTIO_BLK_F_DISCARD was negotiated, and the
+     * device's largest discard in sectors (config offset 36). */
+    int                   has_discard;
+    uint32_t              max_discard;
+    uint32_t              discard_align;   /* DDR-1219 §3.7: sectors, >= 1 */
     /* DDR-1148: per-unit counters printed only on the timeout path.
      * late = completions reaped for a slot that no longer holds that head
      * (or is unused) -- DDR-1148 sec.4's hazard, COUNTED, NOT FIXED.
@@ -293,14 +304,50 @@ uint32_t vblk_wake_notblocked(void) {
     return __atomic_load_n(&g_vblk_wake_notblocked, __ATOMIC_RELAXED);
 }
 
+/* DDR-1219 A1 §7.3: the iosched probe's grant trace. Written only while
+ * g_ios_on, under compl_lock; read by the probe after it clears g_ios_on. */
+#define IOS_TRACE 8
+static struct tcb *g_ios_trace[IOS_TRACE];
+static uint32_t g_ios_ntr;
+static volatile int g_ios_on;
+
+/* DDR-1219 A1 §7.2: the pick. The list stays in arrival order; this walks
+ * it and pops (a) the oldest-ticket waiter that has seen IOS_AGE grants since
+ * it first joined, else (b) the highest sched_eff_prio, (c) ties to the
+ * oldest ticket. */
+#define IOS_AGE 4u
 static void slot_wake_one(struct vblk *v) {
-    struct tcb *w = v->slot_head;
+    struct tcb *w = 0, *wp = 0;
+    int waged = 0;
+    uint32_t wpr = 0;
+    for (struct tcb *p = 0, *e = v->slot_head; e; p = e, e = e->blk_wait_next) {
+        int aged = v->ios_grants - e->blk_wait_g0 >= IOS_AGE;      /* IO3: 0 */
+        uint32_t pr = sched_eff_prio(e);                            /* IO1: 0 */
+        int better;
+        if (!w)
+            better = 1;
+        else if (aged != waged)
+            better = aged;                         /* (a) aged first */
+        else if (!aged && pr != wpr)
+            better = pr > wpr;                     /* (b) priority */
+        else
+            better = (int32_t)(e->blk_wait_tkt - w->blk_wait_tkt) < 0;   /* (c); IO2: > 0 */
+        if (better) {
+            w = e; wp = p; waged = aged; wpr = pr;
+        }
+    }
     if (!w)
         return;
-    v->slot_head = w->blk_wait_next;
-    if (!v->slot_head)
-        v->slot_tail = 0;
+    if (wp)
+        wp->blk_wait_next = w->blk_wait_next;
+    else
+        v->slot_head = w->blk_wait_next;
+    if (v->slot_tail == w)
+        v->slot_tail = wp;
     w->blk_wait_next = 0;
+    v->ios_grants++;
+    if (g_ios_on && g_ios_ntr < IOS_TRACE)       /* DDR-1219 A1: probe only */
+        g_ios_trace[g_ios_ntr++] = w;
     v->slot_free = 1;      /* DDR-955: signal that a slot is available */
     /* DDR-1156 §2: a correctly-waiting submitter is THREAD_BLOCKED here. Any
      * other state means this entry was left behind (the timeout bug) and the
@@ -335,16 +382,18 @@ static void blk_slot_unlink(struct vblk *v, struct tcb *t) {
  * across every unit. The smoke-part virtio arm asserts they are equal. */
 static volatile uint32_t g_vblk_flush_issued, g_vblk_flush_ok;
 
-/* `type` is VIRTIO_BLK_T_IN, _OUT or _FLUSH. A flush carries no data
- * descriptor: header + status only (virtio 1.x 5.2.6). */
+/* `type` is VIRTIO_BLK_T_IN, _OUT, _FLUSH or _DISCARD. A flush carries no data
+ * descriptor: header + status only (virtio 1.x 5.2.6). A discard carries one
+ * 16-byte segment { sector, num_sectors = count, flags = 0 } (DDR-1219 §3.1). */
 static int submit(struct vblk *v, uint64_t lba, uint64_t data_phys,
                   uint32_t count, uint32_t type) {
     int to_device = (type == VIRTIO_BLK_T_OUT);
+    int discard = (type == VIRTIO_BLK_T_DISCARD);
     uint64_t fl = spin_lock_irqsave(&v->compl_lock);
     vown_set(v, VOWN_SUBMIT);                    /* DDR-1138 */
 
     /* Claim a request slot; sleep (never spin) when all are in flight. */
-    int s;
+    int s, ticketed = 0;
     for (;;) {
         for (s = 0; s < VBLK_NREQ; s++)
             if (!v->req[s].used)
@@ -355,6 +404,11 @@ static int submit(struct vblk *v, uint64_t lba, uint64_t data_phys,
          * same lock the release path takes — that is what makes the
          * check-then-block safe (the locks-4 pattern). */
         current_thread->blk_wait_next = 0;
+        if (!ticketed) {                   /* DDR-1219 A1 §7.2 item 3: a */
+            current_thread->blk_wait_tkt = v->ios_tkt++;   /* re-queue keeps */
+            current_thread->blk_wait_g0 = v->ios_grants;   /* its place and age */
+            ticketed = 1;
+        }
         if (v->slot_tail) {
             /* This is the old bug's precondition, made observable: a SECOND
              * submitter queueing while a first is already waiting is exactly
@@ -404,18 +458,23 @@ static int submit(struct vblk *v, uint64_t lba, uint64_t data_phys,
     if (to_device)
         memcpy((void *)(uintptr_t)dma, (const void *)(uintptr_t)data_phys,
                (size_t)SECTOR * count);
+    if (discard) {                         /* DDR-1219 §3.1: the one segment */
+        volatile uint64_t *seg = (volatile uint64_t *)(uintptr_t)dma;
+        seg[0] = lba;                              /* sector                */
+        seg[1] = (uint64_t)count;                  /* num_sectors, flags = 0 */
+    }
 
     uint64_t hdr = v->reqbuf + (uint64_t)s * 32;   /* 16B header + status byte */
     struct virtio_blk_req *h = (struct virtio_blk_req *)(uintptr_t)hdr;
     volatile uint8_t *status = (volatile uint8_t *)(uintptr_t)(hdr + 16);
     h->type = type;
     h->reserved = 0;
-    h->sector = lba;
+    h->sector = discard ? 0 : lba;         /* a discard's range is in its segment */
     *status = 0xFF;
 
     struct virtq_buf bufs[3] = {
         { hdr,       sizeof(struct virtio_blk_req), 0 },
-        { dma,       SECTOR * count,                to_device ? 0 : 1 },
+        { dma,       discard ? 16u : SECTOR * count, (to_device || discard) ? 0 : 1 },
         { hdr + 16,  1,                             1 },
     };
     if (type == VIRTIO_BLK_T_FLUSH)
@@ -575,6 +634,30 @@ static int vblk_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t co
 static int vblk_write(struct blk_device *bd, uint64_t lba, const void *buf, uint32_t count) {
     return vblk_rw(bd, lba, (uint64_t)(uintptr_t)buf, count, VIRTIO_BLK_T_OUT);
 }
+/* DDR-1219 §3.1 and §3.7: discard the aligned interior of [lba, lba + count),
+ * split at the device's maximum (itself a multiple of the alignment). The
+ * unaligned edges stay in place: discard is advisory. The sectors sent, or
+ * -ENOSYS when the feature was not negotiated, never 0 for that. */
+static long vblk_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
+    struct vblk *v = (struct vblk *)bd->drv;
+    if (!v->has_discard)
+        return -ENOSYS;
+    if (lba > bd->capacity_sectors || count > bd->capacity_sectors - lba)
+        return -EINVAL;
+    uint64_t a = v->discard_align;
+    uint64_t s = (lba + a - 1) / a * a;
+    uint64_t e = (lba + count) / a * a;
+    long sent = 0;
+    while (s < e) {
+        uint64_t left = e - s;
+        uint32_t n = left < v->max_discard ? (uint32_t)left : v->max_discard;
+        if (submit(v, s, 0, n, VIRTIO_BLK_T_DISCARD))
+            return -EIO;
+        s += n;
+        sent += n;
+    }
+    return sent;
+}
 static int vblk_flush(struct blk_device *bd) {
     struct vblk *v = (struct vblk *)bd->drv;
     if (!v->has_flush)
@@ -698,6 +781,141 @@ void vblk_slotwait_selftest(void) {
     kputs("\r\n");
 }
 
+/* DDR-1219 A1 §7.3: the I/O scheduler probe (QEMU_PROBES=iosched). Same
+ * scratch unit and fixture method as DDR-1156 §4: every slot is occupied,
+ * waiters join one at a time through the real submit(), one fixture slot is
+ * freed, and each completed read wakes the next waiter. The grant order is
+ * slot_wake_one's trace. */
+#define IOS_MAXW 6
+struct ios_w {
+    struct vblk  *v;
+    uint32_t      prio;                /* 0 = SCHED_OTHER, else SCHED_FIFO prio */
+    struct tcb   *t;
+    volatile int  go, done, rc;
+};
+static struct ios_w g_ios_w[IOS_MAXW];
+static uint8_t g_ios_buf[IOS_MAXW][SECTOR];
+static uint32_t g_ios_tmo, g_ios_unclean;
+
+static void vblk_ios_waiter(void *arg) {
+    struct ios_w *w = (struct ios_w *)arg;
+    while (!w->go)
+        yield();
+    if (w->prio && sched_setsched_self(SCHED_FIFO, w->prio, 0, 0) != 0) {
+        w->rc = -1000;                     /* traced as 9: the arm goes red */
+        w->done = 1;
+        return;
+    }
+    w->rc = submit(w->v, 0, (uint64_t)(uintptr_t)g_ios_buf[w - g_ios_w], 1,
+                   VIRTIO_BLK_T_IN);
+    w->done = 1;
+}
+
+static int ios_depth(struct vblk *v) {
+    int n = 0;
+    uint64_t fl = spin_lock_irqsave(&v->compl_lock);
+    for (struct tcb *e = v->slot_head; e; e = e->blk_wait_next)
+        n++;
+    spin_unlock_irqrestore(&v->compl_lock, fl);
+    return n;
+}
+
+static void ios_fixtures(struct vblk *v, int used) {
+    uint64_t fl = spin_lock_irqsave(&v->compl_lock);
+    for (int s = 0; s < VBLK_NREQ; s++) {
+        v->req[s].used = used; v->req[s].done = 0;
+        v->req[s].warned = 1; v->req[s].t0 = g_ticks; v->req[s].waiter = 0;
+    }
+    v->slot_free = 0;
+    spin_unlock_irqrestore(&v->compl_lock, fl);
+}
+
+extern int sched_grant(struct tcb *t, uint32_t rights);
+static void ios_arm(struct vblk *v, const char *name, const uint32_t *prio, int n) {
+    ios_fixtures(v, 1);
+    int spawned = 0;
+    for (int i = 0; i < n; i++) {
+        struct ios_w *w = &g_ios_w[i];
+        w->v = v; w->prio = prio[i]; w->go = 0; w->done = 0; w->rc = 0;
+        w->t = sched_create(vblk_ios_waiter, w, "iosw");
+        if (!w->t)
+            break;
+        if (prio[i] && sched_grant(w->t, CAP_SCHED_RT) != 0)
+            w->rc = -1001;                 /* no grant: setsched fails, traced as 9 */
+        spawned++;
+        w->go = 1;
+        smp_resched_all();
+        uint64_t dl = g_ticks + 300;
+        while (ios_depth(v) < i + 1 && !w->done && g_ticks < dl)
+            yield();
+    }
+    uint64_t fl = spin_lock_irqsave(&v->compl_lock);
+    g_ios_ntr = 0;
+    g_ios_on = 1;
+    v->req[0].used = 0;                    /* free one fixture slot ... */
+    slot_wake_one(v);                      /* ... and grant it */
+    spin_unlock_irqrestore(&v->compl_lock, fl);
+    uint64_t dl = g_ticks + 900;
+    for (;;) {
+        int all = 1;
+        for (int i = 0; i < spawned; i++)
+            all &= g_ios_w[i].done;
+        if (all || g_ticks >= dl)
+            break;
+        yield();
+    }
+    fl = spin_lock_irqsave(&v->compl_lock);
+    g_ios_on = 0;
+    if (v->slot_head || v->slot_tail)
+        g_ios_unclean++;
+    v->slot_head = 0; v->slot_tail = 0;   /* never leave a dangling fixture */
+    spin_unlock_irqrestore(&v->compl_lock, fl);
+    ios_fixtures(v, 0);
+    uint64_t drain = g_ticks + 20;         /* let the waiters leave */
+    while (g_ticks < drain)
+        yield();
+    kline k; kline_init(&k);               /* DDR-1055: a gate requires it */
+    kline_s(&k, "[blkslot] PRADYOS_IOS_");
+    kline_s(&k, name);
+    kline_s(&k, " order=");
+    for (uint32_t j = 0; j < g_ios_ntr; j++) {
+        int idx = 9;
+        for (int i = 0; i < spawned; i++)
+            if (g_ios_w[i].t == g_ios_trace[j])
+                idx = i;
+        if (j)
+            kline_c(&k, ',');
+        kline_d(&k, (uint64_t)(unsigned)idx);
+    }
+    for (int i = 0; i < n; i++) {
+        if (i >= spawned || g_ios_w[i].rc < -100)
+            kline_s(&k, ",9");
+        else if (g_ios_w[i].rc == -EIO)
+            g_ios_tmo++;
+    }
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
+void vblk_iosched_selftest(void) {
+    if (g_ninst == 0) { kputs("[blkslot] PRADYOS_IOS FAIL no unit\r\n"); return; }
+    struct vblk *v = &g_inst[g_ninst - 1];
+    static const uint32_t i1[] = { 0, 0, 0 };
+    static const uint32_t i0[] = { 0, 10, 0, 20, 10 };
+    static const uint32_t i2[] = { 0, 10, 10, 10, 10, 10 };
+    g_ios_tmo = 0; g_ios_unclean = 0;
+    ios_arm(v, "I1", i1, 3);
+    ios_arm(v, "I0", i0, 5);
+    ios_arm(v, "I2", i2, 6);
+    kline k; kline_init(&k);
+    kline_s(&k, "[blkslot] PRADYOS_IOS clean=");
+    kline_d(&k, g_ios_unclean == 0 ? 1u : 0u);
+    kline_s(&k, " tmo=");
+    kline_d(&k, g_ios_tmo);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
 void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
     if (g_ninst >= VBLK_MAX)
         return;
@@ -708,9 +926,10 @@ void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
         return;
     }
     uint64_t want = VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_SIZE_MAX | VIRTIO_BLK_F_SEG_MAX |
-                    VIRTIO_BLK_F_FLUSH;
+                    VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_DISCARD;
     uint64_t got  = virtio_pci_negotiate(&v->dev, want);
     v->has_flush  = (got & VIRTIO_BLK_F_FLUSH) != 0;
+    v->has_discard = (got & VIRTIO_BLK_F_DISCARD) != 0;
     if (!(got & VIRTIO_F_VERSION_1)) {
         kputs("virtio-blk: modern negotiation failed\r\n");
         return;
@@ -740,6 +959,14 @@ void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
         }
     }
     uint64_t capacity = *(volatile uint64_t *)(uintptr_t)v->dev.devcfg;
+    if (v->has_discard) {                  /* DDR-1219 §3.1: config offset 36 */
+        v->max_discard = *(volatile uint32_t *)(uintptr_t)(v->dev.devcfg + 36);
+        uint32_t al = *(volatile uint32_t *)(uintptr_t)(v->dev.devcfg + 44);
+        v->discard_align = al ? al : 1;    /* DDR-1219 §3.7: 0 = no constraint */
+        v->max_discard -= v->max_discard % v->discard_align;
+        if (v->max_discard == 0)
+            v->has_discard = 0;            /* no aligned piece fits: cannot discard */
+    }
 
     /* DDR-714C1: prefer a per-device MSI-X vector (50+unit) — unshared, no
      * 8259; INTx fallback. DDR-714C3: distribute the vectors round-robin over
@@ -788,6 +1015,7 @@ void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
     v->bd.read = vblk_read;
     v->bd.write = vblk_write;
     v->bd.flush = vblk_flush;
+    v->bd.discard = vblk_discard;
     v->bd.drv = v;
     blk_register(&v->bd);
     g_ninst++;

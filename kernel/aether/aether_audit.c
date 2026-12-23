@@ -225,6 +225,44 @@ int aether_audit_read_since(struct aether_audit_entry_pub *out, int max,
     return (int)n;
 }
 
+/* DDR-1221 §2.3: the flusher's reader, the DDR-1098 cursor arithmetic with
+ * the sequence and chain value of each entry. */
+int aether_audit_read_raw(uint64_t from, struct aether_audit_raw *out, int max,
+                          uint64_t *first) {
+    if (max <= 0 || !g_log || from == 0) {
+        *first = from;
+        return 0;
+    }
+    uint64_t fl = spin_lock_irqsave(&g_audit_lock);
+    uint64_t oldest = (g_count == 0) ? g_written + 1u
+                                     : g_written - (uint64_t)g_count + 1u;
+    if (from < oldest)
+        from = oldest;
+    if (g_count == 0 || from > g_written) {
+        *first = g_written + 1u;
+        spin_unlock_irqrestore(&g_audit_lock, fl);
+        return 0;
+    }
+    uint64_t avail = g_written - from + 1u;
+    uint32_t n = (avail > (uint64_t)max) ? (uint32_t)max : (uint32_t)avail;
+    uint32_t back = (uint32_t)(g_written - from);
+    uint32_t start = (g_head + AETHER_AUDIT_LEN - back - 1u) % AETHER_AUDIT_LEN;
+    for (uint32_t i = 0; i < n; i++) {
+        const struct aether_audit_entry *e = &g_log[(start + i) % AETHER_AUDIT_LEN];
+        out[i].seq         = from + i;
+        out[i].timestamp   = e->timestamp;
+        out[i].agent_pid   = e->agent_pid;
+        out[i].action_type = e->action_type;
+        out[i].action_id   = e->action_id;
+        out[i].result      = e->result;
+        out[i]._pad        = 0;
+        memcpy(out[i].chain, e->chain, 32);
+    }
+    *first = from;
+    spin_unlock_irqrestore(&g_audit_lock, fl);
+    return (int)n;
+}
+
 /* The pre-DDR-1098 entry point, kept so the three shipped probes and
  * user/include/pradyos.h are untouched. */
 int aether_audit_read(struct aether_audit_entry_pub *out, int max) {

@@ -1733,6 +1733,8 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->ld.depth        = 0;            /* DDR-1209 D3: holds nothing yet */
     t->ld.lost         = 0;
 #endif
+    t->blk_wait_tkt  = 0;            /* DDR-1219 A1 */
+    t->blk_wait_g0   = 0;
     t->blk_wait_next = 0;            /* DDR-878: not on any slot wait list yet.
                                       * kmalloc does not zero, so an uninitialised
                                       * link here would be a garbage pointer the

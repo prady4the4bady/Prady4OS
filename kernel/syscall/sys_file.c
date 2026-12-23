@@ -368,6 +368,61 @@ static long sys_mkdir(long upath, long mode, long a3, long a4, long a5, long a6)
     return vfs_mkdir(t->fs_cap, t->root_mnt, path, (uint32_t)mode & 07777u);
 }
 
+/* DDR-1219 §3.2: discard a mount's free space. A rollback task may not. */
+static long sys_fstrim(long upath, long a2, long a3, long a4, long a5, long a6) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (t->rb_log)
+        return -EPERM;
+    if (t->root_mnt < 0)
+        return -ENOENT;
+    char p[PATH_MAX];
+    if (copyinstr(p, (const void __user *)(uintptr_t)upath, sizeof p, 0) < 0)
+        return -EFAULT;
+    return vfs_trim(t->fs_cap, t->root_mnt, p);
+}
+
+/* DDR-1219 §8.2: (path, op, arg). create is refused to an agent and to a
+ * rollback task (a snapshot stops space reuse until P4, and nothing in V1
+ * undoes it); open installs a read-only fd, so every write path refuses it
+ * (fd_can_write, DDR-1182) before the driver's own -EPERM. */
+static long sys_snapshot(long upath, long op, long arg, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (op != VFS_SNAP_CREATE && op != VFS_SNAP_LIST && op != VFS_SNAP_OPEN)
+        return -EINVAL;
+    if (op == VFS_SNAP_CREATE && (t->is_agent || t->rb_log))
+        return -EPERM;
+    if (t->root_mnt < 0)
+        return -ENOENT;
+    char p[PATH_MAX];
+    if (copyinstr(p, (const void __user *)(uintptr_t)upath, sizeof p, 0) < 0)
+        return -EFAULT;
+    if (op == VFS_SNAP_OPEN) {
+        int fd = fd_alloc(t);
+        if (fd < 0)
+            return -EMFILE;
+        struct vfs_ofd *o = 0;
+        int r = vfs_open_snap(t->fs_cap, t->root_mnt, p, (uint64_t)arg, &o);
+        if (r)
+            return r;                          /* fd_alloc claims nothing until kind is set */
+        struct fd_entry *e = &t->fdt.e[fd];
+        e->kind  = FD_VFS;
+        e->ofd   = o;
+        e->off   = 0;
+        e->mnt   = t->root_mnt;
+        e->cap   = t->fs_cap;
+        e->flags = O_RDONLY;                   /* SN2: O_RDWR */
+        return fd;
+    }
+    uint64_t ids[VFS_SNAP_MAX];
+    long n = vfs_snapshot(t->fs_cap, t->root_mnt, p, (int)op, ids);
+    if (op == VFS_SNAP_LIST && n > 0 &&
+        copyout((void __user *)(uintptr_t)arg, ids, (size_t)n * sizeof ids[0]) < 0)
+        return -EFAULT;
+    return n;
+}
+
 /* ---- DDR-1216 P1: flock and fcntl record locks ---------------------- */
 struct k_flock {                       /* x86_64 Linux layout (musl's)     */
     int16_t l_type, l_whence;
@@ -500,6 +555,8 @@ void sys_file_register(void) {
     syscall_register(SYS_FCHMOD, sys_fchmod);       /* DDR-1216 P2 */
     syscall_register(SYS_LINK, sys_link);           /* DDR-1213 P5.1 */
     syscall_register(SYS_MKDIR, sys_mkdir);         /* DDR-1218 A10 */
+    syscall_register(SYS_FSTRIM, sys_fstrim);       /* DDR-1219 §3.2 */
+    syscall_register(SYS_SNAPSHOT, sys_snapshot);   /* DDR-1219 §8.2 */
     syscall_register(SYS_OPEN,  sys_open);
     syscall_register(SYS_CLOSE, sys_close);
     syscall_register(SYS_FSTAT, sys_fstat);

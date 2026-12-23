@@ -1555,10 +1555,13 @@ static int dac_change(struct vfs_mount *m, const struct cred *c, const char *pat
     return r;
 }
 
-static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
+/* DDR-1221 §2.6: tbl is the cap table the cap is checked in. */
+static int open_rt(struct cap_table *tbl, cap_t cap, int mnt, const char *path,
+                   struct vfs_file *out) {
     struct vfs_mount *m = mnt_get(mnt);
     const struct vfs_fs_ops *fs = mnt_fs(m);
-    if (!m || !fs || !fs->open || !cap_ok(cap, CAP_FS_READ))
+    if (!m || !fs || !fs->open || !tbl ||
+        !cap_authorize(tbl, cap, RES_FILE, FS_RES_ID, CAP_FS_READ))
         return -1;
     if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     memset(out, 0, sizeof *out);          /* DDR-1213 P2b: keyed 0 */
@@ -1571,6 +1574,15 @@ static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     mnt_unlock(m);
     if (r == 0) out->mnt = mnt;
     return r;
+}
+
+static int open_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
+    return open_rt(current_thread->caps, cap, mnt, path, out);
+}
+
+int vfs_open_as(struct cap_table *tbl, cap_t cap, int mnt, const char *path,
+                struct vfs_file *out) {
+    return open_rt(tbl, cap, mnt, path, out);    /* no vfs_route: it reads the caller */
 }
 
 static int create_r(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
@@ -1975,6 +1987,34 @@ static void vfs_inode_put(struct vfs_inode *ino) {
     kfree(ino);
 }
 
+/* DDR-1213 P2b: bind a handle to the mount's inode table under `key`.
+ * Called under the mount lock. An inode already holding the key gains a
+ * reference and `fresh` is freed; otherwise `fresh` becomes the inode. */
+static struct vfs_inode *ino_bind(struct vfs_mount *m, const struct vfs_file *vf,
+                                  uint64_t key, int keyed, struct vfs_inode *fresh) {
+    uint64_t fl = spin_lock_irqsave(&g_ino_lk);
+    struct vfs_inode *ino = keyed ? ino_find(m, key) : 0;
+    if (ino) {
+        ino->refs++;
+    } else {
+        ino = fresh;
+        fresh = 0;
+        ino->f = *vf;
+        ino->f.key = key;
+        ino->f.keyed = (uint8_t)keyed;
+        ino->refs = 1;
+        ino->mgen = m->gen;
+        if (keyed) {                      /* no ident: never shared, no orphan */
+            ino->next = m->inodes;
+            m->inodes = ino;
+        }
+    }
+    spin_unlock_irqrestore(&g_ino_lk, fl);
+    if (fresh)
+        kfree(fresh);
+    return ino;
+}
+
 static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
                        int want, uint32_t mode, struct vfs_ofd **out) {
     struct cred cs;
@@ -2082,27 +2122,8 @@ static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
         if (ab && ab->base + ab->len > vf.size)
             vf.size = ab->base + ab->len;
     }
-    uint64_t fl = spin_lock_irqsave(&g_ino_lk);
-    struct vfs_inode *ino = keyed ? ino_find(m, key) : 0;
-    if (ino) {
-        ino->refs++;
-    } else {
-        ino = fresh;
-        fresh = 0;
-        ino->f = vf;
-        ino->f.key = key;
-        ino->f.keyed = (uint8_t)keyed;
-        ino->refs = 1;
-        ino->mgen = m->gen;
-        if (keyed) {                      /* no ident: never shared, no orphan */
-            ino->next = m->inodes;
-            m->inodes = ino;
-        }
-    }
-    spin_unlock_irqrestore(&g_ino_lk, fl);
+    struct vfs_inode *ino = ino_bind(m, &vf, key, keyed, fresh);
     mnt_unlock(m);
-    if (fresh)
-        kfree(fresh);
     o->file = &ino->f;
     o->ino  = ino;
     o->off  = 0;
@@ -2633,6 +2654,128 @@ int vfs_sync_all(void) {
         if (!rc) rc = r ? r : fr;
     }
     return rc;
+}
+
+/* DDR-1219 §3.2: the cached pages go to the filesystem first, then the
+ * filesystem commits, flushes and discards its free runs, all under the
+ * mount lock, so no allocation can reuse a run while it is discarded. */
+long vfs_trim(cap_t cap, int mnt, const char *path) {
+    char *b;
+    int r = vfs_route(&mnt, &path, &b);
+    route_free(b);
+    if (r)
+        return r;
+    struct vfs_mount *m = mnt_get(mnt);
+    const struct vfs_fs_ops *fs = mnt_fs(m);   /* DDR-1219 §3.2, DDR-1220 */
+    if (!m || !fs)
+        return -ENODEV;
+    if (!fs->trim)
+        return -ENOSYS;
+    if (!cap_ok(cap, CAP_FS_WRITE))
+        return -EPERM;
+    if (!mnt_lock_same(m, fs))
+        return -EIO;
+    int wr = g_pc ? pc_writeback_mount(m, mnt, 1) : 0;
+    long n = wr ? (long)wr : fs->trim(m->ctx);
+    mnt_unlock(m);
+    return n;
+}
+
+/* DDR-1219 §8.2: 1 when `path` (already routed) names the mount root. */
+static int is_mount_root(const char *path) {
+    while (*path == '/')
+        path++;
+    return *path == 0;
+}
+
+/* DDR-1219 §8.2 item 3: create writes the mount's cached pages back first,
+ * under the mount lock, so the snapshot holds every write made before the
+ * call (an SFS append waits in the append buffer, DDR-1190 A3.17). */
+long vfs_snapshot(cap_t cap, int mnt, const char *path, int op, uint64_t *ids) {
+    if (op != VFS_SNAP_CREATE && op != VFS_SNAP_LIST)
+        return -EINVAL;
+    char *b;
+    int r = vfs_route(&mnt, &path, &b);
+    int root = r == 0 && is_mount_root(path);
+    route_free(b);
+    if (r)
+        return r;
+    struct vfs_mount *m = mnt_get(mnt);
+    const struct vfs_fs_ops *fs = mnt_fs(m);   /* DDR-1220 */
+    if (!m || !fs)
+        return -ENODEV;
+    if (!fs->snap)
+        return -ENOSYS;
+    if (!cap_ok(cap, op == VFS_SNAP_CREATE ? CAP_FS_WRITE : CAP_FS_READ))
+        return -EPERM;
+    if (!root)
+        return -EINVAL;
+    if (!mnt_lock_same(m, fs))
+        return -EIO;
+    int wr = op == VFS_SNAP_CREATE && g_pc ? pc_writeback_mount(m, mnt, 1) : 0;   /* SN1: 0 */
+    long n = wr ? (long)wr : fs->snap(m->ctx, op, ids);
+    mnt_unlock(m);
+    return n;
+}
+
+/* DDR-1219 §8.2 item 4: as open_desc_r, but the driver's open_version
+ * builds the handle. Its key is the driver's ident of the version, which
+ * differs from the live file's, so the description never joins a live
+ * file's inode or reads its cached pages. */
+static int open_snap_r(cap_t cap, int mnt, const char *path, uint64_t id,
+                       struct vfs_ofd **out) {
+    struct vfs_mount *m = mnt_get(mnt);
+    const struct vfs_fs_ops *fs = mnt_fs(m);
+    if (!m || !fs)
+        return -ENODEV;
+    if (!fs->open_version)
+        return -ENOSYS;
+    if (!cap_ok(cap, CAP_FS_READ))
+        return -EPERM;
+    /* kmalloc does not zero: both are cleared before use. */
+    struct vfs_ofd *o = (struct vfs_ofd *)kmalloc(sizeof *o);
+    struct vfs_inode *fresh = (struct vfs_inode *)kmalloc(sizeof *fresh);
+    if (!o || !fresh) {
+        if (o) kfree(o);
+        if (fresh) kfree(fresh);
+        return -ENOMEM;
+    }
+    memset(o, 0, sizeof *o);
+    memset(fresh, 0, sizeof *fresh);
+    if (!mnt_lock_same(m, fs)) {
+        kfree(o);
+        kfree(fresh);
+        return -EIO;
+    }
+    struct vfs_file vf;
+    memset(&vf, 0, sizeof vf);
+    int r = fs->open_version(m->ctx, path, id, &vf);
+    if (r != 0) {
+        mnt_unlock(m);
+        kfree(o);
+        kfree(fresh);
+        return r;
+    }
+    vf.mnt = mnt;
+    int keyed = fs->ident != 0;
+    uint64_t key = keyed ? fs->ident(m->ctx, &vf) : 0;   /* SN4: vf.cookie */
+    struct vfs_inode *ino = ino_bind(m, &vf, key, keyed, fresh);
+    mnt_unlock(m);
+    o->file = &ino->f;
+    o->ino  = ino;
+    o->off  = 0;
+    o->refs = 1;
+    *out = o;
+    return 0;
+}
+
+int vfs_open_snap(cap_t cap, int mnt, const char *path, uint64_t id,
+                  struct vfs_ofd **out) {
+    char *b;
+    int r = vfs_route(&mnt, &path, &b);
+    if (r == 0) r = open_snap_r(cap, mnt, path, id, out);
+    route_free(b);
+    return r;
 }
 
 /* A3.7: COUNT, the filesystem reads the VFS made on f's mount; DISCARD, drop
