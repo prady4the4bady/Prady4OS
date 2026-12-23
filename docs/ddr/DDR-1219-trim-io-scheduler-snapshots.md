@@ -40,7 +40,7 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
 - The VFS gains an optional `trim(ctx)` op. A filesystem without it answers `-ENOSYS`: ext4, FAT32 and pdrive in P1.
 - **`vfs_trim` follows DDR-1220** (merged in #230 while P1 was stacked). It loads the mount's driver table once, with `mnt_fs`. It answers `-ENODEV` when there is no table and `-ENOSYS` when the table has no `trim`. It takes the lock with `mnt_lock_same`, which gives `-EIO` if the mount was unmounted or replaced in between. It then calls the `trim` it checked. The first P1 code read `m->fs->trim` before the lock, so an unmount between `mnt_get` and the read dereferenced a cleared table. [Certain] Found by reading the code while merging `dev/phase1` into `c23-trim-p1`; there is no failing artefact. Not gated: the window needs an unmount to land between two loads, which no gate can schedule (DDR-1220 gives the same reason for its own sites).
 - **SFS `trim`**, all under the mount lock, so no allocation can reuse a run while it is being discarded:
-  1. commit the open transaction and `blk_flush` the device, so every run on the free list is free in the durable tree;
+  1. if a transaction is open, return `-EBUSY` without committing it (the caller finishes the transaction and retries). Otherwise publish a commit and `blk_flush` the device, so every run on the free list is free in the durable tree;
   2. `blk_discard` each run on the in-memory free list;
   3. return the sum of discarded sectors.
 - Runs that `free_run` leaked (list full, or a snapshot present) are not on the list and are not trimmed. Recorded, not gated.
@@ -68,7 +68,7 @@ P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, 
 |---|---|---|---|
 | T0 | kernel, boot 1 | `[sfs] trim T0 snaps=0 runs=` (printed by SFS `trim`) | the volume holds no snapshot, so `free_run` queued the freed runs (§1) |
 | T1 | guest, boot 1 | `PRADYOS_TRIM_T1 r=<n> ok=1 .`, `ok=1` iff `r >= 1024` | the freed 512 KiB was discarded, as the kernel reports it |
-| T2 | guest, boot 2 | `PRADYOS_TRIM_T2 keep=ok .` | `KEEP.BIN` is byte-exact after the trim: nothing live was discarded |
+| T2 | guest, boot 2 | `PRADYOS_TRIM_T2 keep=ok .` | the volume mounts and `KEEP.BIN` is byte-exact after the trim. It does not check every live block: a zeroed free-list block, for example, is dropped at mount without failing T2 |
 | T3 | host, after boot 1 | `stat -c %b` before boot 1 minus after boot 1 is at least 896 | the discards reached the host file: the device saw them, not only the kernel's counter |
 
 [Likely] The CI runner's filesystem punches holes on discard as this container's ext4 does. T3 is checked on the first correct-code CI run. If the runner's filesystem does not punch holes, the arm is redesigned before merge, never relaxed.
@@ -104,6 +104,16 @@ On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok
 3. The `discard` op returns the sectors it sent (`>= 0`) or a negative errno, as a `long` (a `u32` count does not fit an `int`). `blk_discard` and the partition op pass it through, and `sfs_trim` adds what each call returns, not what it asked for, so `SYS_FSTRIM`'s count is the sectors actually sent (§3.2 item 3).
 
 **Gate.** Unchanged. Under QEMU's default alignment every SFS run is aligned, so T1 still reads `r=1032` (all of it sent). Not gated: the clipping itself (no gate attaches a device with a large `discard_granularity`) and the turn-off in item 1. **Vacuity:** a gate arm for the clip would need a second `smoke-trim` device configuration; not added in P1.
+
+### 3.8 CodeRabbit on #238 (review 6472991662, Major): a run whose discard failed must not be reused
+
+**Finding.** [Certain] from the code at `b905599`: `submit()` returns `-EIO` after a 500-tick wait while the request is still queued to the device (`kernel/drivers/blk/virtio_blk.c`, the completion-wait timeout). `sfs_trim` then returns the error and leaves the run on `free_runs`. A later write can take that run by exact fit (`alloc_run`), and virtio lets a device complete requests out of order (virtio 1.1 §5.2), so the stale discard can zero the new data. Found by the review; there is no failing artefact.
+
+**Change (the safest of the choices: leak, never reuse).** When a run's discard returns an error, `sfs_trim` removes that whole run from `free_runs` before it returns the error. The run is leaked, which SFS already treats as safe (§3.2). This is done for every error, not only a timeout: `discard` does not say which one it was. A device that fails every discard loses one run per `SYS_FSTRIM` call, and each such call reports the error.
+
+**Limit, not fixed.** The free list on disk still names the run until the next commit saves the list without it. An unmount and remount with no commit in between, in the same boot, would read it back while the discard could still be queued. A new boot resets the device, so the request cannot outlive it.
+
+**Not gated:** no gate can make QEMU hold a discard past the driver's timeout. The success path is unchanged, so T0 to T3 and X1 to X4 are unchanged. **Vacuity:** every existing arm passes with and without this change.
 
 ## 4. P2 outline: I/O scheduler
 
@@ -169,7 +179,7 @@ In the table, `O` is a normal-class waiter and `Rn` is real-time at priority n, 
 | I2 | O, R10, R10, R10, R10, R10 | `PRADYOS_IOS_I2 order=1,2,3,4,0,5 .` | aging: after 4 grants pass it, the normal waiter goes before the fifth real-time one |
 | — | — | `PRADYOS_IOS clean=1 tmo=0 .` | the list is empty after every arm, and no waiter timed out |
 
-The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. `PRADYOS_IOS FAIL` is forbidden. The gate's existing arms (`clean`, `notblocked`, `t9`, arm B) are unchanged.
+The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. Each is built with `kline` and printed in one `kline_emit` (DDR-1055), so another thread, on this CPU or another, cannot split a required line. [Certain] The P2 code up to `6f7edae` used several `kputs` calls; found by re-reading the diff before the PR opened, with no failing artefact. `PRADYOS_IOS FAIL` is forbidden. The gate's existing arms (`clean`, `notblocked`, `t9`, arm B) are unchanged.
 
 ### 7.4 Mutants (P2), each on its own arm
 

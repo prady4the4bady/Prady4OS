@@ -9253,6 +9253,8 @@ QEMU (TCG) only, not verified on real hardware.
   gets its strength from mutant IO2. Mutants IO1 to IO3. The re-queue,
   deadline and inherited priority are not gated. QEMU (TCG) only, not
   verified on real hardware.
+- The probe's lines are built with `kline` and printed in one call each
+  (DDR-1055), so another thread cannot split a line the gate requires.
 
 ## 2026-12-20 — DDR-1219 Amendment 2 (C2.3 item 4 P3, snapshot interface)
 
@@ -9281,6 +9283,7 @@ QEMU (TCG) only, not verified on real hardware.
   `id=bad n=-38 same=0`. With the code: PASS. Mutants SN1 to SN5. Not gated:
   the agent and rollback refusals, a volume that fills while a snapshot is
   held, nested paths. QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-20 — DDR-1220 Amendment 3 (CodeRabbit review 6430122814 on #230)
 
 - `vfs_mount` and `vfs_mount_virtual` hold the slot's `mnt_lock` from the
@@ -9499,3 +9502,10 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: under QEMU's default alignment every SFS run is aligned, so the
   clip and the turn-off never happen in `smoke-trim`. QEMU (TCG) only, not
   verified on real hardware.
+- DDR-1055 Amendment 2: the `[sfs] trim T0` line, which `smoke-trim` requires,
+  is built with `kline` and printed in one call, so another thread cannot
+  split it. Same text; not gated.
+- DDR-1219 §3.8: when a run's discard fails, `sfs_trim` drops that run from
+  the free list before it returns the error. A timed-out discard can still be
+  queued, and could zero the run after reuse. The run leaks instead. Not
+  gated: no gate can hold a discard past the driver's timeout.

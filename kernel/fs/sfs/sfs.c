@@ -3246,14 +3246,20 @@ static long sfs_trim(void *ctx) {
         uint64_t lba = c->free_runs[i].start * SFS_SECTORS_PER_BLOCK;
         uint32_t n   = c->free_runs[i].count * SFS_SECTORS_PER_BLOCK;
         long r = c->bd->discard(c->bd, lba, n);
-        if (r < 0)
+        if (r < 0) {
+            /* DDR-1219 §3.8: a timed-out discard may still be queued to the
+             * device. Leak the run (swap-remove): reused, it could be zeroed. */
+            c->free_runs[i] = c->free_runs[--c->free_run_count];
             return r;
+        }
         sectors += r;                      /* DDR-1219 §3.7: what was sent */
     }
-    kputs("[sfs] trim T0 snaps="); kputdec(c->snapshot_count);
-    kputs(" runs=");               kputdec(c->free_run_count);
-    kputs(" sectors=");            kputdec((uint64_t)sectors);
-    kputs(" .\r\n");
+    kline k; kline_init(&k);               /* DDR-1055 A2: a gate requires it */
+    kline_s(&k, "[sfs] trim T0 snaps="); kline_d(&k, c->snapshot_count);
+    kline_s(&k, " runs=");               kline_d(&k, c->free_run_count);
+    kline_s(&k, " sectors=");            kline_d(&k, (uint64_t)sectors);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
     return sectors;
 }
 
