@@ -36,6 +36,7 @@ SATA and NVMe disks register like the virtio test disks, so a real machine is af
 - `blk_test_thread` keeps its read and skips its write.
 - **"Blank" is weaker than it sounds.** `disk_root_select` calls a single disk blank when its first sector is zero. An ext4 filesystem made on a whole disk has a zero first sector. Today the root scan then reaches that disk first and mounts it as `/`. In the blank row the scan is therefore limited to the RAM disk too, so a disk wrongly called blank is still neither mounted nor written.
 - If the page for reading sector 0 cannot be allocated, the disk is treated as not ours.
+- **`smoke-install`'s negative arm changes meaning, not strength.** It boots a foreign disk and waited for `[fs] no mountable filesystem found`, which such a boot no longer prints: it now has a RAM root. It waits for `PRISM_READY` instead, keeps its three forbidden lines, and also requires the RAM root line. The new line must not start with `[root] disk`, which that arm forbids.
 - `fs_write_test` needs no switch: in the last row its root is the RAM disk. On an installed volume, which is PRADYOS's own, it stays as it is.
 
 This also makes the live ISO usable on a machine with one non-blank disk: today it finds no mountable filesystem and stops before `init`.
@@ -47,7 +48,7 @@ Boot the ISO without the marker, with three disks: 0 a 4 MiB disk with a partiti
 | Arm | Check |
 |---|---|
 | U1 | the sha256 of each of the three images is unchanged |
-| U2 | `[root] disks not ours: RAM root blk=3 scratch blk=4 .` |
+| U2 | `[root] RAM root, disks not ours: blk=3 scratch blk=4 .` |
 | U3 | user space comes up on the RAM root: the lines `smoke-iso-userspace` already requires |
 | U4 | second boot, one disk: a whole-disk ext4 image with a zero first sector. Its sha256 is unchanged, the root is the RAM disk, and user space comes up |
 
