@@ -131,9 +131,14 @@ On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok
 
 **Not gated:** a real device that completes a timed-out discard after the run is reused, and the failure of the commit after the drop.
 
-**Two limits, recorded after review on #238 (not fixed; nothing reaches them today):**
-- If an unmount system call is ever added, this double failure must be closed first: the discard fails, the commit after it fails, and the volume is mounted again in the same boot, which reads the old list.
-- An SFS image on the fourth disk is mounted twice at boot (`ext4_mnt`, then `/persist`), and the two contexts do not share allocator state. No writer uses the first one. A writer there would be unsafe with or without TRIM.
+**Recorded after review on #238 and #240 (not fixed here):**
+- **A limit nothing reaches today.** If an unmount system call is ever added, this double failure must be closed first: the discard fails, the commit after it fails, and the volume is mounted again in the same boot, which reads the old list.
+- **An open defect: one SFS disk can be mounted more than once, and the mounts do not share allocator state.** [Certain] from the code at `0abfac1`: `vfs_mount` does not check whether the device is already mounted, and boot (`kernel/main.c`) mounts up to three times by disk number.
+  - The default root is the first disk that mounts; `ext4_mnt` is the fourth disk; `/persist` is the last disk, if it starts with the SFS magic.
+  - If the last disk holds SFS and is also the first disk that mounts, user programs write through `/` while a sovereign caller can write or trim through `/persist`. Each context has its own free list, so either one can allocate over the other's data, and a trim on `/persist` can discard blocks that `/` has just written.
+  - If the fourth disk is also the last one, `ext4_mnt` is another context on it. Nothing writes through that one.
+  - A disk that `install.c` wrote and the live ISO do not reach this on their own: their last disk is a blank RAM disk. No gate boots the bad layout. Found by the review; there is no failing artefact.
+  - The fix needs its own design record. It goes in before the audit log (DDR-1221), which makes the kernel itself write to `/persist`.
 
 ## 4. P2 outline: I/O scheduler
 
