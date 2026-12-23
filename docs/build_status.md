@@ -9455,3 +9455,21 @@ QEMU (TCG) only, not verified on real hardware.
   keep=1 .`. Mutants X5 (no drop) and X6 (no commit). Not gated: a real late
   discard, and a failure of that commit. QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-23 — DDR-1223: one filesystem context per disk at boot
+
+- Boot mounts by disk number at three places: the default root (the first disk
+  that mounts), `ext4_mnt` (disk 3) and `/persist` (the last disk, if SFS).
+  `vfs_mount` never looked for an existing mount, so one disk could get up to
+  three contexts, each with its own tree root and free list. Found by
+  CodeRabbit on #240; no failing artefact.
+- `vfs_mount_shared(blk)` returns the disk's live mount if it has one. Boot
+  uses it for `ext4_mnt` and `/persist`. `vfs_mount` itself is unchanged: its
+  other callers unmount what they mounted.
+- New gate `smoke-dmount` (shard 0): one SFS disk that is `/`, disk 3 and
+  `/persist` at once. B0 `[fs] persist blk=3 mounts=1 .`; B1, B2 and B3 write,
+  read and unlink across `/` and `/persist`. Mutants DM1 (B1) and DM2 (B0).
+- `boot_test.sh` gains the opt-in `QEMU_FAT_IMG`; `smoke-probepack` expects 16
+  programs.
+- Not gated: the data loss itself, and `SYS_INSTALL` mounting between the
+  search and the mount. QEMU (TCG) only, not verified on real hardware.

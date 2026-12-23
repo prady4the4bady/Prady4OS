@@ -2120,7 +2120,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     /* DDR-739: mount ext4 (blk3) ONCE, early, if present — read-only and never
      * unmounted, so it survives to scheduler time (unlike SFS). Reused below by
      * both the ext4 read self-test AND the per-process root-mount probe. */
-    int ext4_mnt = (blk_count() > 3) ? vfs_mount(3) : -1;
+    int ext4_mnt = (blk_count() > 3) ? vfs_mount_shared(3) : -1;   /* DDR-1223 */
 
     /* DDR-770: mount id of a pre-provisioned SFS root (a host mkfs.sfs image
      * carrying a real /etc/aether/config), or -1. Set by the peek below and used
@@ -2141,7 +2141,13 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
             memcpy(&magic, sb0, sizeof magic);
             if (magic == SFS_MAGIC) {
                 vfs_mount_point("persist", pi);   /* DDR-1213 P4.1 */
-                int pmnt = vfs_mount(pi);
+                int pmnt = vfs_mount_shared(pi);  /* DDR-1223 */
+                { kline k; kline_init(&k);
+                  kline_s(&k, "[fs] persist blk="); kline_d(&k, pi);
+                  kline_s(&k, " mounts=");
+                  kline_d(&k, (uint64_t)vfs_mounts_on(pi));
+                  kline_s(&k, " .\r\n");
+                  kline_emit(&k); }
                 struct vfs_file pf;
                 if (pmnt >= 0 && vfs_open(cap, pmnt, "/PERSIST.TXT", &pf) == 0) {
                     static const char mark[] = "PRADYOS-SFS-PERSIST-DDR768-OK";
@@ -3867,6 +3873,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         tt->is_sovereign = 1;         /* authority BEFORE the first run */
                         sched_unblock(tt);
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
+                    }
+                }
+                /* DDR-1223: one context per disk. On the default root, and
+                 * sovereign so /persist routes. */
+                if (probe_enabled("dmount")) {
+                    struct tcb *dp = probe_spawn("dmnttest", "DMNTTEST");
+                    if (dp) {
+                        dp->is_sovereign = 1;         /* authority BEFORE the first run */
+                        sched_unblock(dp);
+                        kputs("[user] ELF loaded (pack); double-mount probe spawned\r\n");
                     }
                 }
                 if (probe_enabled("ftruncate")) {
