@@ -12,6 +12,7 @@
 #define CRED_NGROUPS 16
 #define CRED_SC_WORDS 3                 /* DDR-1225: 192 system calls */
 #define CRED_KEEP    0xFFFFFFFFu        /* "unchanged" in SYS_SETRES*ID */
+#define CRED_NOBODY  65534u             /* DDR-1225 P4b: an id outside the range */
 #define DAC_R 4                         /* DDR-1222 P1b: wanted access */
 #define DAC_W 2
 #define DAC_X 1                         /* search, on a directory */
@@ -69,6 +70,8 @@ struct cred {
                                           * 0 = the whole one; under g_host_lk */
     struct netns *net;                   /* DDR-1225 P4a: 0 = only the machine's
                                           * list; set once, under lk */
+    uint32_t ubase, ucount;              /* DDR-1225 P4b: ids 0..ucount-1 in ring 3
+                                          * are ubase.. here; both 0: no range */
 };
 
 /* DDR-1225 §2.3: is system call `num` refused? num is in 0..191. Lock-free:
@@ -93,6 +96,10 @@ int          cred_dac_ok(const struct cred *snap, uint32_t mode, uint32_t uid,
                          uint32_t gid, int want);           /* DDR-1222 §3.1 */
 int          cred_may_signal(const struct cred *me, struct cred *to);  /* A4 */
 int          cred_is_root(void);                 /* the caller's euid is 0 (A4) */
+int          cred_usermap(struct cred *c, uint32_t base, uint32_t count);   /* DDR-1225 P4b: 0 | -EPERM */
+int          cred_id_in(const struct cred *s, uint32_t *id);      /* ring 3's id to ours: 0 | -EINVAL */
+uint32_t     cred_id_out(const struct cred *s, uint32_t id);      /* ours to ring 3's */
+int          cred_root_over(const struct cred *s, uint32_t a, uint32_t b);  /* uid 0 for both ids */
 int          cred_logs_ok(void);                 /* and it is in no namespace   */
 int          cred_unshare(struct cred *c, uint32_t flags);  /* DDR-1225 P2: 0 | -EPERM | -ENOMEM */
 uint32_t     cred_host_get(struct cred *c, char *out);      /* HOST_MAX + 1 bytes; the length */

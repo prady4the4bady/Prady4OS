@@ -2263,7 +2263,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
              * down REFORMATS this volume, so it waits on these before
              * umounting. 0 = that probe was never spawned. Locals, not a
              * writable global (DDR-826). */
-            uint32_t smnt_pid[12] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1225 P3: +mountns; DDR-1222 A1 item 17: +dac; DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS; P4.2: +vfs M; DDR-1213 P4.5: +VFSTEST4 */
+            uint32_t smnt_pid[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1225 P4b: +userns; P3: +mountns; DDR-1222 A1 item 17: +dac; DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS; P4.2: +vfs M; DDR-1213 P4.5: +VFSTEST4 */
             if (smnt >= 0) {
                 kputs("[sfs] mounted ");
                 kputs(vfs_fs_name(smnt));
@@ -3781,6 +3781,21 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); mountns probe spawned\r\n");
                     } else {
                         kputs("[user] mountns probe FAILED to load\r\n");
+                    }
+                }
+                /* DDR-1225 P4b: C3.2, gate smoke-userns. On the SFS disk, which
+                 * stores owners, and sovereign: U0 is that refusal, and its
+                 * children, which do the rest, are not. */
+                if (probe_enabled("userns")) {
+                    struct tcb *up = probe_spawn("usernstest", "USERNSTEST");
+                    if (up) {
+                        up->root_mnt = smnt;          /* SFS root before unblock */
+                        up->is_sovereign = 1;         /* authority BEFORE the first run */
+                        smnt_pid[12] = up->pid;       /* DDR-967 */
+                        sched_unblock(up);
+                        kputs("[user] ELF loaded (pack); userns probe spawned\r\n");
+                    } else {
+                        kputs("[user] userns probe FAILED to load\r\n");
                     }
                 }
                 /* DDR-1225 P4a: C3.2, gate smoke-netns. One program, twice in

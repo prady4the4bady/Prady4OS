@@ -186,6 +186,10 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
     } else {
         st.st_mode = S_IFREG | 0644;          /* console / other: size 0 */
     }
+    struct cred cs;                            /* DDR-1225 P4b: every kind */
+    cred_snap(current_thread->cred, &cs);
+    st.st_uid = cred_id_out(&cs, st.st_uid);
+    st.st_gid = cred_id_out(&cs, st.st_gid);
 
     if (copyout((void __user *)(uintptr_t)ustat, &st, sizeof st) < 0)
         return -EFAULT;
@@ -527,7 +531,8 @@ static long sys_fcntl(long fd, long cmd, long arg, long a4, long a5, long a6) {
     return vfs_posix_lock(e->ofd, pid, start, end, type, cmd == K_F_SETLKW);
 }
 
-/* DDR-1222 §2.2: (fd, uid, gid), -1 keeps a value; euid 0 only in P1. */
+/* DDR-1222 §2.2: (fd, uid, gid), -1 keeps a value. For uid 0, and for uid 0 of
+ * a range over its own files (DDR-1225 P4b). */
 static long sys_fchown(long fd, long uid, long gid, long a4, long a5, long a6) {
     (void)a4; (void)a5; (void)a6;
     struct fd_entry *e = fd_get(current_thread, (int)fd);
@@ -535,9 +540,14 @@ static long sys_fchown(long fd, long uid, long gid, long a4, long a5, long a6) {
         return -EBADF;
     if (current_thread->rb_log)
         return -EPERM;
+    struct cred cs;
+    cred_snap(current_thread->cred, &cs);
+    uint32_t u = (uint32_t)uid, g = (uint32_t)gid;
+    if ((u != CRED_KEEP && cred_id_in(&cs, &u)) || (g != CRED_KEEP && cred_id_in(&cs, &g)))
+        return -EINVAL;
     struct vfs_ofd *o = e->ofd;
     vfs_ofd_lock(o);
-    int r = vfs_setown(e->cap, o->file, (uint32_t)uid, (uint32_t)gid);
+    int r = vfs_setown(e->cap, o->file, u, g);
     vfs_ofd_unlock(o);
     return r;
 }

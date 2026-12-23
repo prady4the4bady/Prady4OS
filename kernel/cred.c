@@ -40,6 +40,7 @@ struct cred *cred_new_root(void) {
     c->host = 0;
     c->mnt = 0;
     c->net = 0;
+    c->ubase = c->ucount = 0;
     return c;
 }
 
@@ -55,6 +56,7 @@ void cred_snap(struct cred *c, struct cred *out) {
         out->sc_deny[i] = __atomic_load_n(&c->sc_deny[i], __ATOMIC_RELAXED);
     out->ns = c->ns; out->ns_kids = c->ns_kids;     /* no reference: `c` holds it */
     out->net = c->net;                               /* likewise */
+    out->ubase = c->ubase; out->ucount = c->ucount;
     out->host = 0; out->mnt = 0;                     /* cred_dup sets them (§8.1) */
     spin_unlock_irqrestore(&c->lk, fl);
 }
@@ -268,6 +270,55 @@ int cred_host_set(struct cred *c, const char *name, uint32_t len) {
     return 0;
 }
 
+/* DDR-1225 §11: user ids. The kernel holds outside ids only; these two
+ * translate at the edge. A caller with a range is uid 0 in it when its euid is
+ * ubase, and with no range ubase is 0, so `euid == ubase` covers both. */
+int cred_id_in(const struct cred *s, uint32_t *id) {
+    if (!s->ucount)                      /* T1: return 0 */
+        return 0;
+    if (*id >= s->ucount)                /* T7: 0 && */
+        return -EINVAL;
+    *id += s->ubase;
+    return 0;
+}
+
+uint32_t cred_id_out(const struct cred *s, uint32_t id) {
+    if (!s->ucount)                      /* T2: return id */
+        return id;
+    uint32_t in = id - s->ubase;
+    return in < s->ucount ? in : CRED_NOBODY;
+}
+
+int cred_root_over(const struct cred *s, uint32_t a, uint32_t b) {
+    if (s->euid == 0)
+        return 1;
+    return s->ucount && s->euid == s->ubase &&       /* T4, T5 */
+           a - s->ubase < s->ucount && b - s->ubase < s->ucount;       /* T12: || */
+}
+
+/* The three set calls translate under c->lk, the lock usermap takes: an id
+ * read before the range existed is never stored after it (§11.3). */
+static int ids_in(const struct cred *c, uint32_t *r, uint32_t *e, uint32_t *s) {
+    if ((*r != CRED_KEEP && cred_id_in(c, r)) || (*e != CRED_KEEP && cred_id_in(c, e)) ||
+        (*s != CRED_KEEP && cred_id_in(c, s)))
+        return -EINVAL;
+    return 0;
+}
+
+int cred_usermap(struct cred *c, uint32_t base, uint32_t count) {
+    uint64_t fl = spin_lock_irqsave(&c->lk);
+    int no = c->euid != 0;               /* in a range it never is; T8: != c->ubase */
+    if (!no) {
+        c->ubase = base;
+        c->ucount = count;
+        c->ruid = c->euid = c->suid = base;          /* T3: keep them */
+        c->rgid = c->egid = c->sgid = base;
+        c->ngroups = 0;                              /* T13: keep them */
+    }
+    spin_unlock_irqrestore(&c->lk, fl);
+    return no ? -EPERM : 0;
+}
+
 /* POSIX: an unprivileged caller may set each id only to one of its current
  * real, effective or saved values. Caller holds c->lk. */
 static int id_ok(uint32_t v, uint32_t r, uint32_t e, uint32_t s) {
@@ -276,48 +327,54 @@ static int id_ok(uint32_t v, uint32_t r, uint32_t e, uint32_t s) {
 
 int cred_setresuid(struct cred *c, uint32_t r, uint32_t e, uint32_t s) {
     uint64_t fl = spin_lock_irqsave(&c->lk);
-    if (c->euid != 0 &&                  /* A3: drop this check */
+    int rc = ids_in(c, &r, &e, &s);
+    if (rc == 0 && c->euid != c->ubase &&    /* A3: drop this check */
         !(id_ok(r, c->ruid, c->euid, c->suid) && id_ok(e, c->ruid, c->euid, c->suid) &&
-          id_ok(s, c->ruid, c->euid, c->suid))) {
-        spin_unlock_irqrestore(&c->lk, fl);
-        return -EPERM;
+          id_ok(s, c->ruid, c->euid, c->suid)))
+        rc = -EPERM;
+    if (rc == 0) {
+        if (r != CRED_KEEP) c->ruid = r;
+        if (e != CRED_KEEP) c->euid = e;
+        if (s != CRED_KEEP) c->suid = s;
     }
-    if (r != CRED_KEEP) c->ruid = r;
-    if (e != CRED_KEEP) c->euid = e;
-    if (s != CRED_KEEP) c->suid = s;
     spin_unlock_irqrestore(&c->lk, fl);
-    return 0;
+    return rc;
 }
 
 int cred_setresgid(struct cred *c, uint32_t r, uint32_t e, uint32_t s) {
     uint64_t fl = spin_lock_irqsave(&c->lk);
-    if (c->euid != 0 &&
+    int rc = ids_in(c, &r, &e, &s);
+    if (rc == 0 && c->euid != c->ubase &&
         !(id_ok(r, c->rgid, c->egid, c->sgid) && id_ok(e, c->rgid, c->egid, c->sgid) &&
-          id_ok(s, c->rgid, c->egid, c->sgid))) {
-        spin_unlock_irqrestore(&c->lk, fl);
-        return -EPERM;
+          id_ok(s, c->rgid, c->egid, c->sgid)))
+        rc = -EPERM;
+    if (rc == 0) {
+        if (r != CRED_KEEP) c->rgid = r;
+        if (e != CRED_KEEP) c->egid = e;
+        if (s != CRED_KEEP) c->sgid = s;
     }
-    if (r != CRED_KEEP) c->rgid = r;
-    if (e != CRED_KEEP) c->egid = e;
-    if (s != CRED_KEEP) c->sgid = s;
     spin_unlock_irqrestore(&c->lk, fl);
-    return 0;
+    return rc;
 }
 
 /* `g` is a kernel copy of the caller's list (the syscall copies it in). */
 int cred_setgroups(struct cred *c, uint32_t n, const uint32_t *g) {
     if (n > CRED_NGROUPS)
         return -EINVAL;
+    uint32_t in[CRED_NGROUPS];
     uint64_t fl = spin_lock_irqsave(&c->lk);
-    if (c->euid != 0) {
-        spin_unlock_irqrestore(&c->lk, fl);
-        return -EPERM;
+    int rc = c->euid != c->ubase ? -EPERM : 0;       /* DDR-1225 P4b: uid 0 inside */
+    for (uint32_t i = 0; i < n && rc == 0; i++) {
+        in[i] = g[i];
+        rc = cred_id_in(c, &in[i]);
     }
-    for (uint32_t i = 0; i < n; i++)
-        c->groups[i] = g[i];
-    c->ngroups = n;
+    if (rc == 0) {
+        for (uint32_t i = 0; i < n; i++)
+            c->groups[i] = in[i];
+        c->ngroups = n;
+    }
     spin_unlock_irqrestore(&c->lk, fl);
-    return 0;
+    return rc;
 }
 
 uint32_t cred_umask(struct cred *c, uint32_t mask) {
@@ -340,7 +397,7 @@ int cred_in_group(const struct cred *snap, uint32_t gid) {
 /* DDR-1222 §3.1: owner, then group, then other; euid 0 is not checked. The
  * execute exception of rule 1 is not built (A1 item 13). */
 int cred_dac_ok(const struct cred *s, uint32_t mode, uint32_t uid, uint32_t gid, int want) {
-    if (s->euid == 0)
+    if (cred_root_over(s, uid, gid))
         return 1;
     uint32_t bits;
     if (s->euid == uid)
@@ -368,10 +425,9 @@ void cred_sc_filter(struct cred *c, const uint64_t *allow) {
 /* DDR-1222 A4 item 1, the POSIX rule. `me` is a snapshot of the caller's; the
  * caller holds the lock that keeps `to` alive. */
 int cred_may_signal(const struct cred *me, struct cred *to) {
-    if (me->euid == 0)
-        return 1;
     struct cred t;
     cred_snap(to, &t);
-    return me->ruid == t.ruid || me->ruid == t.suid ||
+    return cred_root_over(me, t.ruid, t.suid) ||     /* T6: me->euid == me->ubase */
+           me->ruid == t.ruid || me->ruid == t.suid ||
            me->euid == t.ruid || me->euid == t.suid;
 }

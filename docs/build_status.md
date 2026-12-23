@@ -9718,3 +9718,21 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: the window is a few instructions on another CPU, and the read
   error needs a disk that fails once. The arms for the rules are unchanged.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-23 — DDR-1225 P4b (C3.2): user ids for an isolated process
+
+- `SYS_USERMAP(base, count)` (150) gives the calling process its own range of
+  user and group ids: 0 to count-1 inside are base upwards on the machine. All
+  its ids become 0 inside. It is for good, and new processes inherit it.
+- The kernel only ever holds the machine's ids. The calls that take or return an
+  id translate it: `setresuid`, `setresgid`, `setgroups`, `fchown`; `getresid`,
+  `getgroups`, `fstat`. An id outside the range is `-EINVAL` going in and shows
+  as 65534 coming out.
+- uid 0 inside is uid 0 only over files and processes whose ids are in the range
+  (`cred_root_over`). Calls that need the real uid 0 refuse it.
+- Only uid 0 may call it, and not a sovereign process.
+- New gate `smoke-userns` (shard 5), arms U0 to U8, one pack program on the SFS
+  disk; `smoke-probepack`'s exact count is `n=35`. Mutants T1 to T13.
+- Limits: one range, never nested; an id outside the range cannot be named from
+  inside. Not gated: listed in DDR-1225 §11.6. QEMU (TCG) only, not verified on
+  real hardware.

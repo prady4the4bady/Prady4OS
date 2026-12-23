@@ -11,7 +11,7 @@
 int cred_is_root(void) {
     struct cred s;
     cred_snap(current_thread->cred, &s);
-    return s.euid == 0;                              /* A16: 1 */
+    return s.euid == 0;                              /* A16: 1; T10: == s.ubase */
 }
 
 /* DDR-1225 §6.3: the logs carry global numbers, so a member cannot read them. */
@@ -60,11 +60,24 @@ static long sys_mountns(long upath, long hide, long flags, long a4, long a5, lon
     return vfs_set_view(path, (uint32_t)hide);
 }
 
+/* DDR-1225 P4b: ids 0..count-1 become base.. outside, for good. */
+static long sys_usermap(long base, long count, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    if (base < 1 || count < 1 || count > (long)CRED_NOBODY ||
+        base > (long)CRED_KEEP - count)              /* the last id is below KEEP */
+        return -EINVAL;
+    if (current_thread->is_sovereign)                /* T11: 0 && */
+        return -EPERM;
+    return cred_usermap(current_thread->cred, (uint32_t)base, (uint32_t)count);
+}
+
 static long sys_getresid(long uout, long a2, long a3, long a4, long a5, long a6) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
     struct cred s;
     cred_snap(current_thread->cred, &s);
     uint32_t out[6] = { s.ruid, s.euid, s.suid, s.rgid, s.egid, s.sgid };
+    for (int i = 0; i < 6; i++)
+        out[i] = cred_id_out(&s, out[i]);
     if (copyout((void __user *)(uintptr_t)uout, out, sizeof out) < 0)
         return -EFAULT;
     return 0;
@@ -88,6 +101,8 @@ static long sys_getgroups(long n, long uout, long a3, long a4, long a5, long a6)
         return (long)s.ngroups;
     if (n < (long)s.ngroups)
         return -EINVAL;
+    for (uint32_t i = 0; i < s.ngroups; i++)
+        s.groups[i] = cred_id_out(&s, s.groups[i]);
     if (s.ngroups &&
         copyout((void __user *)(uintptr_t)uout, s.groups, s.ngroups * sizeof(uint32_t)) < 0)
         return -EFAULT;
@@ -126,6 +141,7 @@ void sys_cred_register(void) {
     syscall_register(SYS_UNSHARE,   sys_unshare);
     syscall_register(SYS_HOSTNAME,  sys_hostname);
     syscall_register(SYS_MOUNTNS,   sys_mountns);
+    syscall_register(SYS_USERMAP,   sys_usermap);
     syscall_register(SYS_GETRESID,  sys_getresid);
     syscall_register(SYS_SETRESUID, sys_setresuid);
     syscall_register(SYS_SETRESGID, sys_setresgid);

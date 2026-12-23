@@ -2663,7 +2663,7 @@ int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
     if (r == 0 && cs.euid != 0) {           /* A6: skip this check */
         uint32_t md, u, g;                  /* DDR-1222 A5: same hold of the lock */
         r = attr_locked(m, f, &md, &u, &g);
-        if (r == 0 && u != cs.euid)
+        if (r == 0 && u != cs.euid && !cred_root_over(&cs, u, g))     /* DDR-1225 P4b */
             r = -EPERM;
     }
     if (r == 0)
@@ -2672,21 +2672,26 @@ int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
     return r;
 }
 
-/* DDR-1222 §2.2: SYS_FCHOWN, euid 0 only in P1; no setown op is -EPERM.
- * CRED_KEEP keeps an id: resolved here, under the lock (A5). */
+/* DDR-1222 §2.2: SYS_FCHOWN; no setown op is -EPERM. CRED_KEEP keeps an id:
+ * resolved here, under the lock (A5). For uid 0, and for uid 0 of a range that
+ * holds both the old owner and the new one (DDR-1225 P4b). */
 int vfs_setown(cap_t cap, const struct vfs_file *f, uint32_t uid, uint32_t gid) {
     struct vfs_mount *m = mnt_get(f->mnt);
     if (!m || !cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
     struct cred cs;
     cred_snap(current_thread->cred, &cs);
-    if (cs.euid != 0)
-        return -EPERM;
     if (!mnt_lock_live(m)) return -EIO;
     uint32_t md, u = 0, g = 0;
     int r = m->fs->setown ? attr_locked(m, f, &md, &u, &g) : -EPERM;
+    if (uid == CRED_KEEP)
+        uid = u;
+    if (gid == CRED_KEEP)
+        gid = g;
+    if (r == 0 && !(cred_root_over(&cs, u, g) && cred_root_over(&cs, uid, gid)))
+        r = -EPERM;
     if (r == 0)
-        r = m->fs->setown(m->ctx, f, uid == CRED_KEEP ? u : uid, gid == CRED_KEEP ? g : gid);
+        r = m->fs->setown(m->ctx, f, uid, gid);
     mnt_unlock(m);
     return r;
 }
