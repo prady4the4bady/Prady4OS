@@ -122,6 +122,7 @@ struct cred *cred_dup(struct cred *c) {
     if (!n)
         return 0;
     cred_snap(c, n);                     /* A8: the child gets the root cred */
+    n->ubase = n->ucount = 0;            /* MUTANT T9 */
     cred_lock_init(n);
     n->refs = 1;
     n->ns = n->ns_kids;
