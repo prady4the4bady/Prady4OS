@@ -1833,7 +1833,7 @@ static int sfs_inside(const char *path, const char *dir) {
         dir = skip_slashes(dir);
         int pl = comp_len(path), dl = comp_len(dir);
         if (dl == 0)
-            return pl > 0;               /* R3: && *skip_slashes(path + pl) == 0 */
+            return pl > 0 && *skip_slashes(path + pl) == 0;
         if (pl != dl || memcmp(path, dir, (size_t)dl) != 0)     /* R2: pl < dl */
             return 0;
         path += dl;
