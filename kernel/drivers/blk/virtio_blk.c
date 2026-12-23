@@ -606,7 +606,7 @@ static long vblk_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
     while (s < e) {
         uint64_t left = e - s;
         uint32_t n = left < v->max_discard ? (uint32_t)left : v->max_discard;
-        if (submit(v, s, 0, n, VIRTIO_BLK_T_DISCARD))
+        if (0 && submit(v, s, 0, n, VIRTIO_BLK_T_DISCARD)) /* MUTANT X4 */
             return -EIO;
         s += n;
         sent += n;
