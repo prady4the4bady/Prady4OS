@@ -35,6 +35,8 @@ uint32_t     cred_umask(struct cred *c, uint32_t mask);    /* returns the old */
 int          cred_in_group(const struct cred *snap, uint32_t gid);
 int          cred_dac_ok(const struct cred *snap, uint32_t mode, uint32_t uid,
                          uint32_t gid, int want);           /* DDR-1222 §3.1 */
+int          cred_may_signal(const struct cred *me, struct cred *to);  /* A4 */
+int          cred_is_root(void);                 /* the caller's euid is 0 (A4) */
 void         sys_cred_register(void);         /* kernel/syscall/sys_cred.c */
 
 #endif

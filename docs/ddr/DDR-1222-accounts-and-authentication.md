@@ -306,3 +306,44 @@ None of this is on `dev/phase1`: C3.1's checks and these calls first meet on thi
 7. **Size.** On `bb3acc04` the `LOCKDEP=1` build is 1,897,024 B, 3,520 B under the 1,900,544 B gate. The next DDR-1215 batch (§6 there, approved in its §10 item 1) goes in before any chunk after C3.1 that adds kernel code.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 11. Amendment 3: a spawned agent keeps its spawner's ids (before the code)
+
+**The hole.** [Certain] from the code at `8a8b0723`. `SYS_SPAWN_AGENT` is open to the daemon and to any agent; `SYS_SPAWN_TASK` to a sovereign. Both create the child through `aether_spawn_agent_hook`, and `sched_create_state` gives every new thread `cred_new_root()`. `fork` then replaces that with a copy of the parent's (§2.1); the hook does not. A process that dropped to uid 1000 therefore gets a child running as uid 0, which passes every check in §3. Found while designing C3.2. Nothing on `dev/phase1` is affected: ids do not exist there yet.
+
+1. **Rule.** The child of either call starts with a copy of the caller's credential, set while it is still blocked. Agents spawned by the daemon stay uid 0, as §6 says, because the daemon is uid 0.
+2. **Failure.** The copy is made before the image loads. If it cannot be allocated the spawn is refused (`-1`, as for a failed rollback page); a child never starts with other ids.
+3. **Every other creator, checked:** `fork` copies and `clone` shares (§2.1). The boot-time loads in `kernel/main.c` run in a kernel thread, on nobody's behalf. No other system call creates a process.
+4. **Arm D17.** As uid 1000, after D16, the probe calls `SYS_SPAWN_AGENT`. The hook prints one line, only when the caller's euid is not 0, with the child's euid read back from the child: `[aether] agent spawned by euid=1000 child euid=1000 .` On the unfixed rule the child's is 0. The probe also requires a pid: `PRADYOS_DAC_D17 ok=1 .`
+5. **Mutant A14:** the hook does not install the copy; red on D17 only.
+6. **Limit.** The capabilities the hook grants (`is_agent`, `is_net`) do not depend on the caller's id. Whether they should is C3.2's question.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 12. Amendment 4: signals, shared devices and the logs (before the code)
+
+**How this was found.** While scoping C3.2, `SYS_KILL` turned out to check nothing about its caller. Amendment 3 had already found one path missed in the same way, so this time every registered system call (1 to 145) was read for what it lets a non-root process do to anyone else. [Certain] from the code at `6d47cf87`. Nothing on `dev/phase1` is affected: every process there is uid 0.
+
+| Call | What uid 1000 can do without a check |
+|---|---|
+| `SYS_KILL`, `SYS_KILL_AGENT` | Kill or signal any process, `init` included (`sched_signal_user_pid` looks at the number only). `SYS_KILL_AGENT` asks for a sovereign or an agent, not for an id |
+| `SYS_INPUT_POLL`, `SYS_KEY_POLL`, `SYS_MOUSE_POLL` | Read every keystroke and click meant for other programs, and take them away from the compositor |
+| `SYS_FB_MAP`, `SYS_FB_FLUSH`, `SYS_SURFACE_CMAP` | Read and draw over the whole screen, and map another program's window |
+| `SYS_DMESG`, `SYS_READ_AUDIT` | Read the kernel log and every audit record |
+
+1. **Signals follow POSIX.** A process may signal another when its euid is 0, or when its real or effective uid equals the target's real or saved uid. Otherwise `-EPERM`. The check is in `sched_signal_user_pid`, after the target is found and under the same lock, so both calls get it. A target that does not exist is still `-ESRCH`. Signals the kernel sends (child exit, group exit, faults, budgets, a rejected action's rollback) do not go through that function and are unchanged.
+2. **The eight other calls need euid 0**, checked first in each handler, `-EPERM` otherwise. Everything that uses them today (PRISM, the compositor, the AETHER daemon) is uid 0. A program run by a logged-in user draws through its own surface, which is already checked by owner. Who runs the compositor once people can log in is decided with P2. A mapping made before a process drops its ids stays, like an open descriptor.
+3. **Reading another process's ids.** The target's `cred` pointer is read under the scheduler lock. `fork`, `clone` and the agent spawn replace a new process's first credential after it can be found by number, and they free the old one without that lock. They now swap the pointer under it (`sched_swap_cred`) and free the old one afterwards. Lock order: the scheduler lock, then `cred.lk`. Nothing takes them the other way round: no function in `cred.c` calls into the scheduler with its lock held.
+4. **Arms**, after D17. Before the drop, the probe forks a child that stays uid 0 and waits on a pipe, and makes the eight calls once.
+
+| Arm | Shows | Expected line | On the unfixed tree |
+|---|---|---|---|
+| D18 | as uid 1000: `SIGKILL` to the uid 0 child by both calls; `SIGKILL` to its own child; the uid 0 child then exits 7 when told to on the pipe | `PRADYOS_DAC_D18 root=-1 agent=-1 own=0 st=7 .` | `root=0`, and the child is dead |
+| D19 | how many of the eight calls return `-EPERM`, as uid 0 and as uid 1000 | `PRADYOS_DAC_D19 root=0 n=8 .` | `n=0` |
+
+5. **Mutants.** A15: `sched_signal_user_pid` skips the check; red on D18. A16: the euid helper the eight calls share always says yes; red on D19. A single call that lost its check shows as `n=7`.
+6. **Not gated:** the credential swap race (item 3) needs a signal to a process number that is still being created on another CPU.
+7. **Read and left open, as limits.** These show state and change nothing: `SYS_GETPROCS`, `SYS_AGENT_ROSTER`, `SYS_AGENT_METRICS`, `SYS_SURFACE_POLL` (window titles and positions), `SYS_DISK_LIST`, `SYS_SYSINFO`, `SYS_MEMINFO`, `SYS_PSI`. Hiding other processes is C3.2's process namespace. `SYS_SCHED_CPU`, `SYS_SYNC` and `SYS_SET_MEM_LIMIT` affect only the caller or nothing private. Every other call that reaches beyond the caller already asks for a capability, an agent or sovereign flag, a surface's owner, or the console's process.
+8. **A sovereign process keeps its flag when it drops its ids** (§2.3): capabilities are given up separately. D18 relies on it to reach the check inside `SYS_KILL_AGENT`.
+
+QEMU (TCG) only, not verified on real hardware.

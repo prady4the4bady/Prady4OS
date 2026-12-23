@@ -9552,6 +9552,27 @@ QEMU (TCG) only, not verified on real hardware.
 - smoke-probepack's exact count is `n=20` with the C2.3 stack merged in.
   QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-23 — DDR-1222 Amendment 3 (C3.1: a spawned agent keeps its spawner's ids)
+
+- `SYS_SPAWN_AGENT` and `SYS_SPAWN_TASK` gave the child root's ids, so a process
+  at uid 1000 could start one at uid 0. The child now gets a copy of the
+  caller's credential, made before the image loads. Found while designing
+  C3.2 (DDR-1225); never on `dev/phase1`.
+- `smoke-dac` arm D17: the spawn as uid 1000, with the child's euid read back by
+  the kernel; mutant A14. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-23 — DDR-1222 Amendment 4 (C3.1: signals, shared devices and the logs)
+
+- Every registered system call was read for what uid 1000 could do to others.
+  `SYS_KILL` and `SYS_KILL_AGENT` checked no ids: any process could kill any
+  other. They now follow the POSIX rule, inside `sched_signal_user_pid`.
+- Keyboard, mouse, screen, other programs' windows (`SYS_SURFACE_CMAP`), the
+  kernel log and the audit records now need euid 0 (eight calls).
+- A new process's credential is replaced under the scheduler lock
+  (`sched_swap_cred`), because another process can now read it. Not gated.
+- `smoke-dac` arms D18 and D19; mutants A15 and A16. Never on `dev/phase1`,
+  where every process is uid 0. QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-23 — DDR-1223: one filesystem context per disk at boot
 
 - Boot mounts by disk number at three places: the default root (the first disk

@@ -5,6 +5,7 @@
  * never a user-forgeable token. A denied authority returns -EPERM and audits the
  * attempt but lets the caller survive (only resource abuse is fatal).
  */
+#include "cred.h"
 #include "syscall.h"
 #include "metric_page.h"   /* DDR-812: lockbox read */
 #include "sched.h"
@@ -387,6 +388,8 @@ static long sys_kill_agent(long a1, long a2, long a3, long a4, long a5, long a6)
 static long sys_read_audit(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a4;
+    if (!cred_is_root())
+        return -EPERM;                       /* DDR-1222 A4 */
     int max = (int)a2;
     if (max <= 0) return 0;
     if (max > 64) max = 64;                      /* bounded kernel staging buffer */
