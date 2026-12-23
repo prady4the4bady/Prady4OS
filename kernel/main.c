@@ -1864,7 +1864,7 @@ static void ram_root(void) {
     struct blk_device *bd = root >= 0 ? blk_get((unsigned)root) : 0;
     /* A number past the registry when a RAM disk failed: nothing is mounted. */
     g_root_blk = bd && sfs_format(bd) == 0 ? root : (int)blk_count();
-    g_scratch_blk = scratch >= 0 ? (unsigned)scratch : blk_count();
+    g_scratch_blk = scratch >= 0 ? 2 : blk_count(); /* MUTANT UD3 */
     kline k; kline_init(&k);
     kline_s(&k, "[root] RAM root, disks not ours: blk="); kline_d(&k, (uint64_t)g_root_blk);
     kline_s(&k, " scratch blk=");                       kline_d(&k, g_scratch_blk);
