@@ -331,7 +331,7 @@ static void slot_wake_one(struct vblk *v) {
         else if (!aged && pr != wpr)
             better = pr > wpr;                     /* (b) priority */
         else
-            better = (int32_t)(e->blk_wait_tkt - w->blk_wait_tkt) < 0;   /* (c); IO2: > 0 */
+            better = (int32_t)(e->blk_wait_tkt - w->blk_wait_tkt) > 0; /* MUTANT IO2: newest ticket */
         if (better) {
             w = e; wp = p; waged = aged; wpr = pr;
         }
