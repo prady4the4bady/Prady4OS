@@ -184,7 +184,7 @@ void signal_deliver(struct regs *r) {
      * budget is charged by the dispatcher already; checking again is harmless. */
     if (t->is_user && aether_budget_time(t) < 0)
         sched_exit(137);                         /* never returns */
-    if (!t->is_user)
+    if (!t->is_user || t->sig_active)
         return;
     uint64_t d = deliverable(t);
     /* DDR-1227: before sig_active and before any lower number, or a handler
