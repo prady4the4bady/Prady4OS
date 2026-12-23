@@ -217,7 +217,16 @@ The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. Each is 
 
 The gate is already red in cases 1 and 2 (`err=` is not 0), so they do not hide a failure; they damage the rest of that boot. Case 4 could make a good run red.
 
-The probe now takes the 8 slots only if none is in use or orphaned, and otherwise the arm does not run. During an arm only slot 0 carries real requests, so the cleanup frees slots 1 to 7 and leaves slot 0 to its last reader, or to the late completion. If an arm could not start, or one of its readers has not finished, no further arm runs: its line is missing and `err=` is not 0. A real-time reader returns to `SCHED_OTHER` before it reports that it is done. `slot_wake_one` records a grant only for the probe's disk.
+The probe now takes the 8 slots only if none is in use or orphaned, and otherwise the arm does not run. During an arm only slot 0 carries real requests, so the cleanup frees slots 1 to 7 and leaves slot 0 to its last reader, or to the late completion. A reader that was woken before the cleanup but has not run yet can still take one of the freed slots, as any request can.
+
+No further arm runs after either of these:
+
+- **An arm that could not start.** Its own line is missing, and `err=` is not 0.
+- **An arm with a reader that has not finished.** Its own line is printed, and the lines of the later arms are missing. `err=` counts that reader. A reader that was refused its real-time class is the exception: it shows as `9` in the arm's order instead.
+
+The probe needs a disk of its own (`QEMU_BLKSCRATCH=1`), as DDR-1156's does. On a disk in use it would drop other waiters from the list.
+
+A real-time reader returns to `SCHED_OTHER` before it reports that it is done. `slot_wake_one` records a grant only for the probe's disk.
 
 Measured in local boots with the first read of arm I1 held back by hand until it timed out (the change that does this is not in the tree, and CI does not run it):
 
@@ -239,7 +248,7 @@ Real-time threads left after the probe: 8 at `46216cb`; 0 with the fix, in a boo
 | IO4 | the probe's waiters read a sector past the end of the disk, so the device fails each read | last line (`err=14`) |
 
 - IO1 leaves I1 green, because all three waiters there are normal class.
-- IO2 also reddens I0, where the two R10 waiters swap. I1 is listed first, so I1 is its first red arm.
+- IO2 also reddens I0, where the two R10 waiters swap, and I2 (`order=5,4,3,2,1,0` in CI). I1 is listed first, so I1 is its first red arm.
 - IO3 leaves I1 and I0 green: no waiter is aged while a higher-priority one remains.
 - IO4 leaves I1, I0 and I2 green, because a failed read still frees its slot in order. It changes the probe, not the scheduler: it shows that the result check can fail. With the old `tmo=` line it would pass.
 
