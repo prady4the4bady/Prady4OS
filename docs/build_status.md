@@ -9248,9 +9248,10 @@ QEMU (TCG) only, not verified on real hardware.
   (`blk_wait_tkt`, `blk_wait_g0`) with initialisers; a spurious-wake
   re-queue keeps both.
 - `smoke-blkslot`: probe `iosched`, arms I1 (`order=0,1,2`), I0
-  (`order=3,1,4,0,2`), I2 (`order=1,2,3,4,0,5`) and `clean=1 tmo=0`. On the
+  (`order=3,1,4,0,2`), I2 (`order=1,2,3,4,0,5`) and `clean=1 err=0`. On the
   FIFO tree I0 printed `0,1,2,3,4` and I2 `0,1,2,3,4,5`; I1 passes there and
-  gets its strength from mutant IO2. Mutants IO1 to IO3. The re-queue,
+  gets its strength from mutant IO2. Mutants IO1 to IO4. `err` counts
+  every read that failed or did not finish (#244 review). The re-queue,
   deadline and inherited priority are not gated. QEMU (TCG) only, not
   verified on real hardware.
 - The probe's lines are built with `kline` and printed in one call each

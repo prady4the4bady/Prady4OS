@@ -795,7 +795,7 @@ struct ios_w {
 };
 static struct ios_w g_ios_w[IOS_MAXW];
 static uint8_t g_ios_buf[IOS_MAXW][SECTOR];
-static uint32_t g_ios_tmo, g_ios_unclean;
+static uint32_t g_ios_err, g_ios_unclean;
 
 static void vblk_ios_waiter(void *arg) {
     struct ios_w *w = (struct ios_w *)arg;
@@ -890,8 +890,8 @@ static void ios_arm(struct vblk *v, const char *name, const uint32_t *prio, int 
     for (int i = 0; i < n; i++) {
         if (i >= spawned || g_ios_w[i].rc < -100)
             kline_s(&k, ",9");
-        else if (g_ios_w[i].rc == -EIO)
-            g_ios_tmo++;
+        else if (g_ios_w[i].rc != 0 || !g_ios_w[i].done)
+            g_ios_err++;                   /* §7.3: any failed or unfinished read */
     }
     kline_s(&k, " .\r\n");
     kline_emit(&k);
@@ -903,15 +903,15 @@ void vblk_iosched_selftest(void) {
     static const uint32_t i1[] = { 0, 0, 0 };
     static const uint32_t i0[] = { 0, 10, 0, 20, 10 };
     static const uint32_t i2[] = { 0, 10, 10, 10, 10, 10 };
-    g_ios_tmo = 0; g_ios_unclean = 0;
+    g_ios_err = 0; g_ios_unclean = 0;
     ios_arm(v, "I1", i1, 3);
     ios_arm(v, "I0", i0, 5);
     ios_arm(v, "I2", i2, 6);
     kline k; kline_init(&k);
     kline_s(&k, "[blkslot] PRADYOS_IOS clean=");
     kline_d(&k, g_ios_unclean == 0 ? 1u : 0u);
-    kline_s(&k, " tmo=");
-    kline_d(&k, g_ios_tmo);
+    kline_s(&k, " err=");
+    kline_d(&k, g_ios_err);
     kline_s(&k, " .\r\n");
     kline_emit(&k);
 }
