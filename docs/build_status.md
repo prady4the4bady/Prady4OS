@@ -9501,7 +9501,8 @@ QEMU (TCG) only, not verified on real hardware.
   #242), whatever those disks held. Found by reading the code; no failing artefact.
 - `boot_test.sh`, the other runners and every direct QEMU run that attaches
   disks now pass the fw_cfg file `opt/org.pradyos/testdisks`. With it, boot is
-  unchanged. Without it (real hardware, or QEMU without the marker), attached
+  unchanged, except that a single disk with a zero first sector is not mounted.
+  Without it (real hardware, or QEMU without the marker), attached
   disks that are neither one blank disk nor a PRADYOS installation are not
   mounted or written: the root and the scratch volume are RAM disks registered
   after them.
