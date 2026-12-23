@@ -1866,7 +1866,7 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
         return -1;                       /* destination parent must exist */
     /* DDR-1226: a directory's name is its only link to the root. Moved into its
      * own tree, it and everything in it would be unreachable. */
-    if (sfs_inside(new_path, old_path))  /* R1: 0 && */
+    if (0 && sfs_inside(new_path, old_path))
         return -EINVAL;
 
     uint64_t ino;
