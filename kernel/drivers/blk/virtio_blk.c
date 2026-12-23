@@ -111,6 +111,7 @@ struct vblk {
      * device's largest discard in sectors (config offset 36). */
     int                   has_discard;
     uint32_t              max_discard;
+    uint32_t              discard_align;   /* DDR-1219 §3.7: sectors, >= 1 */
     /* DDR-1148: per-unit counters printed only on the timeout path.
      * late = completions reaped for a slot that no longer holds that head
      * (or is unused) -- DDR-1148 sec.4's hazard, COUNTED, NOT FIXED.
@@ -588,22 +589,29 @@ static int vblk_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t co
 static int vblk_write(struct blk_device *bd, uint64_t lba, const void *buf, uint32_t count) {
     return vblk_rw(bd, lba, (uint64_t)(uintptr_t)buf, count, VIRTIO_BLK_T_OUT);
 }
-/* DDR-1219 §3.1: discard [lba, lba + count), split at the device's maximum.
- * -ENOSYS when the feature was not negotiated, never 0. */
-static int vblk_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
+/* DDR-1219 §3.1 and §3.7: discard the aligned interior of [lba, lba + count),
+ * split at the device's maximum (itself a multiple of the alignment). The
+ * unaligned edges stay in place: discard is advisory. The sectors sent, or
+ * -ENOSYS when the feature was not negotiated, never 0 for that. */
+static long vblk_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
     struct vblk *v = (struct vblk *)bd->drv;
     if (!v->has_discard)
         return -ENOSYS;
     if (lba > bd->capacity_sectors || count > bd->capacity_sectors - lba)
         return -EINVAL;
-    while (count) {
-        uint32_t n = count < v->max_discard ? count : v->max_discard;
-        if (submit(v, lba, 0, n, VIRTIO_BLK_T_DISCARD))
+    uint64_t a = v->discard_align;
+    uint64_t s = (lba + a - 1) / a * a;
+    uint64_t e = (lba + count) / a * a;
+    long sent = 0;
+    while (s < e) {
+        uint64_t left = e - s;
+        uint32_t n = left < v->max_discard ? (uint32_t)left : v->max_discard;
+        if (submit(v, s, 0, n, VIRTIO_BLK_T_DISCARD))
             return -EIO;
-        lba += n;
-        count -= n;
+        s += n;
+        sent += n;
     }
-    return 0;
+    return sent;
 }
 static int vblk_flush(struct blk_device *bd) {
     struct vblk *v = (struct vblk *)bd->drv;
@@ -773,8 +781,11 @@ void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
     uint64_t capacity = *(volatile uint64_t *)(uintptr_t)v->dev.devcfg;
     if (v->has_discard) {                  /* DDR-1219 §3.1: config offset 36 */
         v->max_discard = *(volatile uint32_t *)(uintptr_t)(v->dev.devcfg + 36);
+        uint32_t al = *(volatile uint32_t *)(uintptr_t)(v->dev.devcfg + 44);
+        v->discard_align = al ? al : 1;    /* DDR-1219 §3.7: 0 = no constraint */
+        v->max_discard -= v->max_discard % v->discard_align;
         if (v->max_discard == 0)
-            v->has_discard = 0;            /* a zero maximum cannot discard */
+            v->has_discard = 0;            /* no aligned piece fits: cannot discard */
     }
 
     /* DDR-714C1: prefer a per-device MSI-X vector (50+unit) — unshared, no
