@@ -90,6 +90,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | SFS (B+tree, dirs, unlink, GC, persistence, LZ4, journal) | gated | `smoke-sfs-*`, `smoke-fs-sfs-rw`, `smoke-mkfs-sfs` | Native filesystem and root |
 | SFS large files (past four extents) | gated | `smoke-vfs-bigwrite`, `smoke-fs-sfs-rw` | #214, DDR-1217 P1; the on-disk free tree (P2) waits for the operator |
 | TRIM on SFS (`SYS_FSTRIM`, virtio-blk discard) | gated | `smoke-trim`, `smoke-fs-sfs-rw` | #238, DDR-1219 P1; gives freed space back to the disk |
+| Boot leaves other people's disks alone | gated | `smoke-ownerdisk`, `smoke-dmount` | #242, DDR-1224: disks PRADYOS did not install to are not mounted or written, and the root is a RAM disk; #241, DDR-1223: one filesystem context per disk. AHCI disks and an installed disk beside others are not gated |
 | ext4 read / write (journaled) | partial | `smoke-fs-ext4` (read), `smoke-fs-ext4w` (write) | Read and write Linux disks; DDR-1218 §12.4 is open, BIGALLOC volumes stay read-only |
 | virtio-blk multi-queue, MSI-X, integrity | gated | `smoke-blkmq`, `smoke-blk-integrity`, `smoke-msixap` | Disk I/O |
 | virtio-blk: a timed-out request keeps its memory with the device (per-slot bounce buffers; a timed-out slot is held until its late completion) (DDR-1208) | gated (emulated-verified; not verified on real hardware) | `smoke-vblklate` Q, B | A caller may free its buffer after `-EIO`; a late completion cannot write into reused memory |

@@ -4545,7 +4545,7 @@ smoke-blkslot: $(IMG) fat-image sfs-image
 	@dd if=/dev/zero of=build/blkslot.img bs=1M count=1 status=none
 	SERIAL_LOG=$(CURDIR)/build/gatelogs/blkslot.log KEEP_SERIAL=1 \
 	TIMEOUT_S=120 QEMU_PROBES=blkslotwait,iosched QEMU_BLKSCRATCH=1 QEMU_NO_EXT4=1 \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=1 notblocked=0\nPRADYOS_IOS_I1 order=0,1,2 .\nPRADYOS_IOS_I0 order=3,1,4,0,2 .\nPRADYOS_IOS_I2 order=1,2,3,4,0,5 .\nPRADYOS_IOS clean=1 tmo=0 .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=1 notblocked=0\nPRADYOS_IOS_I1 order=0,1,2 .\nPRADYOS_IOS_I0 order=3,1,4,0,2 .\nPRADYOS_IOS_I2 order=1,2,3,4,0,5 .\nPRADYOS_IOS clean=1 err=0 .')" \
 	FORBIDDEN_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=0\nPRADYOS_IOS FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@l=$$(grep -ao 'PRADYOS_BLKSLOT clean=[0-9]* notblocked=[0-9]* t9=[0-9]*' build/gatelogs/blkslot.log | tail -1); \

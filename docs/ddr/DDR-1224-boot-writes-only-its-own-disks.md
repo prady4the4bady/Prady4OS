@@ -21,7 +21,7 @@ SATA and NVMe disks register like the virtio test disks, so a real machine is af
 
 **The marker.** `boot_test.sh` and the other runners that attach test disks pass one more fw_cfg file, `opt/org.pradyos/testdisks`, holding `1`. The kernel reads it with the probe list; `testdisks()` is true only when the file is exactly the one byte `1`. Any other content, `0` included, counts as no marker: the first version looked at the file's name only, so `string=0` would have allowed the writes (found by CodeRabbit on #242). fw_cfg exists only under QEMU, so on real hardware it is false. The marker says: every attached disk is a test fixture and may be overwritten.
 
-**With the marker:** nothing changes. Same disks, same order, same lines.
+**With the marker:** same disks, same order, same lines, with one exception: a single disk whose first sector is zero is no longer mounted, because the blank row below limits the root scan to the RAM disk whether or not the marker is there (found by CodeRabbit on #242). No checked-in runner attaches such a disk alone with the marker.
 
 **Without it**, the disk shapes become:
 
@@ -71,6 +71,7 @@ Boot the ISO without the marker, with four disks: 0 a 4 MiB disk with a partitio
 
 ## 5. Not gated, and open
 
+- Checked by hand on the merged code (local QEMU, no gate): six attached disks boot to PRISM; seven and eight stop before user space; no disk changed in any of the three.
 - With seven or more attached disks the registry (8 entries) has no room for both RAM disks: boot writes to no attached disk, but stops before user space.
 - A machine whose installed PRADYOS disk is not the only disk boots to the RAM root, not to the installation. Today it does not find its root either (`disk_root_select` needs exactly one disk). Recorded, not fixed here.
 - Real hardware, and AHCI disks: the gate uses virtio and NVMe. The AHCI driver has no write of its own; an AHCI disk is mounted or formatted only through the paths the gate covers.
