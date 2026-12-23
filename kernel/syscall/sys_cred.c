@@ -11,7 +11,7 @@
 int cred_is_root(void) {
     struct cred s;
     cred_snap(current_thread->cred, &s);
-    return s.euid == 0;                              /* A16: 1; T10: == s.ubase */
+    return s.euid == s.ubase;                        /* MUTANT T10 */
 }
 
 /* DDR-1225 §6.3: the logs carry global numbers, so a member cannot read them. */
