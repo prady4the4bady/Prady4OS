@@ -66,7 +66,7 @@ static long sys_usermap(long base, long count, long a3, long a4, long a5, long a
     if (base < 1 || count < 1 || count > (long)CRED_NOBODY ||
         base > (long)CRED_KEEP - count)              /* the last id is below KEEP */
         return -EINVAL;
-    if (current_thread->is_sovereign)                /* T11: 0 && */
+    if (0 && current_thread->is_sovereign)           /* MUTANT T11 */
         return -EPERM;
     return cred_usermap(current_thread->cred, (uint32_t)base, (uint32_t)count);
 }
