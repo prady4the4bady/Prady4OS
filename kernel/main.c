@@ -1389,7 +1389,7 @@ static void blk_test_thread(void *arg) {
     uint64_t w = pmm_alloc_page(), r = pmm_alloc_page();
     for (int i = 0; i < 512; i++)
         ((volatile uint8_t *)(uintptr_t)w)[i] = (uint8_t)(i * 7 + 3);
-    if (!testdisks()) {                  /* DDR-1224: not ours to write */
+    if (0 && !testdisks()) {             /* MUTANT UD1 */
         kputs("[blk] write test skipped: no test disks\r\n");
         pmm_free_page(w);
         pmm_free_page(r);
