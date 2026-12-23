@@ -20,6 +20,9 @@
 #ifndef SYS_GETRESID
 #define SYS_GETRESID 139
 #endif
+#ifndef SYS_SPAWN_AGENT
+#define SYS_SPAWN_AGENT 35
+#endif
 #ifndef SYS_SETRESUID
 #define SYS_SETRESUID 140
 #endif
@@ -283,6 +286,8 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void dac_main(void) {
     }
     say("PRADYOS_DAC_D15 root=", sroot, " r=", sv, 0, 0, 0, 0);
     say("PRADYOS_DAC_D16 r=", nsi(SYS_FSTRIM, (long)"/sfs", 0, 0), 0, 0, 0, 0, 0, 0);
+    /* D17 (A3): no roster slot (-1). The child's euid is in the kernel's line. */
+    say("PRADYOS_DAC_D17 ok=", nsi(SYS_SPAWN_AGENT, 0, (long)"test", -1) > 0, 0, 0, 0, 0, 0, 0);
 
     say("PRADYOS_DAC_DONE", NONE, 0, 0, 0, 0, 0, 0);
     nsi(SYS_EXIT, 0, 0, 0);

@@ -9552,6 +9552,15 @@ QEMU (TCG) only, not verified on real hardware.
 - smoke-probepack's exact count is `n=20` with the C2.3 stack merged in.
   QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-23 — DDR-1222 Amendment 3 (C3.1: a spawned agent keeps its spawner's ids)
+
+- `SYS_SPAWN_AGENT` and `SYS_SPAWN_TASK` gave the child root's ids, so a process
+  at uid 1000 could start one at uid 0. The child now gets a copy of the
+  caller's credential, made before the image loads. Found while designing
+  C3.2 (DDR-1225); never on `dev/phase1`.
+- `smoke-dac` arm D17: the spawn as uid 1000, with the child's euid read back by
+  the kernel; mutant A14. QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-23 — DDR-1223: one filesystem context per disk at boot
 
 - Boot mounts by disk number at three places: the default root (the first disk

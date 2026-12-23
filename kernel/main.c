@@ -11,6 +11,7 @@
  * Built -ffreestanding -mgeneral-regs-only (no SSE), -fno-omit-frame-pointer.
  * ===========================================================================
  */
+#include "cred.h"              /* DDR-1222 A3: cred_dup, cred_put */
 #include "kreloc.h"     /* DDR-1179 A2 */
 #include "console.h"
 #include "boot_info.h"
@@ -1322,10 +1323,22 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
         if (!rb)
             return -1;
     }
-    if (elf_load_args((void *)(uintptr_t)agent_base_elf, len, "AGENT", eap, &ut) != ELF_OK || !ut) {
+    /* DDR-1222 A3: the child runs with its spawner's ids, as fork's does.
+     * Copied before the load, so a failure refuses the spawn. */
+    struct cred *nc = cred_dup(current_thread->cred);
+    if (!nc || elf_load_args((void *)(uintptr_t)agent_base_elf, len, "AGENT", eap, &ut) != ELF_OK || !ut) {
+        if (nc)
+            cred_put(nc);
         if (rb)
             pmm_free_page((uint64_t)(uintptr_t)rb);
         return -1;
+    }
+    { struct cred *own = ut->cred; ut->cred = nc; cred_put(own); }   /* A14: keep own */
+    if (current_thread->cred->euid != 0) {
+        kline k; kline_init(&k);
+        kline_s(&k, "[aether] agent spawned by euid="); kline_d(&k, current_thread->cred->euid);
+        kline_s(&k, " child euid=");                    kline_d(&k, ut->cred->euid);
+        kline_s(&k, " .\r\n"); kline_emit(&k);
     }
     ut->rb_log = rb;                   /* still BLOCKED: no syscall has run yet */
     ut->is_agent = 1;                  /* authority BEFORE the first run */
