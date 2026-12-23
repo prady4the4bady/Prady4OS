@@ -9213,6 +9213,33 @@ QEMU (TCG) only, not verified on real hardware.
   reading the table (test-only ops). Re-audited by read site.
 - Not gated (§4). QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-20 — DDR-1219 P1 (C2.3 item 4: TRIM)
+
+- virtio-blk negotiates `VIRTIO_BLK_F_DISCARD` and sends `VIRTIO_BLK_T_DISCARD`
+  requests (one 16-byte segment each, split at `max_discard_sectors`).
+- `struct blk_device` gains an optional `discard` op; `blk_discard()` is
+  `-ENOSYS` when it is absent; a partition forwards it with its start added.
+- `SYS_FSTRIM` (137, `(mount_path)`): `vfs_trim` writes back the mount's
+  cached pages, then SFS publishes, flushes and discards every run on its
+  free list, all under the mount lock. ext4, FAT32 and pdrive answer
+  `-ENOSYS`.
+- New gate `smoke-trim` (shard 6), two boots on a fallocated `mkfs.sfs`
+  image at `/persist` with `discard=unmap`: T0 (no snapshot), T1 (at least
+  1024 sectors trimmed), T2 (`KEEP.BIN` byte-exact in boot 2), T3 (the
+  host image drops at least 896 allocated sectors). `boot_test.sh` gains
+  the opt-in `QEMU_SFS2_IMG` and `QEMU_SFS2_DISCARD`.
+- Local: two runs printed `runs=129 sectors=1032`, T3 drop 1024, PASS.
+  Not gated: discard on `/sfs`, NVMe and AHCI discard (absent), splitting
+  at the device maximum, leaked runs. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-20 — DDR-1219 §3.2: `vfs_trim` under DDR-1220
+
+- `vfs_trim` loads the mount's driver table once (`mnt_fs`) and locks with
+  `mnt_lock_same`, as DDR-1220 requires of every VFS entry point. The first P1
+  code read `m->fs->trim` before the lock. Found while merging `dev/phase1`
+  (#230) into `c23-trim-p1`. Not gated (an unmount cannot be scheduled into
+  the window). QEMU (TCG) only, not verified on real hardware.
 ## 2026-12-20 — DDR-1220 Amendment 3 (CodeRabbit review 6430122814 on #230)
 
 - `vfs_mount` and `vfs_mount_virtual` hold the slot's `mnt_lock` from the
@@ -9404,3 +9431,27 @@ QEMU (TCG) only, not verified on real hardware.
 - Recorded limit: feature words are not compared on replay. Not gated: it
   needs a crafted journal or a BIGALLOC image. QEMU (TCG) only, not verified
   on real hardware.
+
+## 2026-12-23 — DDR-1219 §3.7: TRIM honours `discard_sector_alignment` (Codex on #238)
+
+- virtio-blk reads the config word at offset 44 (0 means no constraint) and
+  rounds the maximum discard down to a multiple of it. If no aligned piece
+  fits, discard is turned off and `blk_discard` answers `-ENOSYS`.
+- `vblk_discard` sends only the aligned interior of a range; the edges stay in
+  place (discard is advisory). The `discard` op now returns the sectors sent
+  (`long`), and `sfs_trim` counts those, not the sectors it asked for.
+- Not gated: under QEMU's default alignment every SFS run is aligned, so the
+  clip and the turn-off never happen in `smoke-trim`. QEMU (TCG) only, not
+  verified on real hardware.
+- DDR-1055 Amendment 2: the `[sfs] trim T0` line, which `smoke-trim` requires,
+  is built with `kline` and printed in one call, so another thread cannot
+  split it. Same text; not gated.
+- DDR-1219 §3.8: when a run's discard fails, `sfs_trim` drops that run from
+  the free list and commits, so the list on disk loses it too, then returns
+  the error. A timed-out discard can still be queued, and could zero the run
+  after reuse. The run leaks instead.
+- New arm T4 in `smoke-fs-sfs-rw` (`sfs_selftest_trimfail`, a fake `discard`
+  op that fails for one run): `[sfs] trimfail set=1 eio=1 mem=1 disk=1
+  keep=1 .`. Mutants X5 (no drop) and X6 (no commit). Not gated: a real late
+  discard, and a failure of that commit. QEMU (TCG) only, not verified on
+  real hardware.

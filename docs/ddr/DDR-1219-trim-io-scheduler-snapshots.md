@@ -1,0 +1,146 @@
+# DDR-1219: C2.3 item 4, TRIM, I/O scheduler and snapshots
+
+Status: DESIGN (before any code). Checklist: C2.3, "snapshots (copy-on-write), TRIM, I/O scheduler".
+Date: 2026-12-20. QEMU (TCG) only, not verified on real hardware.
+
+Claims are tagged [Certain] (measured or read in the tree), [Likely] or [Guessing].
+
+## 1. What exists
+
+- **Snapshots (SFS, slice 4h).** [Certain] `kernel/fs/sfs/sfs.c` `sfs_snapshot` captures the current B+ tree root into the superblock's `snapshots[16]`, and `sfs_open_version` opens a file read-only through a retained root. The only caller is the destructive kernel self-test `sfs_selftest_snapshot` (`kernel/main.c`). No system call creates, lists or opens a snapshot.
+- **Snapshots stop all block reuse.** [Certain] `free_run` (`sfs.c:218`) refuses to queue a freed run while `snapshot_count != 0`, because any retained root may still reference the block. Freed space leaks until no snapshot exists. Deleting a snapshot and reclaiming only its blocks needs a reachability sweep feeding the free list, which is the free tree's work (DDR-1217 P2), parked on #45 7824376760.
+- **TRIM.** [Certain] No driver sends a discard: `kernel/drivers/blk/virtio_blk.c` knows request types IN, OUT and FLUSH only, and `struct blk_device` has `read`, `write` and `flush`.
+- **I/O scheduling.** [Certain] virtio-blk runs `VBLK_NREQ` request slots concurrently. When all are busy, a submitter sleeps on a FIFO (`slot_head`/`slot_tail`, DDR-878) and is woken in arrival order. There is no priority, class or deadline ordering anywhere on the block path.
+
+## 2. Order and split (the safest of the choices)
+
+| Part | What | Depends on |
+|---|---|---|
+| P1 | TRIM: virtio-blk discard, `blk_discard`, an explicit `SYS_FSTRIM` on SFS | nothing |
+| P2 | I/O scheduler: class-ordered slot wait list with aging | nothing |
+| P3 | Snapshot interface: create, list, open read-only by id | nothing |
+| P4 | Snapshot deletion and space reclaim | DDR-1217 P2 (operator, #45 7824376760) |
+
+P1 to P3 go in that order, one PR each, each with its own amendment (gate arms, mutants, vacuity) written before its code. P4 waits for the operator's answer on the free tree. This is a dependency, not a scope change: the checklist item stays one item and is ticked only when P4 is done too.
+
+**Why TRIM is explicit, not on every free.** Discarding a run the moment `free_run` queues it would discard blocks that the last committed tree still references. SFS frees a run "until the commit" (`sfs.c:1578`): if the system stops before the commit, the replayed tree points at the discarded, now-zero blocks. An explicit trim that runs only after a commit and a device flush has no such window. It is also the smaller change: the write path is untouched. This is the safest choice of the two.
+
+## 3. P1 design: TRIM
+
+### 3.1 Driver
+
+- Negotiate `VIRTIO_BLK_F_DISCARD` (feature bit 13). Read `max_discard_sectors` (config offset 36), `max_discard_seg` (40) and `discard_sector_alignment` (44) (virtio 1.1 §5.2.4).
+- Request type `VIRTIO_BLK_T_DISCARD` (11): header, one 16-byte segment `{ u64 sector; u32 num_sectors; u32 flags = 0 }`, status byte. One segment per request; a range longer than `max_discard_sectors` is split.
+- `struct blk_device` gains an optional `discard(bd, lba, count)` op. `blk_discard(dev, lba, count)` returns `-ENOSYS` when the op is absent or the feature was not negotiated, never 0. A partition device adds its start, as `read` and `write` do (`blk_part.c`).
+- Discard is advisory: a device may ignore it. Nothing reads discarded blocks expecting zeros.
+
+### 3.2 `SYS_FSTRIM` (137)
+
+- `(mount_path) -> trimmed sectors (>= 0) | -errno`. Requires `CAP_FS_WRITE`; a rollback task gets `-EPERM` (DDR-1171). 137 is the next free number on the stack: [Certain] `origin/dev/phase1` ends at 135 (`SYS_FCHMOD`), and P3b (`c23-ext4w-p3b`) takes 136 (`SYS_MKDIR`). Re-verified against `kernel/syscall/syscall.h` on the base at code time.
+- The VFS gains an optional `trim(ctx)` op. A filesystem without it answers `-ENOSYS`: ext4, FAT32 and pdrive in P1.
+- **`vfs_trim` follows DDR-1220** (merged in #230 while P1 was stacked). It loads the mount's driver table once, with `mnt_fs`. It answers `-ENODEV` when there is no table and `-ENOSYS` when the table has no `trim`. It takes the lock with `mnt_lock_same`, which gives `-EIO` if the mount was unmounted or replaced in between. It then calls the `trim` it checked. The first P1 code read `m->fs->trim` before the lock, so an unmount between `mnt_get` and the read dereferenced a cleared table. [Certain] Found by reading the code while merging `dev/phase1` into `c23-trim-p1`; there is no failing artefact. Not gated: the window needs an unmount to land between two loads, which no gate can schedule (DDR-1220 gives the same reason for its own sites).
+- **SFS `trim`**, all under the mount lock, so no allocation can reuse a run while it is being discarded:
+  1. if a transaction is open, return `-EBUSY` without committing it (the caller finishes the transaction and retries). Otherwise publish a commit and `blk_flush` the device, so every run on the free list is free in the durable tree;
+  2. `blk_discard` each run on the in-memory free list;
+  3. return the sum of discarded sectors.
+- Runs that `free_run` leaked (list full, or a snapshot present) are not on the list and are not trimmed. Recorded, not gated.
+
+### 3.3 Gate: `smoke-trim` (new), arms T0 to T3, two boots
+
+**Which disk.** [Certain] The `/sfs` disk (blk2) is reformatted on every boot (`kernel/main.c:4093`, after the destructive journal and snapshot self-tests), so it cannot carry a file into a second boot. The gate uses the persistent host-made SFS disk instead, mounted at `/persist` (the `QEMU_SFS2` slot, DDR-1213 P4.1), with an image of its own:
+
+- the host makes `build/trim_sfs.img` with `mkfs.sfs --blocks 4096` (16 MiB), then `fallocate`s it to full allocation;
+- `boot_test.sh` gains `QEMU_SFS2_IMG` (another image for the `QEMU_SFS2` slot, as `QEMU_EXT4_IMG` does for ext4; a named image that does not exist is an error) and `QEMU_SFS2_DISCARD=1` (adds `discard=unmap` to that `-drive` only). Every other gate's command line is unchanged.
+
+[Certain] Measured with QEMU 8.2.2's `qemu-io` on an ext4 host: a fresh 16 MiB `mkfs.sfs` image has 32 allocated 512-byte blocks (`stat -c %b`); after `fallocate`, 32768; after a 1 MiB discard, 30720, a drop of exactly 2048.
+
+**Boot 1** (`QEMU_PROBES=trim1`): the guest writes and fsyncs `/persist/KEEP.BIN` (64 KiB, a known pattern), writes and fsyncs `/persist/TRIM.BIN` (512 KiB), unlinks `TRIM.BIN`, then calls `SYS_FSTRIM("/persist")`.
+**Measured before the code commit, and the two corrections they forced.**
+- [Certain] With a 1 MiB `TRIM.BIN` the trim reported `runs=253 sectors=2024` (T1 `r=2024 ok=0`); with 512 KiB, `runs=125 sectors=1000`. Both are exactly 3 blocks short of the file. An earlier draft of this section blamed the free list's 256-run cap; that was wrong (253 is under the cap), and is withdrawn.
+- [Certain] With a temporary trace of free-run reuse added to `alloc_run` (never committed), the same build found all 128 runs (`r=1024`) and no run was reused after the unlink: the shortfall depends on timing, not on the allocator.
+- [Likely] The mechanism: SFS defers buffered writes (DDR-1190 A3.17, `defer_reserve`). When the probe unlinked `TRIM.BIN`, its last pages could still be unallocated in the page cache, so fewer blocks were freed than the file's length. The kernel was right; the probe's assumption was wrong. **Correction 1:** the probe calls `SYS_FSYNC` on each file before closing it. With it, two consecutive runs both printed `runs=129 sectors=1032` (128 file blocks and one metadata run) and passed T0 to T3.
+- [Certain] In both runs the host saw a drop of exactly 1024 against 1032 trimmed: one trimmed block was reused by an allocation after the trim, which is legal. **Correction 2:** T3 requires a drop of at least 896 (seven-eighths of the file), not 1024, so a correct kernel that reuses a few trimmed blocks afterwards is not red. 896 is far from X4's 0. T1 still requires 1024: the trim itself must account for every freed block of the file.
+- The file stays 512 KiB: 1 MiB would be 256 one-block runs plus metadata runs, past the free list's 256 entries (§3.6).
+
+**Boot 2** (`QEMU_PROBES=trim2`), same image: the guest reads `KEEP.BIN`. The page cache starts empty, so the bytes come from the disk.
+
+| Arm | Where | Line or check | What it shows |
+|---|---|---|---|
+| T0 | kernel, boot 1 | `[sfs] trim T0 snaps=0 runs=` (printed by SFS `trim`) | the volume holds no snapshot, so `free_run` queued the freed runs (§1) |
+| T1 | guest, boot 1 | `PRADYOS_TRIM_T1 r=<n> ok=1 .`, `ok=1` iff `r >= 1024` | the freed 512 KiB was discarded, as the kernel reports it |
+| T2 | guest, boot 2 | `PRADYOS_TRIM_T2 keep=ok .` | the volume mounts and `KEEP.BIN` is byte-exact after the trim. It does not check every live block: a zeroed free-list block, for example, is dropped at mount without failing T2 |
+| T3 | host, after boot 1 | `stat -c %b` before boot 1 minus after boot 1 is at least 896 | the discards reached the host file: the device saw them, not only the kernel's counter |
+
+[Likely] The CI runner's filesystem punches holes on discard as this container's ext4 does. T3 is checked on the first correct-code CI run. If the runner's filesystem does not punch holes, the arm is redesigned before merge, never relaxed.
+
+### 3.4 Mutants (P1), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| X1 | the driver does not negotiate `VIRTIO_BLK_F_DISCARD` | T1 (`r=-38`) |
+| X2 | SFS `trim` skips the free list and returns 0 | T1 (`r=0`) |
+| X3 | the driver writes 0 in the discard segment's `sector` field | T2 (the discard lands on the volume's first megabyte: the superblock and early blocks; boot 2 cannot mount or read `KEEP.BIN`) |
+| X4 | the driver completes a discard without queueing it to the device | T3 (no hole; T1 still reports at least 1024) |
+
+**The arms are judged in the order T1, T2, T3.** T3 is measured right after boot 1 and judged after boot 2. Under X3 every run's discard starts at sector 0, so the runs' ranges overlap and may punch fewer than 896 sectors: T3 can fail too, but T2 is judged first. X4 leaves the disk untouched, so T1 and T2 pass and T3 is the first red arm. X2 also leaves T3 short, but T1 is judged first. Each mutant's first red arm is its own.
+
+### 3.5 Vacuity, written before the code
+
+On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok=0`); T0's line is never printed (SFS has no `trim`); T3 sees no drop; T2 passes, as it must (it guards the data, not the trim). `QEMU_SFS2_IMG` and `QEMU_SFS2_DISCARD` do not exist yet, so the gate cannot start on today's harness.
+
+### 3.6 Size and not gated
+
+- Size: [Guessing] about 2 KiB of `kernel.bin`. The binding build has 44,480 B of headroom (`LOCKDEP=1`, run 50557166518).
+- **Limit:** runs past the free list's 256 entries leak and are not trimmed. Not a defect of P1; DDR-1217 P2 removes the cap.
+- Not gated: discard on `/sfs` (blk2, reformatted every boot, §3.3); splitting at `max_discard_sectors` (QEMU reports a large maximum); `discard_sector_alignment` (§3.7); NVMe and AHCI discard (not implemented, `-ENOSYS`); leaked runs.
+
+### 3.7 Codex on #238 (review 6438766243, P2): honour `discard_sector_alignment`
+
+**Finding.** [Certain] §3.1 says the driver reads `discard_sector_alignment` (config offset 44), but the P1 code reads only `max_discard_sectors` (offset 36). `vblk_discard` sends every range as given and splits it at the maximum, so a device that advertises an alignment larger than SFS's 8-sector block can get a discard whose start or length is not a multiple of it. The virtio spec gives the field so the driver can split on it (virtio 1.1 §5.2.4); a device may reject a misaligned discard, and `sfs_trim` stops at the first error, so the runs after it are not trimmed. Found by reading the code against §3.1; there is no failing artefact. QEMU's default alignment divides SFS's 4 KiB blocks, which is why `smoke-trim` passes.
+
+**Change (the safest of the choices: discard less, never more).**
+1. At probe, read offset 44; 0 means no constraint (alignment 1). Round `max_discard` down to a multiple of the alignment; if that leaves 0, the device cannot take one aligned piece and discard is turned off (`has_discard = 0`, so `blk_discard` answers `-ENOSYS`).
+2. `vblk_discard` discards only the aligned interior of `[lba, lba + count)`: the start is rounded up and the end down to the alignment. A range with no aligned interior sends nothing. Discard is advisory (§3.1), so leaving the unaligned edges in place is legal; sending a misaligned range is not.
+3. The `discard` op returns the sectors it sent (`>= 0`) or a negative errno, as a `long` (a `u32` count does not fit an `int`). `blk_discard` and the partition op pass it through, and `sfs_trim` adds what each call returns, not what it asked for, so `SYS_FSTRIM`'s count is the sectors actually sent (§3.2 item 3).
+
+**Gate.** Unchanged. Under QEMU's default alignment every SFS run is aligned, so T1 still reads `r=1032` (all of it sent). Not gated: the clipping itself (no gate attaches a device with a large `discard_granularity`) and the turn-off in item 1. **Vacuity:** a gate arm for the clip would need a second `smoke-trim` device configuration; not added in P1.
+
+### 3.8 CodeRabbit on #238 (review 6472991662, Major): a run whose discard failed must not be reused
+
+**Finding.** [Certain] from the code at `b905599`: `submit()` returns `-EIO` after a 500-tick wait while the request is still queued to the device (`kernel/drivers/blk/virtio_blk.c`, the completion-wait timeout). `sfs_trim` then returns the error and leaves the run on `free_runs`. A later write can take that run by exact fit (`alloc_run`), and virtio lets a device complete requests out of order (virtio 1.1 §5.2), so the stale discard can zero the new data. Found by the review; there is no failing artefact.
+
+**Change (the safest of the choices: leak, never reuse).** When a run's discard returns an error, `sfs_trim` removes that whole run from `free_runs` before it returns the error. The run is leaked, which SFS already treats as safe (§3.2). This is done for every error, not only a timeout: `discard` does not say which one it was. A device that fails every discard loses one run per `SYS_FSTRIM` call, and each such call reports the error.
+
+**The free list on disk (CodeRabbit's reply 5027574141).** [Certain] `sfs_umount` saves nothing, so after the change above the published list on disk still names the run, and a remount in the same boot would load it back. Nothing can reach that today: there is no unmount system call, and `vfs_unmount` is called only by the installer, on the partition it has just formatted, and by boot self-tests. It costs one line to close, so it is closed: after dropping the run, `sfs_trim` publishes a commit, which saves the list without it. It then returns the discard's error, whatever the commit returned. If the commit fails too, the mount is marked failed, as after any failed commit, and refuses later writes; a remount after that could still read the old list. A new boot resets the device, so the request cannot outlive it.
+
+**Gate: arm T4, in `smoke-fs-sfs-rw`.** The first version of this section said no gate can test this, because QEMU cannot be made to hold a discard. That was wrong: CodeRabbit pointed out that a fake `discard` op tests the error path. A boot self-test on the scratch disk, `sfs_selftest_trimfail`:
+1. formats and mounts, writes a 64 KiB file (one 16-block run) and unlinks it, so the run is on the free list;
+2. replaces the device's `discard` op with one that returns `-EIO` for that run and reports success for any other, calls `sfs_trim`, and restores the op;
+3. checks the run in memory, unmounts without a commit, mounts again and checks the list loaded from disk.
+
+| Line | What it shows |
+|---|---|
+| `[sfs] trimfail set=1 eio=1 mem=1 disk=1 keep=1 .` | `set`: the run was on the free list before the trim. `eio`: the trim returned the error. `mem`, `disk`: the run is on neither list after it. `keep`: the file's freed inode block is still on the list loaded from disk, so the trim dropped one run, not the list |
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| X5 | the failed run is not dropped | T4 (`mem=0`) |
+| X6 | no commit after the drop | T4 (`mem=1 disk=0`) |
+
+**Vacuity:** on the tree before this section (`b905599`) the run stays on both lists, so T4 prints `mem=0 disk=0` and fails. On `35d928c`, which drops the run but does not commit, it prints `mem=1 disk=0` and fails.
+
+**Not gated:** a real device that completes a timed-out discard after the run is reused, and the failure of the commit after the drop.
+
+## 4. P2 outline: I/O scheduler
+
+The slot wait list becomes ordered by the waiter's scheduling class (DDR-1188: real-time before normal before idle), FIFO within a class, with aging: a waiter passed over for more than a fixed number of grants is promoted, so idle-class I/O cannot starve. Its gate must be deterministic under TCG: a probe that forces one free slot and records the grant order of queued waiters of known classes, rather than a timing measurement. Arms, mutants and vacuity go in Amendment 1, before P2's code.
+
+## 5. P3 outline: snapshot interface
+
+`SYS_SNAPSHOT(mount_path, op, arg)`: create (returns the id), list (ids into a user buffer), and open read-only by id (through `sfs_open_version`). Writes through a snapshot handle stay `-EROFS`. The 16-root limit returns `-ENOSPC`. Deletion is P4. Arms, mutants and vacuity go in Amendment 2, before P3's code.
+
+## 6. Stop-list check
+
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened; P1 adds one gate, and two opt-in `boot_test.sh` variables (`QEMU_SFS2_IMG`, `QEMU_SFS2_DISCARD`) that no existing gate sets. One system call is added in P1 (137). No on-disk format change in P1 or P2; P3 uses the existing superblock snapshot table. No V1 scope or checklist-order change: P4's dependency on DDR-1217 P2 is recorded, not worked around.
+
+QEMU (TCG) only, not verified on real hardware.

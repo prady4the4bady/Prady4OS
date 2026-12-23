@@ -25,6 +25,8 @@ extern void irq_register(unsigned irq, void (*fn)(void));   /* kernel/idt.c */
 #define VIRTIO_BLK_T_OUT      1
 #define VIRTIO_BLK_T_FLUSH    4           /* DDR-1143 §10.2 */
 #define VIRTIO_BLK_F_FLUSH    (1u << 9)   /* device has a volatile write cache */
+#define VIRTIO_BLK_T_DISCARD  11          /* DDR-1219 §3.1 */
+#define VIRTIO_BLK_F_DISCARD  (1u << 13)
 #define VIRTIO_BLK_F_SIZE_MAX (1u << 1)
 #define VIRTIO_BLK_F_SEG_MAX  (1u << 2)
 #define SECTOR 512u
@@ -105,6 +107,11 @@ struct vblk {
      * without it is write-through by the virtio spec, so flush returns 0
      * without sending a request. */
     int                   has_flush;
+    /* DDR-1219 §3.1: 1 iff VIRTIO_BLK_F_DISCARD was negotiated, and the
+     * device's largest discard in sectors (config offset 36). */
+    int                   has_discard;
+    uint32_t              max_discard;
+    uint32_t              discard_align;   /* DDR-1219 §3.7: sectors, >= 1 */
     /* DDR-1148: per-unit counters printed only on the timeout path.
      * late = completions reaped for a slot that no longer holds that head
      * (or is unused) -- DDR-1148 sec.4's hazard, COUNTED, NOT FIXED.
@@ -335,11 +342,13 @@ static void blk_slot_unlink(struct vblk *v, struct tcb *t) {
  * across every unit. The smoke-part virtio arm asserts they are equal. */
 static volatile uint32_t g_vblk_flush_issued, g_vblk_flush_ok;
 
-/* `type` is VIRTIO_BLK_T_IN, _OUT or _FLUSH. A flush carries no data
- * descriptor: header + status only (virtio 1.x 5.2.6). */
+/* `type` is VIRTIO_BLK_T_IN, _OUT, _FLUSH or _DISCARD. A flush carries no data
+ * descriptor: header + status only (virtio 1.x 5.2.6). A discard carries one
+ * 16-byte segment { sector, num_sectors = count, flags = 0 } (DDR-1219 §3.1). */
 static int submit(struct vblk *v, uint64_t lba, uint64_t data_phys,
                   uint32_t count, uint32_t type) {
     int to_device = (type == VIRTIO_BLK_T_OUT);
+    int discard = (type == VIRTIO_BLK_T_DISCARD);
     uint64_t fl = spin_lock_irqsave(&v->compl_lock);
     vown_set(v, VOWN_SUBMIT);                    /* DDR-1138 */
 
@@ -404,18 +413,23 @@ static int submit(struct vblk *v, uint64_t lba, uint64_t data_phys,
     if (to_device)
         memcpy((void *)(uintptr_t)dma, (const void *)(uintptr_t)data_phys,
                (size_t)SECTOR * count);
+    if (discard) {                         /* DDR-1219 §3.1: the one segment */
+        volatile uint64_t *seg = (volatile uint64_t *)(uintptr_t)dma;
+        seg[0] = lba;                              /* sector                */
+        seg[1] = (uint64_t)count;                  /* num_sectors, flags = 0 */
+    }
 
     uint64_t hdr = v->reqbuf + (uint64_t)s * 32;   /* 16B header + status byte */
     struct virtio_blk_req *h = (struct virtio_blk_req *)(uintptr_t)hdr;
     volatile uint8_t *status = (volatile uint8_t *)(uintptr_t)(hdr + 16);
     h->type = type;
     h->reserved = 0;
-    h->sector = lba;
+    h->sector = discard ? 0 : lba;         /* a discard's range is in its segment */
     *status = 0xFF;
 
     struct virtq_buf bufs[3] = {
         { hdr,       sizeof(struct virtio_blk_req), 0 },
-        { dma,       SECTOR * count,                to_device ? 0 : 1 },
+        { dma,       discard ? 16u : SECTOR * count, (to_device || discard) ? 0 : 1 },
         { hdr + 16,  1,                             1 },
     };
     if (type == VIRTIO_BLK_T_FLUSH)
@@ -575,6 +589,30 @@ static int vblk_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t co
 static int vblk_write(struct blk_device *bd, uint64_t lba, const void *buf, uint32_t count) {
     return vblk_rw(bd, lba, (uint64_t)(uintptr_t)buf, count, VIRTIO_BLK_T_OUT);
 }
+/* DDR-1219 §3.1 and §3.7: discard the aligned interior of [lba, lba + count),
+ * split at the device's maximum (itself a multiple of the alignment). The
+ * unaligned edges stay in place: discard is advisory. The sectors sent, or
+ * -ENOSYS when the feature was not negotiated, never 0 for that. */
+static long vblk_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
+    struct vblk *v = (struct vblk *)bd->drv;
+    if (!v->has_discard)
+        return -ENOSYS;
+    if (lba > bd->capacity_sectors || count > bd->capacity_sectors - lba)
+        return -EINVAL;
+    uint64_t a = v->discard_align;
+    uint64_t s = (lba + a - 1) / a * a;
+    uint64_t e = (lba + count) / a * a;
+    long sent = 0;
+    while (s < e) {
+        uint64_t left = e - s;
+        uint32_t n = left < v->max_discard ? (uint32_t)left : v->max_discard;
+        if (submit(v, s, 0, n, VIRTIO_BLK_T_DISCARD))
+            return -EIO;
+        s += n;
+        sent += n;
+    }
+    return sent;
+}
 static int vblk_flush(struct blk_device *bd) {
     struct vblk *v = (struct vblk *)bd->drv;
     if (!v->has_flush)
@@ -708,9 +746,10 @@ void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
         return;
     }
     uint64_t want = VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_SIZE_MAX | VIRTIO_BLK_F_SEG_MAX |
-                    VIRTIO_BLK_F_FLUSH;
+                    VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_DISCARD;
     uint64_t got  = virtio_pci_negotiate(&v->dev, want);
     v->has_flush  = (got & VIRTIO_BLK_F_FLUSH) != 0;
+    v->has_discard = (got & VIRTIO_BLK_F_DISCARD) != 0;
     if (!(got & VIRTIO_F_VERSION_1)) {
         kputs("virtio-blk: modern negotiation failed\r\n");
         return;
@@ -740,6 +779,14 @@ void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
         }
     }
     uint64_t capacity = *(volatile uint64_t *)(uintptr_t)v->dev.devcfg;
+    if (v->has_discard) {                  /* DDR-1219 §3.1: config offset 36 */
+        v->max_discard = *(volatile uint32_t *)(uintptr_t)(v->dev.devcfg + 36);
+        uint32_t al = *(volatile uint32_t *)(uintptr_t)(v->dev.devcfg + 44);
+        v->discard_align = al ? al : 1;    /* DDR-1219 §3.7: 0 = no constraint */
+        v->max_discard -= v->max_discard % v->discard_align;
+        if (v->max_discard == 0)
+            v->has_discard = 0;            /* no aligned piece fits: cannot discard */
+    }
 
     /* DDR-714C1: prefer a per-device MSI-X vector (50+unit) — unshared, no
      * 8259; INTx fallback. DDR-714C3: distribute the vectors round-robin over
@@ -788,6 +835,7 @@ void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
     v->bd.read = vblk_read;
     v->bd.write = vblk_write;
     v->bd.flush = vblk_flush;
+    v->bd.discard = vblk_discard;
     v->bd.drv = v;
     blk_register(&v->bd);
     g_ninst++;

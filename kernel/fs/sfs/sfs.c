@@ -3224,6 +3224,94 @@ static int sfs_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
     return dir ? -EISDIR : 0;
 }
 
+/* DDR-1219 §3.2: publish (so the runs freed since the last commit join
+ * free_runs, §1), flush, then discard every run on free_runs. Called under the
+ * mount lock: nothing can allocate a run while it is discarded. Runs that
+ * free_run leaked (a full list, or a snapshot present) are not on the list
+ * and are not discarded. The sectors discarded, or a negative errno. */
+static long sfs_trim(void *ctx) {
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    if (c->failed)
+        return -EIO;
+    if (c->in_txn)
+        return -EBUSY;                     /* an open transaction owns the tree */
+    if (!c->bd->discard)
+        return -ENOSYS;
+    if (sfs_publish(c, 0, SFS_CRASH_NONE) != 0)
+        return -EIO;
+    if (sfs_barrier(c) != 0)
+        return -EIO;
+    long sectors = 0;
+    for (uint32_t i = 0; i < c->free_run_count; i++) {
+        uint64_t lba = c->free_runs[i].start * SFS_SECTORS_PER_BLOCK;
+        uint32_t n   = c->free_runs[i].count * SFS_SECTORS_PER_BLOCK;
+        long r = c->bd->discard(c->bd, lba, n);
+        if (r < 0) {
+            /* DDR-1219 §3.8: a timed-out discard may still be queued to the
+             * device. Leak the run (swap-remove): reused, it could be zeroed.
+             * The commit takes it off the list on disk too. */
+            c->free_runs[i] = c->free_runs[--c->free_run_count];
+            (void)sfs_publish(c, 0, SFS_CRASH_NONE);
+            return r;
+        }
+        sectors += r;                      /* DDR-1219 §3.7: what was sent */
+    }
+    kline k; kline_init(&k);               /* DDR-1055 A2: a gate requires it */
+    kline_s(&k, "[sfs] trim T0 snaps="); kline_d(&k, c->snapshot_count);
+    kline_s(&k, " runs=");               kline_d(&k, c->free_run_count);
+    kline_s(&k, " sectors=");            kline_d(&k, (uint64_t)sectors);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+    return sectors;
+}
+
+/* DDR-1219 §3.8 arm T4: a discard op that fails for one run only. */
+static uint64_t g_st_bad_lba;
+static long st_bad_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
+    (void)bd;
+    return lba == g_st_bad_lba ? -EIO : (long)count;
+}
+
+/* DDR-1219 §3.8 arm T4 (destructive): a run whose discard fails must leave the
+ * free list, in memory and on disk, and only that run. */
+__attribute__((minsize)) void sfs_selftest_trimfail(struct blk_device *bd) {
+    void *ctx;
+    struct sfs_ctx *c;
+    uint64_t a0 = 0, ai = 0;
+    uint32_t an = 0;
+    int set = 0, eio = 0, mem = 0, disk = 0, keep = 0;
+    uint64_t wp = pmm_alloc_pages(4);
+    if (wp && sfs_format(bd) == 0 && sfs_mount(bd, &ctx) == 0) {
+        c = (struct sfs_ctx *)ctx;
+        set = st_put(c, "T4", 14, (uint8_t *)(uintptr_t)wp, &a0, &an, &ai) == 0 &&
+              an == 16 && sfs_unlink(c, "T4", 0) == 0 &&
+              st_listed(c, a0, an) && st_listed(c, ai, 1);
+        long (*real)(struct blk_device *, uint64_t, uint32_t) = bd->discard;
+        g_st_bad_lba = a0 * SFS_SECTORS_PER_BLOCK;
+        bd->discard = st_bad_discard;
+        eio = sfs_trim(c) == -EIO;
+        bd->discard = real;
+        mem = !st_listed(c, a0, an);
+        sfs_umount(c);                         /* no commit after the trim */
+        if (sfs_mount(bd, &ctx) == 0) {
+            c = (struct sfs_ctx *)ctx;
+            disk = !st_listed(c, a0, an);
+            keep = st_listed(c, ai, 1);
+            sfs_umount(c);
+        }
+    }
+    if (wp)
+        pmm_free_pages(wp, 4);
+    kline k; kline_init(&k);
+    kline_s(&k, "[sfs] trimfail set="); kline_d(&k, (uint64_t)set);
+    kline_s(&k, " eio=");               kline_d(&k, (uint64_t)eio);
+    kline_s(&k, " mem=");               kline_d(&k, (uint64_t)mem);
+    kline_s(&k, " disk=");              kline_d(&k, (uint64_t)disk);
+    kline_s(&k, " keep=");              kline_d(&k, (uint64_t)keep);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
 static const struct vfs_fs_ops sfs_ops = {
     .name       = "sfs",
     .mount      = sfs_mount,
@@ -3238,6 +3326,7 @@ static const struct vfs_fs_ops sfs_ops = {
     .links      = sfs_links,
     .getattr    = sfs_getattr,           /* DDR-1216 P2 */
     .setmode    = sfs_setmode,
+    .trim       = sfs_trim,              /* DDR-1219 §3.2 */
     .readdir    = sfs_readdir,
     .txn_begin  = sfs_txn_begin,
     .txn_commit = sfs_txn_commit,
