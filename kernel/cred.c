@@ -311,7 +311,7 @@ int cred_usermap(struct cred *c, uint32_t base, uint32_t count) {
     if (!no) {
         c->ubase = base;
         c->ucount = count;
-        c->ruid = c->euid = c->suid = base;          /* T3: keep them */
+        /* MUTANT T3: the user ids stay */
         c->rgid = c->egid = c->sgid = base;
         c->ngroups = 0;                              /* T13: keep them */
     }
