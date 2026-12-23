@@ -9443,3 +9443,10 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: under QEMU's default alignment every SFS run is aligned, so the
   clip and the turn-off never happen in `smoke-trim`. QEMU (TCG) only, not
   verified on real hardware.
+- DDR-1055 Amendment 2: the `[sfs] trim T0` line, which `smoke-trim` requires,
+  is built with `kline` and printed in one call, so another thread cannot
+  split it. Same text; not gated.
+- DDR-1219 §3.8: when a run's discard fails, `sfs_trim` drops that run from
+  the free list before it returns the error. A timed-out discard can still be
+  queued, and could zero the run after reuse. The run leaks instead. Not
+  gated: no gate can hold a discard past the driver's timeout.
