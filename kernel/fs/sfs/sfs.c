@@ -1825,6 +1825,22 @@ static void sfs_release(void *ctx, struct vfs_file *f) {
     (void)sfs_commit(c);
 }
 
+/* DDR-1226: 1 when `path` goes through directory `dir`. SFS gives a directory
+ * one name, spelled exactly, and has no "..", so comparing components decides. */
+static int sfs_inside(const char *path, const char *dir) {
+    for (;;) {
+        path = skip_slashes(path);
+        dir = skip_slashes(dir);
+        int pl = comp_len(path), dl = comp_len(dir);
+        if (dl == 0)
+            return pl > 0;               /* R3: && *skip_slashes(path + pl) == 0 */
+        if (pl != dl || memcmp(path, dir, (size_t)dl) != 0)     /* R2: pl < dl */
+            return 0;
+        path += dl;
+        dir += dl;
+    }
+}
+
 /* DDR-956: atomic rename. Same contract as sfs_unlink -- the VFS layer already
  * holds the per-mount sleep-mutex, so this function must NOT take it (mnt_lock
  * is not recursive; re-acquiring on this thread would spin against itself).
@@ -1848,6 +1864,10 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
         return -1;                       /* missing source or missing parent */
     if (sfs_walk(c, new_path, 0, &nparent, &nname, &nlen) != 0)
         return -1;                       /* destination parent must exist */
+    /* DDR-1226: a directory's name is its only link to the root. Moved into its
+     * own tree, it and everything in it would be unreachable. */
+    if (sfs_inside(new_path, old_path))  /* R1: 0 && */
+        return -EINVAL;
 
     uint64_t ino;
     if (sfs_do_lookup(c, oparent, oname, olen, &ino) != 0)
