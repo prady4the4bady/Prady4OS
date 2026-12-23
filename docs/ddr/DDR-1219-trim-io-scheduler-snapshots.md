@@ -202,9 +202,11 @@ In the table, `O` is a normal-class waiter and `Rn` is real-time at priority n, 
 | I1 | O, O, O | `PRADYOS_IOS_I1 order=0,1,2 .` | FIFO within a class |
 | I0 | O, R10, O, R20, R10 | `PRADYOS_IOS_I0 order=3,1,4,0,2 .` | R20 before both R10, both R10 before both O |
 | I2 | O, R10, R10, R10, R10, R10 | `PRADYOS_IOS_I2 order=1,2,3,4,0,5 .` | aging: after 4 grants pass it, the normal waiter goes before the fifth real-time one |
-| — | — | `PRADYOS_IOS clean=1 tmo=0 .` | the list is empty after every arm, and no waiter timed out |
+| — | — | `PRADYOS_IOS clean=1 err=0 .` | the list is empty after every arm, and every waiter's read finished and returned 0 |
 
 The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. Each is built with `kline` and printed in one `kline_emit` (DDR-1055), so another thread, on this CPU or another, cannot split a required line. [Certain] The P2 code up to `6f7edae` used several `kputs` calls; found by re-reading the diff before the PR opened, with no failing artefact. `PRADYOS_IOS FAIL` is forbidden. The gate's existing arms (`clean`, `notblocked`, `t9`, arm B) are unchanged.
+
+**Read results (PR #244 review, before the fix).** The last line was `tmo=`, and it counted only `-EIO`, the slot-wait and completion timeouts. [Certain] `submit()` also returns `-1` when `virtq_add` fails and when the device reports an error. Both paths free the slot and wake the next waiter, so the grant order stays right and the gate would pass with every read failed. The line is now `err=`, the number of waiters whose read returned anything but 0 or did not finish. This is a stricter check. No failing run showed it; it was found by review.
 
 ### 7.4 Mutants (P2), each on its own arm
 
@@ -213,10 +215,12 @@ The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. Each is 
 | IO1 | the pick ignores priority (rule b removed) | I0 (`order=0,1,2,3,4`) |
 | IO2 | ties go to the newest ticket (rule c reversed) | I1 (`order=2,1,0`) |
 | IO3 | aging removed (rule a) | I2 (`order=1,2,3,4,5,0`) |
+| IO4 | the probe's waiters read a sector past the end of the disk, so the device fails each read | last line (`err=14`) |
 
 - IO1 leaves I1 green, because all three waiters there are normal class.
 - IO2 also reddens I0, where the two R10 waiters swap. I1 is listed first, so I1 is its first red arm.
 - IO3 leaves I1 and I0 green: no waiter is aged while a higher-priority one remains.
+- IO4 leaves I1, I0 and I2 green, because a failed read still frees its slot in order. It changes the probe, not the scheduler: it shows that the result check can fail. With the old `tmo=` line it would pass.
 
 ### 7.5 Vacuity, written before the code
 
