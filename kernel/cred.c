@@ -307,7 +307,7 @@ static int ids_in(const struct cred *c, uint32_t *r, uint32_t *e, uint32_t *s) {
 
 int cred_usermap(struct cred *c, uint32_t base, uint32_t count) {
     uint64_t fl = spin_lock_irqsave(&c->lk);
-    int no = c->euid != 0;               /* in a range it never is; T8: != c->ubase */
+    int no = c->euid != c->ubase;        /* MUTANT T8 */
     if (!no) {
         c->ubase = base;
         c->ucount = count;
