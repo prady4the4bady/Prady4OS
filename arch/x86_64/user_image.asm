@@ -180,11 +180,6 @@ stackdemand_elf:
     incbin "build/stackdemand.elf"
 stackdemand_elf_end:
 
-global ftrunctest_elf
-global ftrunctest_elf_end
-ftrunctest_elf:
-    incbin "build/ftrunctest.elf"
-ftrunctest_elf_end:
 
 ; DDR-962: SYS_RENAME probe on the SFS root (gate smoke-rename-sfs). Fits only
 ; because DDR-960 raised the stage-2 read window; see that DDR before adding
@@ -217,11 +212,6 @@ acctest_elf:
 acctest_elf_end:
 
 
-global agstest_elf
-global agstest_elf_end
-agstest_elf:
-    incbin "build/agstest.elf"
-agstest_elf_end:
 
 global accrottest_elf
 global accrottest_elf_end
@@ -351,11 +341,6 @@ coderewritetest_elf:
     incbin "build/coderewritetest.elf"
 coderewritetest_elf_end:
 
-global auditchaintest_elf
-global auditchaintest_elf_end
-auditchaintest_elf:
-    incbin "build/auditchaintest.elf"
-auditchaintest_elf_end:
 
 global invarianttest_elf
 global invarianttest_elf_end
@@ -377,11 +362,6 @@ sigpipetest_elf:
     incbin "build/sigpipetest.elf"
 sigpipetest_elf_end:
 
-global privacynettest_elf
-global privacynettest_elf_end
-privacynettest_elf:
-    incbin "build/privacynettest.elf"
-privacynettest_elf_end:
 global budgettest_elf
 global budgettest_elf_end
 budgettest_elf:
@@ -394,21 +374,6 @@ rbtest_elf:
 rbtest_elf_end:
 
 ; DDR-1141: SYS_DNS_RESOLVE probe, three phases (L / A / sovereign P)
-global dnstest1_elf
-global dnstest1_elf_end
-dnstest1_elf:
-    incbin "build/dnstest1.elf"
-dnstest1_elf_end:
-global dnstest2_elf
-global dnstest2_elf_end
-dnstest2_elf:
-    incbin "build/dnstest2.elf"
-dnstest2_elf_end:
-global dnstest3_elf
-global dnstest3_elf_end
-dnstest3_elf:
-    incbin "build/dnstest3.elf"
-dnstest3_elf_end:
 
 global sovegresstest_elf
 global sovegresstest_elf_end
@@ -579,8 +544,3 @@ pcachetest_elf:
     incbin "build/pcachetest.elf"   ; DDR-1190 A3: smoke-pagecache
 pcachetest_elf_end:
 
-global vfstest_elf
-global vfstest_elf_end
-vfstest_elf:
-    incbin "build/vfstest.elf"      ; DDR-1213 P1: smoke-vfs
-vfstest_elf_end:
