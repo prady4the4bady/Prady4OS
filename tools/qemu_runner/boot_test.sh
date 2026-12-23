@@ -183,8 +183,15 @@ echo "[smoke] booting $IMG (timeout ${TIMEOUT_S}s, sentinel: '$SENTINEL')..."
 # Optional FAT32 data disk (disk1) for the VFS self-test, and a blank disk
 # (disk2) the kernel formats+mounts as SFS — each attached only if present.
 FATDISK=()
-if [ -f build/fat.img ]; then
-    FATDISK=(-drive if=none,format=raw,file=build/fat.img,id=disk1
+# DDR-1223: QEMU_FAT_IMG names another image for this slot (smoke-dmount's blank
+# one), as QEMU_EXT4_IMG does below. Unset, the slot is build/fat.img as before.
+FAT_IMG_PATH="${QEMU_FAT_IMG:-build/fat.img}"
+if [ -n "${QEMU_FAT_IMG:-}" ] && [ ! -f "$FAT_IMG_PATH" ]; then
+    echo "[smoke] FAIL — QEMU_FAT_IMG=$FAT_IMG_PATH does not exist."
+    exit 1
+fi
+if [ -f "$FAT_IMG_PATH" ]; then
+    FATDISK=(-drive if=none,format=raw,file="${FAT_IMG_PATH//,/,,}",id=disk1
              -device virtio-blk-pci,drive=disk1)
 fi
 SFSDISK=()
