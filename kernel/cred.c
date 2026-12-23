@@ -276,7 +276,7 @@ int cred_host_set(struct cred *c, const char *name, uint32_t len) {
 int cred_id_in(const struct cred *s, uint32_t *id) {
     if (!s->ucount)                      /* T1: return 0 */
         return 0;
-    if (*id >= s->ucount)                /* T7: 0 && */
+    if (0 && *id >= s->ucount)           /* MUTANT T7 */
         return -EINVAL;
     *id += s->ubase;
     return 0;
