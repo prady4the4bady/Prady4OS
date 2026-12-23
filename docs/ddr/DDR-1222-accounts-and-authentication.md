@@ -347,3 +347,14 @@ QEMU (TCG) only, not verified on real hardware.
 8. **A sovereign process keeps its flag when it drops its ids** (§2.3): capabilities are given up separately. D18 relies on it to reach the check inside `SYS_KILL_AGENT`.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 13. Amendment 5: an owner check and its change are one step (before the code)
+
+**How this was found.** While designing C3.2's user ids (DDR-1225 P4b), which extend the same checks. [Certain] from the code at `4e3bb6c5`. Nothing on `dev/phase1` is affected.
+
+1. **The race.** `vfs_setmode` reads the owner through `vfs_getattr`, which takes and releases the mount lock, and then takes it again for the change. In between, uid 0 can give the file to somebody else, and the old owner's `fchmod` still goes through. The check and the change now happen under one hold of the lock.
+2. **A lost change.** `SYS_FCHOWN` resolves "-1 keeps" from the same early read and then writes both ids. Of two calls at once, one setting the owner and one the group, one can be undone. `vfs_setown` now gets the -1 itself and resolves it under the lock.
+3. **A failed read is not an answer.** `vfs_getattr` reports 0644, 0:0 when the driver cannot read the attributes. For `fstat` that is only a wrong answer. For the check after opening a file on a filesystem without `pathattr` (§9.1) it lets anybody read, and for "-1 keeps" it writes owner 0. `vfs_getattr` now also returns the error; both checks and `vfs_setown` refuse with `-EIO`.
+4. **Not gated.** 1 and 2 need another CPU inside a window of a few instructions, 3 needs a disk that fails one read. The arms for the rules themselves are unchanged, and A6 now removes the check in its new place.
+
+QEMU (TCG) only, not verified on real hardware.
