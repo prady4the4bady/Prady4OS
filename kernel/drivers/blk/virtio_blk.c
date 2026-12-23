@@ -746,7 +746,7 @@ void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
         return;
     }
     uint64_t want = VIRTIO_F_VERSION_1 | VIRTIO_BLK_F_SIZE_MAX | VIRTIO_BLK_F_SEG_MAX |
-                    VIRTIO_BLK_F_FLUSH | VIRTIO_BLK_F_DISCARD;
+                    VIRTIO_BLK_F_FLUSH; /* MUTANT X1 */
     uint64_t got  = virtio_pci_negotiate(&v->dev, want);
     v->has_flush  = (got & VIRTIO_BLK_F_FLUSH) != 0;
     v->has_discard = (got & VIRTIO_BLK_F_DISCARD) != 0;
