@@ -3783,6 +3783,28 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] mountns probe FAILED to load\r\n");
                     }
                 }
+                /* DDR-1225 P4a: C3.2, gate smoke-netns. One program, twice in
+                 * turn: an ordinary process, then a sovereign one. */
+                if (probe_enabled("netns")) {
+                    int netallow_add(uint32_t host_be, uint16_t port);
+                    (void)netallow_add(0x7F000001u, 8007);   /* the echo server */
+                    (void)netallow_add(0x7F000001u, 53);     /* nobody answers  */
+                    for (uint32_t i = 0; i < 2; i++) {
+                        struct tcb *np = probe_spawn("netnstest", "NETNSTEST");
+                        if (!np) {
+                            kputs("[user] netns probe FAILED to load\r\n");
+                            break;
+                        }
+                        uint32_t npid = np->pid;      /* DDR-967 */
+                        np->is_net = 1;               /* authority BEFORE the first run */
+                        np->is_sovereign = i;
+                        sched_unblock(np);
+                        kputs("[user] ELF loaded (pack); netns probe spawned\r\n");
+                        uint64_t ddl = g_ticks + 3000;       /* at most 30 s each */
+                        while (sched_find_pid(npid) && g_ticks < ddl)
+                            yield();
+                    }
+                }
                 /* DDR-1190 A3.7: C2.1 P2, gate smoke-pagecache. Sovereign:
                  * SYS_PCACHE_PROBE's DISCARD drops dirty pages unwritten. */
                 if (probe_enabled("pcache")) {

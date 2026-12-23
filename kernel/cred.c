@@ -39,6 +39,7 @@ struct cred *cred_new_root(void) {
     c->ns = c->ns_kids = 0;
     c->host = 0;
     c->mnt = 0;
+    c->net = 0;
     return c;
 }
 
@@ -53,6 +54,7 @@ void cred_snap(struct cred *c, struct cred *out) {
     for (int i = 0; i < CRED_SC_WORDS; i++)          /* S4: = 0 */
         out->sc_deny[i] = __atomic_load_n(&c->sc_deny[i], __ATOMIC_RELAXED);
     out->ns = c->ns; out->ns_kids = c->ns_kids;     /* no reference: `c` holds it */
+    out->net = c->net;                               /* likewise */
     out->host = 0; out->mnt = 0;                     /* cred_dup sets them (§8.1) */
     spin_unlock_irqrestore(&c->lk, fl);
 }
@@ -77,6 +79,11 @@ static int last_ref(uint32_t *refs) {
 static void host_put(struct hostns *h) {
     if (h && last_ref(&h->refs))
         kfree(h);
+}
+
+static void netns_put(struct netns *n) {
+    if (n && last_ref(&n->refs))
+        kfree(n);
 }
 
 void mntns_put(struct mntns *m) {
@@ -125,6 +132,8 @@ struct cred *cred_dup(struct cred *c) {
     n->mnt = c->mnt;                     /* Z4: 0 */
     if (n->mnt)
         n->mnt->refs++;
+    if (n->net)                          /* Q5 */
+        n->net->refs++;
     spin_unlock_irqrestore(&g_host_lk, fl);
     return n;
 }
@@ -140,40 +149,44 @@ void cred_put(struct cred *c) {
     ns_put(c->ns_kids);
     host_put(c->host);
     mntns_put(c->mnt);
+    netns_put(c->net);
     kfree(c);
 }
 
 /* DDR-1225 §6.2, §8.2: NS_PID, a process namespace for the caller's next
  * children (only from the root namespace, once); NS_HOST, its own copy of the
- * hostname, at once. euid 0. With both flags, both or nothing. */
+ * hostname, at once; NS_NET (§10.2), an empty list of destinations, at once
+ * and once. euid 0. With several flags, all of them or nothing. */
 int cred_unshare(struct cred *c, uint32_t flags) {
     struct pidns *ns = 0;
     struct hostns *h = 0;
-    if ((flags & NS_PID) && !(ns = (struct pidns *)kmalloc(sizeof *ns)))
-        return -ENOMEM;
-    if ((flags & NS_HOST) && !(h = (struct hostns *)kmalloc(sizeof *h))) {
-        if (ns)
-            kfree(ns);
-        return -ENOMEM;
-    }
+    struct netns *nn = 0;
+    int r = -ENOMEM;
+    if (((flags & NS_PID) && !(ns = (struct pidns *)kmalloc(sizeof *ns))) ||
+        ((flags & NS_HOST) && !(h = (struct hostns *)kmalloc(sizeof *h))) ||
+        ((flags & NS_NET) && !(nn = (struct netns *)kmalloc(sizeof *nn))))
+        goto undo;
     if (ns) {
         ns->refs = 1;
         ns->next = 2;
         ns->init_tgid = 0;
         ns->ended = 0;
     }
+    if (nn) {
+        nn->refs = 1;
+        nn->list.n = 0;                  /* nowhere */
+    }
     uint64_t fl = spin_lock_irqsave(&c->lk);
     int no = c->euid != 0 || (ns && (c->ns || c->ns_kids));     /* X7, Y5 */
+    no |= nn && c->net;                  /* one level (§10.2); Q6: drop this */
     if (!no && ns)
         c->ns_kids = ns;
+    if (!no && nn)
+        __atomic_store_n(&c->net, nn, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&c->lk, fl);
-    if (no) {
-        if (ns)
-            kfree(ns);
-        if (h)
-            kfree(h);
-        return -EPERM;
-    }
+    r = -EPERM;
+    if (no)
+        goto undo;
     if (h) {                             /* Y1: 0 && h; Y7: h && !ns */
         fl = spin_lock_irqsave(&g_host_lk);
         struct hostns *old = c->host;
@@ -184,6 +197,41 @@ int cred_unshare(struct cred *c, uint32_t flags) {
         host_put(old);
     }
     return 0;
+
+undo:
+    if (ns)
+        kfree(ns);
+    if (h)
+        kfree(h);
+    if (nn)
+        kfree(nn);
+    return r;
+}
+
+/* DDR-1225 §10.3. `net` never changes once set and `c` holds a reference, so
+ * only the list needs the lock. */
+int cred_net_ok(struct cred *c, uint32_t host_be, uint16_t port) {
+    struct netns *nn = __atomic_load_n(&c->net, __ATOMIC_ACQUIRE);
+    if (!nn)
+        return 1;
+    uint64_t fl = spin_lock_irqsave(&g_host_lk);
+    int ok = netlist_has(&nn->list, host_be, port);
+    spin_unlock_irqrestore(&g_host_lk, fl);
+    return ok;
+}
+
+int cred_net_add(struct cred *c, uint32_t host_be, uint16_t port) {
+    struct netns *nn = __atomic_load_n(&c->net, __ATOMIC_ACQUIRE);
+    if (!nn)
+        return 1;
+    struct cred me;
+    cred_snap(c, &me);
+    if (me.euid != 0)                    /* Q4: 0 && */
+        return -EPERM;
+    uint64_t fl = spin_lock_irqsave(&g_host_lk);
+    int full = netlist_add(&nn->list, host_be, port);
+    spin_unlock_irqrestore(&g_host_lk, fl);
+    return full ? -ENOSPC : 0;
 }
 
 uint32_t cred_host_get(struct cred *c, char *out) {

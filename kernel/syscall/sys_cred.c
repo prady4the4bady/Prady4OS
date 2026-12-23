@@ -21,7 +21,7 @@ int cred_logs_ok(void) {
 
 static long sys_unshare(long flags, long a2, long a3, long a4, long a5, long a6) {
     (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
-    if (flags == 0 || (flags & ~(long)(NS_PID | NS_HOST)))
+    if (flags == 0 || (flags & ~(long)(NS_PID | NS_HOST | NS_NET)))
         return -EINVAL;
     return cred_unshare(current_thread->cred, (uint32_t)flags);
 }

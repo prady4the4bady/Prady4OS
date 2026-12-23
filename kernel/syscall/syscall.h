@@ -87,7 +87,7 @@
 /* Per-agent live metrics (Layer 7, DDR-730). Append-only after 63. */
 #define SYS_AGENT_METRICS  64  /* (struct agent_metric*, max) -> count (observability)*/
 /* CAP_NET egress allowlist (DDR-734). */
-#define SYS_NET_ALLOW      65  /* (host_be, port) -> 0 | -EPERM | -ENOSPC (sovereign) */
+#define SYS_NET_ALLOW      65  /* (host_be, port) -> 0 | -EPERM | -ENOSPC (sovereign; in a network namespace euid 0, on its own list, DDR-1225 P4a) */
 /* Ring-3 directory listing (DDR-742). */
 #define SYS_GETDENTS       66  /* (path, index, name_buf) -> namelen | 0(end) | -errno */
 /* Ring-3 process listing (DDR-743). */
@@ -224,7 +224,7 @@
 #define SYS_FCHOWN         144 /* DDR-1222 P1b: (fd, uid, gid), -1 keeps -> 0 | -EBADF|-EPERM|-EROFS|-EIO */
 #define SYS_UMASK          145 /* DDR-1222 P1a: (mask) -> the old mask */
 #define SYS_SCFILTER       146 /* DDR-1225 P1: (const uint64_t allow[3], flags 0) -> 0 | -EINVAL|-EFAULT; only ever narrows */
-#define SYS_UNSHARE        147 /* DDR-1225 P2: (NS_PID|NS_HOST) -> 0 | -EINVAL|-EPERM|-ENOMEM; NS_PID: the next children get a new process namespace; NS_HOST: an own hostname */
+#define SYS_UNSHARE        147 /* DDR-1225 P2, P4a: (NS_PID|NS_HOST|NS_NET) -> 0 | -EINVAL|-EPERM|-ENOMEM; NS_PID: the next children get a new process namespace; NS_HOST: an own hostname; NS_NET: an own, empty list of destinations */
 #define SYS_HOSTNAME       148 /* DDR-1225 P2b: (buf, len, set); 0: read -> its length | -EINVAL|-EFAULT; 1: set -> 0 | -EINVAL|-EFAULT|-EPERM */
 #define SYS_MOUNTNS        149 /* DDR-1225 P3: (path, hide, flags 0) -> 0 | -EINVAL|-EFAULT|-EPERM|-ENOENT|-ENOTDIR|-ENOSYS|-ENAMETOOLONG|-EAGAIN|-ENOMEM; path becomes the caller's /, only ever narrows */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */

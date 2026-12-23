@@ -9691,3 +9691,18 @@ QEMU (TCG) only, not verified on real hardware.
 - Limits: descriptors opened before the call keep working; the root is a name,
   not a directory object; uid 0 inside keeps its other powers (DDR-1225 §9.4).
   Not gated: listed in §9.5. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-23 — DDR-1225 P4a (C3.2): network namespaces
+
+- `SYS_UNSHARE(NS_NET)`: the caller, its children and the agents it starts get an
+  empty list of destinations. A connection or name lookup must be on that list and
+  pass everything it has to pass today, so a namespace can only take away. The
+  check comes before the sovereign bypass.
+- `SYS_NET_ALLOW` in a namespace adds to the namespace's list and needs euid 0
+  there. Outside one it is unchanged.
+- The machine's list and a namespace's share one small type (`kernel/netlist.h`).
+- New gate `smoke-netns` (shard 4), arms W0 to W6, all on the machine's own
+  addresses. Mutants Q1 to Q8.
+- Limits: a connection opened before the call keeps working; the eight connection
+  slots are shared by the whole machine; no address of its own. QEMU (TCG) only,
+  not verified on real hardware.

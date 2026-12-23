@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 #include "spinlock.h"
+#include "netlist.h"
 
 #define CRED_NGROUPS 16
 #define CRED_SC_WORDS 3                 /* DDR-1225: 192 system calls */
@@ -18,7 +19,8 @@
 /* DDR-1225 P2a: a process namespace. The numbers and `ended` are guarded by
  * the scheduler lock (sched.c), the count is atomic. */
 #define NS_PID 1u                       /* SYS_UNSHARE */
-#define NS_HOST 2u                      /* DDR-1225 P2b: alone or with NS_PID */
+#define NS_HOST 2u                      /* DDR-1225 P2b: alone or with others */
+#define NS_NET 4u                       /* DDR-1225 P4a: likewise */
 #define HOST_MAX 63                     /* a hostname's length, without its NUL */
 struct pidns {
     uint32_t refs;                      /* credentials that point here */
@@ -42,6 +44,13 @@ struct mntns {
     char     root[MNT_ROOT_MAX];        /* the root directory on that mount */
 };
 
+/* DDR-1225 P4a: where the processes of a network namespace may connect to,
+ * on top of the machine's list. Both fields are under cred.c's g_host_lk. */
+struct netns {
+    uint32_t       refs;
+    struct netlist list;
+};
+
 struct cred {
     spinlock_t lk;
     uint32_t   refs;
@@ -58,6 +67,8 @@ struct cred {
                                           * machine's; under cred.c's g_host_lk */
     struct mntns *mnt;                   /* DDR-1225 P3: its view of the file tree,
                                           * 0 = the whole one; under g_host_lk */
+    struct netns *net;                   /* DDR-1225 P4a: 0 = only the machine's
+                                          * list; set once, under lk */
 };
 
 /* DDR-1225 §2.3: is system call `num` refused? num is in 0..191. Lock-free:
@@ -86,6 +97,8 @@ int          cred_logs_ok(void);                 /* and it is in no namespace   
 int          cred_unshare(struct cred *c, uint32_t flags);  /* DDR-1225 P2: 0 | -EPERM | -ENOMEM */
 uint32_t     cred_host_get(struct cred *c, char *out);      /* HOST_MAX + 1 bytes; the length */
 int          cred_host_set(struct cred *c, const char *name, uint32_t len);  /* 0 | -EINVAL | -EPERM */
+int          cred_net_ok(struct cred *c, uint32_t host_be, uint16_t port);   /* DDR-1225 P4a: its namespace allows it */
+int          cred_net_add(struct cred *c, uint32_t host_be, uint16_t port);  /* 0 | -EPERM | -ENOSPC; 1: it is in none */
 struct mntns *cred_mnt_get(struct cred *c);                 /* a reference, or 0 */
 int          cred_mnt_set(struct cred *c, struct mntns *was, struct mntns *m);  /* takes m over; 0 if it is not `was` any more */
 void         mntns_put(struct mntns *m);                    /* m may be 0 */
