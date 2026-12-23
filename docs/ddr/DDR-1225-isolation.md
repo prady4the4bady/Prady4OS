@@ -245,3 +245,48 @@ The probe fails outright if H's global number is not above 20, so a number that 
 **Not gated:** the join against `ended`; giving the place of number 1 back; the wake of a sleeping number 1; `SYS_EXP_RESULT`, `SYS_AGENT_METRICS`, `SYS_CHECKPOINT_AGENT`, `SYS_RESUME_AGENT`, `SYS_SCHED_GRANT`, `SYS_KILL_AGENT`, `SYS_VERIFY_AUDIT` and the two agent spawns inside a namespace, because no program that is a member can have the authority to call them unless it is a spawned agent.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 8. Amendment 3: P2b, the hostname (before the code)
+
+Completes §6.8. [Certain] The kernel has no hostname today: no call reads or sets one, and the shell's `uname` prints the processor.
+
+### 8.1 State
+
+`struct hostns { refs; len; name[64]; }`. One static instance is the machine's name, `pradyos` at boot. `struct cred` gains `struct hostns *host`; 0 means the machine's, so a boot credential needs no reference. A copy is freed with the last credential that points to it.
+
+**One leaf lock (`g_host_lk`) guards every name, every count and every `host` pointer.** [Certain] `ns` and `ns_kids` need no such lock, because once set they never change while the credential lives; `host` can be replaced by one thread while another reads it or forks, so a pointer taken from `cred_snap` could be freed before it is used. `cred_snap` therefore gives 0 for it, and `cred_dup` takes the pointer and its reference in one step under the lock. The lock is held for a copy of at most 64 bytes; nothing is taken inside it and no user memory is touched under it.
+
+### 8.2 Calls
+
+- **`SYS_HOSTNAME(buf, len, set)`** (148). `set` 0: copies the name and a final NUL out, returns the length without the NUL; `-EINVAL` if it does not fit. Anyone may read. `set` 1: takes `len` bytes, 1 to 63, letters, digits, `-` and `.` only, otherwise `-EINVAL`; needs euid 0, otherwise `-EPERM`. Any other `set` is `-EINVAL`. The arguments are checked before the authority, as in `SYS_UNSHARE`.
+- **`SYS_UNSHARE`** also accepts `NS_HOST` (2), alone or with `NS_PID`. The caller gets its own copy of the current name at once; children inherit it and share it. It needs euid 0 and can be repeated, from inside a namespace too, because a copy gives no reach over anything. With both flags the call does both or nothing.
+
+**Limits.** The name is not stored: every boot starts with `pradyos`. musl's `uname()` and `gethostname()` are not connected to it by this PR, and the shell has no command for it. A process namespace alone does not separate the name; a caller that wants both passes both flags.
+
+### 8.3 Gate `smoke-hostname` (a pack program)
+
+P is the probe (euid 0); C is its child.
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| H0 | the name at boot | `len=7 def=1` |
+| H1 | C takes its own copy (which still reads the default), sets it, and reads it back; P still reads the default | `copy=1 in=1 out=1` |
+| H2 | P sets the machine's name; P reads it, C still reads its own | `out=1 in=1` |
+| H3 | C's child reads C's name, then sets it; C sees the change | `inh=1 shared=1` |
+| H4 | as uid 1000: set, unshare, read | `set=-1 uns=-1 get=1` |
+| H5 | refused: length 0, length 64, a `/`, `set` 2, a buffer one byte short; the name is unchanged; 63 characters are accepted | `n=5 same=1 max=63` |
+| H6 | both flags at once: the caller sets its copy, its child is number 1 and reads it, P does not see it | `r=0 one=1 out=1` |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| Y1 | `NS_HOST` keeps the shared name | H1 `out=0` |
+| Y2 | a read always returns the machine's name | H1 `in=0` |
+| Y3 | a new process gets the machine's name | H3 `inh=0` |
+| Y4 | no authority check on setting | H4 `set=0` |
+| Y5 | no authority check on `NS_HOST` | H4 `uns=0` |
+| Y6 | no check of the characters | H5 `n=4` |
+| Y7 | with both flags only the process namespace is made | H6 `out=0` |
+
+**Not gated:** freeing the last copy; a read that races `NS_HOST` in another thread; and a `fork` in another thread between the two steps of a call with both flags, whose child is in the new process namespace with the old name.
+
+QEMU (TCG) only, not verified on real hardware.
