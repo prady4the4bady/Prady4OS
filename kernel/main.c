@@ -2141,7 +2141,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
             memcpy(&magic, sb0, sizeof magic);
             if (magic == SFS_MAGIC) {
                 vfs_mount_point("persist", pi);   /* DDR-1213 P4.1 */
-                int pmnt = vfs_mount_shared(pi);  /* DDR-1223 */
+                int pmnt = vfs_mount(pi); /* MUTANT DM1 */  /* DDR-1223 */
                 { kline k; kline_init(&k);
                   kline_s(&k, "[fs] persist blk="); kline_d(&k, pi);
                   kline_s(&k, " mounts=");
