@@ -80,6 +80,10 @@ struct vblk {
      * an unbounded number of waiters, which is the whole defect. */
     struct tcb           *slot_head;       /* oldest waiter, or 0 */
     struct tcb           *slot_tail;       /* newest waiter, or 0 */
+    /* DDR-1219 A1 §7.2: tickets handed to waiters, and grants made (one per
+     * slot_wake_one pop). Under compl_lock; g_inst is BSS, so 0 at start. */
+    uint32_t              ios_tkt;
+    uint32_t              ios_grants;
     spinlock_t            compl_lock; /* DDR-714C3/BLK-1: guards the vq + all slot
                                        * state — submit and completion now overlap
                                        * across CPUs (short, non-sleeping sections) */
@@ -300,14 +304,51 @@ uint32_t vblk_wake_notblocked(void) {
     return __atomic_load_n(&g_vblk_wake_notblocked, __ATOMIC_RELAXED);
 }
 
+/* DDR-1219 A1 §7.3: the iosched probe's grant trace, for the disk g_ios_on
+ * names only. Written under compl_lock; read by the probe after it clears
+ * g_ios_on. */
+#define IOS_TRACE 8
+static struct tcb *g_ios_trace[IOS_TRACE];
+static uint32_t g_ios_ntr;
+static struct vblk *volatile g_ios_on;
+
+/* DDR-1219 A1 §7.2: the pick. The list stays in arrival order; this walks
+ * it and pops (a) the oldest-ticket waiter that has seen IOS_AGE grants since
+ * it first joined, else (b) the highest sched_eff_prio, (c) ties to the
+ * oldest ticket. */
+#define IOS_AGE 4u
 static void slot_wake_one(struct vblk *v) {
-    struct tcb *w = v->slot_head;
+    struct tcb *w = 0, *wp = 0;
+    int waged = 0;
+    uint32_t wpr = 0;
+    for (struct tcb *p = 0, *e = v->slot_head; e; p = e, e = e->blk_wait_next) {
+        int aged = v->ios_grants - e->blk_wait_g0 >= IOS_AGE;      /* IO3: 0 */
+        uint32_t pr = sched_eff_prio(e);                            /* IO1: 0 */
+        int better;
+        if (!w)
+            better = 1;
+        else if (aged != waged)
+            better = aged;                         /* (a) aged first */
+        else if (!aged && pr != wpr)
+            better = pr > wpr;                     /* (b) priority */
+        else
+            better = (int32_t)(e->blk_wait_tkt - w->blk_wait_tkt) < 0;   /* (c); IO2: > 0 */
+        if (better) {
+            w = e; wp = p; waged = aged; wpr = pr;
+        }
+    }
     if (!w)
         return;
-    v->slot_head = w->blk_wait_next;
-    if (!v->slot_head)
-        v->slot_tail = 0;
+    if (wp)
+        wp->blk_wait_next = w->blk_wait_next;
+    else
+        v->slot_head = w->blk_wait_next;
+    if (v->slot_tail == w)
+        v->slot_tail = wp;
     w->blk_wait_next = 0;
+    v->ios_grants++;
+    if (g_ios_on == v && g_ios_ntr < IOS_TRACE)  /* DDR-1219 A1: probe only */
+        g_ios_trace[g_ios_ntr++] = w;
     v->slot_free = 1;      /* DDR-955: signal that a slot is available */
     /* DDR-1156 §2: a correctly-waiting submitter is THREAD_BLOCKED here. Any
      * other state means this entry was left behind (the timeout bug) and the
@@ -353,7 +394,7 @@ static int submit(struct vblk *v, uint64_t lba, uint64_t data_phys,
     vown_set(v, VOWN_SUBMIT);                    /* DDR-1138 */
 
     /* Claim a request slot; sleep (never spin) when all are in flight. */
-    int s;
+    int s, ticketed = 0;
     for (;;) {
         for (s = 0; s < VBLK_NREQ; s++)
             if (!v->req[s].used)
@@ -364,6 +405,11 @@ static int submit(struct vblk *v, uint64_t lba, uint64_t data_phys,
          * same lock the release path takes — that is what makes the
          * check-then-block safe (the locks-4 pattern). */
         current_thread->blk_wait_next = 0;
+        if (!ticketed) {                   /* DDR-1219 A1 §7.2 item 3: a */
+            current_thread->blk_wait_tkt = v->ios_tkt++;   /* re-queue keeps */
+            current_thread->blk_wait_g0 = v->ios_grants;   /* its place and age */
+            ticketed = 1;
+        }
         if (v->slot_tail) {
             /* This is the old bug's precondition, made observable: a SECOND
              * submitter queueing while a first is already waiting is exactly
@@ -734,6 +780,160 @@ void vblk_slotwait_selftest(void) {
     kputs(" t9=");
     kputdec((uint64_t)g_sw_t9_done);
     kputs("\r\n");
+}
+
+/* DDR-1219 A1 §7.3: the I/O scheduler probe (QEMU_PROBES=iosched). Same
+ * scratch unit and fixture method as DDR-1156 §4: every slot is occupied,
+ * waiters join one at a time through the real submit(), one fixture slot is
+ * freed, and each completed read wakes the next waiter. The grant order is
+ * slot_wake_one's trace. */
+#define IOS_MAXW 6
+struct ios_w {
+    struct vblk  *v;
+    uint32_t      prio;                /* 0 = SCHED_OTHER, else SCHED_FIFO prio */
+    struct tcb   *t;
+    volatile int  go, done, rc;
+};
+static struct ios_w g_ios_w[IOS_MAXW];
+static uint8_t g_ios_buf[IOS_MAXW][SECTOR];
+static uint32_t g_ios_err, g_ios_unclean;
+
+static void vblk_ios_waiter(void *arg) {
+    struct ios_w *w = (struct ios_w *)arg;
+    while (!w->go)
+        yield();
+    if (w->prio && sched_setsched_self(SCHED_FIFO, w->prio, 0, 0) != 0) {
+        w->rc = -1000;                     /* traced as 9: the arm goes red */
+        w->done = 1;
+        return;
+    }
+    w->rc = submit(w->v, 0, (uint64_t)(uintptr_t)g_ios_buf[w - g_ios_w], 1,
+                   VIRTIO_BLK_T_IN);
+    /* A kernel thread that returns is never reaped, so it would stay counted
+     * in g_rt_threads for the rest of the boot. */
+    if (w->prio)
+        sched_setsched_self(SCHED_OTHER, 0, 0, 0);
+    w->done = 1;
+}
+
+static int ios_depth(struct vblk *v) {
+    int n = 0;
+    uint64_t fl = spin_lock_irqsave(&v->compl_lock);
+    for (struct tcb *e = v->slot_head; e; e = e->blk_wait_next)
+        n++;
+    spin_unlock_irqrestore(&v->compl_lock, fl);
+    return n;
+}
+
+/* Takes all the slots, or none (returns 0) if a request still holds one. After
+ * a timeout the device owns the slot's memory (DDR-1208 D2). */
+static int ios_take(struct vblk *v) {
+    int busy = 0;
+    uint64_t fl = spin_lock_irqsave(&v->compl_lock);
+    for (int s = 0; s < VBLK_NREQ; s++)
+        busy |= v->req[s].used | v->req[s].orphan;
+    for (int s = 0; s < VBLK_NREQ && !busy; s++) {
+        v->req[s].used = 1; v->req[s].done = 0;
+        v->req[s].warned = 1; v->req[s].t0 = g_ticks; v->req[s].waiter = 0;
+    }
+    if (!busy)
+        v->slot_free = 0;
+    spin_unlock_irqrestore(&v->compl_lock, fl);
+    return !busy;
+}
+
+static int ios_all_done(int n) {
+    int all = 1;
+    for (int i = 0; i < n; i++)
+        all &= g_ios_w[i].done;
+    return all;
+}
+
+extern int sched_grant(struct tcb *t, uint32_t rights);
+/* Returns 0 when no other arm may run: this one could not start, or one of its
+ * readers is still in submit() with its g_ios_w entry. */
+static int ios_arm(struct vblk *v, const char *name, const uint32_t *prio, int n) {
+    if (!ios_take(v)) {
+        g_ios_err++;
+        return 0;
+    }
+    int spawned = 0;
+    for (int i = 0; i < n; i++) {
+        struct ios_w *w = &g_ios_w[i];
+        w->v = v; w->prio = prio[i]; w->go = 0; w->done = 0; w->rc = 0;
+        w->t = sched_create(vblk_ios_waiter, w, "iosw");
+        if (!w->t)
+            break;
+        if (prio[i] && sched_grant(w->t, CAP_SCHED_RT) != 0)
+            w->rc = -1001;                 /* no grant: setsched fails, traced as 9 */
+        spawned++;
+        w->go = 1;
+        smp_resched_all();
+        uint64_t dl = g_ticks + 300;
+        while (ios_depth(v) < i + 1 && !w->done && g_ticks < dl)
+            yield();
+    }
+    uint64_t fl = spin_lock_irqsave(&v->compl_lock);
+    g_ios_ntr = 0;
+    g_ios_on = v;
+    v->req[0].used = 0;                    /* free one fixture slot ... */
+    slot_wake_one(v);                      /* ... and grant it */
+    spin_unlock_irqrestore(&v->compl_lock, fl);
+    uint64_t dl = g_ticks + 900;
+    while (!ios_all_done(spawned) && g_ticks < dl)
+        yield();
+    fl = spin_lock_irqsave(&v->compl_lock);
+    g_ios_on = 0;
+    if (v->slot_head || v->slot_tail)
+        g_ios_unclean++;
+    v->slot_head = 0; v->slot_tail = 0;   /* never leave a dangling fixture */
+    for (int s = 1; s < VBLK_NREQ; s++)   /* slot 0 carried the reads: its last */
+        v->req[s].used = 0;               /* reader or a late completion frees it */
+    v->slot_free = 0;
+    spin_unlock_irqrestore(&v->compl_lock, fl);
+    uint64_t drain = g_ticks + 20;         /* let the waiters leave */
+    while (g_ticks < drain)
+        yield();
+    kline k; kline_init(&k);               /* DDR-1055: a gate requires it */
+    kline_s(&k, "[blkslot] PRADYOS_IOS_");
+    kline_s(&k, name);
+    kline_s(&k, " order=");
+    for (uint32_t j = 0; j < g_ios_ntr; j++) {
+        int idx = 9;
+        for (int i = 0; i < spawned; i++)
+            if (g_ios_w[i].t == g_ios_trace[j])
+                idx = i;
+        if (j)
+            kline_c(&k, ',');
+        kline_d(&k, (uint64_t)(unsigned)idx);
+    }
+    for (int i = 0; i < n; i++) {
+        if (i >= spawned || g_ios_w[i].rc < -100)
+            kline_s(&k, ",9");
+        else if (g_ios_w[i].rc != 0 || !g_ios_w[i].done)
+            g_ios_err++;                   /* §7.3: any failed or unfinished read */
+    }
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+    return ios_all_done(spawned);
+}
+
+void vblk_iosched_selftest(void) {
+    if (g_ninst == 0) { kputs("[blkslot] PRADYOS_IOS FAIL no unit\r\n"); return; }
+    struct vblk *v = &g_inst[g_ninst - 1];
+    static const uint32_t i1[] = { 0, 0, 0 };
+    static const uint32_t i0[] = { 0, 10, 0, 20, 10 };
+    static const uint32_t i2[] = { 0, 10, 10, 10, 10, 10 };
+    g_ios_err = 0; g_ios_unclean = 0;
+    if (ios_arm(v, "I1", i1, 3) && ios_arm(v, "I0", i0, 5))
+        ios_arm(v, "I2", i2, 6);
+    kline k; kline_init(&k);
+    kline_s(&k, "[blkslot] PRADYOS_IOS clean=");
+    kline_d(&k, g_ios_unclean == 0 ? 1u : 0u);
+    kline_s(&k, " err=");
+    kline_d(&k, g_ios_err);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
 }
 
 void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {

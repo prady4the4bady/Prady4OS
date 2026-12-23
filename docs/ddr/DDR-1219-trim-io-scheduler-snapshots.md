@@ -142,7 +142,7 @@ On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok
 
 ## 4. P2 outline: I/O scheduler
 
-The slot wait list becomes ordered by the waiter's scheduling class (DDR-1188: real-time before normal before idle), FIFO within a class, with aging: a waiter passed over for more than a fixed number of grants is promoted, so idle-class I/O cannot starve. Its gate must be deterministic under TCG: a probe that forces one free slot and records the grant order of queued waiters of known classes, rather than a timing measurement. Arms, mutants and vacuity go in Amendment 1, before P2's code.
+The slot wait list becomes ordered by the waiter's scheduling class (DDR-1188: real-time before normal before idle), FIFO within a class, with aging: a waiter passed over for more than a fixed number of grants is promoted, so idle-class I/O cannot starve. Its gate must be deterministic under TCG: a probe that forces one free slot and records the grant order of queued waiters of known classes, rather than a timing measurement. Arms, mutants and vacuity go in Amendment 1, before P2's code. Amendment 1 is §7, and corrects this outline's class list.
 
 ## 5. P3 outline: snapshot interface
 
@@ -151,5 +151,121 @@ The slot wait list becomes ordered by the waiter's scheduling class (DDR-1188: r
 ## 6. Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened; P1 adds one gate, and two opt-in `boot_test.sh` variables (`QEMU_SFS2_IMG`, `QEMU_SFS2_DISCARD`) that no existing gate sets. One system call is added in P1 (137). No on-disk format change in P1 or P2; P3 uses the existing superblock snapshot table. No V1 scope or checklist-order change: P4's dependency on DDR-1217 P2 is recorded, not worked around.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 7. Amendment 1 (before P2 code): the I/O scheduler
+
+[Certain] from the code at `1aaa2ee` (`kernel/drivers/blk/virtio_blk.c`, `kernel/proc/sched.c`, `kernel/proc/sched.h`) unless marked.
+
+### 7.1 What exists
+
+- A virtio-blk unit has 8 request slots (`VBLK_NREQ`). A submitter that finds none free joins the unit's slot wait list (`slot_head`/`slot_tail`, linked through `tcb.blk_wait_next`, DDR-878) at the tail and blocks for at most 500 ticks.
+- Every path that frees a slot calls `slot_wake_one`, which pops the **head**: the list is strictly FIFO. The woken thread re-scans the slots; if another CPU took the freed slot first, it joins the tail again (a spurious wake is safe, DDR-878).
+- **Correction to §4.** The outline says "real-time before normal before idle". DDR-1188 has no idle class. Its classes are `SCHED_OTHER`, `SCHED_FIFO`, `SCHED_RR` and `SCHED_DEADLINE`, and the scheduler's own order is `sched_eff_prio`: 100 for deadline, 1 to 99 for real-time, 0 for normal, raised by kmutex inheritance. P2 orders by that key. Aging then protects normal-class waiters from a stream of real-time ones.
+
+### 7.2 Design
+
+1. **The list stays in arrival order; only the pick changes.** Enqueue still appends at the tail. `slot_wake_one` walks the list (under `compl_lock`, as now) and pops one waiter by this rule:
+   - (a) **aged first:** a waiter that has seen `IOS_AGE` (4) or more grants since it first joined is picked before any other; among the aged, the oldest ticket goes first;
+   - (b) otherwise the highest `sched_eff_prio`, read at the pick;
+   - (c) ties go to the oldest ticket, which is FIFO within a class.
+2. **Two new `tcb` fields.** They are appended after `fork_snap` and before the `LOCKDEP` block, so no pinned offset moves. Each is initialised to 0 in `sched_create_state` (`kmalloc` does not zero).
+   - `blk_wait_tkt`: the unit's ticket counter (`v->ios_tkt++`) when the thread first joined, used by rules (a) and (c).
+   - `blk_wait_g0`: the unit's grant counter (`v->ios_grants`) when it first joined. `slot_wake_one` adds 1 to `ios_grants` for every pop.
+3. **A spurious-wake re-queue keeps both fields.** `submit()` takes a ticket only on its first wait in a call. A thread that lost the freed slot to another CPU goes back on the list keeping its place in line and its age. Without this, a normal waiter could be pushed back each time it loses a race, and aging would bound nothing.
+4. **Starvation bound.** At most `IOS_AGE` grants go to waiters that are not aged while a waiter is not yet aged. After that, only aged waiters with older tickets go ahead of it.
+5. **Cost.** The pick walks the list, which holds one entry per blocked submitter on that unit. It runs under `compl_lock`, as the head pop does today.
+6. **Not changed:** a submitter that finds a free slot takes it without joining the list, as today. `blk_slot_unlink` (DDR-1156 §3) is unchanged.
+
+### 7.3 Gate: `smoke-blkslot` gains probe `iosched`, arms I0 to I2
+
+The same boot as today (`QEMU_PROBES=blkslotwait,iosched`, the blank scratch disk) runs `vblk_iosched_selftest()` after `vblk_slotwait_selftest()`. It uses the real `submit()` path; only the occupied slots are a fixture, as in DDR-1156 §4.
+
+**Method.** For each arm:
+1. All 8 slots of the scratch unit are taken as fixtures.
+2. Waiter threads are created one at a time. The test creates the next one only after the list holds the previous one, so the arrival order is fixed.
+3. Each waiter sets its class, then reads sector 0 through `submit()`.
+4. One fixture slot is freed and `slot_wake_one` is called once. Each woken waiter takes that slot, reads sector 0 from the scratch disk, and frees the slot when the read completes. That free wakes the next waiter, so one slot serves every waiter in turn.
+5. While the probe runs, `slot_wake_one` records each popped `tcb` in a trace. The probe prints the arrival index of each grant, in grant order.
+6. The test frees the fixtures and checks that the list is empty.
+
+**How a probe thread gets a class.** The probe plays init, as the arm-P launcher does (`kernel/main.c`, DDR-1188 A4 S3).
+- It calls `sched_grant(t, CAP_SCHED_RT)` on each real-time waiter before releasing it. The waiter then calls `sched_setsched_self(SCHED_FIFO, p, 0, 0)` before it submits.
+- [Certain] Every thread made by `sched_create` has its own capability table (`sched_create_state`), and `sched_grant` refuses only agents and a missing table.
+- A waiter whose grant or class change fails is traced as `9` in place of its index, so the arm goes red instead of passing on the wrong order.
+
+In the table, `O` is a normal-class waiter and `Rn` is real-time at priority n, listed in arrival order (index 0 first).
+
+| Arm | Arrival order | Line | What it shows |
+|---|---|---|---|
+| I1 | O, O, O | `PRADYOS_IOS_I1 order=0,1,2 .` | FIFO within a class |
+| I0 | O, R10, O, R20, R10 | `PRADYOS_IOS_I0 order=3,1,4,0,2 .` | R20 before both R10, both R10 before both O |
+| I2 | O, R10, R10, R10, R10, R10 | `PRADYOS_IOS_I2 order=1,2,3,4,0,5 .` | aging: after 4 grants pass it, the normal waiter goes before the fifth real-time one |
+| — | — | `PRADYOS_IOS clean=1 err=0 .` | the list is empty after every arm, and every waiter's read finished and returned 0 |
+
+The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. Each is built with `kline` and printed in one `kline_emit` (DDR-1055), so another thread, on this CPU or another, cannot split a required line. [Certain] The P2 code up to `6f7edae` used several `kputs` calls; found by re-reading the diff before the PR opened, with no failing artefact. `PRADYOS_IOS FAIL` is forbidden. The gate's existing arms (`clean`, `notblocked`, `t9`, arm B) are unchanged.
+
+**Read results (PR #244 review, before the fix).** The last line was `tmo=`, and it counted only `-EIO`, the slot-wait and completion timeouts. [Certain] `submit()` also returns `-1` when `virtq_add` fails and when the device reports an error. Both paths free the slot and wake the next waiter, so the grant order stays right and the gate would pass with every read failed. The line is now `err=`, the number of waiters whose read returned anything but 0 or did not finish. This is a stricter check. No failing run showed it; it was found by review.
+
+**Cleanup after a failed read (second PR #244 review, before the fix).** [Certain] from the code, on `46216cb`:
+
+1. When a read times out, `submit()` keeps its slot (`used` and `orphan` stay 1), because the device still owns the slot's header, status byte and bounce buffer (DDR-1208 D2). The probe's cleanup cleared `used` on all 8 slots without looking at `orphan`. The next arm's first reader would then reuse memory the device can still write, and the late completion would free that slot under it.
+2. A reader that had not finished by the arm's deadline kept its entry in the probe's table, which the next arm fills again.
+3. A real-time reader kept its class. A kernel thread that returns is never reaped, so each one stays counted in `g_rt_threads`, and every later timer tick takes the real-time path.
+4. The trace recorded grants on every disk, not only on the probe's.
+
+The gate is already red in cases 1 and 2 (`err=` is not 0), so they do not hide a failure; they damage the rest of that boot. Case 4 could make a good run red.
+
+The probe now takes the 8 slots only if none is in use or orphaned, and otherwise the arm does not run. During an arm only slot 0 carries real requests, so the cleanup frees slots 1 to 7 and leaves slot 0 to its last reader, or to the late completion. If an arm could not start, or one of its readers has not finished, no further arm runs: its line is missing and `err=` is not 0. A real-time reader returns to `SCHED_OTHER` before it reports that it is done. `slot_wake_one` records a grant only for the probe's disk.
+
+Measured in local boots with the first read of arm I1 held back by hand until it timed out (the change that does this is not in the tree, and CI does not run it):
+
+| | probe at `46216cb` | probe with this fix |
+|---|---|---|
+| a slot the device still owned was claimed | yes, once | no |
+| arm I0 | `order=3,1,4,4,0,2` (reader 4 granted twice) | not run |
+| last line | `err=3` | `err=4` |
+
+Real-time threads left after the probe: 8 at `46216cb`; 0 with the fix, in a boot without the stall where all three arms ran.
+
+### 7.4 Mutants (P2), each on its own arm
+
+| Mutant | Change | Target arm |
+|---|---|---|
+| IO1 | the pick ignores priority (rule b removed) | I0 (`order=0,1,2,3,4`) |
+| IO2 | ties go to the newest ticket (rule c reversed) | I1 (`order=2,1,0`) |
+| IO3 | aging removed (rule a) | I2 (`order=1,2,3,4,5,0`) |
+| IO4 | the probe's waiters read a sector past the end of the disk, so the device fails each read | last line (`err=14`) |
+
+- IO1 leaves I1 green, because all three waiters there are normal class.
+- IO2 also reddens I0, where the two R10 waiters swap. I1 is listed first, so I1 is its first red arm.
+- IO3 leaves I1 and I0 green: no waiter is aged while a higher-priority one remains.
+- IO4 leaves I1, I0 and I2 green, because a failed read still frees its slot in order. It changes the probe, not the scheduler: it shows that the result check can fail. With the old `tmo=` line it would pass.
+
+### 7.5 Vacuity, written before the code
+
+On today's tree (strict FIFO), with the probe and its trace added but `slot_wake_one` unchanged:
+- I0 prints `order=0,1,2,3,4` and fails;
+- I2 prints `order=0,1,2,3,4,5` and fails;
+- **I1 passes.** FIFO within a class is what today's code already does. I1 guards the new pick against breaking it, and IO2 shows I1 can fail.
+
+### 7.6 Size and not gated
+
+- Size: [Guessing] under 1 KiB of `kernel.bin` for the pick and the two fields, and about 1.5 KiB for the probe.
+- Not gated:
+  - The re-queue keeping its ticket and age (item 3). It needs another submitter to take the freed slot between the wake and the re-scan, a race no gate can force under TCG.
+  - `SCHED_DEADLINE` and kmutex-inherited priority. Both reach the pick only through `sched_eff_prio`, which DDR-1188's gates cover.
+  - A waiter whose priority changes while it waits: the pick reads the key when it picks.
+  - NVMe and AHCI, which have no slot wait list.
+  - The probe's cleanup after a timed-out or unfinished read, and its trace ignoring other disks. Each needs a device that stalls, or a second busy disk; the gate's own disks do neither.
+- `IOS_AGE` is 4. It is a fixed constant, not a tunable.
+
+### 7.7 Stop-list check
+
+- No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change.
+- No gate is loosened: `smoke-blkslot` gains three arms and one check, and its shard line and timeout are unchanged.
+- No system call is added. Two `tcb` fields are appended, with initialisers.
+- No on-disk format change. No V1 scope or checklist-order change.
 
 QEMU (TCG) only, not verified on real hardware.
