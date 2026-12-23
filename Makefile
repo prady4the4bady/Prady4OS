@@ -50,6 +50,10 @@ USER_FPU_ELF := build/fputest.elf
 # PROC-D: the minimal musl libc subset (ADR-023). Built by tools/build_musl.sh
 # from the pinned third_party/musl submodule + our overlay, into build/ (git-
 # ignored). crt1.o is produced as a side-effect of the same script run.
+# DDR-1224: marks every attached disk as a test fixture that boot may write.
+# Every direct QEMU run below that attaches disks passes it, as boot_test.sh does.
+TESTDISKS := -fw_cfg name=opt/org.pradyos/testdisks,string=1
+
 MUSL_DIR  := third_party/musl
 MUSL_OVL  := third_party/musl-overlay
 MUSL_LIB  := build/musl/lib/libc.a
@@ -241,6 +245,8 @@ USER_AUD2_ELF   := build/audittest2.elf
 USER_SNAP_SRC   := user/snaptest.c       # DDR-1219 P3: snapshots on /persist (built 2x, -DSNAP_PHASE)
 USER_SNAP1_ELF  := build/snaptest1.elf
 USER_SNAP2_ELF  := build/snaptest2.elf
+USER_DMNT_SRC   := user/dmnttest.c       # DDR-1223: one context per disk
+USER_DMNT_ELF   := build/dmnttest.elf
 USER_E4W5_ELF   := build/e4wtest5.elf    # DDR-1218 A12: boot 9's checksum faults
 USER_DAC_SRC    := user/dactest.c        # DDR-1222 P1: credentials and access checks
 USER_DAC_ELF    := build/dactest.elf
@@ -254,7 +260,8 @@ PROBEPACK_SPECS := hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   trimtest1=$(USER_TRIM1_ELF) trimtest2=$(USER_TRIM2_ELF) \
   snaptest1=$(USER_SNAP1_ELF) snaptest2=$(USER_SNAP2_ELF) \
   audittest1=$(USER_AUD1_ELF) audittest2=$(USER_AUD2_ELF) \
-  dactest=$(USER_DAC_ELF)
+  dactest=$(USER_DAC_ELF) \
+  dmnttest=$(USER_DMNT_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -401,7 +408,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
+.PHONY: smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -735,6 +742,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SNAP1_ELF) build/snaptest1.o
 	$(CC) $(USER_C_CFLAGS) -DSNAP_PHASE=2 -c $(USER_SNAP_SRC) -o build/snaptest2.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SNAP2_ELF) build/snaptest2.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_DMNT_SRC) -o build/dmnttest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_DMNT_ELF) build/dmnttest.o
 	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=5 -c $(USER_E4W_SRC) -o build/e4wtest5.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W5_ELF) build/e4wtest5.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_DAC_SRC) -o build/dactest.o
@@ -2193,7 +2202,7 @@ smoke-rename: $(IMG) fat-image sfs-image
 	  printf 'cat /LongFileName.txt\n'; sleep 0.6; \
 	  printf 'cat /NEWSLOT.TXT\n'; sleep 0.6; \
 	  printf 'exit\n'; sleep 0.5 ) & \
-	timeout 90 qemu-system-x86_64 -M q35 \
+	timeout 90 qemu-system-x86_64 -M q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=disk0 -device virtio-blk-pci,drive=disk0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=disk1 -device virtio-blk-pci,drive=disk1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=disk2 -device virtio-blk-pci,drive=disk2 \
@@ -2399,7 +2408,7 @@ smoke-shell: $(IMG) fat-image sfs-image
 	  printf 'audit 1 130\n'; sleep 2.5; \
 	  printf 'audit\n'; sleep 1.2; \
 	  printf 'exit\n'; sleep 0.5 ) & \
-	timeout 120 qemu-system-x86_64 -M q35 \
+	timeout 120 qemu-system-x86_64 -M q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=disk0 -device virtio-blk-pci,drive=disk0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=disk1 -device virtio-blk-pci,drive=disk1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=disk2 -device virtio-blk-pci,drive=disk2 \
@@ -2734,7 +2743,7 @@ smoke-mce: $(IMG) fat-image sfs-image
 	@# shard totals of ~1400 s. Poll for the last line the gate needs and stop
 	@# there. `timeout` remains the hard ceiling; this loop only ever stops
 	@# things earlier, which is DDR-785's argument for the same shape.
-	@timeout 120 qemu-system-x86_64 -M q35 \
+	@timeout 120 qemu-system-x86_64 -M q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -3015,7 +3024,7 @@ smoke-net: $(IMG) fat-image sfs-image
 	@bash -c 'for i in $$(seq 1 400); do grep -q "lwIP up" build/net_tcp.log 2>/dev/null && break; sleep 0.1; done; \
 	  sleep 1; \
 	  if exec 3<>/dev/tcp/127.0.0.1/18007; then printf "PRADYOS_NET_PROBE\n" >&3; IFS= read -t 8 -r reply <&3; printf "%s\n" "$$reply" > build/net_echo.txt; fi' &
-	@timeout 60 qemu-system-x86_64 -M q35 \
+	@timeout 60 qemu-system-x86_64 -M q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
 	    -netdev user,id=n0,hostfwd=tcp::18007-:8007 -device virtio-net-pci,netdev=n0 \
@@ -3197,6 +3206,86 @@ smoke-snap: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[snap] PASS: N0 N1 N2 N3 N4 N6 N5 N7"
 
+# DDR-1223: one disk that is the default root, disk 3 and /persist at once.
+# Disks 1 and 2 are blank, so disk 3 is the first that mounts. Before DDR-1223
+# it got three contexts, and B1/B2 print r=-2 same=0. mkfs.sfs and dd truncate
+# their output, so every run starts from fresh images.
+DMNT_D       := build/gatelogs/dmount
+DMNT_SFS_IMG := build/dmount_sfs.img
+DMNT_BLANK   := build/dmount_blank.img
+smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
+	@echo "[dmount] one context per disk (DDR-1223)..."
+	@mkdir -p $(DMNT_D)
+	$(MKFS_SFS) $(DMNT_SFS_IMG) --blocks 4096
+	dd if=/dev/zero of=$(DMNT_BLANK) bs=1M count=4 status=none
+	TIMEOUT_S=120 QEMU_PROBES=dmount QEMU_FAT_IMG=$(DMNT_BLANK) \
+	QEMU_SFS2=1 QEMU_SFS2_IMG=$(DMNT_SFS_IMG) QEMU_NO_EXT4=1 \
+	SERIAL_LOG=$(CURDIR)/$(DMNT_D)/boot.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '[fs] persist blk=3 mounts=1 .\nPRADYOS_DMNT_B1 r=8 same=1 .\nPRADYOS_DMNT_B2 r=8 same=1 .\nPRADYOS_DMNT_B3 r=-2 .\nPRADYOS_DMNT_DONE 1 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'DMNTTEST FAIL')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[dmount] PASS: B0 B1 B2 B3"
+
+# DDR-1224: boot must not touch disks it does not own. The ISO boots twice with
+# disks that are not test fixtures (no marker); their sha256 must not change.
+# Boot 1, four disks:
+#   d0  a pattern with a partition-table signature  (was: sector 4095 overwritten)
+#   d1  the FAT32 image smoke-fs mounts             (was: root, /KOUT.TXT written)
+#   d2  an mkfs.sfs image                           (was: formatted, twice)
+#   d4  NVMe, a pattern               (was: LBAs 100 to 139 overwritten by the
+#       driver's self-test)
+# Boot 2, one disk:
+#   d3  a whole-disk ext4: sector 0 is zero, so it looks blank (was: root)
+# User space must come up on the RAM root in both boots; without that the hashes
+# would match on a kernel that never reached the disk code. The generators
+# truncate their output, so every run starts from fresh images.
+# Each log is emptied before its boot: the wait loop would otherwise find the
+# last run's lines and stop QEMU before it booted.
+OWN_D := build/gatelogs/ownerdisk
+own_drv = -drive if=none,format=raw,file=$(OWN_D)/$(1).img,id=$(1) -device virtio-blk-pci,drive=$(1)
+OWN_DRV4 = $(call own_drv,d0) $(call own_drv,d1) $(call own_drv,d2) \
+    -drive if=none,format=raw,file=$(OWN_D)/d4.img,id=d4 -device nvme,serial=OWNER,drive=d4
+OWN_DRV1 = $(call own_drv,d3)
+define OWN_BOOT
+: > $(OWN_D)/$(1).log; timeout 170 qemu-system-x86_64 -machine q35 -cdrom $(ISO_IMG) -boot d $(2) \
+    -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
+    -no-reboot -display none -monitor none \
+    -serial file:$(OWN_D)/$(1).log 2>$(OWN_D)/$(1).err & qp=$$!; \
+for i in $$(seq 1 1650); do \
+    grep -aq PRISM_READY $(OWN_D)/$(1).log 2>/dev/null && \
+    grep -aq PRADYOS_AGENT_DONE $(OWN_D)/$(1).log && break; \
+    kill -0 $$qp 2>/dev/null || break; sleep 0.1; done; \
+kill $$qp 2>/dev/null; wait $$qp 2>/dev/null; true
+endef
+smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
+	@echo "[ownerdisk] booting the ISO with disks it does not own (DDR-1224)..."
+	@mkdir -p $(OWN_D)
+	@yes 'OWNER DATA, NOT A TEST FIXTURE' | head -c 4194304 > $(OWN_D)/d0.img
+	@printf '\125\252' | dd of=$(OWN_D)/d0.img bs=1 seek=510 conv=notrunc status=none
+	@cp $(FAT_IMG) $(OWN_D)/d1.img
+	@$(MKFS_SFS) $(OWN_D)/d2.img --blocks 4096
+	@cp $(EXT4W_IMG) $(OWN_D)/d3.img
+	@yes 'OWNER NVME DATA, NOT A TEST FIXTURE' | head -c 4194304 > $(OWN_D)/d4.img
+	@[ "$$(head -c 512 $(OWN_D)/d3.img | tr -d '\000' | wc -c)" = 0 ] || { echo "[ownerdisk] FAIL: d3's sector 0 is not zero, so U4 would test nothing"; exit 1; }
+	@cd $(OWN_D) && sha256sum d0.img d1.img d2.img d3.img d4.img > before.sha
+	@$(call OWN_BOOT,boot1,$(OWN_DRV4))
+	@$(call OWN_BOOT,boot2,$(OWN_DRV1))
+	@# U1, U4: the disks' contents. Reported per disk, so a mutant names its own.
+	@bad=0; cd $(OWN_D) && for d in 0 1 2 3 4; do \
+	    if grep "d$$d.img" before.sha | sha256sum -c --status; then echo "[ownerdisk] disk $$d unchanged"; \
+	    else echo "[ownerdisk] FAIL: disk $$d was written"; bad=1; fi; done; exit $$bad
+	@# U2: the kernel saw the disks and chose a RAM root.
+	@grep -aqF '[root] RAM root, disks not ours: blk=4 scratch blk=5 .' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: no RAM root"; tail -20 $(OWN_D)/boot1.log; exit 1; }
+	@grep -aqF '[blk] scratch read OK, write skipped: no test disks' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: no scratch read"; grep -a '\[blk\]' $(OWN_D)/boot1.log; exit 1; }
+	@grep -aqF 'registered nvme0' $(OWN_D)/boot1.log && grep -aqF '[nvme] read OK, write test skipped: no test disks' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: the NVMe disk was not read"; grep -a '\[nvme\]\|NVME' $(OWN_D)/boot1.log; exit 1; }
+	@grep -aqF '[fs] mounted sfs on blk4' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: root is not blk4"; grep -a 'mounted' $(OWN_D)/boot1.log; exit 1; }
+	@grep -aqF '[ramdisk] blank disk blk0' $(OWN_D)/boot2.log || { echo "[ownerdisk] FAIL U4: disk not taken as blank"; tail -20 $(OWN_D)/boot2.log; exit 1; }
+	@grep -aqF '[fs] mounted sfs on blk1' $(OWN_D)/boot2.log || { echo "[ownerdisk] FAIL U4: root is not blk1"; grep -a 'mounted' $(OWN_D)/boot2.log; exit 1; }
+	@# U3, U4: the self-tests ran on the RAM scratch disk, and user space came up.
+	@for b in boot1 boot2; do for p in 'byte-exact OK' PRISM_READY 'aetherd:' PRADYOS_AGENT_DONE; do \
+	    grep -aqF "$$p" $(OWN_D)/$$b.log || { echo "[ownerdisk] FAIL $$b: no '$$p'"; tail -30 $(OWN_D)/$$b.log; exit 1; }; done; done
+	@echo "[ownerdisk] PASS: U1 U2 U3 U4"
+
 # DDR-770: a host-provisioned SFS ROOT image carrying the real /etc/aether/config
 # (nested-dir provisioning, DDR-769). The kernel roots the AETHER daemon here
 # instead of formatting+provisioning blk2, so the boot policy ships in the build.
@@ -3249,7 +3338,7 @@ smoke-input: $(IMG) fat-image sfs-image
 	@echo "[input] keyboard gate: boot + QEMU sendkey -> IRQ1 -> SYS_INPUT_POLL..."
 	@rm -f build/input.log /tmp/pinput.sock
 	@bash tools/qemu_runner/input_inject.sh build/input.log /tmp/pinput.sock &
-	@timeout 90 qemu-system-x86_64 -machine q35 \
+	@timeout 90 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -3267,7 +3356,7 @@ smoke-compositor: $(IMG) fat-image sfs-image
 	@echo "[comp] compositor gate: boot(GPU) + sendkey m/s -> mode -> framebuffer..."
 	@rm -f build/comp.log /tmp/pcomp.sock
 	@bash tools/qemu_runner/input_inject.sh build/comp.log /tmp/pcomp.sock PRADYOS_COMPOSITOR_OK "m s" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -3294,7 +3383,7 @@ smoke-poweroff: $(IMG) fat-image sfs-image
 	@echo "[power] poweroff gate: boot(GPU) + sendkey p -> SYS_POWEROFF -> ACPI S5..."
 	@rm -f build/power.log build/power.qemu_rc /tmp/ppower.sock
 	@bash tools/qemu_runner/input_inject.sh build/power.log /tmp/ppower.sock PRADYOS_COMPOSITOR_OK "p" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -3320,7 +3409,7 @@ smoke-reboot: $(IMG) fat-image sfs-image
 	@echo "[reboot] reboot gate: boot(GPU) + sendkey b -> SYS_REBOOT -> ACPI/PC reset..."
 	@rm -f build/reboot.log build/reboot.qemu_rc /tmp/preboot.sock
 	@bash tools/qemu_runner/input_inject.sh build/reboot.log /tmp/preboot.sock PRADYOS_COMPOSITOR_OK "b" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -3346,7 +3435,7 @@ smoke-mouse: $(IMG) fat-image sfs-image
 	@echo "[mouse] pointer gate: boot(GPU+tablet) + QMP move/click -> SYS_MOUSE_POLL..."
 	@rm -f build/mouse.log /tmp/pmouse.sock
 	@bash tools/qemu_runner/mouse_inject.sh build/mouse.log /tmp/pmouse.sock PRADYOS_AMBIANCE_OK &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -3396,7 +3485,7 @@ smoke-agent-click: $(IMG) fat-image sfs-image
 	@echo "[aclick] agent-card click gate: boot(GPU+tablet) + QMP click card 1 -> SYS_SPAWN_AGENT..."
 	@rm -f build/aclick.log /tmp/paclick.sock
 	@ABSX=29250 ABSY=5632 bash tools/qemu_runner/mouse_inject.sh build/aclick.log /tmp/paclick.sock PRADYOS_AGENTS_OK &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -3423,7 +3512,7 @@ smoke-drag: $(IMG) fat-image sfs-image
 	@echo "[drag] window-drag gate: boot(GPU+tablet) + QMP title-bar drag -> SYS_SURFACE_MOVE..."
 	@rm -f build/drag.log /tmp/pdrag.sock
 	@DG_ID=1 bash tools/qemu_runner/drag_inject.sh build/drag.log /tmp/pdrag.sock PRADYOS_AMBIANCE_OK &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -3453,7 +3542,7 @@ smoke-winops: $(IMG) fat-image sfs-image
 smoke-wmorder: $(IMG) fat-image sfs-image
 	@echo "[wmorder] startup ordering: compositor must observe the 3-set before it shrinks..."
 	@rm -f build/wmorder.log
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4102,7 +4191,7 @@ smoke-ctrlaltt: $(IMG) fat-image sfs-image
 	@rm -f build/ctrlaltt.log /tmp/pcat.sock
 	@bash tools/qemu_runner/input_inject.sh build/ctrlaltt.log /tmp/pcat.sock \
 	    PRADYOS_AMBIANCE_OK "ctrl-alt-t alt-t u n a m e ret" &
-	@timeout 180 qemu-system-x86_64 -machine q35 -device virtio-gpu-pci \
+	@timeout 180 qemu-system-x86_64 -machine q35 $(TESTDISKS) -device virtio-gpu-pci \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4132,7 +4221,7 @@ smoke-superkey: $(IMG) fat-image sfs-image
 	@rm -f build/superkey.log /tmp/psuper.sock
 	@bash tools/qemu_runner/input_inject.sh build/superkey.log /tmp/psuper.sock \
 	    PRADYOS_AMBIANCE_OK "m meta_l-m ret meta_l-m esc meta_l-m ret ctrl-c" &
-	@timeout 120 qemu-system-x86_64 -machine q35 -device virtio-gpu-pci \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) -device virtio-gpu-pci \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4160,7 +4249,7 @@ smoke-modkeys: $(IMG) fat-image sfs-image
 	@rm -f build/modkeys.log /tmp/pmodkeys.sock
 	@bash tools/qemu_runner/input_inject.sh build/modkeys.log /tmp/pmodkeys.sock \
 	    PRADYOS_MODKEYS_WAIT "a f1 up ctrl-c b" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4225,7 +4314,7 @@ smoke-usbkbd: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	@rm -f build/gatelogs/usbkbd.log /tmp/pusbkbd.sock
 	@bash tools/qemu_runner/input_inject.sh build/gatelogs/usbkbd.log /tmp/pusbkbd.sock "PRADYOS_INPUT_WAIT" "b" &
-	@timeout 90 qemu-system-x86_64 -machine q35 \
+	@timeout 90 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4551,7 +4640,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=20\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=21\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"
@@ -4748,7 +4837,7 @@ smoke-wmclose: $(IMG) fat-image sfs-image
 	@# clicked a window that no longer existed, which this gate reported as
 	@# "close box click did not close".
 	@GEOM_TITLE=GAMMA GEOM_FIELD=close bash tools/qemu_runner/mouse_inject.sh build/wmclose.log /tmp/pwmclose.sock PRADYOS_INPUT_READY "PRADYOS_WM_CLOSE id=" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4769,7 +4858,7 @@ smoke-wmmin: $(IMG) fat-image sfs-image
 	@rm -f build/wmmin.log /tmp/pwmmin.sock /tmp/pwmminh.sock
 	@GEOM_TITLE=BETA GEOM_FIELD=min bash tools/qemu_runner/mouse_inject.sh build/wmmin.log /tmp/pwmmin.sock PRADYOS_AMBIANCE_OK PRADYOS_WM_MIN &
 	@bash tools/qemu_runner/input_inject.sh build/wmmin.log /tmp/pwmminh.sock PRADYOS_WM_MIN "r" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4806,7 +4895,7 @@ smoke-perrestore: $(IMG) fat-image sfs-image
 	@GEOM_TITLE=BETA GEOM_FIELD=min bash tools/qemu_runner/mouse_inject.sh build/perrestore.log /tmp/pperr.sock PRADYOS_AMBIANCE_OK "PRADYOS_WM_MIN id=1" &
 	@READY_TIMEOUT_S=140 READY_FAIL_CLOSED=1 GEOM_TITLE=ALPHA GEOM_FIELD=min bash tools/qemu_runner/mouse_inject.sh build/perrestore.log /tmp/pperr.sock "PRADYOS_WM_MIN id=1" "PRADYOS_WM_DOCK n=2" &
 	@READY_TIMEOUT_S=140 READY_FAIL_CLOSED=1 GEOM_LINE=PRADYOS_WM_DOCK GEOM_TITLE=BETA GEOM_FIELD=tile bash tools/qemu_runner/mouse_inject.sh build/perrestore.log /tmp/pperr.sock "PRADYOS_WM_DOCK n=2" "PRADYOS_WM_UNMIN id=1" &
-	@timeout 150 qemu-system-x86_64 -machine q35 \
+	@timeout 150 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4837,7 +4926,7 @@ smoke-wmmax: $(IMG) fat-image sfs-image
 	@rm -f build/wmmax.log /tmp/pwmmax.sock
 	@GEOM_TITLE=BETA GEOM_FIELD=mx bash tools/qemu_runner/mouse_inject.sh build/wmmax.log /tmp/pwmmax.sock PRADYOS_AMBIANCE_OK &
 	@GEOM_TITLE=BETA GEOM_FIELD=mx bash tools/qemu_runner/mouse_inject.sh build/wmmax.log /tmp/pwmmax.sock "PRADYOS_EV_RESIZE_OK w=" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4862,7 +4951,7 @@ smoke-evresize: $(IMG) fat-image sfs-image
 	@echo "[evresize] corner drag-resize gate: boot(GPU+tablet) + QMP corner drag..."
 	@rm -f build/evresize.log /tmp/pevrs.sock
 	@RZ_ID=1 bash tools/qemu_runner/drag_inject.sh build/evresize.log /tmp/pevrs.sock PRADYOS_AMBIANCE_OK &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4990,7 +5079,7 @@ smoke-resizeall: $(IMG) fat-image sfs-image
 	@# injector always gets to report instead of being killed. A healthy run is
 	@# unaffected -- every wait breaks early, so it still finishes in ~60s.
 	@RZ_ID=1 RZ_ARMS="e s w n" RZ_BUDGET_S=240 RZ_CAP_S=340 bash tools/qemu_runner/resize_inject.sh build/resizeall.log /tmp/prsall.sock PRADYOS_AMBIANCE_OK 2>&1 | tee build/resizeall.inject.log &
-	@timeout 340 qemu-system-x86_64 -machine q35 \
+	@timeout 340 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -5023,7 +5112,7 @@ smoke-surfclose: $(IMG) fat-image sfs-image
 	@rm -f build/surfclose.log /tmp/psfcl.sock
 	@( GEOM_TITLE=ALPHA GEOM_FIELD=close bash tools/qemu_runner/mouse_inject.sh build/surfclose.log /tmp/psfcl.sock PRADYOS_AMBIANCE_OK "PRADYOS_WM_CLOSE id=0 owner=1"; \
 	   GEOM_TITLE=BETA  GEOM_FIELD=close bash tools/qemu_runner/mouse_inject.sh build/surfclose.log /tmp/psfcl.sock PRADYOS_AMBIANCE_OK "PRADYOS_WM_CLOSE id=1 owner=0" ) &
-	@timeout 180 qemu-system-x86_64 -machine q35 \
+	@timeout 180 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -5071,7 +5160,7 @@ smoke-ghostclick: $(IMG) fat-image sfs-image
 	@rm -f build/ghostclick.log build/ghostclick.inject.log build/ghostclick.close.log /tmp/pghost.sock
 	@# TWO injectors, sequential, and the first is not optional. The first draft of this gate had only the ghost injector and could never have worked: in this scenario ALPHA becomes a ghost BECAUSE an injector clicks its close box, so with only the waiting injector nothing ever closed ALPHA and the sentinel could not fire. The thing that creates the ghost is the click the gate is about to refuse to make.
 	@( GEOM_TITLE=ALPHA GEOM_FIELD=close bash tools/qemu_runner/mouse_inject.sh build/ghostclick.log /tmp/pghost.sock PRADYOS_AMBIANCE_OK "PRADYOS_WM_CLOSE id=0 owner=1" > build/ghostclick.close.log 2>&1; GEOM_TITLE=ALPHA GEOM_FIELD=close INJECT_TIMEOUT_S=25 READY_TIMEOUT_S=60 bash tools/qemu_runner/mouse_inject.sh build/ghostclick.log /tmp/pghost.sock "PRADYOS_WM_GONE id=0 title=ALPHA" > build/ghostclick.inject.log 2>&1 ) &
-	@timeout 180 qemu-system-x86_64 -machine q35 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 	    -device virtio-gpu-pci -device virtio-tablet-pci 	    -qmp unix:/tmp/pghost.sock,server,nowait 	    -serial file:build/ghostclick.log -display none -no-reboot || true
+	@timeout 180 qemu-system-x86_64 -machine q35 $(TESTDISKS) 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 	    -device virtio-gpu-pci -device virtio-tablet-pci 	    -qmp unix:/tmp/pghost.sock,server,nowait 	    -serial file:build/ghostclick.log -display none -no-reboot || true
 	@wait
 	@grep -aq "PRADYOS_WM_GONE .*title=ALPHA" build/ghostclick.log || { 	    echo "[ghostclick] FAIL — the scenario never happened: no WM_GONE for ALPHA"; 	    grep -a "PRADYOS_WM_GONE" build/ghostclick.log || echo "(no WM_GONE lines at all)"; exit 1; }
 	@grep -aq "target gone title=ALPHA" build/ghostclick.inject.log || { 	    echo "[ghostclick] FAIL — injector did NOT refuse a ghost target (DDR-1036 parser half)"; 	    echo "--- injector output ---"; cat build/ghostclick.inject.log; exit 1; }
@@ -5703,7 +5792,7 @@ smoke-focus: $(IMG) fat-image sfs-image
 	@echo "[focus] z-order + focus + key-routing gate (GPU + sendkey -> focused window)..."
 	@rm -f build/focus.log /tmp/pfocus.sock
 	@bash tools/qemu_runner/input_inject.sh build/focus.log /tmp/pfocus.sock PRADYOS_FOCUS "f" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -5734,7 +5823,7 @@ smoke-motion: $(IMG) fat-image sfs-image
 	@echo "[motion] spring gate (GPU + sendkey s -> SPRING_OK)..."
 	@rm -f build/motion.log /tmp/pmotion.sock
 	@bash tools/qemu_runner/input_inject.sh build/motion.log /tmp/pmotion.sock PRADYOS_FOCUS "s" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -5754,7 +5843,7 @@ smoke-cadence: $(IMG) fat-image sfs-image
 	@# the old window ([hb] t=6500 immediately precedes CAD_ADV n=1), leaving ~55 s
 	@# for four advances that needed ~51-57 s — it missed by seconds. The animation
 	@# shrink alone does not close that; this does.
-	@timeout 180 qemu-system-x86_64 -machine q35 \
+	@timeout 180 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -5773,7 +5862,7 @@ smoke-scroll: $(IMG) fat-image sfs-image
 	@echo "[scroll] wheel gate: boot(GPU+tablet) + QMP wheel -> focused window..."
 	@rm -f build/scroll.log /tmp/pscroll.sock
 	@bash tools/qemu_runner/wheel_inject.sh build/scroll.log /tmp/pscroll.sock PRADYOS_FOCUS &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -5846,7 +5935,7 @@ smoke-alttab: $(IMG) fat-image sfs-image
 	@rm -f build/alttab.log build/alttab-plain.log /tmp/palttab.sock /tmp/palttab2.sock
 	@echo "[alttab] run 1/2 — Alt+Tab (arm A)"
 	@bash tools/qemu_runner/input_inject.sh build/alttab.log /tmp/palttab.sock PRADYOS_FOCUS "alt-tab" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -5860,7 +5949,7 @@ smoke-alttab: $(IMG) fat-image sfs-image
 	 echo "[alttab] arm A PASS — $$n cycles over $$d windows"
 	@echo "[alttab] run 2/2 — plain Tab (arms B + C)"
 	@bash tools/qemu_runner/input_inject.sh build/alttab-plain.log /tmp/palttab2.sock PRADYOS_FOCUS "tab" &
-	@timeout 120 qemu-system-x86_64 -machine q35 \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \

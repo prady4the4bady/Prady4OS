@@ -1253,6 +1253,28 @@ void vfs_register(const struct vfs_fs_ops *ops) {
         g_fs[g_nfs++] = ops;
 }
 
+/* DDR-1223: two contexts on one disk each keep their own tree root and free
+ * list, so one can overwrite the other's data. vfs_mount does not look for an
+ * existing mount itself: install.c and the partition self-test unmount what
+ * they mounted, and must never be handed the running root. */
+static int mounts_on(const struct blk_device *bd, int *first) {
+    int n = 0;
+    for (int i = 0; bd && i < VFS_MAX_MOUNTS; i++)
+        if (mnt_fs(&g_mounts[i]) && g_mounts[i].used && g_mounts[i].bd == bd && n++ == 0)
+            *first = i;
+    return n;
+}
+
+int vfs_mounts_on(unsigned blk_index) {
+    int first;
+    return mounts_on(blk_get(blk_index), &first);
+}
+
+int vfs_mount_shared(unsigned blk_index) {
+    int id;
+    return mounts_on(blk_get(blk_index), &id) ? id : vfs_mount(blk_index);
+}
+
 int vfs_mount(unsigned blk_index) {
     struct blk_device *bd = blk_get(blk_index);
     if (!bd)

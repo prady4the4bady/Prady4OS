@@ -12,6 +12,7 @@
  * page doubles as both its DMA address and a CPU pointer.
  */
 #include "nvme.h"
+#include "../fwcfg/fwcfg.h"   /* testdisks(): DDR-1224 */
 #include "pcie.h"
 #include "vmm.h"
 #include "pmm.h"
@@ -306,9 +307,10 @@ static int nvme_bd_write(struct blk_device *bd, uint64_t lba, const void *buf, u
 
 /* Round-trip a scratch region through the I/O path (DDR-766 gate): write a known
  * pattern to LBA 100 (8 sectors = one 4 KiB page), read it back, and verify. Uses
- * the dedicated nvme.img — never the boot/FAT/SFS disks. */
+ * the dedicated nvme.img — never the boot/FAT/SFS disks. DDR-1224: only when the
+ * disks are marked as test fixtures; it writes LBAs 100 to 139. */
 #define NVME_SELFTEST_LBA 100u
-static void nvme_selftest(struct nvme *n) {
+static void nvme_rw_selftest(struct nvme *n) {
     uint64_t wp = pmm_alloc_page();
     uint64_t rp = pmm_alloc_page();
     if (!wp || !rp) {
@@ -349,6 +351,24 @@ static void nvme_selftest(struct nvme *n) {
     }
     if (wq) pmm_free_pages(wq, 2);
     if (rq) pmm_free_pages(rq, 2);
+}
+
+/* DDR-1224: the disk is not ours to write. One read of the same sectors. */
+static void nvme_ro_selftest(struct nvme *n) {
+    uint64_t rp = pmm_alloc_page();
+    if (!rp)
+        return;
+    kputs(nvme_io(n, 0, NVME_SELFTEST_LBA, rp, 8) == 0
+          ? "[nvme] read OK, write test skipped: no test disks\r\n"
+          : "[nvme] read failed, write test skipped: no test disks\r\n");
+    pmm_free_page(rp);
+}
+
+static void nvme_selftest(struct nvme *n) {
+    if (testdisks())
+        nvme_rw_selftest(n);
+    else
+        nvme_ro_selftest(n);
 
     /* DDR-1143 §10.2: the controller must accept an NVM Flush. */
     kputs(nvme_bd_flush(&n->bd) == 0 ? "PRADYOS_NVME_FLUSH_OK\r\n"

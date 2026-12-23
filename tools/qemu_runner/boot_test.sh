@@ -183,8 +183,15 @@ echo "[smoke] booting $IMG (timeout ${TIMEOUT_S}s, sentinel: '$SENTINEL')..."
 # Optional FAT32 data disk (disk1) for the VFS self-test, and a blank disk
 # (disk2) the kernel formats+mounts as SFS — each attached only if present.
 FATDISK=()
-if [ -f build/fat.img ]; then
-    FATDISK=(-drive if=none,format=raw,file=build/fat.img,id=disk1
+# DDR-1223: QEMU_FAT_IMG names another image for this slot (smoke-dmount's blank
+# one), as QEMU_EXT4_IMG does below. Unset, the slot is build/fat.img as before.
+FAT_IMG_PATH="${QEMU_FAT_IMG:-build/fat.img}"
+if [ -n "${QEMU_FAT_IMG:-}" ] && [ ! -f "$FAT_IMG_PATH" ]; then
+    echo "[smoke] FAIL — QEMU_FAT_IMG=$FAT_IMG_PATH does not exist."
+    exit 1
+fi
+if [ -f "$FAT_IMG_PATH" ]; then
+    FATDISK=(-drive if=none,format=raw,file="${FAT_IMG_PATH//,/,,}",id=disk1
              -device virtio-blk-pci,drive=disk1)
 fi
 SFSDISK=()
@@ -658,7 +665,9 @@ EOF
 # DDR-804: per-boot probe selection. Empty unless a gate asks for it, and
 # the kernel fails closed when the string is absent, so every gate that does
 # not set QEMU_PROBES boots exactly as before.
-FWCFG=()
+# DDR-1224: every disk this runner attaches is a test fixture. Without this
+# marker the kernel never mounts or writes them (smoke-ownerdisk).
+FWCFG=(-fw_cfg name=opt/org.pradyos/testdisks,string=1)
 if [ -n "${QEMU_PROBES:-}" ]; then
     # DDR-842: a comma is QEMU's own option separator, so a multi-probe list
     # like "auditchain,audittamper" truncated the option and QEMU refused to
@@ -667,7 +676,7 @@ if [ -n "${QEMU_PROBES:-}" ]; then
     # single comma. This path had never been exercised: every gate before now
     # passed exactly one probe.
     _probes_escaped="${QEMU_PROBES//,/,,}"
-    FWCFG=(-fw_cfg name=opt/org.pradyos/probes,string="${_probes_escaped}")
+    FWCFG+=(-fw_cfg name=opt/org.pradyos/probes,string="${_probes_escaped}")
 fi
 # DDR-1215 A1.2/A1.3: the probe pack (gate-only probe ELFs, out of kernel.bin),
 # passed as one fw_cfg file. Attached whenever it exists; the kernel reads it
