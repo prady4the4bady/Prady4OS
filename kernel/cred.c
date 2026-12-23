@@ -427,7 +427,7 @@ void cred_sc_filter(struct cred *c, const uint64_t *allow) {
 int cred_may_signal(const struct cred *me, struct cred *to) {
     struct cred t;
     cred_snap(to, &t);
-    return cred_root_over(me, t.ruid, t.suid) ||     /* T6: me->euid == me->ubase */
+    return me->euid == me->ubase ||                  /* MUTANT T6 */
            me->ruid == t.ruid || me->ruid == t.suid ||
            me->euid == t.ruid || me->euid == t.suid;
 }
