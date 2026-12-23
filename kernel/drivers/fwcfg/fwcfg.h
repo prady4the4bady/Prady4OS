@@ -21,6 +21,11 @@ void fwcfg_init(void);
  * Matches whole comma-separated fields only, so "net" does not match "privnet". */
 int probe_enabled(const char *name);
 
+/* DDR-1224: 1 when the harness passed the file opt/org.pradyos/testdisks: every
+ * attached disk is a test fixture that boot may overwrite. Off without fw_cfg,
+ * so always off on real hardware. */
+int testdisks(void);
+
 /* DDR-1215 A1.2: the probe pack, passed as
  *   -fw_cfg name=opt/org.pradyos/probepack,file=<pack>
  * Returns 1 and its selector and size when fwcfg_init() found it, else 0.
