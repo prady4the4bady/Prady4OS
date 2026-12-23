@@ -34,7 +34,7 @@ SATA and NVMe disks register like the virtio test disks, so a real machine is af
 - In the last row no attached disk is mounted: `/fat`, `/ext4` and `/persist` stay unbound. The disks stay registered, so `SYS_DISK_LIST` and the installer still see them. Mounting alone can write (an ext4 journal replay).
 - The two RAM disks register after the real disks, so "root" and "scratch" become variables; the literal disk numbers 2 and 3 are used only with the marker.
 - `blk_test_thread` keeps its read and skips its write.
-- `fs_write_test` runs only when the root is a test disk or a RAM disk, never on an installed volume.
+- `fs_write_test` needs no switch: in the last row its root is the RAM disk. On an installed volume, which is PRADYOS's own, it stays as it is.
 
 This also makes the live ISO usable on a machine with one non-blank disk: today it finds no mountable filesystem and stops before `init`.
 
