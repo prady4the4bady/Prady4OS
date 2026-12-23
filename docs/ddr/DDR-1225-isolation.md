@@ -392,3 +392,70 @@ An arm after the named one can also fail, because the arms build on each other's
 No key, credential, trust root, boot loader, KASLR, workflow or merge setting. No gate or mutant is loosened; `smoke-probepack`'s exact count rises by the one new pack program. Checklist scope does not change: C3.2 names the mount namespace.
 
 QEMU (TCG) only, not verified on real hardware.
+
+
+## 10. Amendment 5: P4a, the network namespace (before the code)
+
+Settles §4's network question with the smaller choice. **This is a private egress list, not a second network.** [Certain] from the code: ring 3 has only outgoing TCP connections and name lookups (`SYS_SOCK_CONNECT`, `SYS_DNS_RESOLVE`), no listening socket and no address of its own, so what a process can reach is exactly what its egress list allows. C4.2 adds listening sockets; it has to extend this section when it does.
+
+P4 is split, one feature per PR: P4a here, P4b user ids (§11).
+
+### 10.1 State
+
+```c
+struct netlist { uint32_t n; struct { uint32_t host_be; uint16_t port; } a[8]; };
+struct netns   { uint32_t refs; struct netlist list; };
+```
+
+The machine's own list becomes a `struct netlist` too (`kernel/netlist.h`), so there is one lookup and one way to add. `struct cred` gains `struct netns *net`; 0 means only the machine's list, which is every process today. The pointer is set once, under the credential's lock, and never changes after that (§10.2: one level). The reference count and the rules are guarded by the same leaf lock as the hostname and the view (§8.1).
+
+### 10.2 The calls
+
+- `SYS_UNSHARE` also takes `NS_NET` (4), alone or with the others. The caller moves at once, with an **empty** list: no egress at all. Its children and the agents it starts share the list. euid 0 only. One level: a process that already has one gets `-EPERM`, because a fresh list could otherwise be filled past the old one.
+- `SYS_NET_ALLOW` in a namespace adds to the namespace's list and needs euid 0 there, not the sovereign flag. Outside one it is unchanged: sovereign only, on the machine's list.
+
+### 10.3 The check
+
+A destination must be on the namespace's list **and** pass everything it has to pass today: the capability and the machine's list. A namespace can therefore only take away.
+
+It sits right after the privacy check, ahead of the sovereign bypass, for the reason DDR-802 gives for privacy mode: whoever put the process there said what it may reach, and a flag must not override that. A refusal is audited as `AR_CAP_DENIED`, like the machine list's. Name lookups go through the same function with (resolver, 53), because a query leaves the machine too.
+
+### 10.4 What it does not do
+
+- A connection opened before the call keeps working. It belongs to the one process that opened it.
+- The eight connection slots are still shared by the whole machine, so one namespace can use them all up. Limits are P5.
+- uid 0 inside can add rules, up to the machine's list. A launcher that does not want that starts the program as another user, or with `SYS_NET_ALLOW` filtered out (P1). After P4b, uid 0 of a user namespace cannot.
+- No bandwidth limit, no address or interface of its own.
+
+### 10.5 Gate `smoke-netns` (one pack program, started twice, both with the network capability)
+
+The first instance is an ordinary one; the second, started when the first has ended, is sovereign and runs only W6. They tell themselves apart by asking for a port that is not on the machine's list, which only a sovereign process gets.
+
+The machine's list holds `127.0.0.1:8007`, the kernel's own echo server, and `127.0.0.1:53`, where nothing answers. Both stay inside the machine, so no arm depends on an outside network. A refused lookup returns -1 at once and an allowed one never does, so `dns=1` means "allowed" (it then runs into its 5 s limit).
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| W0 | control: the echo server is reached, a lookup is allowed, an unlisted host is refused | `echo=1 dns=1 other=-1` |
+| W1 | after the call both the echo server and the lookup are refused | `r=0 echo=-1 dns=-1` |
+| W2 | a child adds the echo server; the parent then reaches it | `add=0 echo=1` |
+| W3 | an address only the namespace's list has is still refused | `add=0 other=-1` |
+| W4 | a second call; a rule added by uid 1000 | `again=-1 user=-1` |
+| W5 | a process outside, uid 0 but not sovereign, cannot add rules, as today | `out=-1` |
+| W6 | a sovereign process reaches the echo server, then calls, then does not | `before=1 r=0 after=-1` |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| Q1 | connect does not look at the namespace | W1 `echo` |
+| Q2 | the lookup does not | W1 `dns` |
+| Q3 | a namespace rule is enough by itself | W3 |
+| Q4 | no euid check on adding | W4 `user=0` |
+| Q5 | a new process does not get the namespace | W2 `add=-1` |
+| Q6 | a second call is allowed | W4 `again=0` |
+| Q7 | outside a namespace uid 0 is enough to add a machine rule | W5 `out=0` |
+| Q8 | the check skips sovereign processes | W6 `after=1` |
+
+**Not gated:** agents started from a namespace (they get it through the credential copy that Q5 covers); freeing the last one; a rule added while another thread connects.
+
+### 10.6 Stop-list check
+
+No key, credential, trust root, boot loader, KASLR, workflow or merge setting. The egress policy gets stricter only: no destination becomes reachable that is not today. One gate is added; `smoke-probepack`'s exact count rises by one.
