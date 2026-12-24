@@ -487,7 +487,8 @@ void        sched_steal_counts(uint64_t *local, uint64_t *remote);
  * accounting. Probe-gated; never called on a default boot. */
 void        sched_trace_dump(void);
 
-void        sched_unblock(struct tcb *t);                       /* mark a blocked thread ready */
+int         sched_unblock(struct tcb *t);   /* mark a blocked thread ready; 1 = it waits for this CPU (A11) */
+void        sched_oneshot_preempt(void);    /* DDR-1188 A11: from the timer vector */
 struct tcb *sched_find_pid(uint32_t pid);                       /* DDR-837: live thread by pid, or NULL */
 
 /* DDR-1159 (Fix 3): find a live USER thread by pid and act on it ENTIRELY under

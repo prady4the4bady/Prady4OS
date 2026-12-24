@@ -9543,3 +9543,21 @@ QEMU (TCG) only, not verified on real hardware.
   Mutants R1 to R3.
 - A volume already damaged this way is not repaired. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-24 — DDR-1188 A11: a short sleep on a busy CPU ends on time
+
+- Before: a sleep that ends before the next tick is ended by a one-shot timer,
+  and its thread was only put into the run queue. When another thread was
+  running on that CPU, the sleeper waited for that thread's slice, 10 to 20 ms.
+  This is the mechanism behind arm C's `early_ok=0` failures of
+  `smoke-schedclass` (blocker record #45 7871541853).
+- Now the one-shot's interrupt runs the scheduler when the thread it woke waits
+  for this CPU and the running thread is of the ordinary class. A real-time,
+  deadline or boosted thread keeps the CPU, as before.
+- New arms in `smoke-schedclass`: C3 (2 ms sleeps beside a spinning thread; on
+  the unfixed kernel 0 of 50 were on time) and C4 (a spinning FIFO thread is not
+  interrupted). Mutants OS1 and OS2.
+- Arm C itself, its threshold and every other arm are unchanged.
+- A sleep that ends on the tick itself still waits for the slice, and so does
+  one on a CPU with several busy threads. QEMU (TCG) only, not verified on real
+  hardware.

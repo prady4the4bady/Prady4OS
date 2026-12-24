@@ -724,6 +724,111 @@ static long arm_g(void) {
     return ok;
 }
 
+/* ---- arm C3 (DDR-1188 Amendment 11): a one-shot's wake takes a busy CPU ----
+ * Arm C's sleeps again, with an ordinary thread spinning on the same CPU. The
+ * one-shot fires on time either way; the sleeper must also RUN then. When it
+ * waits for the spinner's slice (2 ticks) instead, each sleep takes about
+ * 20 ms. `spun`: the spinner made progress across the sleeps, so the CPU was
+ * taken, and the spinner gets it back. */
+struct c3_state { volatile long pinned, ready, stop, done; volatile uint64_t n; };
+
+__attribute__((noreturn, force_align_arg_pointer)) static void c3_spinner(long arg) {
+    struct c3_state *s = (struct c3_state *)arg;
+    __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
+    __atomic_store_n(&s->ready, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE))
+        s->n++;
+    __atomic_store_n(&s->done, 1, __ATOMIC_RELEASE);
+    texit();
+}
+
+static void arm_c3(void) {
+    struct c3_state *s = page();
+    spawn(c3_spinner, (long)s);
+    if (!await_eq(&s->ready, 1, 10)) fail("C3 ready");
+    __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
+    long early = 0, slept = 0;
+    uint64_t mn = ~0ull, mx = 0, n0 = s->n, l0 = mono();
+    for (int i = 0; i < C_TRIES; i++) {
+        struct ts req = { 0, (long)C_NS };
+        uint64_t t0 = mono();
+        long rc = nsi(SYS_NANOSLEEP, (long)&req, 0, 0);
+        uint64_t d = mono() - t0;
+        if (rc == 0 && d >= C_NS) {
+            slept++;
+            if (d < C_LATE) early++;
+        }
+        if (d < mn) mn = d;
+        if (d > mx) mx = d;
+    }
+    uint64_t l1 = mono(), n1 = s->n;
+    nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
+    __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
+    long done = await_eq(&s->done, 1, 10);
+    say("[sched] C3 early=%d of %d slept=%d min_us=%d max_us=%d ms=%d spins=%d\n", early,
+        (long)C_TRIES, slept, (long)(mn / 1000), (long)(mx / 1000), (long)((l1 - l0) / MS),
+        (long)(n1 - n0));
+    say("PRADYOS_SCHED_C3 early_ok=%d pin_ok=%d spun=%d\n", (long)(early >= C_MIN),
+        (long)(s->pinned == 2 && done), (long)(n1 > n0));
+}
+
+/* ---- arm C4 (Amendment 11): never from a real-time thread ----
+ * An ordinary thread pinned to the CPU sleeps 2 ms at a time and counts its
+ * wakes. A FIFO thread there sleeps 5 ms, so that the ordinary one is asleep
+ * with a one-shot set, then spins for 40 ms. The one-shot fires during the
+ * spin and makes the ordinary thread ready; it may run only when the FIFO
+ * thread sleeps again. `ran` counts its wakes inside the spins. */
+#define C4_ROUNDS 5
+#define C4_SPIN   (40 * MS)
+
+struct c4_state { volatile long pinned, setok, ready, stop, done, wakes, ran, tail; };
+
+__attribute__((noreturn, force_align_arg_pointer)) static void c4_sleeper(long arg) {
+    struct c4_state *s = (struct c4_state *)arg;
+    __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
+    __atomic_store_n(&s->ready, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE)) {
+        struct ts req = { 0, (long)C_NS };
+        nsi(SYS_NANOSLEEP, (long)&req, 0, 0);
+        __atomic_add_fetch(&s->wakes, 1, __ATOMIC_ACQ_REL);
+    }
+    __atomic_add_fetch(&s->done, 1, __ATOMIC_ACQ_REL);
+    texit();
+}
+
+__attribute__((noreturn, force_align_arg_pointer)) static void c4_fifo(long arg) {
+    struct c4_state *s = (struct c4_state *)arg;
+    __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
+    __atomic_add_fetch(&s->setok, setsched(POL_FIFO, 10) == 0, __ATOMIC_ACQ_REL);
+    for (int i = 0; i < C4_ROUNDS; i++) {
+        struct ts req = { 0, (long)(5 * MS) };
+        long a = __atomic_load_n(&s->wakes, __ATOMIC_ACQUIRE);
+        nsi(SYS_NANOSLEEP, (long)&req, 0, 0);
+        long b = __atomic_load_n(&s->wakes, __ATOMIC_ACQUIRE);
+        uint64_t end = mono() + C4_SPIN;
+        while (mono() < end)
+            __asm__ volatile("pause");
+        s->ran += __atomic_load_n(&s->wakes, __ATOMIC_ACQUIRE) - b;
+        s->tail += b > a;                /* the ordinary thread was live here */
+    }
+    setsched(POL_OTHER, 0);
+    __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&s->done, 1, __ATOMIC_ACQ_REL);
+    texit();
+}
+
+static void arm_c4(void) {
+    struct c4_state *s = page();
+    spawn(c4_sleeper, (long)s);
+    if (!await_eq(&s->ready, 1, 10)) fail("C4 ready");
+    spawn(c4_fifo, (long)s);
+    await_eq(&s->done, 2, 20);
+    say("[sched] C4 ran=%d wakes=%d live=%d of %d done=%d pinned=%d setok=%d\n", s->ran,
+        s->wakes, s->tail, (long)C4_ROUNDS, s->done, s->pinned, s->setok);
+    say("PRADYOS_SCHED_C4 ran=%d live_ok=%d\n", s->ran,
+        (long)(s->done == 2 && s->pinned == 2 && s->setok == 1 && s->tail >= 3));
+}
+
 /* ---- arm H: RES_SCHED (K1) ---- */
 static long find_pid(const char *name) {
     struct { uint32_t pid, ppid, state, flags; char name[16];
@@ -1254,6 +1359,8 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     arm_c();
     arm_m();
     arms_p3();
+    arm_c3();     /* after the boot's own disk self-tests, which load CPUs */
+    arm_c4();
     arms_p4();
     arms_p5();
     arms_p6();

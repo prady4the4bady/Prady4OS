@@ -281,16 +281,19 @@ static void hr_periodic(struct hr_cpu *h) {
     lapic_wr(LAPIC_TIMER_ICR, g_timer_count);
 }
 
-/* Wake every slot whose deadline the clock has reached. lk held. */
-static void hr_expire(struct hr_cpu *h, uint64_t now) {
+/* Wake every slot whose deadline the clock has reached. lk held. Returns 1
+ * when a thread it woke now waits for this CPU (DDR-1188 A11). */
+static int hr_expire(struct hr_cpu *h, uint64_t now) {
+    int here = 0;
     for (int i = 0; i < HR_SLOTS; i++) {
         struct tcb *t = h->slot[i].t;
         if (!t || h->slot[i].dl > now)
             continue;
         h->slot[i].t = 0;
         __atomic_store_n(&h->npend, h->npend - 1, __ATOMIC_RELAXED);
-        futex_kick(t);          /* T3: present under lk, so still in its sleep */
+        here |= futex_kick(t);  /* T3: present under lk, so still in its sleep */
     }
+    return here;
 }
 
 int hrt_arm(struct tcb *t, uint64_t deadline_ns) {
@@ -364,12 +367,12 @@ void hrt_cancel(struct tcb *t) {
 int hrt_irq(void) {
     struct percpu *pc = this_cpu();
     if (!pc || pc->cpu_idx >= LAPIC_MAX_CPUS)
-        return 1;
+        return HRT_TICK;
     struct hr_cpu *h = &g_hr[pc->cpu_idx];
     /* The path every tick takes when nothing is pending: two loads, no lock,
      * no LAPIC write. phase is written only by this CPU, interrupts off. */
     if (h->phase == HR_PERIODIC && !__atomic_load_n(&h->npend, __ATOMIC_RELAXED))
-        return 1;
+        return HRT_TICK;
     uint64_t fl = spin_lock_irqsave(&h->lk);
     if (h->phase == HR_NOHZ) {
         /* DDR-1188 A7 T4: the stop's own interrupt (the bound, or a sleeper's
@@ -378,19 +381,18 @@ int hrt_irq(void) {
          * catches the clock up. */
         uint64_t now = ktime_mono_ns();
         h->last_irq = now;
-        hr_expire(h, now);
+        (void)hr_expire(h, now);        /* the idle loop looks at the queue itself */
         spin_unlock_irqrestore(&h->lk, fl);
-        return 0;
+        return HRT_EARLY;
     }
     uint64_t now = ktime_mono_ns();
     h->last_irq = now;
-    hr_expire(h, now);
-    int tick;
+    int here = hr_expire(h, now), kind;
     if (h->phase == HR_EARLY || (h->phase == HR_TAIL && now + HR_SLACK_NS < h->tick_at)) {
-        tick = 0;                                   /* early, or a stale interrupt */
+        kind = here ? HRT_WOKE : HRT_EARLY;         /* early, or a stale interrupt */
         hr_oneshot(h, now);
     } else {
-        tick = 1;                                   /* periodic tick, or the tail */
+        kind = HRT_TICK;                            /* periodic tick, or the tail */
         uint64_t dl = hr_earliest(h);
         if (dl != ~0ull &&                          /* empty table: back to periodic */
             dl + HR_SPACE_NS < now + HR_TICK_NS) {  /* the next one is before the next tick */
@@ -401,7 +403,7 @@ int hrt_irq(void) {
         }
     }
     spin_unlock_irqrestore(&h->lk, fl);
-    return tick;
+    return kind;
 }
 
 /* ---- DDR-1188 Amendment 7 (C1.5 P6): tickless idle on the APs ----------- */

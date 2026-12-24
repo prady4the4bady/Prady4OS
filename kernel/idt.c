@@ -843,8 +843,12 @@ void isr_dispatch(struct regs *r) {
             if (tp)
                 __atomic_fetch_add(&tp->tirq, 1, __ATOMIC_RELAXED);
         }
-        if (!hrt_irq())                        /* DDR-1188 A3: an early one-shot, */
-            return;                            /* not a tick: no tick work at all  */
+        int hr = hrt_irq();
+        if (hr != HRT_TICK) {                  /* DDR-1188 A3: an early one-shot is */
+            if (hr == HRT_WOKE)                /* not a tick: no tick work at all.  */
+                sched_oneshot_preempt();       /* A11: but its sleeper runs now     */
+            return;
+        }
         struct percpu *pc = this_cpu();
         if (pc && !pc->is_bsp) {
             sched_tick();                      /* AP: preemption only (no global tick) */
