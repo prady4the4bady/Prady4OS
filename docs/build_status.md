@@ -9529,3 +9529,18 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: AHCI disks, and an installed disk that is not the only
   disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-24 — DDR-1200 A4: the RCU test sets a deadline only when its waiters exist
+
+- **Bug in the test, not in the kernel:** `smoke-rcu` arms RE (b), (d) and (f)
+  set one deadline and then created their 80, 33 or 64 threads. On a slow
+  runner all 64 of (f) started after it, and the arm gave up in its setup
+  (`aborted=6`, run 51365252379).
+- **Fix:** the threads are created first and report that they run; then all of
+  them get one deadline, as far ahead as before. If one never runs, the arm
+  aborts as before. No asserted field or bound changes.
+- The shipped kernel is the same file, byte for byte: `kernel.bin` 1,860,176 B,
+  sha256 `2743eb5dff72…` before and after. The test exists only in the
+  `RCU_TORTURE=1` build.
+- Local: `smoke-rcu` passes. U8 (a per-sweep cap of 32) runs again in CI,
+  because its arm is one of the three.
