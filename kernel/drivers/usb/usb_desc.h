@@ -63,5 +63,8 @@ struct usb_config {
  * device sent; `speed` is the port's. */
 int usb_parse_device(const uint8_t *b, uint32_t len, uint32_t speed, struct usb_devinfo *out);
 int usb_parse_config(const uint8_t *b, uint32_t len, uint32_t speed, struct usb_config *out);
+/* The size of endpoint 0 from the first 8 bytes of a device descriptor, or
+ * -USB_BAD_...: at full speed it has to be known before all 18 can be read. */
+int usb_parse_mps0(const uint8_t *b, uint32_t len, uint32_t speed);
 
 #endif

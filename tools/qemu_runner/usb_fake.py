@@ -17,20 +17,35 @@ import time
 
 HELLO, CONNECT, IFINFO, EPINFO, SETCFG, GETCFG, CFGSTAT = 0, 1, 4, 5, 6, 7, 8
 STARTINT, STOPINT, INTSTAT = 15, 16, 17
-CTRL = 100
+CTRL, INT = 100, 103
 OK, STALL = 0, 4
 CAPS = 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6    # connect version, endpoint size, 64-bit ids, 32-bit length
-HIGH = 2                                    # usbredir's number for high speed
+FULL, HIGH = 1, 2                           # usbredir's numbers for the speeds
+KBD, ODD = (3, 1, 1), (255, 0, 0)           # class, subclass, protocol
+NONE, SHIFT, A, B = bytes(8), bytes([2] + [0] * 7), bytes([0, 0, 4] + [0] * 5), bytes([0, 0, 5] + [0] * 5)
+
+
+def device(*interfaces, speed=HIGH, **how):
+    """One interrupt endpoint for each interface: 81, 82, ... How it behaves:
+    mute    answers nothing              stall   refuses all but these requests
+    delay   seconds before each answer   nocfg   refuses GET_CONFIGURATION
+    start   reports each time the endpoint is started, None is a STALL
+    clear   the same, once CLEAR_FEATURE(ENDPOINT_HALT) has come
+    every   seconds between empty reports, without end"""
+    cfg = bytearray(struct.pack("<BBHBBBBB", 9, 2, 0, len(interfaces), 1, 0, 0xA0, 50))
+    for i, f in enumerate(interfaces):
+        cfg += bytes([9, 4, i, 0, 1, *f, 0])
+        if f == KBD:
+            cfg += bytes([9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0])
+        cfg += bytes([7, 5, 0x81 + i, 3, 8, 0, 7])
+    struct.pack_into("<H", cfg, 2, len(cfg))
+    dev = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0, 0, 0, 64, 0x1209, 1, 0x100, 0, 0, 0, 1)
+    return dict(dev=dev, cfg=cfg, speed=speed, interfaces=interfaces, **how)
 
 
 def kbd():
     """A boot keyboard, like QEMU's own usb-kbd."""
-    cfg = bytearray(struct.pack("<BBHBBBBB", 9, 2, 34, 1, 1, 0, 0xA0, 50))
-    cfg += bytes([9, 4, 0, 0, 1, 3, 1, 1, 0])
-    cfg += bytes([9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0])
-    cfg += bytes([7, 5, 0x81, 3, 8, 0, 7])
-    dev = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0, 0, 0, 64, 0x1209, 1, 0x100, 0, 0, 0, 1)
-    return {"dev": dev, "cfg": cfg, "speed": HIGH}
+    return device(KBD)
 
 
 def kbd_shortif():
@@ -50,14 +65,29 @@ def kbd_short():
     return d
 
 
-PROFILES = {"kbd": kbd, "kbd-shortif": kbd_shortif, "kbd-short": kbd_short}
+PROFILES = {
+    "kbd": kbd, "kbd-shortif": kbd_shortif, "kbd-short": kbd_short,
+    # DDR-1235 section 11.3, D1 in port order, then D2 and D3
+    "mute": lambda: device(KBD, mute=1),
+    "stall": lambda: device(KBD, stall=1),
+    "kbd-chatty": lambda: device(KBD, nocfg=1, every=0.01),
+    "kbd-slow": lambda: device(KBD, delay=0.02),
+    "kbd2-late": lambda: device(KBD, KBD, speed=FULL, delay=0.65),
+    "odd-kbd": lambda: device(ODD, KBD),
+    "kbd-full": lambda: device(KBD, speed=FULL),
+    "odd": lambda: device(ODD),
+    "kbd-keys": lambda: device(KBD, start=(A, NONE, B, NONE)),
+    "kbd-halt": lambda: device(KBD, start=(SHIFT, None), clear=(A, NONE, B, NONE)),
+    "kbd-dead": lambda: device(KBD, start=(None,), clear=(None,)),
+}
 
 
 class Device(threading.Thread):
     def __init__(self, log, name, path):
         super().__init__(daemon=True)
         self.log, self.name, self.d = log, name, PROFILES[name]()
-        self.config, self.ids64 = 0, False
+        self.config, self.ids64, self.sending = 0, False, threading.Lock()
+        self.when = "start"
         if os.path.exists(path):
             os.unlink(path)
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -78,7 +108,19 @@ class Device(threading.Thread):
         return b
 
     def send(self, kind, body=b"", ident=0):
-        self.c.sendall(struct.pack("<IIQ" if self.ids64 else "<III", kind, len(body), ident) + body)
+        with self.sending:
+            self.c.sendall(struct.pack("<IIQ" if self.ids64 else "<III", kind, len(body), ident) + body)
+
+    def report(self, ep, r):
+        self.send(INT, struct.pack("<BBH", ep, OK if r else STALL, len(r or b"")) + (r or b""))
+
+    def endless(self, ep):
+        try:
+            while True:
+                self.report(ep, NONE)
+                time.sleep(self.d["every"])
+        except OSError:
+            pass
 
     def run(self):
         self.c, _ = self.listener.accept()
@@ -94,23 +136,33 @@ class Device(threading.Thread):
         _, n, _ = struct.unpack("<III", self.read(12))
         peer = self.read(n)[64:]
         self.ids64 = len(peer) >= 4 and bool(struct.unpack_from("<I", peer)[0] & 1 << 5)
-        one = lambda v: bytes([v]) + bytes(31)
-        self.send(IFINFO, struct.pack("<I", 1) + one(0) + one(3) + one(1) + one(1))
-        kind, size = bytearray([255] * 32), [0] * 32    # OUT endpoints 0 to 15, then IN
+        ifs = self.d["interfaces"]
+        row = lambda v: bytes(v).ljust(32, b"\0")
+        self.send(IFINFO, struct.pack("<I", len(ifs)) + row(range(len(ifs)))
+                  + b"".join(row(f[k] for f in ifs) for k in range(3)))
+        kind, size, owner = bytearray([255] * 32), [0] * 32, bytearray(32)    # OUT 0 to 15, then IN
         kind[0] = kind[16] = 0
         size[0] = size[16] = 64
-        kind[17], size[17] = 3, 8                       # interrupt IN 1
-        self.send(EPINFO, bytes(kind) + bytes([7] * 32) + bytes(32) + struct.pack("<32H", *size))
+        for i in range(len(ifs)):                       # interrupt IN 1, 2, ...
+            kind[17 + i], size[17 + i], owner[17 + i] = 3, 8, i
+        self.send(EPINFO, bytes(kind) + bytes([7] * 32) + bytes(owner) + struct.pack("<32H", *size))
         self.send(CONNECT, struct.pack("<BBBBHHH", self.d["speed"], 0, 0, 0, 0x1209, 1, 0x100))
 
     def answer(self):
         head = "<IIQ" if self.ids64 else "<III"
         kind, n, ident = struct.unpack(head, self.read(struct.calcsize(head)))
         b = self.read(n)
+        if kind in (CTRL, SETCFG, GETCFG):
+            if "mute" in self.d:
+                self.say("no answer to packet type %d" % kind)
+                return
+            time.sleep(self.d.get("delay", 0))
         if kind == CTRL:
             ep, req, rtype, _, val, idx, ln = struct.unpack("<BBBBHHH", b[:10])
             data, status = b"", OK
-            if rtype == 0x80 and req == 6 and val >> 8 in (1, 2):
+            if "stall" in self.d:
+                status = STALL
+            elif rtype == 0x80 and req == 6 and val >> 8 in (1, 2):
                 data = bytes(self.d["dev" if val >> 8 == 1 else "cfg"][:ln])
             elif rtype & 0x80:
                 status = STALL
@@ -118,15 +170,22 @@ class Device(threading.Thread):
                      % (rtype, req, val, ln, len(data), " stall" if status else ""))
             sent = len(data) if rtype & 0x80 else ln
             self.send(CTRL, struct.pack("<BBBBHHH", ep, req, rtype, status, val, idx, sent) + data, ident)
+            if rtype == 0x02 and req == 1:              # CLEAR_FEATURE for an endpoint
+                self.when = "clear"
         elif kind == SETCFG:
             self.config = b[0]
             self.say("configuration %d" % b[0])
             self.send(CFGSTAT, bytes([OK, self.config]), ident)
         elif kind == GETCFG:
-            self.send(CFGSTAT, bytes([OK, self.config]), ident)
+            self.send(CFGSTAT, bytes([STALL if "nocfg" in self.d else OK, self.config]), ident)
         elif kind in (STARTINT, STOPINT):
             self.say("interrupt endpoint %02x %s" % (b[0], "started" if kind == STARTINT else "stopped"))
             self.send(INTSTAT, bytes([OK, b[0]]), ident)
+            if kind == STARTINT:
+                for r in self.d.get(self.when, ()):
+                    self.report(b[0], r)
+                if "every" in self.d:
+                    threading.Thread(target=self.endless, args=(b[0],), daemon=True).start()
         else:
             self.say("not answered: packet type %d" % kind)
 

@@ -92,7 +92,9 @@ static int h1(void) {
     for (uint8_t m = 8; m <= 64; m = (uint8_t)(m * 2)) {
         uint8_t f[] = { DEV(m, 1) };
         CHECK(usb_parse_device(put(f, 18), 18, USB_FULL, dev) == 0 && dev->mps0 == m);
+        CHECK(usb_parse_mps0(put(f, 8), 8, USB_FULL) == m);
     }
+    CHECK(usb_parse_mps0(put(DS, 8), 8, USB_SUPER) == 512);
     where = "interval";
     for (uint32_t sp = USB_FULL; sp <= 5; sp++) {
         for (uint32_t v = 0; v < 256; v++) {
@@ -240,13 +242,26 @@ static int h2(void) {
             bad = 1;
         }
     }
+    static const struct { const char *rule; uint32_t len, at; uint8_t v; int want; } M[] = {
+        { "size 0: 7 bytes",    7, 0, 18, USB_BAD_LEN },
+        { "size 0: bLength 17", 8, 0, 17, USB_BAD_LEN },
+        { "size 0: type",       8, 1, 2,  USB_BAD_TYPE },
+        { "size 0: 9",          8, 7, 9,  USB_BAD_MPS0 },
+    };
+    for (uint32_t k = 0; k < sizeof M / sizeof M[0]; k++) {
+        uint8_t c[8];
+        where = M[k].rule;
+        memcpy(c, D, 8);
+        c[M[k].at] = M[k].v;
+        CHECK(usb_parse_mps0(put(c, M[k].len), M[k].len, USB_FULL) == -M[k].want);
+    }
     where = "total: 4097";
     static uint8_t p[PG + 1];
     memcpy(p, KBD, sizeof KBD);
     p[2] = 1; p[3] = (PG >> 8);
     CHECK(usb_parse_config(put(p, sizeof p), sizeof p, USB_HIGH, cfg) == -USB_BAD_TOTAL);
     if (!bad)
-        printf("[usbdesc] H2 ok rules=%u\n", (unsigned)NBAD + 1);
+        printf("[usbdesc] H2 ok rules=%u\n", (unsigned)(NBAD + sizeof M / sizeof M[0]) + 1);
     return bad;
 }
 
@@ -325,9 +340,14 @@ static int h3(void) {
             for (uint32_t v = 0; v < 256; v++) {
                 b[i] = (uint8_t)v;
                 w_byte = i; w_val = v;
-                for (uint32_t sp = 0; sp < 8; sp++, calls++)
-                    if (usb_parse_device(b, cut, sp, dev) == 0 && (dev->mps0 < 8 || dev->mps0 > 512))
+                for (uint32_t sp = 0; sp < 8; sp++, calls += 2) {
+                    int m = usb_parse_mps0(b, cut, sp);
+                    int r = usb_parse_device(b, cut, sp, dev);
+                    if (r == 0 && (dev->mps0 < 8 || dev->mps0 > 512))
                         bad = 1;
+                    if (m >= 0 ? m < 8 || m > 512 : r == 0)     /* the short answer decides first */
+                        bad = 1;
+                }
             }
             b[i] = old;
         }

@@ -4704,6 +4704,7 @@ static void sched_demo(void) {
     if (!sched_create(blk_test_thread, 0, "blk"))
         kputs("[blk] FAILED to spawn blk_test_thread\r\n");
     sched_start_reaper();                     /* 5b-9: reclaim orphaned zombie procs */
+    xhci_start();                             /* DDR-1235 V1: no USB device holds up the boot */
     /* DDR-964 §5: this is the OPEN-10 spawn. Created BLOCKED so ->arg holds the
      * capability before any CPU can enter fs_test_thread — the cli above masks
      * only the BSP's timer, and the boot log shows 796 cross-CPU steals. A

@@ -381,7 +381,8 @@ static void timer_tick(struct regs *r) {
     sched_tick();
     /* DDR-1167 §4: BSP-only by construction (timer_tick runs on the BSP), the
      * same CPU IRQ1 is routed to -- that is what keeps ps2kbd_feed unlocked
-     * and single-writer. Move either off the BSP and a lock is owed here. */
+     * and single-writer. Move either off the BSP and a lock is owed here.
+     * DDR-1235 V4: does nothing when the controller has its own vector. */
     xhci_poll();
     if ((now % 10u) == 0)         /* NET-B: drive lwIP timers ~every 100 ms */
         net_poll_tick();

@@ -9946,3 +9946,19 @@ QEMU (TCG) only, not verified on real hardware.
 - Default kernel 1,741,456 B, 4,096 B more.
 - Still one device, at boot, on a root port. QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-24 — DDR-1235 P2: the USB device table (`c41-usb`)
+
+- Every connected port is set up now, not only the first. A kernel thread does
+  it after the scheduler has started, so no device holds up the boot.
+- An event ends a request only if it names that request. A request may take 1 s
+  and a device 5 s; a command that a device holds up is aborted.
+- The driver uses the controller's own interrupt (MSI-X vector 51). The clock
+  tick does the work only when the controller has no MSI-X.
+- A STALL is repaired, a halted keyboard releases its keys and goes on, and a
+  device that is given up leaves nothing behind.
+- New gate `smoke-usbdev` (shard 4), arms D1 to D4, with eleven kinds of
+  scripted device. Mutants UT1 to UT14.
+- Default kernel 1,749,648 B, 8,192 B more.
+- No hub yet, and no device that is plugged in later. QEMU (TCG) only, not
+  verified on real hardware.

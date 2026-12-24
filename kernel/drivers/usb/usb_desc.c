@@ -1,4 +1,4 @@
-/* DDR-1235 P1: the USB descriptor parser. The rules are U2 to U6 there. */
+/* DDR-1235: the USB descriptor parser. The rules are U2 to U6 and V9 there. */
 #include "usb_desc.h"
 
 #define DT_DEVICE    1u
@@ -10,8 +10,8 @@ static uint16_t le16(const uint8_t *p) {
     return (uint16_t)(p[0] | (p[1] << 8));
 }
 
-int usb_parse_device(const uint8_t *b, uint32_t len, uint32_t speed, struct usb_devinfo *out) {
-    if (len < 18 || b[0] != 18)
+int usb_parse_mps0(const uint8_t *b, uint32_t len, uint32_t speed) {
+    if (len < 8 || b[0] != 18)
         return -USB_BAD_LEN;
     if (b[1] != DT_DEVICE)
         return -USB_BAD_TYPE;
@@ -22,13 +22,22 @@ int usb_parse_device(const uint8_t *b, uint32_t len, uint32_t speed, struct usb_
            : speed >= USB_SUPER && m == 9;           /* an exponent: 512 bytes */
     if (!ok)
         return -USB_BAD_MPS0;
+    return speed >= USB_SUPER ? 512 : m;
+}
+
+int usb_parse_device(const uint8_t *b, uint32_t len, uint32_t speed, struct usb_devinfo *out) {
+    if (len < 18)
+        return -USB_BAD_LEN;
+    int mps0 = usb_parse_mps0(b, len, speed);
+    if (mps0 < 0)
+        return mps0;
     if (!b[17])
         return -USB_BAD_NCFG;
     out->bcd   = le16(b + 2);
     out->cls   = b[4];
     out->sub   = b[5];
     out->proto = b[6];
-    out->mps0  = speed >= USB_SUPER ? 512 : m;
+    out->mps0  = (uint16_t)mps0;
     out->vid   = le16(b + 8);
     out->pid   = le16(b + 10);
     out->n_cfg = b[17];

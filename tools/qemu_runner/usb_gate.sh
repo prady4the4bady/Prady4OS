@@ -2,9 +2,10 @@
 # DDR-1235: one boot with the USB devices that a gate names.
 #   usb_gate.sh <arm> <image> "<device> ..." "<required lines>" ["<forbidden lines>"]
 # A device is one of QEMU's own (usb-mouse) or fake:<profile>, played by
-# usb_fake.py. The driver sets devices up before "NEXUS: starting scheduler" and
-# at no other time. So the boot may stop at that line, and a forbidden line that
-# is not in the log then would not have come later.
+# usb_fake.py. QEMU_USB_HC names another controller than qemu-xhci. The driver
+# sets devices up before "[xhci] scan done" and at no other time. So the boot may
+# stop at that line, and a forbidden hid-armed that is not in the log then would
+# not have come later.
 set -uo pipefail
 arm=$1 img=$2 devs=$3 want=$4 never=${5:-}
 cd "$(dirname "$0")/../.." || exit 2
@@ -35,7 +36,7 @@ fi
 
 bad=0
 SERIAL_LOG=$PWD/$base.log KEEP_SERIAL=1 TIMEOUT_S=${TIMEOUT_S:-90} QEMU_USB="$args" \
-EXTRA_SENTINEL="$want"$'\n'"NEXUS: starting scheduler" \
+EXTRA_SENTINEL="$want"$'\n'"[xhci] scan done" \
     bash tools/qemu_runner/boot_test.sh "$img" > "$base.out" 2>&1 || bad=1
 # boot_test.sh renames the capture of a boot that failed.
 [ -e "$base.log" ] || mv "$base".log.fail-* "$base.log" 2>/dev/null

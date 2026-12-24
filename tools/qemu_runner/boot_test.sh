@@ -378,7 +378,7 @@ if [ -n "${QEMU_XHCI:-}" ]; then
 fi
 # DDR-1235: xHCI with the devices a gate names, as QEMU arguments (usb_gate.sh).
 if [ -n "${QEMU_USB:-}" ]; then
-    read -ra XHCIDEV <<< "-device qemu-xhci,id=xhci $QEMU_USB"
+    read -ra XHCIDEV <<< "-device ${QEMU_USB_HC:-qemu-xhci},id=xhci $QEMU_USB"
 fi
 if [ -n "${QEMU_NVME:-}" ]; then
     NVMEDEV=(-drive if=none,format=raw,file=build/nvme.img,id=nvm
