@@ -174,7 +174,6 @@ int vmm_cow_fault(uint64_t cr3, uint64_t fault_va) {
          * the new one, and before our reference to the old one is given up. */
         *pte = ((uint64_t)(uintptr_t)copy & PG_ADDR) | (e & ~PG_ADDR);
         invlpg(va);
-        tlb_shoot(cr3, va, 1);
         pmm_free_page(frame);                     /* drop this AS's reference */
         frame = (uint64_t)(uintptr_t)copy & PG_ADDR;
     }
