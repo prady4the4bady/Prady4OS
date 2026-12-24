@@ -56,7 +56,7 @@ At run time a canary costs a load and a store when a function starts and a load 
 
 **The flag.** `-fsanitize=kcfi`, in the same two places. The compiler writes a number made from the function's type in front of each function. Before an indirect call it compares the number at the target with the one that the call expects, and executes `ud2` if they differ. A pointer into the middle of a function, or to data, fails as well.
 
-**The table.** The compiler lists the address of every such `ud2` in `.kcfi_traps`. The linker script puts it into `.rodata`. When `ud2` faults in ring 0, the panic looks the address up and says `[cfi] indirect call refused, target=...`. It reads the target from the register that the instruction before the `ud2` names.
+**The table.** The compiler lists the address of every such `ud2` in `.kcfi_traps`. The linker script puts it into `.rodata`. When `ud2` faults in ring 0, the panic looks the address up and says `[cfi] indirect call refused, target=...`. It reads the target from the register that the compare names. The compare is 6 bytes in front of the `ud2` in lwIP and 10 in the kernel, which is not optimised and has the long form of the jump between them.
 
 **Wrong types that exist today.** A scan with `-Wcast-function-type-strict` over the kernel's 102 C files found no cast to another function type. It does not see casts through `void *`. A comparison on the built file covers those: the compiler puts the type number in front of each function, and every check contains the number it expects. Of the 339 C functions whose address is taken, in the kernel and in lwIP, 338 have at least one call site that expects their type. The other one is `smp_ap_entry`, which assembly jumps to. This cannot show that a pointer reaches only call sites of its own type. A boot shows that for the paths it takes, and a wrong type found later is corrected in the code, not exempted.
 
@@ -87,7 +87,7 @@ musl already has what canaries need. It takes the value from 16 random bytes tha
 | C | `PRADYOS_CFI_C ok=1 .` | a call through a pointer of the right type works |
 | D | `PRADYOS_CFI_D hit=1 vec=6 table=1 who=1 ran=0 .` | a call to a function of another type is refused before it runs, at an address in the table, and the code that the panic uses names that function |
 | E | `PRADYOS_CFI_E hit=1 ran=0 .` | a call four bytes into a function of the right type is refused. Made only if D was refused, because without the check it would crash |
-| T | host, on `kernel.elf` | every indirect call or jump follows a check of the same register, except those named in §5; and there are at least as many checks as when the step merges, less 10% |
+| T | host, on `kernel.elf` | every indirect call or jump follows a check of the same register, except those named in §5; each check has one of the two forms that the panic can read; and there are at least as many as when the step merges, less 10% |
 
 `src=` is `tsc` because the gate runs QEMU's default CPU. F and G (P3) are defined with P3's list of programs.
 
@@ -106,7 +106,7 @@ musl already has what canaries need. It takes the value from 16 random bytes tha
 | CF3 | the table is not read | D `table=0` |
 | CF4 | the panic reads the wrong register | D `who=0` |
 
-Not gated: that the value differs from one boot to the next, because one boot cannot show it; the text of the panic lines, because the arms resume instead of panicking; the target when it is in a register other than RAX, which only calls inside lwIP use; and that no wrong type is left on a path that no gate runs.
+Not gated: that the value differs from one boot to the next, because one boot cannot show it; the text of the panic lines, because the arms resume instead of panicking; the target of a check in the short form or with a register other than RAX, which only lwIP has; and that no wrong type is left on a path that no gate runs.
 
 ## 8. Limits
 
