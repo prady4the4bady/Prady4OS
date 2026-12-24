@@ -769,7 +769,6 @@ int swap_user_range_ok_locked(struct mm *mm, uint64_t cr3, uint64_t va,
     /* DDR-1228 D1. A copy may reclaim memory; rc_hold keeps this mm's own
      * pages, the rest of the range included, out of it. */
     __atomic_add_fetch(&mm->rc_hold, 1, __ATOMIC_ACQ_REL);
-    vmm_cow_break_range(cr3, va, len);
     __atomic_sub_fetch(&mm->rc_hold, 1, __ATOMIC_ACQ_REL);
     return vmm_user_range_ok(cr3, va, len, 1);
 }
