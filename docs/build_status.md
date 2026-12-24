@@ -9679,3 +9679,14 @@ QEMU (TCG) only, not verified on real hardware.
 - Limit: FAT32 stores no owners, and ext4's directories are not checked.
 - `smoke-dac` arm D20; mutants A17 (no check) and A18 (search instead of
   read). Never on `dev/phase1`. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1222 Amendment 7: a task with an undo log keeps its ids
+
+- The undo of a rejected task (DDR-1171) removes the files it created with the
+  ids the task has at the end. A task that had changed them could no longer
+  remove its files: on the kernel before this, `undone=0 failed=1` and the
+  rejected file stayed. `SYS_SETRESUID`, `SYS_SETRESGID` and `SYS_SETGROUPS`
+  now answer `-EPERM` for such a task.
+- `smoke-rollback`: the undo task's line ends with `ids=3`. Mutant A19 (no
+  check). Never on `dev/phase1`, which has no user ids. QEMU (TCG) only, not
+  verified on real hardware.
