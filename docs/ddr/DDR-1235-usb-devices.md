@@ -122,7 +122,7 @@ The adjusted total in H3 is needed: a set that is only cut is refused by U3, bef
 
 **P3, mouse.** In full in section 12.
 
-**P4, hubs.** USB 2.0 hubs, 5 levels, at most 15 ports each (the limit of the route string). Port power, reset and speed through class requests. The transaction translator fields are set for slow devices behind a high-speed hub.
+**P4, hubs.** In full in section 13.
 
 **P5, mass storage.** Bulk-only transport with the SCSI command set, unit 0, sectors of 512 bytes. Every status block is checked (signature, tag, remainder). A failed command goes through the reset recovery of the standard, and then gives an I/O error, not a hang. A flush reaches the stick as SYNCHRONIZE CACHE. USB disks are added after the scan of the PCI bus and carry a removable flag. The boot chooses its disks by position (`main.c`), and that must not change because a stick is plugged in.
 
@@ -282,4 +282,80 @@ The values of O1 to O5, and what MO1 to MO5 and MO8 change, were checked on the 
 
 - No acceleration, and no buttons beyond the third.
 - A mouse that has no boot protocol (subclass 0) is not driven.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 13. Amendment 3: P4, hubs
+
+### 13.1 What there is
+
+A hub gets an address and a configuration, and then `no-driver class=9`. Nothing behind it is ever seen. That includes every keyboard in a monitor or a docking station, and the last devices of a full QEMU controller, which puts a hub of its own in front of its last free port.
+
+### 13.2 Decisions
+
+**W1. Which hubs.** An interface of class 9 on a full or high-speed device. Up to 5 hubs may lie between a device and its root port, as USB 2.0 allows. A sixth gets `no-driver`. A device that is a hub gets no other driver. A SuperSpeed hub is not driven (section 9).
+
+**W2. The descriptor.** GET_DESCRIPTOR type 0x29 after the configuration is set. It must have at least 7 bytes, name that type and at least one port. Anything else is reason 27. Ports above 15 are not used: one digit of the route that the controller needs cannot name them. The interrupt endpoint of the hub is not used, because devices are looked for only once (section 9).
+
+**W3. The order.** First all root ports, then the hubs, those nearest to a root port first. So a device in a socket of the machine never waits for one behind a hub. In one scan at most 64 devices are tried: a hub can claim devices without end, and each may take its 5 s. Then the scan stops: `[xhci] scan stopped tried=64`.
+
+**W4. One port.** SET_FEATURE(PORT_POWER) for every port, then the time that the hub names for its power, then the 100 ms of section 11. A port that reports a connection is reset with SET_FEATURE(PORT_RESET). The driver asks every 10 ms, for at most 1 s, whether the reset is over, and clears that mark. The port must then be enabled. The speed comes from its status: low, full or high. High speed behind a full-speed hub is impossible and refused. From here on all rules of section 11 hold, with the same 5 s for a device from its port reset on.
+
+**W5. What the controller must know.** For every device the route, one digit for each hub on the way, and the root port. For a hub also that it is one, its number of ports and, at high speed, the think time of its translator. For a low or full-speed device behind a high-speed hub the slot and the port of that hub. If full-speed hubs lie between, it is still the high-speed hub that counts. All of it is arithmetic over a few numbers, so it is in a file of its own, `usb_hub.c`, which the build host tests.
+
+**W6. A hub that fails.** Any request to a hub that fails after its setup closes the tree behind its root port: no hub there is asked again and no more devices are set up. What works there goes on. The reason is a device that is to be switched off and cannot be: it may still answer to its address or, before it has one, to address 0, and the next device would then share it. One line: `[xhci] port=<hub> hub failed reason=<r>`.
+
+**W7. Switching off.** As in V8, but for a device behind a hub the port is switched off first, with CLEAR_FEATURE(PORT_ENABLE), and Disable Slot comes after that. If the hub does not confirm, the slot and the pages are kept.
+
+**W8. Names.** A device behind a hub is named by its path: `port=5.2.1` is port 1 of the hub at port 2 of the hub at root port 5. The names of devices at a root port do not change. The line about a port reset now ends with the speed.
+
+| Reason | Meaning |
+|---|---|
+| 27 | the hub descriptor is wrong |
+
+### 13.3 Gate `smoke-usbhub`
+
+QEMU's hub is real enough to carry real devices, but it never fails and has full speed only. `usb_fake.py` gets hubs that misbehave. Behind them QEMU knows no device, so a device that such a hub claims ends with reason 24. That is enough to see how far the driver came. The machine's firmware uses hubs too, before the kernel does. So a scripted hub forgets the state of its ports on a reset, as a real one does, and the gate looks only at requests after the last reset.
+
+On the build host, `tools/ci/usb_hub_test.c`:
+
+| Arm | What | Required |
+|---|---|---|
+| N1 | descriptors: QEMU's, one of a high-speed hub, one with 255 ports; every length below 7 at the end of a page; wrong type, wrong length field, no port | the numbers of ports, power time and think time, or reason 27 |
+| N2 | port status words | low, full, high; none for high speed behind full speed |
+| N3 | twelve places, with the three words worked out by hand from xHCI section 6.2.2: at a root port, behind one and two hubs of each speed, behind five, and the hubs themselves | the words; no sixth level |
+
+Boots:
+
+| Arm | Devices | Required |
+|---|---|---|
+| T1 | five QEMU hubs in a chain, at 5, 5.2, 5.2.3, 5.2.3.4 and 5.2.3.4.1. A mouse at 5.1, a scripted low-speed keyboard at 5.3, QEMU's keyboard at 5.2.3.4.1.2, and a sixth hub, scripted, at 5.2.3.4.1.1 | all three input devices armed, speed 2 for the slow one, the fourth report of the last keyboard after two keys; `no-driver class=9` for the sixth hub; the exact number of pages |
+| T2 | scripted hubs with (5) no port, (6) a wrong type, (7) 6 bytes, (8) a STALL for the descriptor. (9) 255 ports and a device at port 15 and at port 16, which shows up 400 ms after the port gets power; the hub names that time. (10) port 1 never ends its reset, port 2 is not enabled after it, port 3 has a device. (11) a keyboard | 5 to 7: reason 27. 8: reason 21. 9.15, 10.3: reason 24, and the driver has switched 9.15 off. 10.1, 10.2: reason 23. 11: keyboard. Nothing about 9.16 |
+| T3 | five scripted hubs that claim a device at each of 15 ports, and a keyboard at root port 10 | the keyboard is armed before the first device behind a hub is tried; 64 tries, then the scan stops |
+| T4 | (5) a QEMU hub with a keyboard at 5.1, a scripted hub at 5.2 that never answers when its port 1 is to be switched off, and a QEMU hub with a mouse at 5.3. (6) a QEMU hub with a mouse | `port=5.2 hub failed reason=20`; the slot and its three pages are kept; nothing about 5.3.1; the keyboard at 5.1 still types; the mouse at 6.1 works |
+
+Today all four are red, because no hub is driven.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| HU1 | the digits of the route in the wrong order | N3, T1 (from the third level on) |
+| HU2 | a sixth hub is accepted | N3, T1 |
+| HU3 | the ports get no power | T2, T3, T4 |
+| HU4 | the time that the hub names for its power is not waited for | T2 (9.15) |
+| HU5 | a device behind a hub is not reset | T1, T2 (9.15, 10.3), T3, T4 |
+| HU6 | a port that is not enabled is used | T2 (10.2) |
+| HU7 | ports above 15 are looked at | N1, T2 (port 9) |
+| HU8 | the translator is always the nearest hub | N3 |
+| HU9 | a hub is searched as soon as it is set up | T3 (order) |
+| HU10 | no limit of 64 | T3 |
+| HU11 | a hub that failed is asked again | T4 (5.3.1) |
+| HU12 | the slot is given back although the port could not be switched off | T4 (pages) |
+| HU13 | the port behind a hub is not switched off | T2 (9.15), T4 |
+| HU14 | the low-speed mark is ignored | N2, T1 |
+
+**Not gated:** that the driver hands the hub's own words to the controller, and what the controller does with them and with the translator words: QEMU reads only the route. High-speed hubs with real devices behind them, because QEMU has none.
+
+### 13.4 Limits, in addition to sections 9, 11.4 and 12.4
+
+- A hub with several translators is used as if it had one, which is its default setting.
+- Over-current is not handled. A port that switches itself off stays off.
 - QEMU (TCG) only, not verified on real hardware.
