@@ -929,8 +929,8 @@ What kept CPU 2 busy: the boot's own SFS self-tests, a kernel thread that uses i
 - Every other wake (futex, I/O, the tick's sweep) keeps its rule.
 - The cost is bounded by T4 and T5: at most 1,000 one-shots per thread per second, and 50 us between two on one CPU. Each can cost one switch.
 
-**I17. Gate.** `smoke-schedclass`, two arms after the real-time arms, when the boot's self-tests are over. This is their final form (I20 says what changed):
-- **C3:** an ordinary thread spins on CPU 2 while arm C's 50 sleeps run there. `PRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1 tick_ok=1`: at least 25 sleeps end within 4 ms (arm C's threshold), the spinner made progress, and at most 5 of the 50 one-shots found their sleeper awake already (I23).
+**I17. Gate.** `smoke-schedclass`, two arms after the real-time arms, when the boot's self-tests are over. This is their final form (I20 and I24 say what changed):
+- **C3:** an ordinary thread spins on CPU 2 while arm C's 50 sleeps run there. `PRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1 tick_ok=1 paid_ok=1`: at least 25 sleeps end within 4 ms (arm C's threshold), the spinner made progress, at most 5 of the 50 one-shots found their sleeper awake already (I23), and at least half of the time that passed was charged to a thread (I24).
 - **C4:** an ordinary thread and two FIFO threads of one priority are pinned to CPU 2. In each round the ordinary thread signals the first FIFO thread just before it sleeps for 2 ms. That one wakes the second, which then waits behind it, and spins for 15 ms, so the sleeper's one-shot fires in the spin. The arm goes on until five spins had such a wake, at most 60 rounds. `PRADYOS_SCHED_C4 ran=0 rot=0 shots=5 live_ok=1`: neither the ordinary thread (`ran`) nor the second FIFO thread (`rot`) ran inside a spin, and the second ran once after each. The 10 ms between two spins keep the FIFO threads below the real-time limit of 19 in 20 ticks (S4). Past it an ordinary thread would rightly run.
 
 | Mutant | Change | Red on |
@@ -938,6 +938,7 @@ What kept CPU 2 busy: the boot's own SFS self-tests, a kernel thread that uses i
 | OS1 | `isr_dispatch` ignores `HRT_WOKE` (the kernel before I15) | C3 `early_ok=0` |
 | OS2 | `sched_oneshot_preempt` does not look at the current thread's class | C4 `rot` above 0 |
 | OS3 | the tick timeout is `rem / 10 ms + 1` again (the kernel before I22) | C3 `tick_ok=0` |
+| OS4 | `sched_oneshot_preempt` does not charge the thread it displaces (the kernel before I24) | C3 `paid_ok=0` |
 
 C4 first had one FIFO thread, and OS2 passed it (local boot, `ran=0`): the picker takes the highest priority, so it chose the same thread again. The class check shows only when a second thread of that priority waits, because `schedule` puts the running thread at the end of its level.
 
@@ -969,9 +970,22 @@ How many sleeps are late depends on the boot. After a late sleep the next one st
 
 **I22. The change.** When a one-shot is armed, the tick timeout is one tick longer, `rem / 10 ms + 2`. It then always lies after the deadline and is only a backstop.
 - A sleep without a one-shot (T4: budget spent, or table full) keeps `+ 1`, because there the tick ends the sleep.
-- The cost: if a one-shot is ever lost, that sleep ends up to 20 ms after its deadline instead of up to 10.
+- The cost: if a one-shot is ever lost, the timeout behind it expires up to 20 ms after the deadline instead of up to 10. That is when the sleeper becomes ready. How long it then waits for the CPU is not part of either number.
 - Arm L1 (A7) uses the backstop to make C12b red. A later backstop only makes C12b's sleeps later.
 
 **I23. Two counters per CPU.** `woke`: one-shots after which a woken thread waited for this CPU. `queued`: due one-shots whose thread was awake already and waiting. Operation 7 of `SYS_SCHED_CPU` returns them as indexes 4 and 5; it answers only in the test boot, as before. C3 and C4 use them, and arm C prints them as data.
+
+**I24. The displaced thread pays for its time.** Found by CodeRabbit on #251, before the merge.
+1. The picker takes the ordinary thread with the smallest `dbg_vruntime`. `sched_charge_elapsed` adds the time since the thread was dispatched or last charged. The tick, `yield` and `sched_block` call it.
+2. I15's switch did not call it. The next dispatch of the displaced thread sets its start stamp again (`rq_pop`), so its time since the last charge was lost.
+3. Beside a thread that sleeps for 2 ms at a time, a busy thread is displaced about every 2 ms. Only the piece that a tick falls into was charged, and only up to the tick: about 1 ms in 10. Its `dbg_vruntime` then stays too small, and it gets more than its share against other ordinary threads.
+
+The change: `sched_oneshot_preempt` charges the current thread before it switches. The slice still counts ticks only, so the thread keeps the rest of it (I15).
+
+The gate: in the test boot the kernel adds up, for each CPU, the cycles charged to the threads pinned to it. Both of C3's threads are. Operation 7 returns the sum as index 6. C3 compares it with the time-stamp counter over its 50 sleeps, on the same CPU. Half is the threshold: the fixed kernel should charge nearly all of the time and OS4 a tenth to a fifth.
+
+Two older gaps in the same accounting, not changed here. No failure is known from either:
+- A thread that blocks through `sched_block_on` or `sched_block_timeout` is not charged for its time since the last charge.
+- A thread that another CPU takes from the queue (`steal_pass`) keeps its old start stamp, so its next charge includes time it spent waiting. A pinned thread is never taken, so the counter above is not affected.
 
 QEMU (TCG) only, not verified on real hardware.
