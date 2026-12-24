@@ -230,6 +230,8 @@ struct hr_cpu {
     uint64_t   tick_at;     /* one-shot phases: mono time of the tick boundary */
     uint64_t   target;      /* one-shot phases: mono time the count runs to    */
     uint64_t   last_irq;    /* mono time of the last timer interrupt here      */
+    uint64_t   woke;        /* A11 I23: one-shots whose thread then waited for us */
+    uint64_t   queued;      /* A11 I23: due, but the thread was awake and waiting */
     uint64_t   nohz_t0;     /* HR_NOHZ: mono time the tick was stopped (A7 T4) */
     struct { struct tcb *t; uint64_t dl; } slot[HR_SLOTS];
 };
@@ -291,6 +293,8 @@ static int hr_expire(struct hr_cpu *h, uint64_t now) {
             continue;
         h->slot[i].t = 0;
         __atomic_store_n(&h->npend, h->npend - 1, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == THREAD_READY)
+            __atomic_store_n(&h->queued, h->queued + 1, __ATOMIC_RELAXED);
         here |= futex_kick(t);  /* T3: present under lk, so still in its sleep */
     }
     return here;
@@ -390,6 +394,8 @@ int hrt_irq(void) {
     int here = hr_expire(h, now), kind;
     if (h->phase == HR_EARLY || (h->phase == HR_TAIL && now + HR_SLACK_NS < h->tick_at)) {
         kind = here ? HRT_WOKE : HRT_EARLY;         /* early, or a stale interrupt */
+        if (here)
+            __atomic_store_n(&h->woke, h->woke + 1, __ATOMIC_RELAXED);
         hr_oneshot(h, now);
     } else {
         kind = HRT_TICK;                            /* periodic tick, or the tail */
@@ -404,6 +410,12 @@ int hrt_irq(void) {
     }
     spin_unlock_irqrestore(&h->lk, fl);
     return kind;
+}
+
+uint64_t hrt_stat(uint32_t cpu, int queued) {
+    if (cpu >= LAPIC_MAX_CPUS)
+        return 0;
+    return __atomic_load_n(queued ? &g_hr[cpu].queued : &g_hr[cpu].woke, __ATOMIC_RELAXED);
 }
 
 /* ---- DDR-1188 Amendment 7 (C1.5 P6): tickless idle on the APs ----------- */

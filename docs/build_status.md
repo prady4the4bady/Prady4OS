@@ -9594,10 +9594,16 @@ QEMU (TCG) only, not verified on real hardware.
 - Now the one-shot's interrupt runs the scheduler when the thread it woke waits
   for this CPU and the running thread is of the ordinary class. A real-time,
   deadline or boosted thread keeps the CPU, as before.
+- A second cause, found when mutant OS2 survived in CI: the tick timeout that
+  backs the one-shot up could fire before the deadline. The sleeper was then
+  awake and queued, and the one-shot asked for no switch. That timeout is now
+  one tick longer. Locally 49 and 50 of 50 sleeps beside a busy thread are on
+  time, 32 and 38 without it.
 - New arms in `smoke-schedclass`: C3 (2 ms sleeps beside a spinning thread; on
   the unfixed kernel 0 of 50 were on time) and C4 (a spinning FIFO thread is
   interrupted neither for an ordinary thread nor for another FIFO thread of its
-  own priority). Mutants OS1 and OS2.
+  own priority; it runs until five spins had a one-shot wake). Two counters per
+  CPU, readable only in the test boot, support them. Mutants OS1 to OS3.
 - Arm C itself, its threshold and every other arm are unchanged.
 - A sleep that ends on the tick itself still waits for the slice, and so does
   one on a CPU with several busy threads. QEMU (TCG) only, not verified on real

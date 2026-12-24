@@ -400,6 +400,7 @@ static void arm_c(void) {
     long pinned = pin(C_CPU);
     /* A10 I9: CPU 2's timer interrupts and tickless stops across the loop. */
     long ci0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 0);
+    long cw0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 4), cq0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 5);
     long cs0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 1), cr0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 2);
     uint64_t ct0 = mono();
     for (int i = 0; i < C_TRIES; i++) {
@@ -421,13 +422,14 @@ static void arm_c(void) {
     }
     uint64_t ct1 = mono();
     long ci1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 0);
+    long cw1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 4), cq1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 5);
     long cs1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 1), cr1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 2);
     nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
     say("[sched] C early=%d of %d slept=%d nowall=%d\n", early, (long)C_TRIES, slept, nowall);
     say("[sched] C min_us=%d max_us=%d ms4=%d,%d,%d,%d\n", (long)(mn / 1000), (long)(mx / 1000),
         hb[0], hb[1], hb[2], hb[3]);
-    say("[sched] C2 ms=%d tirq=%d nzstop=%d nzrefuse=%d\n",    /* A10 I9: data only */
-        (long)((ct1 - ct0) / MS), ci1 - ci0, cs1 - cs0, cr1 - cr0);
+    say("[sched] C2 ms=%d tirq=%d nzstop=%d nzrefuse=%d woke=%d queued=%d\n",    /* A10 I9: data only */
+        (long)((ct1 - ct0) / MS), ci1 - ci0, cs1 - cs0, cr1 - cr0, cw1 - cw0, cq1 - cq0);
     say("PRADYOS_SCHED_C early_ok=%d pin_ok=%d\n", (long)(early >= C_MIN), pinned);
 }
 
@@ -729,7 +731,10 @@ static long arm_g(void) {
  * one-shot fires on time either way; the sleeper must also RUN then. When it
  * waits for the spinner's slice (2 ticks) instead, each sleep takes about
  * 20 ms. `spun`: the spinner made progress across the sleeps, so the CPU was
- * taken, and the spinner gets it back. */
+ * taken, and the spinner gets it back. `tick_ok`: hardly any one-shot found
+ * its sleeper awake already. When the tick timeout behind the one-shot comes
+ * before the deadline, that happens to 10 or more of the 50. */
+#define C3_TICK  5
 struct c3_state { volatile long pinned, ready, stop, done; volatile uint64_t n; };
 
 __attribute__((noreturn, force_align_arg_pointer)) static void c3_spinner(long arg) {
@@ -748,6 +753,7 @@ static void arm_c3(void) {
     if (!await_eq(&s->ready, 1, 10)) fail("C3 ready");
     __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
     long early = 0, slept = 0;
+    long q0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 5);
     uint64_t mn = ~0ull, mx = 0, n0 = s->n, l0 = mono();
     for (int i = 0; i < C_TRIES; i++) {
         struct ts req = { 0, (long)C_NS };
@@ -762,36 +768,55 @@ static void arm_c3(void) {
         if (d > mx) mx = d;
     }
     uint64_t l1 = mono(), n1 = s->n;
+    long q1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 5);
     nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
     __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
     long done = await_eq(&s->done, 1, 10);
-    say("[sched] C3 early=%d of %d slept=%d min_us=%d max_us=%d ms=%d spins=%d\n", early,
+    say("[sched] C3 early=%d of %d slept=%d min_us=%d max_us=%d ms=%d spins=%d queued=%d\n", early,
         (long)C_TRIES, slept, (long)(mn / 1000), (long)(mx / 1000), (long)((l1 - l0) / MS),
-        (long)(n1 - n0));
-    say("PRADYOS_SCHED_C3 early_ok=%d pin_ok=%d spun=%d\n", (long)(early >= C_MIN),
-        (long)(s->pinned == 2 && done), (long)(n1 > n0));
+        (long)(n1 - n0), q1 - q0);
+    say("PRADYOS_SCHED_C3 early_ok=%d pin_ok=%d spun=%d tick_ok=%d\n", (long)(early >= C_MIN),
+        (long)(s->pinned == 2 && done), (long)(n1 > n0), (long)(q1 - q0 <= C3_TICK));
 }
 
 /* ---- arm C4 (Amendment 11): never from a real-time thread ----
- * An ordinary thread pinned to the CPU sleeps 2 ms at a time and counts its
- * wakes. A FIFO thread there sleeps 5 ms, so that the ordinary one is asleep
- * with a one-shot set, wakes a second FIFO thread of its own priority, which
- * then waits behind it, and spins for 40 ms. The one-shot fires during the
- * spin. The ordinary thread and the second FIFO thread may run only when the
- * first sleeps again: `ran` and `rot` count their runs inside the spins. With
- * one FIFO thread a wrong switch would not show, because the scheduler picks
- * the highest priority, the same thread again. */
-#define C4_ROUNDS 5
-#define C4_SPIN   (40 * MS)
+ * An ordinary thread pinned to the CPU sleeps 2 ms at a time. In each round a
+ * FIFO thread there asks for a signal, which the ordinary one gives just before
+ * a sleep, so its one-shot is set when the FIFO thread gets the CPU. The FIFO
+ * thread wakes a second one of its own priority, which then waits behind it,
+ * and spins for 15 ms. The one-shot fires in the spin. The other two may run
+ * only when the first sleeps again: `ran` and `rot` count their runs inside the
+ * spins. With one FIFO thread a wrong switch would not show, because the
+ * scheduler picks the highest priority, the same thread again.
+ * A spin in which no one-shot woke the ordinary thread shows nothing. The
+ * kernel counts those wakes, and the arm goes on until C4_SHOTS spins had one.
+ * The 10 ms gaps keep the FIFO threads well below the real-time limit of 19 in
+ * 20 ticks; past it an ordinary thread would rightly run in a spin. */
+#define C4_SHOTS  5
+#define C4_ROUNDS 60
+#define C4_SPIN   (15 * MS)
+#define C4_GAP    (10 * MS)
 
-struct c4_state { volatile long pinned, setok, ready, stop, done, wakes, ran, tail, go, second, rot; };
+struct c4_state {
+    volatile long pinned, setok, ready, stop, done;
+    volatile long want, armed;      /* round asked for, round signalled        */
+    volatile long go, second;       /* wakes of the second FIFO thread, its runs */
+    volatile long wakes, ran, rot, shots, rounds;
+};
 
 __attribute__((noreturn, force_align_arg_pointer)) static void c4_sleeper(long arg) {
     struct c4_state *s = (struct c4_state *)arg;
+    long last = 0;
     __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
     __atomic_add_fetch(&s->ready, 1, __ATOMIC_ACQ_REL);
     while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE)) {
         struct ts req = { 0, (long)C_NS };
+        long w = __atomic_load_n(&s->want, __ATOMIC_ACQUIRE);
+        if (w != last) {
+            last = w;
+            __atomic_store_n(&s->armed, w, __ATOMIC_RELEASE);
+            fx_wake(&s->armed);          /* the FIFO thread runs once we sleep */
+        }
         nsi(SYS_NANOSLEEP, (long)&req, 0, 0);
         __atomic_add_fetch(&s->wakes, 1, __ATOMIC_ACQ_REL);
     }
@@ -804,9 +829,11 @@ __attribute__((noreturn, force_align_arg_pointer)) static void c4_second(long ar
     __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
     __atomic_add_fetch(&s->setok, setsched(POL_FIFO, 10) == 0, __ATOMIC_ACQ_REL);
     __atomic_add_fetch(&s->ready, 1, __ATOMIC_ACQ_REL);
-    for (int i = 0; i < C4_ROUNDS; i++) {
+    for (long i = 0;; i++) {
         while (__atomic_load_n(&s->go, __ATOMIC_ACQUIRE) == i)
             fx_wait(&s->go, i);
+        if (__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE))
+            break;
         __atomic_add_fetch(&s->second, 1, __ATOMIC_ACQ_REL);
     }
     setsched(POL_OTHER, 0);
@@ -816,25 +843,35 @@ __attribute__((noreturn, force_align_arg_pointer)) static void c4_second(long ar
 
 __attribute__((noreturn, force_align_arg_pointer)) static void c4_fifo(long arg) {
     struct c4_state *s = (struct c4_state *)arg;
+    long i = 0;
     __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
     __atomic_add_fetch(&s->setok, setsched(POL_FIFO, 10) == 0, __ATOMIC_ACQ_REL);
-    for (int i = 0; i < C4_ROUNDS; i++) {
-        struct ts req = { 0, (long)(5 * MS) };
-        long a = __atomic_load_n(&s->wakes, __ATOMIC_ACQUIRE);
-        nsi(SYS_NANOSLEEP, (long)&req, 0, 0);
-        long b = __atomic_load_n(&s->wakes, __ATOMIC_ACQUIRE);
-        long c = __atomic_load_n(&s->second, __ATOMIC_ACQUIRE);
-        uint64_t end = mono() + C4_SPIN;
-        __atomic_store_n(&s->go, i + 1, __ATOMIC_RELEASE);
+    while (s->shots < C4_SHOTS && i < C4_ROUNDS) {
+        struct ts gap = { 0, (long)C4_GAP };
+        nsi(SYS_NANOSLEEP, (long)&gap, 0, 0);
+        i++;
+        __atomic_store_n(&s->want, i, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&s->armed, __ATOMIC_ACQUIRE) != i)
+            fx_wait(&s->armed, i - 1);
+        __atomic_store_n(&s->go, i, __ATOMIC_RELEASE);
         fx_wake(&s->go);                 /* the second is READY behind us now */
+        long w = __atomic_load_n(&s->wakes, __ATOMIC_ACQUIRE);
+        long c = __atomic_load_n(&s->second, __ATOMIC_ACQUIRE);
+        long q = nsi(SYS_SCHED_CPU, 7, C_CPU, 4);
+        uint64_t end = mono() + C4_SPIN;
         while (mono() < end)
             __asm__ volatile("pause");
-        s->ran += __atomic_load_n(&s->wakes, __ATOMIC_ACQUIRE) - b;
+        s->shots += nsi(SYS_SCHED_CPU, 7, C_CPU, 4) > q;
+        s->ran += __atomic_load_n(&s->wakes, __ATOMIC_ACQUIRE) - w;
         s->rot += __atomic_load_n(&s->second, __ATOMIC_ACQUIRE) - c;
-        s->tail += b > a && c == i;      /* both others ran before this spin */
     }
+    s->rounds = i;
+    struct ts gap = { 0, (long)C4_GAP };
+    nsi(SYS_NANOSLEEP, (long)&gap, 0, 0);        /* the last round's wake is used up */
     setsched(POL_OTHER, 0);
     __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&s->go, i + 1, __ATOMIC_RELEASE);
+    fx_wake(&s->go);
     __atomic_add_fetch(&s->done, 1, __ATOMIC_ACQ_REL);
     texit();
 }
@@ -846,12 +883,10 @@ static void arm_c4(void) {
     if (!await_eq(&s->ready, 2, 10)) fail("C4 ready");
     spawn(c4_fifo, (long)s);
     await_eq(&s->done, 3, 20);
-    say("[sched] C4 ran=%d rot=%d wakes=%d second=%d live=%d of %d done=%d pinned=%d setok=%d\n",
-        s->ran, s->rot, s->wakes, s->second, s->tail, (long)C4_ROUNDS, s->done, s->pinned,
-        s->setok);
-    say("PRADYOS_SCHED_C4 ran=%d rot=%d live_ok=%d\n", s->ran, s->rot,
-        (long)(s->done == 3 && s->pinned == 3 && s->setok == 2 && s->second == C4_ROUNDS &&
-               s->tail >= 3));
+    say("[sched] C4 ran=%d rot=%d shots=%d rounds=%d second=%d wakes=%d done=%d pinned=%d setok=%d\n",
+        s->ran, s->rot, s->shots, s->rounds, s->second, s->wakes, s->done, s->pinned, s->setok);
+    say("PRADYOS_SCHED_C4 ran=%d rot=%d shots=%d live_ok=%d\n", s->ran, s->rot, s->shots,
+        (long)(s->done == 3 && s->pinned == 3 && s->setok == 2 && s->second == s->rounds));
 }
 
 /* ---- arm H: RES_SCHED (K1) ---- */

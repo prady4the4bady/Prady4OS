@@ -60,7 +60,8 @@ void lapic_snapshot(uint32_t *lvt, uint32_t *tpr, uint32_t *svr,
  * tick (T2). hrt_arm asks for a wake of `t` at `deadline_ns` (CLOCK_MONOTONIC)
  * on the calling CPU; it returns 1 when a slot was taken and 0 when the sleep
  * must rely on the tick (table full, budget spent, no LAPIC). The wake goes
- * through futex_kick, so `t` must register its wait lock in t->fx_lock.
+ * through futex_kick, so `t` must register its wait lock in t->fx_lock. A tick
+ * timeout that the caller sets as well must lie after the deadline (A11 I22).
  *
  * Lock order (T3): the per-CPU table lock, then the wait lock. Call hrt_arm
  * before taking the wait lock and hrt_cancel after dropping it, and cancel on
@@ -76,6 +77,9 @@ struct tcb;
 int  hrt_arm(struct tcb *t, uint64_t deadline_ns);
 void hrt_cancel(struct tcb *t);
 int  hrt_irq(void);
+/* A11 I23, for the probe: how many of `cpu`'s one-shots left the woken thread
+ * waiting for that CPU, or (queued) found it awake and waiting already. */
+uint64_t hrt_stat(uint32_t cpu, int queued);
 
 /* DDR-1188 Amendment 7 (C1.5 P6): an idle AP's bounded tick stop. Own CPU,
  * interrupts off. hrt_nohz_enter programs one one-shot of NOHZ_MAX_TICKS and
