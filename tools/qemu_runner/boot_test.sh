@@ -376,6 +376,10 @@ XHCIDEV=()
 if [ -n "${QEMU_XHCI:-}" ]; then
     XHCIDEV=(-device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0)
 fi
+# DDR-1235: xHCI with the devices a gate names, as QEMU arguments (usb_gate.sh).
+if [ -n "${QEMU_USB:-}" ]; then
+    read -ra XHCIDEV <<< "-device qemu-xhci,id=xhci $QEMU_USB"
+fi
 if [ -n "${QEMU_NVME:-}" ]; then
     NVMEDEV=(-drive if=none,format=raw,file=build/nvme.img,id=nvm
              -device nvme,serial=PRADYOSNV,drive=nvm)

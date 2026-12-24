@@ -6,8 +6,10 @@
  * slots, no enumeration: nothing here makes a USB device usable yet.
  * DDR-1162 adds the command/event rings and one polled Enable Slot.
  * DDR-1163 addresses the first connected device and reads its device descriptor.
+ * DDR-1235 P1: a device's descriptors are read by usb_desc.c only.
  */
 #include "xhci.h"
+#include "usb_desc.h"
 #include "console.h"
 #include "pcie.h"
 #include "vmm.h"
@@ -54,6 +56,7 @@ struct trb { uint64_t param; uint32_t status; uint32_t control; };
 #define TRB_CMD_DONE    33
 #define TRB_CONFIG_EP   12
 #define TRB_NORMAL      1
+#define TRB_ISP         (1u << 2)
 #define TRB_IOC         (1u << 5)
 #define TRB_IDT         (1u << 6)
 #define RING_TRBS       (PAGE_SIZE / sizeof(struct trb))   /* 256 */
@@ -231,7 +234,10 @@ static int xhci_port_reset(uint32_t port) {
 }
 
 /* DDR-1164: one EP0 control transfer. len == 0 is a no-data request. Returns
- * the completion code; *got receives the transferred byte count. */
+ * the completion code; *got receives the transferred byte count. A device may
+ * send less than was asked for. Only the data stage's own event says so
+ * (TRB_ISP); the status stage follows it and has no remainder (DDR-1235 U7). */
+#define CC_SHORT 13u
 static uint32_t control(uint32_t slot, uint64_t setup, uint64_t buf_p,
                         uint32_t len, uint32_t *got) {
     struct trb ev;
@@ -239,21 +245,36 @@ static uint32_t control(uint32_t slot, uint64_t setup, uint64_t buf_p,
     ring_put(X.tr, &X.tr_i, &X.tr_cyc, setup, 8,
              TRB_TYPE(TRB_SETUP) | TRB_IDT | trt);
     if (len)
-        ring_put(X.tr, &X.tr_i, &X.tr_cyc, buf_p, len, TRB_TYPE(TRB_DATA) | (1u << 16));
+        ring_put(X.tr, &X.tr_i, &X.tr_cyc, buf_p, len,
+                 TRB_TYPE(TRB_DATA) | TRB_ISP | (1u << 16));
     /* Status stage direction is opposite the data stage; IN when there is none. */
     ring_put(X.tr, &X.tr_i, &X.tr_cyc, 0, 0,
              TRB_TYPE(TRB_STATUS) | TRB_IOC | (len ? 0 : (1u << 16)));
     wr32(X.db, 4 * slot, 1);                           /* doorbell slot, target EP0 */
     if (!wait_event(TRB_XFER_EVENT, &ev))
         return 0;
+    uint32_t left = 0;
+    if (ev.status >> 24 == CC_SHORT) {
+        left = ev.status & 0xFFFFFF;
+        if (!wait_event(TRB_XFER_EVENT, &ev))
+            return 0;
+    }
     if (got)
-        *got = len - (ev.status & 0xFFFFFF);
+        *got = left < len ? len - left : 0;
     return ev.status >> 24;
 }
 
 #define SETUP(rt, rq, val, idx, len) \
     ((uint64_t)(rt) | ((uint64_t)(rq) << 8) | ((uint64_t)(val) << 16) | \
      ((uint64_t)(idx) << 32) | ((uint64_t)(len) << 48))
+
+/* DDR-1235 U7: a device whose descriptors break a rule is left alone. */
+static int refused(uint32_t port, int why) {
+    kputs("[xhci] port=");    kputdec(port);
+    kputs(" refused reason="); kputdec((uint32_t)-why);
+    kputs("\r\n");
+    return -1;
+}
 
 /* DDR-1163: Address Device on `port`, then GET_DESCRIPTOR(DEVICE) on EP0. */
 static int xhci_address(uint32_t slot, uint32_t port, uint32_t speed) {
@@ -300,58 +321,66 @@ static int xhci_address(uint32_t slot, uint32_t port, uint32_t speed) {
     kputs(" vid=");   kputhex(buf[8] | (buf[9] << 8));
     kputs(" pid=");   kputhex(buf[10] | (buf[11] << 8));
     kputs("\r\n");
-    if (cc != 1 || len != 18 || buf[1] != 1)
+    if (cc != 1)
         return -1;
+    struct usb_devinfo di;
+    int r = usb_parse_device(buf, len, speed, &di);
+    if (r != 0)
+        return refused(port, r);
 
     /* DDR-1164: configuration descriptor, header first for wTotalLength. */
     cc = control(slot, SETUP(0x80, 6, 0x0200, 0, 9), buf_p, 9, &len);
+    if (cc != 1) { kputs("[xhci] FAIL config-desc\r\n"); return -1; }
+    if (len != 9)
+        return refused(port, -USB_BAD_LEN);
     uint32_t total = buf[2] | (buf[3] << 8);
-    if (cc != 1 || len != 9 || buf[1] != 2 || total < 9) {
-        kputs("[xhci] FAIL config-desc\r\n");
-        return -1;
-    }
-    if (total > 256)
-        total = 256;
+    if (total < 9 || total > USB_MAX_TOTAL)
+        return refused(port, -USB_BAD_TOTAL);
     cc = control(slot, SETUP(0x80, 6, 0x0200, 0, total), buf_p, total, &len);
     if (cc != 1) { kputs("[xhci] FAIL config-desc\r\n"); return -1; }
-    uint32_t cfg = buf[5], ifaces = buf[4];
-    uint32_t cls = 0, sub = 0, proto = 0, epa = 0, attr = 0, emps = 0, ival = 0, ifn = 0;
-    int have_if = 0;
-    for (uint32_t o = 0; o + 2 <= len && buf[o] >= 2; o += buf[o]) {
-        if (o + buf[o] > len) break;
-        if (buf[o + 1] == 4 && !have_if) {            /* interface */
-            ifn = buf[o + 2];
-            cls = buf[o + 5]; sub = buf[o + 6]; proto = buf[o + 7]; have_if = 1;
-        } else if (buf[o + 1] == 5 && have_if && !epa) {  /* endpoint */
-            epa = buf[o + 2]; attr = buf[o + 3];
-            emps = buf[o + 4] | (buf[o + 5] << 8); ival = buf[o + 6];
-        }
-    }
+    /* The second answer can say something else than the first: the parser goes
+     * by what came last and by how much of it came. */
+    struct usb_config c;
+    uint32_t ifaces = buf[4];
+    r = usb_parse_config(buf, len, speed, &c);
+    if (r != 0)                                   /* U7: a refused configuration */
+        return refused(port, r);
+    static const struct usb_iface none;
+    const struct usb_iface *k = c.n_iface ? &c.iface[0] : &none;
+    const struct usb_ep *e = k->n_ep ? &k->ep[0] : &none.ep[0];
     kputs("[xhci] config-desc cc="); kputdec(cc);
     kputs(" total=");  kputdec(len);
-    kputs(" cfg=");    kputdec(cfg);
+    kputs(" cfg=");    kputdec(c.value);
     kputs(" ifaces="); kputdec(ifaces);
-    kputs(" class=");  kputdec(cls);
-    kputs(" sub=");    kputdec(sub);
-    kputs(" proto=");  kputdec(proto);
-    kputs(" ep=");     kputhex(epa);
-    kputs(" attr=");   kputdec(attr);
-    kputs(" mps=");    kputdec(emps);
-    kputs(" ival=");   kputdec(ival);
+    kputs(" class=");  kputdec(k->cls);
+    kputs(" sub=");    kputdec(k->sub);
+    kputs(" proto=");  kputdec(k->proto);
+    kputs(" ep=");     kputhex(e->addr);
+    kputs(" attr=");   kputdec(e->type);
+    kputs(" mps=");    kputdec(e->mps);
+    kputs(" ival=");   kputdec(e->interval);
     kputs("\r\n");
 
     /* SET_CONFIGURATION, then read it back: got= comes from the device. */
-    uint32_t scc = control(slot, SETUP(0x00, 9, cfg, 0, 0), 0, 0, 0);
+    uint32_t scc = control(slot, SETUP(0x00, 9, c.value, 0, 0), 0, 0, 0);
     buf[0] = 0xEE;
     uint32_t gcc = control(slot, SETUP(0x80, 8, 0, 0, 1), buf_p, 1, &len);
-    kputs("[xhci] set-config cfg="); kputdec(cfg);
+    kputs("[xhci] set-config cfg="); kputdec(c.value);
     kputs(" cc=");  kputdec(scc);
     kputs(" got="); kputdec(gcc == 1 && len == 1 ? buf[0] : 255);
     kputs("\r\n");
-    if (scc != 1 || gcc != 1 || buf[0] != cfg)
+    if (scc != 1 || gcc != 1 || buf[0] != c.value)
         return -1;
-    if (cls != 3 || sub != 1 || epa != 0x81 || (attr & 3) != 3)
-        return 0;                                 /* not a boot HID device */
+    /* A boot keyboard: class 3, subclass 1, protocol 1. Protocol 2 is a mouse. */
+    if (k->bad || k->cls != 3 || k->sub != 1 || k->proto != 1 || e->addr != 0x81 ||
+        e->type != USB_EP_INTR) {
+        kputs("[xhci] port=");      kputdec(port);
+        kputs(" no-driver class="); kputdec(k->cls);
+        kputs(" sub=");             kputdec(k->sub);
+        kputs(" proto=");           kputdec(k->proto);
+        kputs("\r\n");
+        return 0;
+    }
 
     /* DDR-1165: Configure Endpoint for interrupt IN 0x81 (DCI 3). */
     uint64_t itr_p; struct trb *itr = zpage(&itr_p);
@@ -364,23 +393,22 @@ static int xhci_address(uint32_t slot, uint32_t port, uint32_t speed) {
     sc[0]  = (speed << 20) | (3u << 27);              /* context entries 3 */
     sc[1]  = port << 16;
     uint32_t *ep = (uint32_t *)(in + 4 * X.csz);      /* DCI 3 */
-    uint32_t exp = ival ? ival - 1 : 0;               /* HS: 2^(bInterval-1) uframes */
-    ep[0] = exp << 16;
-    ep[1] = (3u << 1) | (7u << 3) | (emps << 16);     /* CErr 3, Interrupt IN */
+    ep[0] = (uint32_t)e->exp << 16;
+    ep[1] = (3u << 1) | (7u << 3) | ((uint32_t)e->mps << 16);   /* CErr 3, Interrupt IN */
     ep[2] = (uint32_t)itr_p | 1u;
     ep[3] = (uint32_t)(itr_p >> 32);
-    ep[4] = 8u | (emps << 16);                        /* avg TRB len, max ESIT */
+    ep[4] = 8u | ((uint32_t)e->mps << 16);            /* avg TRB len, max ESIT */
     if (!command(in_p, TRB_TYPE(TRB_CONFIG_EP) | (slot << 24), &ev)) {
         kputs("[xhci] FAIL configure-ep\r\n");
         return -1;
     }
-    kputs("[xhci] configure-ep ep="); kputhex(epa);
+    kputs("[xhci] configure-ep ep="); kputhex(e->addr);
     kputs(" dci=3 cc=");              kputdec(ev.status >> 24);
     kputs("\r\n");
     if ((ev.status >> 24) != 1)
         return -1;
 
-    uint32_t pcc = control(slot, SETUP(0x21, 0x0B, 0, ifn, 0), 0, 0, 0);
+    uint32_t pcc = control(slot, SETUP(0x21, 0x0B, 0, k->num, 0), 0, 0, 0);
     kputs("[xhci] set-protocol cc="); kputdec(pcc); kputs("\r\n");
     if (pcc != 1)
         return -1;

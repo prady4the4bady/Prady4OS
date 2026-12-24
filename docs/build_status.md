@@ -9930,3 +9930,19 @@ QEMU (TCG) only, not verified on real hardware.
 - The test program is the 46th of the probe pack. `kernel.bin` stays at
   1,737,360 B.
 - Limits: DDR-1234 section 4. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1235 P1: checked USB descriptors (`c41-usb`)
+
+- One parser, `kernel/drivers/usb/usb_desc.c`, reads every descriptor a USB
+  device sends. A wrong length refuses the device; an endpoint with impossible
+  values makes only its interface unusable.
+- Fixed in the driver on the way: a mouse was armed as a keyboard, a short
+  answer went unnoticed, a configuration over 256 bytes was cut and parsed as
+  if whole, and the interval went to the controller unchecked.
+- New gate `smoke-usbdesc` (shard 4). H1 to H3 run the parser on the build host
+  between unreadable pages, 15 million altered descriptor sets. B1 to B4 boot
+  with one device each; `tools/qemu_runner/usb_fake.py` plays the bad ones
+  through QEMU's `usb-redir`. Mutants UP1 to UP11.
+- Default kernel 1,741,456 B, 4,096 B more.
+- Still one device, at boot, on a root port. QEMU (TCG) only, not verified on
+  real hardware.

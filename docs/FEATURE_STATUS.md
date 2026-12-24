@@ -106,7 +106,8 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | e1000e | gated | `smoke-e1000e` | Intel NIC |
 | PS/2 keyboard + modifiers, virtio-input mouse | gated | `smoke-input`, `smoke-modkeys`, `smoke-mouse` | Keyboard and pointer |
 | USB xHCI: controller, slot, address, config, continuous HID boot keyboard | gated | `smoke-xhci`, `smoke-usbkbd` | A USB keyboard types into the same rings as PS/2 (NSI 46/96), polled from the BSP tick (DDR-1167) |
-| USB hubs, mouse, mass storage | not started | none | T1 register |
+| USB descriptors: one checked parser; a device that breaks a rule is refused | gated | `smoke-usbdesc` | DDR-1235 P1. Bad devices are scripted (`usb_fake.py`); no real device was tried |
+| USB hubs, mouse, mass storage | designed | none | DDR-1235 P2 to P6 |
 | RNG (virtio-rng) | gated | `smoke-rng` | Key material |
 | ACPI poweroff / reboot | gated | `smoke-poweroff`, `smoke-reboot` | Shutdown |
 | Audio (HDA) | deferred | none | — |
