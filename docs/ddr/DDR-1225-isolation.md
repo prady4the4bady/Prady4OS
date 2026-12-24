@@ -792,7 +792,7 @@ With no policy loaded, and for every process in no profile, nothing changes: a h
 **Load (op 0)**, for uid 0 of the machine: not in a process namespace, as for the logs (§6.3), and with no view of its own (§9). `arg` points to `len` bytes: a header `{u32 version = 1, u16 rules, u16 zero, {u16 may, u16 sig} profile[16]}`, then the rules, `{u8 profile, u8 rights, u8 zero[6], char path[120]}` each.
 
 - `-EPERM`: anybody else. `-EBUSY`: a policy is loaded.
-- `-EINVAL`: a wrong length or version, an unknown bit, a zero field that is not zero, a rule for a profile without its "exists" bit, no rights, a path that does not start with `/` or has no end.
+- `-EINVAL`: a wrong length or version, more than 64 rules, an unknown bit, a zero field that is not zero, something set for profile 0 or for a profile without its "exists" bit, a rule for such a profile, no rights, a path that does not start with `/` or has no end. `-ENOENT`: a rule names a mount point with nothing mounted.
 - Each path is resolved **once, at load**, by the code that resolves every other path (§9.3's walk): `.`, `..` and mount points are gone, and the rule holds a mount, its generation (DDR-1213 P2b) and a name on it. The file need not exist. After an unmount the rule fits nothing. As for every path, the names of the mount points (`/persist`, `/fat`, ...) count only when a sovereign process loads the policy; for another loader they are ordinary names on the root disk.
 
 **Enter (op 1)**: `arg` is the profile, `len` is 0. No privilege is needed, because it only takes away.
@@ -803,11 +803,11 @@ With no policy loaded, and for every process in no profile, nothing changes: a h
 
 ### 14.3 The hooks
 
-`may` has one bit for "this profile exists" and one for each class marked with a bit below. `sig` has one bit per profile, bit 0 for processes in none.
+Bit 0 of `may` says that the profile exists. A class marked "bit" below has the bit of its own number. `sig` has one bit per profile, bit 0 for processes in none.
 
 | Class | Allowed when | Where |
 |---|---|---|
-| 1 files | the rules give the right (§14.4) | `vfs_route`, the one place every path of a process goes through |
+| 1 files | the rules give the right (§14.4) | `vfs_route`, the one place every path of a process goes through, but for the new root of `SYS_MOUNTNS`, which asks for R itself |
 | 2 running | right X on the program and on its interpreter; an executable mapping needs X on the file too (§14.5) | `execve`, the ELF loader, `mmap` |
 | 3 signals | the target is in the same profile, or its profile's bit is in `sig` | `sched_signal_user_pid`, after the uid check |
 | 4 network | bit | connect and DNS, where the network namespace is checked |
@@ -822,7 +822,7 @@ A refusal is `-EACCES` for files, running and shared memory, `-EPERM` for the re
 
 ### 14.4 File rules
 
-- **Rights:** R to open for reading, to list a directory or the snapshots, and to open a file of a snapshot; W to open for writing, create, truncate, make a directory, remove, rename, link, trim and make a snapshot; X to run.
+- **Rights:** R to open for reading, to list a directory or the snapshots, to open a file of a snapshot, and for a new root; W to open for writing, create, truncate, make a directory, remove, rename, link, trim and make a snapshot; X to run.
 - **Rules only allow, and add up.** The rights on a name are those of every rule whose path is the name itself or a directory above it. There is no order and no "except". A name spelled another way, or FAT32's short name, can therefore only lose rights, never gain them.
 - `/data` does not cover `/database`: a rule ends at a `/`.
 - **Rename and link** need W on both names. The new name must not give a right the old one did not have, and no rule of the profile may lie below the new name. Otherwise a file the process may write but not read could be moved to where it may be read.
@@ -840,13 +840,13 @@ Entering a profile also takes the mark "may become executable" from every mappin
 
 ### 14.6 The record
 
-The first refusal of each class in each profile writes one audit entry, `AR_MAC_DENIED` = 31, with `(profile << 32) | class`. Later ones are not recorded: a program that is refused in a loop, or that starts children to be refused, must not push older entries out of the log. That is at most 120 entries per boot.
+The first refusal of each class in each profile writes one audit entry, `AR_MAC_DENIED` = 31, with `(profile << 32) | class`. Later ones are not recorded: a program that is refused in a loop, or that starts children to be refused, must not push older entries out of the log. That is at most 120 entries per boot. A refused `mprotect` writes none: by then only the missing mark is left, not the reason for it.
 
 ### 14.7 What it does not do
 
 - No policy ships with PRADYOS, and nothing enters a profile by itself. Choosing one for agents, and for a program by its path, is P6b.
 - Rules name paths, not files. A second name made by a process outside the profile reaches the same file.
-- What the process had before it entered stays: open descriptors for reading and writing, mapped memory, windows.
+- What the process had before it entered stays: open descriptors for reading and writing, mapped memory, windows, connections.
 - On FAT32 the rule against gaining rights by renaming holds for names spelled as in the rules.
 - Reading about others (the process list, window titles, counters) is not hooked. A process namespace hides processes.
 - `execve` still checks no mode bits (DDR-1222 §9.1 item 13).
@@ -857,7 +857,7 @@ The program is started three times. The first is sovereign uid 0: it prepares th
 
 | Arm | Shows | Expected line |
 |---|---|---|
-| P0 | the call: enter before a load; load as uid 1000; how many of eight bad policies are refused; the load; a second one; enter while sovereign; an unknown profile; twice | `early=-2 user=-1 bad=8 load=0 again=-16 sov=-1 unk=-22 twice=-1` |
+| P0 | the call: enter before a load; load as uid 1000; how many of 19 bad policies are refused; the load; a second one; enter while sovereign; an unknown profile; twice | `early=-2 user=-1 bad=19 load=0 again=-16 sov=-1 unk=-22 twice=-1` |
 | P1 | files: read where R; write there; no rule; the same through `..`; a name that only begins like a rule; list a directory with R and one without | `rd=1 wr=-13 no=-13 up=-13 pre=-13 ls=1 lsno=-13` |
 | P2 | names: make a directory where W and where only R; remove where only R; rename out of and into R; rename inside W | `mk=0 mkro=-13 rm=-13 out=-13 in=-13 mv=0` |
 | P2B | link and rename from W without R to R and W; a directory renamed above a rule | `ln=-13 rn=-13 above=-13` |
@@ -865,12 +865,12 @@ The program is started three times. The first is sovereign uid 0: it prepares th
 | P3B | executable mappings: a file with X; one with only R, at once and through `mprotect`; the launcher's descriptor; a mapping made before entering, through `mprotect` | `x=1 r=-13 late=-13 given=-13 kept=-13` |
 | P4 | mode and owner through a descriptor for reading, mode through one for writing | `mode=-13 own=-13 wmode=0` |
 | P5 | a signal to its own profile, to one in `sig`, to a process in no profile | `own=0 listed=0 out=-1` |
-| P6 | connect and DNS, profile 1 and 2 | `net=-1 dns=-1` and `net=1 dns=1` |
+| P6 | connect and DNS, profile 1 and 2 | `prof=1 net=-1 dns=-1` and `prof=2 net=1 dns=1` |
 | P7 | the launcher's segment and `shm_open` object; its own | `seg=-13 obj=-13 own=1` |
-| P8 | send, receive, shared agent memory read and write, profile 1 and 2 | `n=4` and `n=0` refused |
-| P9 | a window, profile 1 and 2 | `win=-1` and `win=1` |
-| P10 | how many of userns' six uid 0 calls are refused, profile 1 and 2 | `n=6` and `n=0` |
-| P10B | profile 2, which has uid 0's powers but no W on the disk's root: trim, make a snapshot | `trim=-13 snap=-13` |
+| P8 | how many of send, receive, shared agent memory write and read are refused, profile 1 and 2 | `prof=1 n=4` and `prof=2 n=0` |
+| P9 | a window, profile 1 and 2 | `prof=1 win=-1` and `prof=2 win=1` |
+| P10 | how many of userns' six uid 0 calls are refused (the new root is the R directory), profile 1 and 2 | `prof=1 n=6` and `prof=2 n=0` |
+| P10B | profile 2, which has uid 0's powers but no right on the disk's root: trim, make a snapshot, take it as the new root | `trim=-13 snap=-13 view=-13` |
 | P11 | a child, and a program it runs, open a file without a rule | `kid=-13 exec=13` |
 | P12 | uid 0 with its root moved into the R directory, then in the profile: a file there | `in=1` |
 | P13 | audit entries for the file class of the profile above, after its many refusals; for a class nobody was refused | `file=1 none=0` |
@@ -906,9 +906,10 @@ The program is started three times. The first is sovereign uid 0: it prepares th
 | K27 | a sovereign process may enter | P0 `sov=0` |
 | K28 | every refusal is recorded | P13 `file` above 1 |
 | K29 | entering leaves the marks | P3B `kept=0` |
-| K30 | trim and snapshots ask for no right | P10B both |
+| K30 | trim and snapshots ask for no right | P10B `trim`, `snap` |
+| K31 | nor a new root | P10B `view=0` |
 
-**Not gated:** the mount generation (it needs an unmount under a running policy); the refusals of enter for a task with an undo log and for a second thread; each bad policy by itself (one that is accepted shows as `bad=7`); trim, snapshots and `SYS_RGROUP` under class 8 (the same function as P10's calls); listing snapshots and opening a file of one (the same check as P10B's, with R); an agent started inside a profile (it gets the profile through the copy K23 covers).
+**Not gated:** the mount generation (it needs an unmount under a running policy); the refusals of enter for a task with an undo log and for a second thread; each bad policy by itself (one that is accepted shows as `bad=18`); a rule for a mount point with nothing mounted; trim, snapshots and `SYS_RGROUP` under class 8 (the same function as P10's calls); listing snapshots and opening a file of one (the same check as P10B's, with R); an agent started inside a profile (it gets the profile through the copy K23 covers).
 
 ### 14.9 Stop-list check
 
