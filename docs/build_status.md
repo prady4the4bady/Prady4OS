@@ -9885,3 +9885,12 @@ QEMU (TCG) only, not verified on real hardware.
 - Limits: DDR-1232 §8. Weak on a CPU without RDRAND, which includes QEMU as the
   gates run it. The programs that ship have no canaries yet (P3). QEMU (TCG)
   only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1215 A4: six more test programs leave the kernel (`probepack-b3`)
+
+- `acctest`, `accrottest`, `stackdemand`, `shmtest`, `dyntest` and `pcachetest`
+  load from the probe pack. The pack now holds 44 programs.
+- Default kernel 1,700,496 B, 147,456 B less. This makes room for DDR-1232's
+  call checks.
+- No new gate and no new mutant: each program is run by its own gate, and K1 to
+  K4 cover the loader. QEMU (TCG) only, not verified on real hardware.

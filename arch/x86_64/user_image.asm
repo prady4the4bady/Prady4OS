@@ -173,14 +173,6 @@ modkeystest_elf:
     incbin "build/modkeystest.elf"
 modkeystest_elf_end:
 
-; DDR-866: ring-3 ftruncate probe (Group 3 item 20)
-global stackdemand_elf
-global stackdemand_elf_end
-stackdemand_elf:
-    incbin "build/stackdemand.elf"
-stackdemand_elf_end:
-
-
 ; DDR-962: SYS_RENAME probe on the SFS root (gate smoke-rename-sfs). Fits only
 ; because DDR-960 raised the stage-2 read window; see that DDR before adding
 ; another of these.
@@ -203,21 +195,6 @@ global egressaudittest_elf_end
 egressaudittest_elf:
     incbin "build/egressaudittest.elf"
 egressaudittest_elf_end:
-
-; DDR-800 (R1): sovereign-egress audit probe.
-global acctest_elf
-global acctest_elf_end
-acctest_elf:
-    incbin "build/acctest.elf"
-acctest_elf_end:
-
-
-
-global accrottest_elf
-global accrottest_elf_end
-accrottest_elf:
-    incbin "build/accrottest.elf"
-accrottest_elf_end:
 
 global vaulttest_elf
 global vaulttest_elf_end
@@ -272,14 +249,6 @@ global mprotecttest_elf_end
 mprotecttest_elf:
     incbin "build/mprotecttest.elf"
 mprotecttest_elf_end:
-
-; DDR-1189 Amendment 1 (C1.6 P1): user ASLR probe; its children exec
-; /DYNTEST.ELF from the FAT image.
-global dyntest_elf
-global dyntest_elf_end
-dyntest_elf:
-    incbin "build/dyntest.elf"
-dyntest_elf_end:
 
 ; DDR-1032: SYS_EXECVE argv/envp launcher. Its target /ARGTEST.ELF lives on the
 ; FAT volume (execve resolves against the process root), not in this image.
@@ -486,11 +455,6 @@ sigsemtest_elf:
     incbin "build/sigsemtest.elf"
 sigsemtest_elf_end:
 
-global shmtest_elf
-global shmtest_elf_end
-shmtest_elf:
-    incbin "build/shmtest.elf"
-shmtest_elf_end:
 global threadtest_elf
 global threadtest_elf_end
 threadtest_elf:
@@ -537,10 +501,3 @@ global memtest_elf_end
 memtest_elf:
     incbin "build/memtest.elf"      ; DDR-1190 A2: smoke-mempressure
 memtest_elf_end:
-
-global pcachetest_elf
-global pcachetest_elf_end
-pcachetest_elf:
-    incbin "build/pcachetest.elf"   ; DDR-1190 A3: smoke-pagecache
-pcachetest_elf_end:
-

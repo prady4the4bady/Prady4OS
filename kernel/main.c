@@ -414,8 +414,6 @@ extern const unsigned char rootmounttest_elf[];      /* fs: per-process root-mou
 extern const unsigned char rootmounttest_elf_end[];
 extern const unsigned char benchtest_elf[];            /* perf: RDTSC benchmark (DDR-870) */
 extern const unsigned char benchtest_elf_end[];
-extern const unsigned char stackdemand_elf[];         /* ADR-038: demand-paged stack probe */
-extern const unsigned char stackdemand_elf_end[];
 extern const unsigned char renametest_elf[];          /* fs: SFS rename probe (DDR-962) */
 extern const unsigned char renametest_elf_end[];
 extern const unsigned char fsrmtest_elf[];            /* fs: ring-3 file lifecycle probe (DDR-744) */
@@ -441,8 +439,6 @@ extern const unsigned char egressaudittest_elf[];     /* DDR-801: per-destinatio
 extern const unsigned char egressaudittest_elf_end[];
 extern const unsigned char sovegresstest_elf[];       /* DDR-800: sovereign-egress audit */
 extern const unsigned char sovegresstest_elf_end[];
-extern const unsigned char acctest_elf[];             /* DDR-813: ACC gate */
-extern const unsigned char acctest_elf_end[];
 extern const unsigned char lockboxtest_elf[];         /* DDR-812: metric lockbox */
 extern const unsigned char lockboxtest_elf_end[];
 extern const unsigned char coderewritetest_elf[];     /* DDR-842: code-rewrite gate */
@@ -457,14 +453,10 @@ extern const unsigned char actiondeltest_elf[];       /* DDR-1016: 3C ACTION_DEL
 extern const unsigned char actiondeltest_elf_end[];
 extern const unsigned char mprotecttest_elf[];        /* DDR-1031: SYS_MPROTECT */
 extern const unsigned char mprotecttest_elf_end[];
-extern const unsigned char dyntest_elf[];             /* DDR-1189 A1: user ASLR */
-extern const unsigned char dyntest_elf_end[];
 extern const unsigned char killblocktest_elf[];       /* DDR-1090: SIGKILL vs wait */
 extern const unsigned char killblocktest_elf_end[];
 extern const unsigned char sigsemtest_elf[];          /* DDR-1174: signal semantics */
 extern const unsigned char sigsemtest_elf_end[];
-extern const unsigned char shmtest_elf[];             /* DDR-1178: MAP_SHARED anon */
-extern const unsigned char shmtest_elf_end[];
 extern const unsigned char threadtest_elf[], threadtest_elf_end[];   /* DDR-1181 */
 extern const unsigned char schedtest_elf[], schedtest_elf_end[];     /* DDR-1188 P1 */
 extern const unsigned char schedagt_elf[], schedagt_elf_end[];       /* DDR-1188 A4 arm H */
@@ -474,7 +466,6 @@ extern const unsigned char domcaptest_elf[], domcaptest_elf_end[]; /* DDR-1149 *
 extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 */
 extern const unsigned char swaptest_elf[], swaptest_elf_end[];     /* DDR-1190 A1.11 */
 extern const unsigned char memtest_elf[], memtest_elf_end[];       /* DDR-1190 A2 */
-extern const unsigned char pcachetest_elf[], pcachetest_elf_end[]; /* DDR-1190 A3 */
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
@@ -507,8 +498,6 @@ extern const unsigned char agentmemtest_elf[];        /* DDR-836: agent memory *
 extern const unsigned char agentmemtest_elf_end[];
 extern const unsigned char vaulttest_elf[];           /* DDR-834: credential vault */
 extern const unsigned char vaulttest_elf_end[];
-extern const unsigned char accrottest_elf[];          /* DDR-815: ACC rotation */
-extern const unsigned char accrottest_elf_end[];
 extern const unsigned char sigpipetest_elf[];         /* DDR-805: SIGPIPE probe */
 extern const unsigned char sigpipetest_elf_end[];
 extern const unsigned char budgettest_elf[];          /* DDR-1170: per-task budgets */
@@ -2801,12 +2790,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 }
                 /* DDR-813: ACC envelope gate, opt-in via DDR-804. */
                 if (probe_enabled("acc")) {
-                    struct tcb *ac = 0;
-                    uint64_t aclen = (uint64_t)((uintptr_t)acctest_elf_end - (uintptr_t)acctest_elf);
-                    if (elf_load((void *)(uintptr_t)acctest_elf, aclen,
-                                 "ACCTEST", &ac) == ELF_OK && ac) {
+                    struct tcb *ac = probe_spawn("acctest", "ACCTEST");   /* DDR-1215 A4 */
+                    if (ac) {
                         sched_unblock(ac);
-                        kputs("[user] ELF loaded (embedded); ACC gate probe spawned\r\n");
+                        kputs("[user] ELF loaded (pack); ACC gate probe spawned\r\n");
                     }
                 }
                 if (probe_enabled("lockbox")) {
@@ -3037,29 +3024,17 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * rotate's return code (-ENOENT vs -EPERM), so no argument
                  * channel is needed. */
                 if (probe_enabled("accrot")) {
-                    uint64_t arlen = (uint64_t)((uintptr_t)accrottest_elf_end - (uintptr_t)accrottest_elf);
-                    struct tcb *ar_sov = 0, *ar_ag = 0;
-                    int rc_sov = elf_load((void *)(uintptr_t)accrottest_elf, arlen,
-                                          "ACCROT_S", &ar_sov);
-                    if (rc_sov == ELF_OK && ar_sov) {
+                    struct tcb *ar_sov = probe_spawn("accrottest", "ACCROT_S");   /* DDR-1215 A4 */
+                    if (ar_sov) {
                         ar_sov->is_sovereign = 1;
                         sched_unblock(ar_sov);
                         kputs("[user] ACC rotation probe spawned (sovereign)\r\n");
-                    } else {
-                        kputs("[user] ACCROT sovereign elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)rc_sov);
-                        kputs("\r\n");
                     }
-                    int rc_ag = elf_load((void *)(uintptr_t)accrottest_elf, arlen,
-                                         "ACCROT_A", &ar_ag);
-                    if (rc_ag == ELF_OK && ar_ag) {
+                    struct tcb *ar_ag = probe_spawn("accrottest", "ACCROT_A");
+                    if (ar_ag) {
                         ar_ag->is_agent = 1;
                         sched_unblock(ar_ag);
                         kputs("[user] ACC rotation probe spawned (agent)\r\n");
-                    } else {
-                        kputs("[user] ACCROT agent elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)rc_ag);
-                        kputs("\r\n");
                     }
                 }
                 /* DDR-814: AGS goal-signing gate, opt-in via DDR-804. Sovereign
@@ -3242,12 +3217,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * an unconditional spawn would put a killed process in every
                  * boot and every other gate's log. */
                 if (probe_enabled("stackdemand")) {
-                    struct tcb *sp2 = 0;
-                    uint64_t slen = (uint64_t)((uintptr_t)stackdemand_elf_end - (uintptr_t)stackdemand_elf);
-                    if (elf_load((void *)(uintptr_t)stackdemand_elf, slen,
-                                 "STACKDEMAND", &sp2) == ELF_OK && sp2) {
+                    struct tcb *sp2 = probe_spawn("stackdemand", "STACKDEMAND");   /* DDR-1215 A4 */
+                    if (sp2) {
                         sched_unblock(sp2);
-                        kputs("[user] ELF loaded (embedded); stackdemand probe spawned\r\n");
+                        kputs("[user] ELF loaded (pack); stackdemand probe spawned\r\n");
                     } else {
                         kputs("[user] stackdemand probe FAILED to load\r\n");
                     }
@@ -3448,11 +3421,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * process reaches only its root mount); arms A-T touch no
                  * files. Root before unblock, as fat32mc. */
                 if (probe_enabled("shm")) {
-                    struct tcb *sm = 0;
-                    uint64_t smlen = (uint64_t)(uintptr_t)shmtest_elf_end -
-                                     (uint64_t)(uintptr_t)shmtest_elf;
-                    if (elf_load((void *)(uintptr_t)shmtest_elf, smlen,
-                                 "SHMTEST", &sm) == ELF_OK && sm) {
+                    struct tcb *sm = probe_spawn("shmtest", "SHMTEST");   /* DDR-1215 A4 */
+                    if (sm) {
                         sm->root_mnt = mnt;
                         sched_unblock(sm);
                         kputs("[user] SHM probe spawned\r\n");
@@ -3467,11 +3437,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * files on the SFS root. */
                 /* DDR-1189 Amendment 1 (C1.6 P1): smoke-dynlink arms A and B. */
                 if (probe_enabled("dynlink")) {
-                    struct tcb *dy = 0;
-                    uint64_t dylen = (uint64_t)(uintptr_t)dyntest_elf_end -
-                                     (uint64_t)(uintptr_t)dyntest_elf;
-                    if (elf_load((void *)(uintptr_t)dyntest_elf, dylen,
-                                 "DYNTEST", &dy) == ELF_OK && dy) {
+                    struct tcb *dy = probe_spawn("dyntest", "DYNTEST");   /* DDR-1215 A4 */
+                    if (dy) {
                         sched_unblock(dy);
                         kputs("[user] user ASLR probe spawned\r\n");
                     } else {
@@ -3881,11 +3848,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 /* DDR-1190 A3.7: C2.1 P2, gate smoke-pagecache. Sovereign:
                  * SYS_PCACHE_PROBE's DISCARD drops dirty pages unwritten. */
                 if (probe_enabled("pcache")) {
-                    uint64_t plen = (uint64_t)((uintptr_t)pcachetest_elf_end -
-                                               (uintptr_t)pcachetest_elf);
-                    struct tcb *pt = 0;
-                    if (elf_load((void *)(uintptr_t)pcachetest_elf, plen,
-                                 "PCACHE", &pt) == ELF_OK && pt) {
+                    struct tcb *pt = probe_spawn("pcachetest", "PCACHE");   /* DDR-1215 A4 */
+                    if (pt) {
                         pt->is_sovereign = 1;             /* authority BEFORE the first run */
                         sched_unblock(pt);
                         kputs("[user] pcache probe spawned\r\n");
@@ -3982,13 +3946,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * SFS mount, sovereign (DISCARD drops buffers unwritten), and in
                  * smnt_pid so the destructive umount below waits for it. */
                 if (probe_enabled("pcache")) {
-                    uint64_t plen = (uint64_t)((uintptr_t)pcachetest_elf_end -
-                                               (uintptr_t)pcachetest_elf);
                     static const char pblob[] = "PCACHE\0SFS";
                     struct exec_args pa = { pblob, sizeof pblob, 2, 0 };
-                    struct tcb *ps = 0;
-                    if (elf_load_args((void *)(uintptr_t)pcachetest_elf, plen,
-                                      "PCACHESFS", &pa, &ps) == ELF_OK && ps) {
+                    struct tcb *ps = probe_spawn_args("pcachetest", "PCACHESFS", &pa);   /* DDR-1215 A4 */
+                    if (ps) {
                         ps->is_sovereign = 1;         /* authority BEFORE the first run */
                         ps->root_mnt = smnt;          /* SFS root before unblock */
                         smnt_pid[6]  = ps->pid;       /* DDR-967 */
