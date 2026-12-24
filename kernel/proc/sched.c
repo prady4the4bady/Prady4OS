@@ -3403,7 +3403,7 @@ void sched_tick(void) {
 void sched_oneshot_preempt(void) {
     struct percpu *pc = this_cpu();
     struct tcb *cur = current_thread;
-    if (!pc || !cur || cur->is_idle || sched_eff_prio(cur) || g_in_switch[pc->cpu_idx])
+    if (!pc || !cur || cur->is_idle || g_in_switch[pc->cpu_idx])
         return;
     sched_charge_elapsed(cur);
     schedule();
