@@ -9853,3 +9853,20 @@ QEMU (TCG) only, not verified on real hardware.
   or mapped before it entered stays usable, except that it cannot become
   executable. Not gated: listed in DDR-1225 §14.8. QEMU (TCG) only, not verified
   on real hardware.
+
+## 2026-12-24 — DDR-1225 P6b (C3.2): the policy decides who is in a profile
+
+- P6a left it to a process to enter an access profile. Now the policy says it:
+  `agent` in its header is the profile of every agent that starts after the
+  load, and a rule's fourth right S makes a program that is started from the
+  rule's path, by a process in no profile, run in the rule's profile. The
+  longest path counts, so `S|X /` takes every program.
+- `execve` then acts as if the process had entered the profile right before the
+  call: the interpreter needs X there too, a sovereign process and a task with
+  an undo log are refused, and an `execve` that fails changes nothing.
+- `smoke-mac`: arms P14 and P15, and P0 refuses 23 bad policies (19 before).
+  Mutants K32 to K38 and K40.
+- Limits: what runs when the policy is loaded stays as it is; S is about names,
+  so another name for the same file is not covered; no policy ships, and nothing
+  loads one at boot. Not gated: listed in DDR-1225 §15.5. QEMU (TCG) only, not
+  verified on real hardware.

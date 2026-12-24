@@ -1132,6 +1132,29 @@ static int mac_name(unsigned prof, int mnt, const char *p, int want) {
     return -EACCES;
 }
 
+/* DDR-1225 §15.2: path, as the caller names it, normalised into b. */
+static int own_name(const char *path, char *b, int *mnt) {
+    struct mntns *v = cred_mnt_get(current_thread->cred);
+    int e, r = view_walk(v, current_thread->root_mnt, path, b, &e, mnt);
+    mntns_put(v);
+    return r;
+}
+
+int vfs_start_prof(const char *path) {
+    char b[VFS_PATH_MAX];
+    int m;
+    if (!mac_loaded() || mac_prof(current_thread->cred))        /* K38: not the second */
+        return 0;
+    int r = own_name(path, b, &m);
+    return r ? r : (int)mac_start(m, g_mounts[m].gen, b);
+}
+
+int vfs_run_ok(unsigned prof, const char *path) {
+    char b[VFS_PATH_MAX];
+    int m, r = own_name(path, b, &m);
+    return r ? r : mac_name(prof, m, b, DAC_X);
+}
+
 int vfs_rule_path(const char *path, char *b, int *mnt, uint32_t *gen) {
     int e, r = view_walk(0, current_thread->root_mnt, path, b, &e, mnt);
     if (r == 0)

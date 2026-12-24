@@ -1,4 +1,4 @@
-/* kernel/mac.c -- DDR-1225 §14 (C3.2 P6a): the access policy, and what the
+/* kernel/mac.c -- DDR-1225 §14, §15 (C3.2 P6): the access policy, and what the
  * hooks ask of it. See mac.h. */
 #include "mac.h"
 #include "mm.h"
@@ -13,12 +13,13 @@
 #define MAC_PROFILES  16                /* number 0: in none */
 #define MAC_RULES_MAX 64
 #define MAC_NAME_MAX  120               /* a rule's path, with its NUL */
+#define MAC_START     8                 /* a rule's right S (§15.1), with DAC_R|W|X */
 #define MAC_MAY       (1u | 1u << MAC_NET | 1u << MAC_IPC | 1u << MAC_WINDOW | 1u << MAC_ROOT)
 
 /* What ring 3 passes: the head, then `rules` rules. */
 struct mac_head {
     uint32_t version;
-    uint16_t rules, zero;
+    uint16_t rules, agent;              /* agent: the profile of every agent, or 0 */
     struct { uint16_t may, sig; } profile[MAC_PROFILES];
 };
 struct mac_in {
@@ -37,6 +38,7 @@ struct mac_rule {
 struct mac_policy {
     uint16_t may[MAC_PROFILES], sig[MAC_PROFILES];
     uint16_t said[MAC_PROFILES];        /* the classes that are in the audit log */
+    unsigned agent;
     uint32_t rules;
     struct mac_rule rule[];
 };
@@ -46,6 +48,15 @@ static struct mac_policy *g_mac;
 
 static struct mac_policy *policy(void) {
     return __atomic_load_n(&g_mac, __ATOMIC_ACQUIRE);
+}
+
+int mac_loaded(void) {
+    return policy() != 0;
+}
+
+unsigned mac_agent(void) {
+    const struct mac_policy *m = policy();
+    return m ? m->agent : 0;
 }
 
 int mac_has(unsigned prof, unsigned cls) {
@@ -90,11 +101,36 @@ static int rights(unsigned prof, int mnt, uint32_t gen, const char *p, int *belo
         if (r->profile != prof || r->mnt != mnt || r->gen != gen)
             continue;
         if (under(r->path, r->len, p))
-            got |= r->rights;
+            got |= r->rights & ~MAC_START;
         else if (under(p, n, r->path))
             *below = 1;
     }
     return got;
+}
+
+/* §15.1: of the S rules that fit, the one with the longest path. */
+unsigned mac_start(int mnt, uint32_t gen, const char *p) {
+    const struct mac_policy *m = policy();
+    const struct mac_rule *best = 0;
+    for (uint32_t i = 0; m && i < m->rules; i++) {              /* K33: 0 && */
+        const struct mac_rule *r = &m->rule[i];
+        if ((r->rights & MAC_START) && r->mnt == mnt && r->gen == gen &&
+            under(r->path, r->len, p) && (!best || r->len > best->len))      /* K37: !best */
+            best = r;
+    }
+    return best ? best->profile : 0;
+}
+
+/* Rule n has an S for a name that already has one: which profile, then? */
+static int start_twice(const struct mac_policy *m, uint32_t n) {
+    const struct mac_rule *r = &m->rule[n];
+    for (uint32_t i = 0; i < n && (r->rights & MAC_START); i++) {
+        const struct mac_rule *q = &m->rule[i];
+        if ((q->rights & MAC_START) && q->mnt == r->mnt && q->gen == r->gen &&
+            q->len == r->len && under(q->path, q->len, r->path))
+            return 1;
+    }
+    return 0;
 }
 
 int mac_path_ok(unsigned prof, int mnt, uint32_t gen, const char *p, int want) {
@@ -114,7 +150,9 @@ int mac_move_ok(unsigned prof, int mnt, uint32_t gen, const char *p, const char 
 /* One rule: checked, and its path resolved for good. */
 static int rule_in(const struct mac_policy *m, const struct mac_in *in, struct mac_rule *r) {
     char b[VFS_PATH_MAX];
-    int bad = in->path[0] != '/' || !in->rights || (in->rights & ~(DAC_R | DAC_W | DAC_X)) ||
+    int bad = in->path[0] != '/' || !in->rights ||
+              (in->rights & ~(DAC_R | DAC_W | DAC_X | MAC_START)) ||
+              (in->rights & (MAC_START | DAC_X)) == MAC_START ||
               !in->profile || in->profile >= MAC_PROFILES || !(m->may[in->profile] & 1);
     for (unsigned i = 0; i < sizeof in->zero; i++)
         bad |= in->zero[i];
@@ -140,7 +178,8 @@ static long mac_load(long uarg, long len) {
         return -EINVAL;
     if (copyin(&h, (const void __user *)(uintptr_t)uarg, sizeof h) < 0)
         return -EFAULT;
-    if (h.version != 1 || h.zero || h.rules > MAC_RULES_MAX ||
+    if (h.version != 1 || h.rules > MAC_RULES_MAX || h.agent >= MAC_PROFILES ||
+        (h.agent && !(h.profile[h.agent].may & 1)) ||
         len != (long)(sizeof h + h.rules * sizeof in) || h.profile[0].may || h.profile[0].sig)
         return -EINVAL;
     struct mac_policy *m = (struct mac_policy *)kmalloc(sizeof *m + h.rules * sizeof m->rule[0]);
@@ -148,6 +187,7 @@ static long mac_load(long uarg, long len) {
         return -ENOMEM;
     memset(m, 0, sizeof *m);
     m->rules = h.rules;
+    m->agent = h.agent;
     int rc = 0;
     for (int p = 1; p < MAC_PROFILES; p++) {
         m->may[p] = h.profile[p].may;
@@ -159,6 +199,8 @@ static long mac_load(long uarg, long len) {
         long at = uarg + (long)(sizeof h + i * sizeof in);
         rc = copyin(&in, (const void __user *)(uintptr_t)at, sizeof in) < 0
                  ? -EFAULT : rule_in(m, &in, &m->rule[i]);
+        if (rc == 0 && start_twice(m, i))                       /* K40: 0 && */
+            rc = -EINVAL;
     }
     struct mac_policy *none = 0;
     if (rc == 0 && !__atomic_compare_exchange_n(&g_mac, &none, m, 0,        /* K25: a store */
@@ -186,7 +228,7 @@ static long mac_enter(long prof) {
     for (int i = 0; i < VM_AREA_MAX; i++)       /* K29: drop this */
         t->mm->vma[i].x_ok = 0;
     mm_unlock(t);
-    __atomic_store_n(&t->cred->prof, (uint8_t)prof, __ATOMIC_RELAXED);
+    mac_set(t->cred, (unsigned)prof);
     return 0;
 }
 

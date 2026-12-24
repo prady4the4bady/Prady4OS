@@ -38,6 +38,7 @@
 #include "pmm.h"               /* PAGE_SIZE */
 #include "rgroup.h"            /* DDR-1225 §13.3 */
 #include "cred.h"              /* DAC_X */
+#include "mac.h"               /* mac_set */
 #include "cpu_mitigations.h"   /* cpu_wrmsr, MSR_IA32_FS_BASE (DDR-1205) */
 #include <stddef.h>
 
@@ -126,6 +127,13 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
         return or == -EACCES ? or : -ENOENT;   /* DDR-1225 §14.3 */
     if (vf.size == 0 || vf.size > EXEC_MAX)
         return -ENOEXEC;
+    /* DDR-1225 §15.2: the profile the program will run in, if the caller is in
+     * none. Neither a sovereign process nor an undo may be in one. */
+    int prof = vfs_start_prof(kpath);
+    if (prof < 0)
+        return prof;
+    if (prof && (t->is_sovereign || t->rb_log))                             /* K35: 0 && */
+        return -EPERM;
 
     uint32_t isize = (uint32_t)vf.size;
     struct rgroup *g = rg_of(t);
@@ -164,7 +172,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
      * failure here leaves the caller running unharmed. */
     uint64_t new_as = 0, entry = 0, new_rsp = 0;
     struct user_layout lay;
-    struct elf_fs efs = { t->fs_cap, t->root_mnt };   /* DDR-1189 A3 P3a-3 */
+    struct elf_fs efs = { t->fs_cap, t->root_mnt, (unsigned)prof };   /* DDR-1189 A3 P3a-3 */
     int rc = elf_build_image(buf, isize, kpath, na > 0 ? &eargs : 0, &efs,
                              &new_as, &entry, &new_rsp, &lay);
     (void)exec_drop(buf, argblob, g, bpages, 0);
@@ -189,6 +197,8 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     t->cr3        = new_as;
     t->mm->cr3    = new_as;   /* DDR-1181: cached copy and owner written together */
     signal_exec_reset(t);   /* DDR-1174: old handler VAs mean nothing in the new image */
+    if (prof)               /* DDR-1225 §15.2: only now, so a failure changes nothing */
+        mac_set(t->cred, (unsigned)prof);
     t->fs_base = 0;         /* DDR-1205: nor does the old image's thread pointer; */
     cpu_wrmsr(MSR_IA32_FS_BASE, 0);   /* IF is clear, so no switch reloads it first */
     t->user_rip   = entry;

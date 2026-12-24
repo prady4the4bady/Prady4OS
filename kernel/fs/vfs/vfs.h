@@ -258,6 +258,12 @@ int  vfs_default_mnt(void);
 /* DDR-1225 P3: narrow the caller's view of the file tree. hide: bit e removes
  * mount point e (fat, sfs, ext4, persist). 0 or a negative errno. */
 int  vfs_set_view(const char *path, uint32_t hide);
+/* DDR-1225 §15.2, for execve. vfs_start_prof: the profile that a program runs in
+ * which the caller starts from path; 0 for none, or because the caller is in one;
+ * or an error. vfs_run_ok: may a program in `prof` run path? 0 or an error. */
+int vfs_start_prof(const char *path);
+int vfs_run_ok(unsigned prof, const char *path);
+
 /* DDR-1225 §14.2: path, as the caller names it, normalised into b (VFS_PATH_MAX
  * bytes), and the mount it is on. The caller has no view. 0 or an error. */
 int  vfs_rule_path(const char *path, char *b, int *mnt, uint32_t *gen);

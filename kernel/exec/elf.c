@@ -460,6 +460,7 @@ static int elf_interp_open(const uint8_t *img, uint64_t image_len,
     if (path[0] != '/' || path[ip->p_filesz - 1] != 0)
         return ELF_E_INTERP;                       /* absolute, NUL-terminated */
     if (vfs_open_want((cap_t)fs->cap, fs->mnt, path, DAC_X, ivf) != 0 ||     /* K8: DAC_R */
+        (fs->prof && vfs_run_ok(fs->prof, path) != 0) ||                     /* K34: 0 && */
         ivf->size == 0)
         return ELF_E_INTERP;
     uint32_t n = ivf->size < PAGE_SIZE ? (uint32_t)ivf->size : (uint32_t)PAGE_SIZE;

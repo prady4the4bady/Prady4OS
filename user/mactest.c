@@ -1,6 +1,6 @@
-/* user/mactest.c -- DDR-1225 P6a (C3.2): access profiles, gate smoke-mac. Started
+/* user/mactest.c -- DDR-1225 P6 (C3.2): access profiles, gate smoke-mac. Started
  * three times on the SFS disk. The first, sovereign uid 0, prepares the files,
- * loads the policy and forks a child for each of P0 to P5, P7 and P11 to P13. The
+ * loads the policy and forks a child for each of P0 to P5, P7 and P11 to P15. The
  * other two have the network, message and agent memory grants, which a child never
  * gets: one enters profile 1, which allows nothing, the other profile 2, which has
  * every bit. Children answer through a shared page. The image is one read-only
@@ -23,6 +23,7 @@
 #define R          4
 #define W          2
 #define X          1
+#define S          8                 /* a program from here starts in the profile */
 #define NONE       (-999999)
 
 #define PG         4096L
@@ -38,7 +39,7 @@
 
 enum { READY, EARLY, USER, UNK, TWICE, RD, WR, NO, UP, PRE, LS, LSNO, MK, MKRO, RM, OUT, IN, MV,
        LN, RN, ABOVE, RUN, XNO, INTERP, EX, ER, LATE, GIVEN, KEPT, MODE, OWN, WMODE, SOWN, LISTED,
-       SOUT, SEG, OBJ, MINE, KID, EXEC, VIEW, WORDS };
+       SOUT, SEG, OBJ, MINE, KID, EXEC, VIEW, AGENT, START, SINTERP, AFTER, LONG, STAY, WORDS };
 
 static inline long nsi6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
     long r;
@@ -52,8 +53,8 @@ static inline long nsi6(long n, long a1, long a2, long a3, long a4, long a5, lon
 }
 
 /* What the arms run. With one argument it ends with 7; with more it opens a file
- * without a rule and ends with the error. Position-independent, because the same
- * bytes are a program, an interpreter and a mapping. */
+ * that profile 3 has no rule for and ends with the error, or 0. Position-independent,
+ * because the same bytes are a program, an interpreter and a mapping. */
 #define STR_(x) #x
 #define STR(x) STR_(x)
 extern const char prog[], prog_end[];
@@ -67,8 +68,9 @@ __asm__(".globl prog, prog_end\n"
         "  xor %esi, %esi\n"
         "  xor %edx, %edx\n"
         "  syscall\n"
+        "  xor %edi, %edi\n"
         "  neg %eax\n"
-        "  mov %eax, %edi\n"
+        "  cmovns %eax, %edi\n"
         "1: mov $" STR(SYS_EXIT) ", %eax\n"
         "  syscall\n"
         "  ud2\n"
@@ -232,18 +234,20 @@ static void rule(char *b, int n, int prof, int rights, const char *path) {
 static const struct { short at; unsigned char v; } bad[] = {
     { 0, 2 },                                   /* the version */
     { 4, 2 }, { 4, 0 },                         /* the length is for one rule */
-    { 6, 1 },                                   /* the head's zero field */
+    { 6, 2 }, { 7, 1 },                         /* the agents' profile: not there, 256 */
     { 8, 1 }, { 10, 1 },                        /* something for profile 0 */
     { 12, 3 },                                  /* a bit without a meaning */
     { 16, 16 }, { 18, 2 },                      /* bits of a profile that is not there */
     { 72, 0 }, { 72, 2 }, { 72, 16 },           /* a rule for such a profile */
-    { 73, 0 }, { 73, 8 },                       /* no rights, unknown rights */
+    { 73, 0 }, { 73, 16 },                      /* no rights, unknown rights */
+    { 73, S }, { 73, S | R },                   /* a start without X */
     { 74, 1 }, { 79, 1 },                       /* the rule's zero bytes */
     { 80, 'M' },                                /* the path does not start with '/' */
     { 199, 'x' },                               /* the path has no end */
 };
 
-/* How many bad policies are refused; the last has a rule too many. */
+/* How many bad policies are refused. The last two: a second start for one name, and
+ * a rule too many. */
 static long refuse_bad(char *b) {
     long n = 0;
     poke(b, 0, 4, 1);
@@ -256,8 +260,14 @@ static long refuse_bad(char *b) {
         n += load(b, HEAD + RULE) == -22;
         b[bad[i].at] = was;
     }
+    poke(b, 4, 2, 2);
+    rule(b, 0, 1, S | X, "/MACR");
+    rule(b, 1, 1, S | X | R, "/MACN/../MACR");
+    n += load(b, HEAD + 2 * RULE) == -22;
+    for (long i = HEAD; i < HEAD + 2 * RULE; i++)
+        b[i] = 0;
     poke(b, 4, 2, 65);
-    for (int i = 1; i < 65; i++)
+    for (int i = 0; i < 65; i++)
         rule(b, i, 1, R, "/MACR");
     n += load(b, HEAD + 65 * RULE) == -22;
     for (long i = 0; i < HEAD + 65 * RULE; i++)
@@ -266,10 +276,11 @@ static long refuse_bad(char *b) {
 }
 
 /* The policy of the arms. Profile 3 is the one of the file arms; it may signal
- * profile 4, which is only a target. */
+ * profile 4, which is a target, every agent's, and the other one in P15. */
 static long policy(char *b) {
     poke(b, 0, 4, 1);
-    poke(b, 4, 2, 6);
+    poke(b, 4, 2, 10);
+    poke(b, 6, 2, 4);
     poke(b, 12, 2, 1);
     poke(b, 16, 2, EVERY);
     poke(b, 20, 2, 1);
@@ -281,7 +292,11 @@ static long policy(char *b) {
     rule(b, 3, 3, R | W, "/MACB");
     rule(b, 4, 3, R | X, "/MACX");
     rule(b, 5, 3, R, "/MACW/T/PUB");
-    return HEAD + 6 * RULE;
+    rule(b, 6, 3, S | R | X, "/MACS");
+    rule(b, 7, 4, S | X, "/MACS/SUB");
+    rule(b, 8, 4, X, "/MACS");
+    rule(b, 9, 4, R, "/MACN");
+    return HEAD + 10 * RULE;
 }
 
 /* A child in profile 3, which runs one arm. */
@@ -440,6 +455,27 @@ static void part(void (*f)(volatile long *), volatile long *w) {
     ended(c);
 }
 
+/* P14: the agent whose pid is in w[AGENT] is in profile 4, or this is refused. */
+static void p14(volatile long *w) {
+    w[AGENT] = nsi(SYS_KILL, w[AGENT], SIGKILL, 0);
+}
+
+/* P15: this one is in no profile. The last program does not start. */
+static void p15(volatile long *w) {
+    w[START] = run(w, "/MACS/RUN", 2);
+    w[LONG] = run(w, "/MACS/SUB/RUN", 2);
+    long c = kid();
+    if (c == 0) {
+        must("enter ", enter(4));
+        w[STAY] = run(w, "/MACS/RUN", 2);
+        quit(0);
+    }
+    ended(c);
+    long av[2] = { (long)"/MACS/DYN", 0 };
+    w[SINTERP] = nsi(SYS_EXECVE, av[0], (long)av, (long)&av[1]);
+    w[AFTER] = can("/MACN/F", O_RDONLY);
+}
+
 static void p0_kid(volatile long *w) {
     w[UNK] = enter(5);
     if (enter(0) != -22 || enter(16) != -22)
@@ -464,7 +500,8 @@ static long entries(unsigned long prof, unsigned long cls) {
 __attribute__((noreturn)) static void first(volatile long *w, char *b) {
     struct line l;
     l.n = 0;
-    static const char *const dir[] = { "/MACRX", "/MACW", "/MACB", "/MACN", "/MACX", "/MACW/D" };
+    static const char *const dir[] = { "/MACRX", "/MACW", "/MACB", "/MACN", "/MACX", "/MACW/D",
+                                       "/MACS", "/MACS/SUB" };
     for (unsigned i = 0; i < sizeof dir / sizeof dir[0]; i++)          /* and /MACR */
         must("mkdir ", nsi(SYS_MKDIR, (long)dir[i], 0755, 0));
     file("/MACR/F", "r", 1);
@@ -478,6 +515,9 @@ __attribute__((noreturn)) static void first(volatile long *w, char *b) {
     program("/MACR/RUN", 0, 0);
     program("/MACR/LD", 1, 0);
     program("/MACX/DYN", 0, "/MACR/LD");
+    program("/MACS/RUN", 0, 0);
+    program("/MACS/DYN", 0, "/MACR/LD");
+    program("/MACS/SUB/RUN", 0, 0);
 
     w[EARLY] = enter(3);
     long n = refuse_bad(b), len = policy(b);
@@ -564,6 +604,24 @@ __attribute__((noreturn)) static void first(volatile long *w, char *b) {
 
     add(&l, "PRADYOS_MAC_P13 file=", entries(3, 1));
     add(&l, " none=", entries(3, 4));
+    put(&l);
+
+    long a = must("agent ", nsi(SYS_SPAWN_AGENT, 0, (long)"bud-time", -1));     /* spins */
+    w[AGENT] = a;
+    arm(p14, w);
+    add(&l, "PRADYOS_MAC_P14 agent=", w[AGENT]);
+    put(&l);
+    nsi(SYS_KILL, a, SIGKILL, 0);
+
+    part(p15, w);
+    long av[2] = { (long)"/MACS/RUN", 0 };
+    add(&l, "PRADYOS_MAC_P15 start=", w[START]);
+    add(&l, " interp=", w[SINTERP]);
+    add(&l, " after=", w[AFTER]);
+    add(&l, " long=", w[LONG]);
+    add(&l, " stay=", w[STAY]);
+    /* Last: if it is not refused, the program replaces this one. */
+    add(&l, " sov=", nsi(SYS_EXECVE, av[0], (long)av, (long)&av[1]));
     put(&l);
     quit(0);
 }

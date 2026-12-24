@@ -5532,14 +5532,14 @@ smoke-memlimit: $(IMG) fat-image sfs-image
 	@echo "[memlimit] PASS: M0 M1 M2 M3 M4 M5 M6"
 
 # DDR-1225 P6a: access profiles. The arms are in the DDR's section 14.8.
-MAC_SENT := PRADYOS_MAC_P0 early=-2 user=-1 bad=19 load=0 again=-16 sov=-1 unk=-22 twice=-1 .\nPRADYOS_MAC_P1 rd=1 wr=-13 no=-13 up=-13 pre=-13 ls=1 lsno=-13 .\nPRADYOS_MAC_P2 mk=0 mkro=-13 rm=-13 out=-13 in=-13 mv=0 .\nPRADYOS_MAC_P2B ln=-13 rn=-13 above=-13 .\nPRADYOS_MAC_P3 run=7 no=-13 interp=-8 .\nPRADYOS_MAC_P3B x=1 r=-13 late=-13 given=-13 kept=-13 .\nPRADYOS_MAC_P4 mode=-13 own=-13 wmode=0 .\nPRADYOS_MAC_P5 own=0 listed=0 out=-1 .\nPRADYOS_MAC_P7 seg=-13 obj=-13 own=1 .\nPRADYOS_MAC_P11 kid=-13 exec=13 .\nPRADYOS_MAC_P12 in=1 .\nPRADYOS_MAC_P13 file=1 none=0 .\nPRADYOS_MAC_P6 prof=1 net=-1 dns=-1 .\nPRADYOS_MAC_P8 prof=1 n=4 .\nPRADYOS_MAC_P9 prof=1 win=-1 .\nPRADYOS_MAC_P10 prof=1 n=6 .\nPRADYOS_MAC_P6 prof=2 net=1 dns=1 .\nPRADYOS_MAC_P8 prof=2 n=0 .\nPRADYOS_MAC_P9 prof=2 win=1 .\nPRADYOS_MAC_P10B trim=-13 snap=-13 view=-13 .\nPRADYOS_MAC_P10 prof=2 n=0 .
+MAC_SENT := PRADYOS_MAC_P0 early=-2 user=-1 bad=23 load=0 again=-16 sov=-1 unk=-22 twice=-1 .\nPRADYOS_MAC_P1 rd=1 wr=-13 no=-13 up=-13 pre=-13 ls=1 lsno=-13 .\nPRADYOS_MAC_P2 mk=0 mkro=-13 rm=-13 out=-13 in=-13 mv=0 .\nPRADYOS_MAC_P2B ln=-13 rn=-13 above=-13 .\nPRADYOS_MAC_P3 run=7 no=-13 interp=-8 .\nPRADYOS_MAC_P3B x=1 r=-13 late=-13 given=-13 kept=-13 .\nPRADYOS_MAC_P4 mode=-13 own=-13 wmode=0 .\nPRADYOS_MAC_P5 own=0 listed=0 out=-1 .\nPRADYOS_MAC_P7 seg=-13 obj=-13 own=1 .\nPRADYOS_MAC_P11 kid=-13 exec=13 .\nPRADYOS_MAC_P12 in=1 .\nPRADYOS_MAC_P13 file=1 none=0 .\nPRADYOS_MAC_P14 agent=0 .\nPRADYOS_MAC_P15 start=13 interp=-8 after=1 long=0 stay=0 sov=-1 .\nPRADYOS_MAC_P6 prof=1 net=-1 dns=-1 .\nPRADYOS_MAC_P8 prof=1 n=4 .\nPRADYOS_MAC_P9 prof=1 win=-1 .\nPRADYOS_MAC_P10 prof=1 n=6 .\nPRADYOS_MAC_P6 prof=2 net=1 dns=1 .\nPRADYOS_MAC_P8 prof=2 n=0 .\nPRADYOS_MAC_P9 prof=2 win=1 .\nPRADYOS_MAC_P10B trim=-13 snap=-13 view=-13 .\nPRADYOS_MAC_P10 prof=2 n=0 .
 smoke-mac: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/mac.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=mac \
 	EXTRA_SENTINEL="$$(printf '$(MAC_SENT)')" \
 	FORBIDDEN_SENTINEL="$$(printf 'MACTEST FAIL\nmac probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[mac] PASS: P0 to P13"
+	@echo "[mac] PASS: P0 to P15"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable

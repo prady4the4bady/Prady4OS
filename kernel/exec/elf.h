@@ -61,6 +61,8 @@ struct user_layout {
 struct elf_fs {
     uint64_t cap;         /* cap_t (cap.h) */
     int      mnt;
+    unsigned prof;        /* DDR-1225 §15.2: the profile the image will run in, if
+                           * the caller is in none; 0 otherwise */
 };
 
 int elf_build_image(const void *image, uint64_t image_len, const char *name,

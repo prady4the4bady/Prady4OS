@@ -12,6 +12,7 @@
  * ===========================================================================
  */
 #include "cred.h"              /* DDR-1222 A3: cred_dup, cred_put */
+#include "mac.h"               /* DDR-1225 §15.3: the profile of every agent */
 #include "mm.h"                /* DDR-1225 P2a: mm_put */
 #include "kreloc.h"     /* DDR-1179 A2 */
 #include "console.h"
@@ -1320,6 +1321,8 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
     /* DDR-1222 A3: the child runs with its spawner's ids, as fork's does.
      * Copied before the load, so a failure refuses the spawn. */
     struct cred *nc = cred_dup(current_thread->cred);
+    if (nc && !mac_prof(nc))           /* DDR-1225 §15.3: the policy's; K32: 0 && */
+        mac_set(nc, mac_agent());
     if (!nc || elf_load_args((void *)(uintptr_t)agent_base_elf, len, "AGENT", eap, &ut) != ELF_OK || !ut) {
         if (nc)
             cred_put(nc);
