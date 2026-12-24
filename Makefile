@@ -4380,14 +4380,15 @@ smoke-taskbudget: $(IMG) fat-image sfs-image
 	FORBIDDEN_SENTINEL="spawnfail" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
-# DDR-1171: rollback on rejection. R (rollback task) must have its unlink and
-# its write to an existing file refused, and its created file removed after
+# DDR-1171: rollback on rejection. R (rollback task) must have its unlink, its
+# write to an existing file and an id range (DDR-1225 §11.2) refused, and its
+# created file removed after
 # the rejection, audited undone=1 failed=0. C (same create, no flag) is the
 # control: rejection must neither roll it back nor delete its file.
 smoke-rollback: $(IMG) fat-image sfs-image
 	@echo "[rollback] rollback-on-rejection gate (DDR-1171)..."
 	TIMEOUT_S=150 QEMU_PROBES=rollback \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_RBTASK task=rb-work create=12 unlink=-1 wexist=-1\nPRADYOS_RBTASK task=rb-ctl create=12\nPRADYOS_ROLLBACK rj=0/0 R=1/0 rnew=gone C=none cnew=kept old=10 end')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_RBTASK task=rb-work create=12 unlink=-1 wexist=-1 range=-1\nPRADYOS_RBTASK task=rb-ctl create=12\nPRADYOS_ROLLBACK rj=0/0 R=1/0 rnew=gone C=none cnew=kept old=10 end')" \
 	FORBIDDEN_SENTINEL="spawnfail" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 

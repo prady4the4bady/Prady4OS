@@ -9730,7 +9730,9 @@ QEMU (TCG) only, not verified on real hardware.
   as 65534 coming out.
 - uid 0 inside is uid 0 only over files and processes whose ids are in the range
   (`cred_root_over`). Calls that need the real uid 0 refuse it.
-- Only uid 0 may call it, and not a sovereign process.
+- Only uid 0 may call it, and not a sovereign process, nor a task with an undo
+  log, whose undo needs the ids it created its files with (`smoke-rollback`:
+  `range=-1`; mutant T14).
 - New gate `smoke-userns` (shard 5), arms U0 to U8, one pack program on the SFS
   disk; `smoke-probepack`'s exact count is `n=35`. Mutants T1 to T13.
 - Limits: one range, never nested; an id outside the range cannot be named from

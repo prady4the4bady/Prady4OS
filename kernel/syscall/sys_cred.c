@@ -68,6 +68,8 @@ static long sys_usermap(long base, long count, long a3, long a4, long a5, long a
         return -EINVAL;
     if (current_thread->is_sovereign)                /* T11: 0 && */
         return -EPERM;
+    if (current_thread->rb_log)         /* its undo needs the ids; T14: 0 && */
+        return -EPERM;
     return cred_usermap(current_thread->cred, (uint32_t)base, (uint32_t)count);
 }
 
