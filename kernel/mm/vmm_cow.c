@@ -151,7 +151,7 @@ int vmm_cow_fault(uint64_t cr3, uint64_t fault_va) {
     const uint64_t rw = VMM_PRESENT | VMM_USER | VMM_RW;
     if ((e & rw) == rw) {
         invlpg(va);
-        return 0;                                /* DDR-1228 D4: another thread was first */
+        return -1;
     }
     if (!(e & VMM_PRESENT) || !(e & PTE_SW_COW) || (e & PTE_SW_NOWRITE))
         return -1;                               /* not COW (e.g. real W^X fault) */
