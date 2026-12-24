@@ -21,7 +21,7 @@ CC="clang --target=x86_64-elf"
 # -nostdlibinc: keep clang's freestanding headers (stdint/stddef/limits/stdarg)
 # but exclude the host glibc /usr/include (lwIP otherwise pulls a broken <stdio.h>).
 CFLAGS="-ffreestanding -fno-pic -fno-pie -mcmodel=kernel -mno-red-zone \
-  -mgeneral-regs-only -fno-stack-protector -nostdlib -nostdlibinc -w -Os"
+  -mgeneral-regs-only -fstack-protector-strong -mstack-protector-guard=global -nostdlib -nostdlibinc -w -Os"
 # Port headers first (lwipopts.h, arch/cc.h), then lwIP's own includes, then the
 # kernel include dir so lwIP's <string.h> resolves to kernel/string.h.
 INC="-I$PORT -I$LWIP/src/include -I$ROOT/kernel"

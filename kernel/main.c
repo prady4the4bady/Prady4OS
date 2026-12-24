@@ -13,6 +13,7 @@
  */
 #include "cred.h"              /* DDR-1222 A3: cred_dup, cred_put */
 #include "mac.h"               /* DDR-1225 §15.3: the profile of every agent */
+#include "harden.h"            /* DDR-1232: ssp_init, harden_selftest */
 #include "mm.h"                /* DDR-1225 P2a: mm_put */
 #include "kreloc.h"     /* DDR-1179 A2 */
 #include "console.h"
@@ -5452,7 +5453,9 @@ static void sharedpte_selftest(void) {
                           : "  SHAREDPTE FAIL (ptnode_in_use drifted)\r\n");
 }
 
-void kmain(struct boot_info *bi) {
+/* DDR-1232: no canary here, because kmain is running while the value changes. */
+__attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
+    ssp_init();                          /* before any function that has a canary */
     kputs("NEXUS: entered kmain (64-bit long mode, ring 0)\r\n");
     kreloc_selfcheck();                  /* DDR-1179 A2: the boot applier's table */
 
@@ -5520,6 +5523,7 @@ void kmain(struct boot_info *bi) {
     smep_selftest();                     /* DDR-1040: SMEP enable + ENFORCEMENT proof */
     smap_selftest();                     /* DDR-1041: SMAP enforcement + shielded path */
     wp_selftest();                       /* DDR-1126: CR0.WP actually REFUSES a ring-0 write */
+    harden_selftest();                   /* DDR-1232: an overwritten stack canary is caught */
 
     vdso_init();                         /* IMP-C: shared clock page (PIT advances it) */
     metric_page_init();                  /* F#68/DDR-795: sealed objective-function root */

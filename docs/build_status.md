@@ -9870,3 +9870,18 @@ QEMU (TCG) only, not verified on real hardware.
   so another name for the same file is not covered; no policy ships, and nothing
   loads one at boot. Not gated: listed in DDR-1225 §15.5. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-24 — DDR-1232 P1: stack canaries in the kernel (`c33-harden`)
+
+- Every kernel and lwIP function with an array, or with a local whose address is
+  taken, now stores a random value above its locals and compares it before it
+  returns. If the value changed, the kernel stops and names the function.
+- The value is drawn once per boot, before the first function that has a canary:
+  RDRAND, else the time stamp counter. It lives in a read-only page.
+- `[harden]` counts 486 functions in the kernel and 24 in lwIP.
+- New gate `smoke-harden` (shard 0), arms A and B from the boot and S on the
+  file. Mutants SP1 to SP6.
+- Size: 1,847,952 B, 45,056 B more than without.
+- Limits: DDR-1232 §8. Weak on a CPU without RDRAND, which includes QEMU as the
+  gates run it. The programs that ship have no canaries yet (P3). QEMU (TCG)
+  only, not verified on real hardware.

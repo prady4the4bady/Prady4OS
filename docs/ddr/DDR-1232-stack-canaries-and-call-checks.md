@@ -44,7 +44,7 @@ At run time a canary costs a load and a store when a function starts and a load 
 
 **Where it comes from.** A new `early_random()` in `kernel/crypto/aslr.c`: `RDRAND`, else readings of the time stamp counter, mixed. It is not `aslr_random()`, which reports its first source once, and that report must stay about the first random address.
 
-**When.** First thing in `kmain`. All later functions and all other CPUs see the final value. It cannot be set again later, because functions that are running would then fail their check. The entropy device is found only after the other CPUs have started, so it cannot be the source. On a machine without `RDRAND`, and that includes QEMU's default CPU, the value comes from the time stamp counter only, which is weak. The boot log names the source.
+**When.** First thing in `kmain`, which has no canary itself: it is running while the value changes, and it never returns. All later functions and all other CPUs see the final value. It cannot be set again later, because functions that are running would then fail their check. The entropy device is found only after the other CPUs have started, so it cannot be the source. On a machine without `RDRAND`, and that includes QEMU's default CPU, the value comes from the time stamp counter only, which is weak. The boot log names the source.
 
 **Its second byte is zero**, as in musl. An overflow through a string copy stops at a zero byte and so cannot write the right value. The lowest byte stays random, so that a single zero byte written one past the end is still noticed.
 
@@ -81,7 +81,7 @@ musl already has what canaries need. It takes the value from 16 random bytes tha
 
 | Arm | Line | What it shows |
 |---|---|---|
-| A | `PRADYOS_SSP_A fresh=1 nul=1 ro=1 src=tsc .` | the value is not the one in the image, its second byte is zero, its page is read-only |
+| A | `PRADYOS_SSP_A fresh=1 nul=1 ro=1 src=tsc .` | the value is not the one in the image, not counting the byte that is always zero, its second byte is zero, its page is read-only |
 | B | `PRADYOS_SSP_B found=1 hit=1 vec=6 who=1 .` | without an overflow the function finds its canary above its array, and returns; then a loop writes past the array up to and including the canary, the function does not return, and the report names it |
 | S | host, on `kernel.elf` | the kernel's own code and lwIP both contain canary checks, at least as many as measured when the step merges, less 10% |
 | C | `PRADYOS_CFI_C ok=1 .` | a call through a pointer of the right type works |

@@ -15,6 +15,7 @@
 #include "vdso_page.h"
 #include "vmm_cow.h"
 #include "vmm.h"          /* ADR-038: vmm_stack_fault + USER_STACK_* range */
+#include "harden.h"       /* DDR-1232: which check a ud2 belongs to */
 #include "swap.h"         /* DDR-1190: the swap-in fault */
 #include "uaccess.h"    /* copyin — dump the bytes actually executing at a fault */
 #include "mm.h"         /* DDR-1181 §3.3: mm_lock in the fault resolvers */
@@ -1149,6 +1150,9 @@ void isr_dispatch(struct regs *r) {
             kputs("\r\n");
         }
     }
+
+    if (r->vector == 6 && (r->cs & 3) == 0)
+        harden_report(r->rip, r->rdi);      /* DDR-1232: one of the kernel's own checks? */
 
     g_panic_stage = 3;                      /* exception identified */
     dump_line("RIP=", kaslr_unslide(r->rip));   /* DDR-1179 A2: link-time, for sym_at.sh */

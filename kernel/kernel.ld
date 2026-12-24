@@ -31,6 +31,9 @@ SECTIONS
     .text ALIGN(16) : AT(ADDR(.text) - KERNEL_VBASE + KERNEL_LMA) {
         *(.text.boot)              /* kernel_entry first */
         *(.text .text.*)
+        __trap_test_lo = .;        /* DDR-1232: the functions that fault on purpose */
+        *(.text_trap_test)
+        __trap_test_hi = .;
         . = ALIGN(4096);
         __text_end = .;
     }

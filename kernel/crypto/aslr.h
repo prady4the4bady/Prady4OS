@@ -11,4 +11,7 @@
 enum aslr_src { ASLR_SRC_NONE = 0, ASLR_SRC_RNG = 1, ASLR_SRC_RDRAND = 2, ASLR_SRC_TSC = 3 };
 
 uint64_t aslr_random(void);
+/* DDR-1232: for the stack canaries, before there is an entropy device or a
+ * second CPU: RDRAND, else TSC readings. Prints nothing; *src says which. */
+uint64_t early_random(unsigned *src);
 unsigned aslr_source(void);   /* the source of the most recent draw */

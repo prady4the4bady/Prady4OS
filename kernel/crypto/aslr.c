@@ -55,6 +55,16 @@ static uint64_t tsc_draw(void) {
     return mix64(s ^ ((t << 32) | (t >> 32)) ^ rdtsc64());
 }
 
+uint64_t early_random(unsigned *src) {
+    uint64_t v;
+    if (cpu_has_rdrand() && rdrand64(&v) == 0) {
+        *src = ASLR_SRC_RDRAND;
+        return v;
+    }
+    *src = ASLR_SRC_TSC;
+    return tsc_draw();
+}
+
 uint64_t aslr_random(void) {
     uint64_t v = 0;
     unsigned src;
