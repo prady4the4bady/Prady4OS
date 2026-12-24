@@ -1,10 +1,15 @@
-/* kernel/proc/rgroup.h -- resource groups: CPU and disk rates (DDR-1225 §12).
+/* kernel/proc/rgroup.h -- resource groups: CPU and disk rates (DDR-1225 §12),
+ * and a limit on memory (§13).
  *
  * What a group has used of a limit is one number: the CLOCK_MONOTONIC time by
  * which it has paid for all of it. A charge moves that time forward, with no
  * lock and from any context. A thread of a group in debt sleeps until then, in
  * rg_pay only: at the start of a system call and on the way back to ring 3.
- * There it holds no kernel lock, so it never holds up anybody else in here. */
+ * There it holds no kernel lock, so it never holds up anybody else in here.
+ *
+ * Memory is a count of pages. A page is charged before it is taken and given
+ * back after it is freed, so the count is never below what the group holds.
+ * Over the limit the charge is refused and the call that asked is -ENOMEM. */
 #pragma once
 #include <stdint.h>
 #include "mm.h"
@@ -12,12 +17,25 @@
 struct percpu;
 
 struct rgroup {
-    uint32_t refs;                      /* one per struct mm in it (atomic)    */
+    uint32_t refs;                      /* one per struct mm in it, and one per
+                                         * thing it pays for that outlives one
+                                         * (atomic)                            */
     uint32_t cpu;                       /* thousandths of one CPU; 0 = no limit */
     uint64_t io;                        /* disk bytes a second; 0 = no limit   */
     uint64_t cpu_due;                   /* CPU time paid for by then (atomic)  */
     uint64_t io_due;                    /* disk bytes, the same (atomic)       */
+    uint64_t mem;                       /* pages; 0 = no limit, and no count   */
+    uint64_t mem_used;                  /* pages charged, at most mem (atomic) */
 };
+
+/* §13.3: what things cost, in pages. */
+#define RG_PROC_PAGES    13u            /* a process: its first tables, its records */
+#define RG_THREAD_PAGES  10u            /* a thread: tcb, kernel stack, open files  */
+#define RG_WIN_PAGES     3u             /* a window's page tables, beside its buffer */
+
+/* The page tables n neighbouring pages can need, at most. */
+static inline uint64_t rg_table_pages(uint64_t n) { return n / 256 + 4; }     /* B2: 0 */
+static inline uint64_t rg_area_pages(uint64_t n)  { return n + rg_table_pages(n); }
 
 /* t's group, or NULL: for a kernel thread, and for a process in none. Set
  * once in a process's life, by itself, and alive as long as its mm. */
@@ -27,6 +45,17 @@ static inline struct rgroup *rg_of(const struct tcb *t) {
 
 struct rgroup *rg_inherit(void);        /* the caller's group with a reference taken, or NULL */
 void rg_put(struct rgroup *g);          /* the last one frees it; NULL is a no-op */
+
+/* 0, or -ENOMEM and nothing charged. A group with no memory limit counts
+ * nothing. NULL is a no-op, in both. */
+int  rg_mem_charge(struct rgroup *g, uint64_t pages);
+void rg_mem_uncharge(struct rgroup *g, uint64_t pages);
+
+/* For what can outlive the process that made it: the caller's group pays, and
+ * *at keeps it with a reference (NULL: no group). Refused: -ENOMEM, *at NULL.
+ * rg_mem_give gives the pages and the reference back, and clears *at. */
+int  rg_mem_take(struct rgroup **at, uint64_t pages);
+void rg_mem_give(struct rgroup **at, uint64_t pages);
 
 void rg_cpu_used(struct rgroup *g, struct percpu *pc);
 void rg_cpu_from(struct percpu *pc);

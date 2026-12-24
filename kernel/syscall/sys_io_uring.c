@@ -12,6 +12,7 @@
 #include "sched.h"
 #include "string.h"
 #include "mm.h"           /* DDR-1181 */
+#include "rgroup.h"       /* DDR-1225 §13.3 */
 #include "fd.h"
 #include "pipe.h"
 #include "vfs.h"
@@ -64,11 +65,17 @@ static long sys_io_uring_setup_locked(long a_entries, long a2, long a3, long a4,
     uint64_t va = t->mm->mmap_next;
     if (va < VMM_MMAP_BASE || va + PAGE_SIZE > VMM_MMAP_TOP)
         return -ENOMEM;
-    void *frame = ptnode_alloc();                 /* zeroed shared ring page */
-    if (!frame)
+    /* The ring goes with the address space: no call removes one. */
+    if (mm_charge(t->mm, rg_area_pages(1)) < 0)                  /* B11 */
         return -ENOMEM;
+    void *frame = ptnode_alloc();                 /* zeroed shared ring page */
+    if (!frame) {
+        mm_uncharge(t->mm, rg_area_pages(1));
+        return -ENOMEM;
+    }
     if (vmm_map_in(t->cr3, va, (uint64_t)(uintptr_t)frame, VMM_USER | VMM_RW | VMM_NX) != 0) {
         ptnode_free(frame);
+        mm_uncharge(t->mm, rg_area_pages(1));
         return -ENOMEM;
     }
     struct io_ring *r = (struct io_ring *)frame;  /* kernel identity view */

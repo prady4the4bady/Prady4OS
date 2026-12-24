@@ -51,6 +51,8 @@ struct exec_args {
 struct user_layout {
     uint64_t stack_top;   /* USER_STACK_TOP - r16 pages, r16 < 2^16 */
     uint64_t mmap_base;   /* VMM_MMAP_BASE + r18 pages, r18 < 2^18  */
+    uint64_t pages;       /* DDR-1225 §13.3: what the image was charged, to the
+                           * caller's group; the new struct mm takes it over */
 };
 
 /* DDR-1189 A3 P3a-3: the filesystem an interpreter is opened through, with

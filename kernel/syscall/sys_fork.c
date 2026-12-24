@@ -18,6 +18,7 @@
 #include "sys_fork.h"
 #include "sched.h"
 #include "mm.h"           /* DDR-1181 */
+#include "rgroup.h"       /* DDR-1225 §13.3 */
 #include "vmm_cow.h"
 #include "vmm.h"
 #include "swap.h"         /* DDR-1190 A1.6 */
@@ -46,17 +47,22 @@ static long sys_fork(long a1, long a2, long a3, long a4, long a5, long a6) {
      * sibling's mmap/munmap between the two would leave the child's page
      * tables and mapping table disagreeing (DDR-1181 §4.4 R1). */
     mm_lock(parent);
+    /* DDR-1225 §13.3: the child is charged for everything its parent has, now;
+     * nobody can know which of the shared pages will be written. */
+    struct rgroup *g = rg_of(parent);
+    uint64_t pages = parent->mm->pages;
+    if (rg_mem_charge(g, pages) < 0) {           /* B13 */
+        mm_unlock(parent);
+        return -ENOMEM;
+    }
     /* DDR-1190 A1.6: the walk below skips not-present leaves, so every
      * swapped-out page comes back in first, under the same hold. */
     int sw = swap_in_all_locked(parent->mm);
-    if (sw < 0) {
-        mm_unlock(parent);
-        return sw == -ENOMEM ? -ENOMEM : -EFAULT;
-    }
-    uint64_t child_cr3 = vmm_fork_address_space_cow(parent->cr3);
+    uint64_t child_cr3 = sw < 0 ? 0 : vmm_fork_address_space_cow(parent->cr3);
     if (!child_cr3) {
         mm_unlock(parent);
-        return -ENOMEM;
+        rg_mem_uncharge(g, pages);
+        return sw < 0 && sw != -ENOMEM ? -EFAULT : -ENOMEM;
     }
 
     /* DDR-1212: the parent's own copy of its entry registers, taken before
@@ -65,6 +71,7 @@ static long sys_fork(long a1, long a2, long a3, long a4, long a5, long a6) {
     mm_unlock(parent);
     if (!child) {
         vmm_destroy_address_space(child_cr3);
+        rg_mem_uncharge(g, pages);
         return -ENOMEM;                            /* clone/cap/fd dup failed */
     }
     /* The child may have run and been reaped by now: its number was stored

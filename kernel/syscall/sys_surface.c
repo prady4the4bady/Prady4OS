@@ -9,6 +9,7 @@
 #include "syscall.h"
 #include "sched.h"
 #include "mm.h"           /* DDR-1181 */
+#include "rgroup.h"       /* DDR-1225 §13.3: who pays for the buffer */
 #include "uaccess.h"
 #include "errno.h"
 #include "vmm.h"
@@ -80,6 +81,7 @@ struct surface {
      * deferred action holding only an id can land on a different process's
      * window that merely inherited the number. Holders pair (id, gen). */
     uint32_t gen;
+    struct rgroup *grp;                         /* charged for the buffer; NULL = nobody */
 };
 static struct surface g_surf[SURFACE_MAX];
 static int32_t g_z_top;                         /* monotonic stacking counter */
@@ -104,15 +106,23 @@ static unsigned order_for(uint64_t npages) {
     return o;
 }
 
+/* DDR-1225 §13.3: what a buffer of this order costs its group. */
+static uint64_t win_pages(unsigned order) {
+    return ((uint64_t)1 << order) + RG_WIN_PAGES;
+}
+
 /* DDR-729 — the ONE free point. Under g_surf_lock, capture the slot's frames and
  * clear it (used=0); the caller returns the frames to the buddy allocator OUTSIDE
- * the lock (pmm_free is not held under IRQ-off). Returns 0 if the slot was live
- * (caller must free *phys at *order), 1 if it was already empty (nothing to do). */
-static int surf_take_free(struct surface *s, uint64_t *phys, unsigned *order) {
+ * the lock (pmm_free is not held under IRQ-off), and then the charge. Returns 0
+ * if the slot was live (caller must free *phys at *order), 1 if it was already
+ * empty (nothing to do). */
+static int surf_take_free(struct surface *s, uint64_t *phys, unsigned *order,
+                          struct rgroup **grp) {
     if (!s->used)
         return 1;
     *phys  = s->phys;
     *order = order_for(s->npages);
+    *grp   = s->grp;
     /* DDR-998: this wipe is whole-struct, so it would take `gen` with it and
      * every tenancy would come back as gen 1 — a generation counter that
      * counts to one is not a generation counter. Save and restore it across
@@ -136,9 +146,15 @@ static long sys_surface_create(long a1, long a2, long a3, long a4, long a5, long
      * not run under the IRQ-off slot lock). */
     uint64_t bytes = (uint64_t)w * h * 4;
     uint64_t npages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
-    uint64_t phys = pmm_alloc_pages(order_for(npages));
-    if (!phys)
+    unsigned order = order_for(npages);
+    struct rgroup *grp;
+    if (rg_mem_take(&grp, win_pages(order)) < 0)                 /* B12 */
         return -ENOMEM;
+    uint64_t phys = pmm_alloc_pages(order);
+    if (!phys) {
+        rg_mem_give(&grp, win_pages(order));
+        return -ENOMEM;
+    }
     for (uint64_t i = 0; i < npages * PAGE_SIZE; i++)   /* zero (identity-mapped) */
         ((volatile uint8_t *)(uintptr_t)phys)[i] = 0;
 
@@ -147,7 +163,8 @@ static long sys_surface_create(long a1, long a2, long a3, long a4, long a5, long
     for (int i = 0; i < SURFACE_MAX; i++) if (!g_surf[i].used) { id = i; break; }
     if (id < 0) {
         spin_unlock_irqrestore(&g_surf_lock, fl);
-        pmm_free_pages(phys, order_for(npages));       /* table full: return frames */
+        pmm_free_pages(phys, order);                   /* table full: return frames */
+        rg_mem_give(&grp, win_pages(order));
         return -EMFILE;
     }
     struct surface *s = &g_surf[id];
@@ -156,6 +173,7 @@ static long sys_surface_create(long a1, long a2, long a3, long a4, long a5, long
      * reuse, since its whole job is to tell one tenancy from the next. */
     s->gen++;
     s->phys = phys; s->w = w; s->h = h; s->npages = (uint32_t)npages;
+    s->grp = grp;
     s->owner_pid = current_thread->tgid; s->x = s->y = 0;
     s->z = ++g_z_top; s->focused = 0;
     s->kq_head = s->kq_tail = 0;
@@ -380,8 +398,8 @@ static long sys_surface_close_locked(long a1, long a2, long a3, long a4, long a5
     }
     int owner = (s->owner_pid == current_thread->tgid);
     uint32_t npages = s->npages;
-    uint64_t phys; unsigned order;
-    surf_take_free(s, &phys, &order);              /* captures + clears the slot */
+    uint64_t phys; unsigned order; struct rgroup *grp;
+    surf_take_free(s, &phys, &order, &grp);        /* captures + clears the slot */
     spin_unlock_irqrestore(&g_surf_lock, fl);
     /* Unmap the owner's (active) view so a stale access faults -> clean user-kill
      * (ADR-021); the frames' PTE_SW_SHARED means AS teardown won't touch them, but
@@ -394,6 +412,7 @@ static long sys_surface_close_locked(long a1, long a2, long a3, long a4, long a5
         vmm_unmap_range_flush(current_thread->cr3, va, npages, 0);
     }
     pmm_free_pages(phys, order);                   /* the ONE free, outside the lock */
+    rg_mem_give(&grp, win_pages(order));
     return 0;
 }
 
@@ -406,11 +425,14 @@ void surface_reap_pid(uint32_t pid) {
     for (int id = 0; id < SURFACE_MAX; id++) {
         uint64_t fl = spin_lock_irqsave(&g_surf_lock);
         struct surface *s = &g_surf[id];
-        uint64_t phys = 0; unsigned order = 0;
-        int live = (s->used && s->owner_pid == pid) ? (surf_take_free(s, &phys, &order), 1) : 0;
+        uint64_t phys = 0; unsigned order = 0; struct rgroup *grp = 0;
+        int live = (s->used && s->owner_pid == pid)
+                 ? (surf_take_free(s, &phys, &order, &grp), 1) : 0;
         spin_unlock_irqrestore(&g_surf_lock, fl);
-        if (live)
+        if (live) {
             pmm_free_pages(phys, order);
+            rg_mem_give(&grp, win_pages(order));
+        }
     }
 }
 
@@ -431,9 +453,15 @@ static long sys_surface_resize_locked(long a1, long a2, long a3, long a4, long a
     /* Allocate + zero the new buffer BEFORE the lock. */
     uint64_t bytes = (uint64_t)w * h * 4;
     uint64_t npages = (bytes + PAGE_SIZE - 1) / PAGE_SIZE;
-    uint64_t nphys = pmm_alloc_pages(order_for(npages));
-    if (!nphys)
+    unsigned norder = order_for(npages);
+    struct rgroup *grp;
+    if (rg_mem_take(&grp, win_pages(norder)) < 0)
         return -ENOMEM;
+    uint64_t nphys = pmm_alloc_pages(norder);
+    if (!nphys) {
+        rg_mem_give(&grp, win_pages(norder));
+        return -ENOMEM;
+    }
     for (uint64_t i = 0; i < npages * PAGE_SIZE; i++)   /* zero (identity-mapped) */
         ((volatile uint8_t *)(uintptr_t)nphys)[i] = 0;
 
@@ -442,17 +470,21 @@ static long sys_surface_resize_locked(long a1, long a2, long a3, long a4, long a
     if (!s->used || s->owner_pid != current_thread->tgid) {
         long r = s->used ? -EPERM : -EINVAL;
         spin_unlock_irqrestore(&g_surf_lock, fl);
-        pmm_free_pages(nphys, order_for(npages));      /* nothing to resize */
+        pmm_free_pages(nphys, norder);                 /* nothing to resize */
+        rg_mem_give(&grp, win_pages(norder));
         return r;
     }
     uint64_t ophys = s->phys; uint32_t onpages = s->npages;
+    struct rgroup *ogrp = s->grp;
     s->phys = nphys; s->w = w; s->h = h; s->npages = (uint32_t)npages;
+    s->grp = grp;
     spin_unlock_irqrestore(&g_surf_lock, fl);
 
     uint64_t va = SURFACE_VA_BASE + (uint64_t)id * SURFACE_VA_SLOT;
     /* Drop the owner's old view; DDR-1177: shot down before the free below. */
     vmm_unmap_range_flush(current_thread->cr3, va, onpages, 0);
     pmm_free_pages(ophys, order_for(onpages));          /* free the old buffer */
+    rg_mem_give(&ogrp, win_pages(order_for(onpages)));
     return 0;
 }
 

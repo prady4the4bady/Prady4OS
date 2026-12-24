@@ -10,4 +10,5 @@
 
 struct epoll;
 
+void epoll_free(struct epoll *ep);   /* its one fd is closed */
 void epoll_register(void);   /* SYS_EPOLL_CREATE / _CTL / _WAIT */

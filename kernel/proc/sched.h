@@ -346,6 +346,9 @@ struct tcb {
     /* DDR-1222 P1a: ids; shared by threads, copied by fork. Last, so no
      * offset syscall_entry.asm or signal.c asserts moves. */
     struct cred *cred;
+    struct rgroup *mem_grp;    /* DDR-1225 §13.1: charged for this thread's memory,
+                                * with a reference; NULL = nobody. Given back when
+                                * the memory is freed */
     /* DDR-1225 P2a: this thread's and its process's number in cred->ns; 0 in
      * the root namespace and until ns_join. ns_child: the last process this
      * thread created, as this thread numbers it. */

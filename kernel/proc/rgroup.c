@@ -1,4 +1,5 @@
-/* kernel/proc/rgroup.c -- resource groups: CPU and disk rates (DDR-1225 §12). */
+/* kernel/proc/rgroup.c -- resource groups: CPU and disk rates (DDR-1225 §12),
+ * and a limit on memory (§13). */
 #include "rgroup.h"
 #include "percpu.h"
 #include "sched.h"
@@ -10,6 +11,7 @@
 #include "spinlock.h"
 #include "errno.h"
 #include "vdso_page.h"          /* ktime_mono_ns */
+#include "pmm.h"                /* PAGE_SIZE */
 
 #define NS_PER_SEC   1000000000ull
 #define NS_PER_TICK  10000000ull                /* 100 Hz */
@@ -18,6 +20,7 @@
 #define RG_IO_MIN    4096L
 #define RG_IO_MAX    (1L << 40)
 #define RG_IO_ONCE   (1ull << 33)               /* bytes * NS_PER_SEC fits 64 bits */
+#define RG_MEM_MAX   (1L << 40)
 
 /* Static, as every timed wait's lock is: the tick's sweep may take it at any
  * time (DDR-1200 Amendment 2 point 4). */
@@ -33,6 +36,41 @@ struct rgroup *rg_inherit(void) {
 void rg_put(struct rgroup *g) {
     if (g && __atomic_sub_fetch(&g->refs, 1, __ATOMIC_ACQ_REL) == 0)
         kfree(g);
+}
+
+/* mem never changes once the group is in use, so a group that counts nothing
+ * is never charged and never given anything back. */
+int rg_mem_charge(struct rgroup *g, uint64_t pages) {
+    if (!g || !g->mem)
+        return 0;
+    uint64_t used = __atomic_load_n(&g->mem_used, __ATOMIC_RELAXED);
+    do {
+        if (pages > g->mem - used)              /* used is at most mem */
+            return -ENOMEM;
+    } while (!__atomic_compare_exchange_n(&g->mem_used, &used, used + pages, 0,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+    return 0;
+}
+
+void rg_mem_uncharge(struct rgroup *g, uint64_t pages) {
+    if (g && g->mem)
+        __atomic_sub_fetch(&g->mem_used, pages, __ATOMIC_ACQ_REL);
+}
+
+int rg_mem_take(struct rgroup **at, uint64_t pages) {
+    struct rgroup *g = rg_of(current_thread);
+    *at = 0;
+    if (rg_mem_charge(g, pages) < 0)
+        return -ENOMEM;
+    *at = rg_inherit();
+    return 0;
+}
+
+void rg_mem_give(struct rgroup **at, uint64_t pages) {
+    struct rgroup *g = *at;
+    *at = 0;
+    rg_mem_uncharge(g, pages);
+    rg_put(g);
 }
 
 /* `ns` is what was used, as time at the group's rate. */
@@ -90,9 +128,11 @@ void rg_sleep(struct tcb *t, struct rgroup *g) {
 
 static long sys_rgroup(long cpu, long mem, long io, long a4, long a5, long a6) {
     (void)a4; (void)a5; (void)a6;
-    struct mm *mm = current_thread->mm;
-    if (cpu < 0 || cpu > RG_CPU_MAX || mem != 0 ||
-        (io != 0 && (io < RG_IO_MIN || io > RG_IO_MAX)) || (cpu | io) == 0)
+    struct tcb *t = current_thread;
+    struct mm *mm = t->mm;
+    if (cpu < 0 || cpu > RG_CPU_MAX ||
+        (mem != 0 && (mem < (long)PAGE_SIZE || mem > RG_MEM_MAX)) ||
+        (io != 0 && (io < RG_IO_MIN || io > RG_IO_MAX)) || (cpu | mem | io) == 0)
         return -EINVAL;
     if (!cred_is_root() || !mm || mm->grp)      /* J15: no uid test; J14: no grp test */
         return -EPERM;
@@ -104,9 +144,17 @@ static long sys_rgroup(long cpu, long mem, long io, long a4, long a5, long a6) {
     if (!g)
         return -ENOMEM;
     memset(g, 0, sizeof *g);
-    g->refs = 1;
+    g->refs = 2;                                /* the process and this thread */
     g->cpu = (uint32_t)cpu;
     g->io = (uint64_t)io;
+    g->mem = (uint64_t)mem / PAGE_SIZE;
+    /* §13.2: what the caller already has comes with it. Alone, nobody else can
+     * change it meanwhile. */
+    if (rg_mem_charge(g, mm->pages + RG_THREAD_PAGES) < 0) {     /* B20: 0 && */
+        kfree(g);
+        return -ENOMEM;
+    }
+    t->mem_grp = g;
     uint64_t fl = spin_lock_irqsave(&g_rg_lk);  /* no switch between the two */
     struct percpu *pc = this_cpu();
     if (pc)

@@ -1664,15 +1664,18 @@ void sched_ap_enter(void) {
  * against a second scheduling CPU; DDR-SMP-3c-cap-2a D3). */
 static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *name,
                                       uint32_t initial_state) {
-    struct tcb *t = (struct tcb *)kmalloc(sizeof(struct tcb));
-    if (!t)
+    struct rgroup *g;
+    if (rg_mem_take(&g, RG_THREAD_PAGES) < 0)   /* DDR-1225 §13.3; B5 */
         return 0;
-    uint64_t base = (uint64_t)(uintptr_t)kmalloc(STACK_SIZE);
+    struct tcb *t = (struct tcb *)kmalloc(sizeof(struct tcb));
+    uint64_t base = t ? (uint64_t)(uintptr_t)kmalloc(STACK_SIZE) : 0;
     if (!base) {
         kfree(t);
+        rg_mem_give(&g, RG_THREAD_PAGES);
         return 0;
     }
 
+    t->mem_grp = g;
     t->kstack_base = base;
     t->tid = next_tid++;
     t->state = initial_state;
@@ -1759,6 +1762,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
             cap_table_destroy(t->caps);
         kfree((void *)(uintptr_t)base);
         kfree(t);
+        rg_mem_give(&g, RG_THREAD_PAGES);
         return 0;
     }
     t->fs_write_budget = FS_WRITE_BUDGET_DEFAULT;   /* ADR-032: full bucket */
@@ -2054,6 +2058,7 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
             cm->mmap_next = parent->mm->mmap_next;
             cm->mmap_base = parent->mm->mmap_base;   /* DDR-1189 A1 P1-1: the child's */
             cm->stack_top = parent->mm->stack_top;   /* stack is a copy at the same VAs */
+            cm->pages     = parent->mm->pages;       /* DDR-1225 §13.3: sys_fork charged it */
             /* DDR-1190 A4.4: the child is a copy of the parent's memory. */
             mm_wset_set(cm, __atomic_load_n(&parent->mm->wset_high, __ATOMIC_ACQUIRE));
             shm_fork_vmas(cm);   /* DDR-1178 A2.2: the copies are attachments */
@@ -2242,6 +2247,7 @@ static uint64_t     g_rcu_defer_n;
 static void sched_tcb_free_mem(struct tcb *t) {
     uint64_t kb = t->kstack_base;
     int idle = t->is_idle;
+    struct rgroup *g = t->mem_grp;
 #if RCU_TORTURE
     /* RF: a sweep that still stood on this node would read the poison. */
     memset(t, 0xDD, sizeof *t);
@@ -2258,6 +2264,7 @@ static void sched_tcb_free_mem(struct tcb *t) {
     if (kb && !idle)
         kfree((void *)(uintptr_t)kb);
     kfree(t);
+    rg_mem_give(&g, RG_THREAD_PAGES);  /* DDR-1225 §13.3; B6. No idle was charged */
 }
 
 static void rcu_defer_free(struct tcb *t) {

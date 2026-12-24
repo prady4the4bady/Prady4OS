@@ -64,6 +64,7 @@
 #include "swap.h"     /* DDR-1190 A2.2: swap_frame_alloc */
 #include "string.h"   /* DDR-1190 A6.2: memset of a huge block */
 #include "textcache.h" /* DDR-1189 A6.2: shared text frames */
+#include "rgroup.h"    /* DDR-1225 §13: the caller's group pays for memory */
 
 #define PROT_READ   0x1
 #define PROT_WRITE  0x2
@@ -403,6 +404,9 @@ static long mmap_huge(struct tcb *t, uint64_t len, int prot, int flags, long a_f
     struct vm_area *v = vma_free_slot(t);
     if (!v)
         return -ENOMEM;
+    uint64_t cost = rg_area_pages(nh * (VMM_HUGE_SIZE / PAGE_SIZE));   /* B4 */
+    if (mm_charge(t->mm, cost) < 0)
+        return -ENOMEM;
     if (aether_mem_charge(t, nh * VMM_HUGE_SIZE) < 0) {
         mm_unlock(t);                            /* DDR-1181: never exit holding it */
         sched_exit(137);                         /* AGENT_OOM_KILLED; never returns */
@@ -419,6 +423,7 @@ static long mmap_huge(struct tcb *t, uint64_t len, int prot, int flags, long a_f
             while (i--)
                 vmm_unmap_huge(t->cr3, base + i * VMM_HUGE_SIZE);
             aether_mem_uncharge(t, nh * VMM_HUGE_SIZE);
+            mm_uncharge(t->mm, cost);
             return -ENOMEM;
         }
     }
@@ -476,9 +481,16 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
             return -EINVAL;
         if (t->is_agent)
             return -EPERM;                      /* A2.2, as shmat */
-        if (se->kind == FD_VFS)
-            return file_shared_map(t, se, addr, len, prot, a_off);
-        return shm_fd_map(t, se->mnt, addr, len, prot, a_off);
+        /* DDR-1225 §13.3: the page tables only. The object's pages are paid
+         * for once, by whoever made it. */
+        uint64_t tables = rg_table_pages((len + PAGE_SIZE - 1) / PAGE_SIZE);
+        if (mm_charge(t->mm, tables) < 0)
+            return -ENOMEM;
+        long r = se->kind == FD_VFS ? file_shared_map(t, se, addr, len, prot, a_off)
+                                    : shm_fd_map(t, se->mnt, addr, len, prot, a_off);
+        if (r < 0)
+            mm_uncharge(t->mm, tables);
+        return r;
     }
 
     /* fd == -1 is POSIX's anonymous form and takes the original path VERBATIM,
@@ -564,6 +576,10 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
     if (!v)
         return -ENOMEM;                          /* too many regions */
 
+    uint64_t cost = rg_area_pages(npages);       /* DDR-1225 §13.3 */
+    if (mm_charge(t->mm, cost) < 0)              /* B1: 0 && */
+        return -ENOMEM;
+
     /* AETHER memory cap (ADR-026 D5): charge this growth against the agent's
      * 128 MiB hard cap; an over-cap agent is cleanly killed, never a panic. */
     if (aether_mem_charge(t, npages * PAGE_SIZE) < 0) {
@@ -579,17 +595,17 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
     if (shared)
         pflags |= PTE_SW_SHMEM;                  /* DDR-1178: fork shares, not COWs */
 
-    for (uint64_t i = 0; i < npages; i++) {
+    long rc = -ENOMEM;
+    uint64_t i;
+    for (i = 0; i < npages; i++) {
         uint64_t pgi = ((uint64_t)a_off / PAGE_SIZE) + i;
         void *frame = (use_tc && pgi < tr.npages)
                       ? (void *)(uintptr_t)tc_page(&tr, (uint32_t)pgi) : 0;
         int from_tc = frame != 0;                /* A6.2: never written, never RW */
         if (!from_tc)
             frame = swap_frame_alloc(t->mm);     /* zeroed; A2.2: reclaims on failure */
-        if (!frame) {
-            unmap_range(t->cr3, base, i);
-            return -ENOMEM;
-        }
+        if (!frame)
+            goto undo;
         /* DDR-1112: fill the frame from the file BEFORE mapping it. The frame is
          * kernel-writable here (header (b)), so this is a plain kernel memcpy
          * target and no user-pointer machinery is involved.
@@ -605,14 +621,13 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
                              frame, (uint32_t)PAGE_SIZE);
             if (n < 0) {
                 ptnode_free(frame);
-                unmap_range(t->cr3, base, i);
-                return -EIO;
+                rc = -EIO;
+                goto undo;
             }
         }
         if (vmm_map_in(t->cr3, base + i * PAGE_SIZE, (uint64_t)(uintptr_t)frame, pflags) != 0) {
             ptnode_free(frame);
-            unmap_range(t->cr3, base, i);
-            return -ENOMEM;
+            goto undo;
         }
     }
 
@@ -625,6 +640,12 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
     if (addr == 0)
         t->mm->mmap_next = base + npages * PAGE_SIZE;
     return (long)base;
+
+undo:
+    unmap_range(t->cr3, base, i);
+    aether_mem_uncharge(t, npages * PAGE_SIZE);  /* DDR-1225 §13.5: it never was */
+    mm_uncharge(t->mm, cost);
+    return rc;
 }
 
 static long sys_munmap_locked(long a_addr, long a_len, long a3, long a4, long a5, long a6) {
@@ -651,8 +672,10 @@ static long sys_munmap_locked(long a_addr, long a_len, long a3, long a4, long a5
         v->shm_ro = 0;
         v->pgoff = 0;
         v->wcap = 0;
+        mm_uncharge(t->mm, rg_table_pages(v->npages));
     } else {
         aether_mem_uncharge(t, v->npages * PAGE_SIZE);
+        mm_uncharge(t->mm, rg_area_pages(v->npages));            /* B3 */
     }
     v->base = 0;
     v->npages = 0;
@@ -832,10 +855,16 @@ static long sys_shmat_locked(long a_id, long a_addr, long a_flags, long a4, long
         shm_detach(obj);
         return -ENOMEM;
     }
+    uint64_t tables = rg_table_pages(npages);    /* DDR-1225 §13.3, as shm_open's */
+    if (mm_charge(t->mm, tables) < 0) {
+        shm_detach(obj);
+        return -ENOMEM;
+    }
     int ro = (a_flags & SHM_RDONLY) != 0;
     uint64_t pflags = VMM_USER | VMM_NX | PTE_SW_SHMEM | (ro ? 0 : VMM_RW);
     if (map_obj_pages(t, obj, 0, npages, base, pflags) != 0) {
         shm_detach(obj);
+        mm_uncharge(t->mm, tables);
         return -ENOMEM;
     }
     v->base = base;

@@ -60,6 +60,9 @@ struct mm {
     struct rgroup *grp;                 /* DDR-1225 P5a: NULL = in no group. Set
                                          * by mm_create or once by SYS_RGROUP; it
                                          * holds a reference (atomic) */
+    uint64_t       pages;               /* DDR-1225 §13.1: what this address space
+                                         * is charged for, in a group or not.
+                                         * Changed under `lock` */
 };
 
 /* Take/release the current thread's mm lock. A kernel thread has no mm and
@@ -82,6 +85,12 @@ void mm_put(struct mm *mm);
  * the first thread's. mm_detach(NULL) is a no-op. */
 void mm_attach(struct mm *mm);
 void mm_detach(struct mm *mm);
+
+/* DDR-1225 §13.1: this address space takes more pages, and its group pays. 0,
+ * or -ENOMEM and nothing changed. Charge first, then allocate; free first, then
+ * give back. The caller holds mm->lock. NULL (a kernel thread) is a no-op. */
+int  mm_charge(struct mm *mm, uint64_t pages);
+void mm_uncharge(struct mm *mm, uint64_t pages);
 
 /* DDR-1190 A2.3: the clock hand over every live address space. Returns the
  * mm after the hand with a reference taken (drop it with mm_put), and moves

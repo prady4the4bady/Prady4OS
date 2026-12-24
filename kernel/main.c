@@ -3813,6 +3813,18 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] rgroup probe FAILED to load\r\n");
                     }
                 }
+                /* DDR-1225 P5b: C3.2, gate smoke-memlimit. On the FAT disk, where
+                 * the copy of this program is that it executes. */
+                if (probe_enabled("memlimit")) {
+                    struct tcb *ml = probe_spawn("memlimittest", "MEMLIMTEST");
+                    if (ml) {
+                        ml->root_mnt = mnt;           /* FAT root before unblock */
+                        sched_unblock(ml);
+                        kputs("[user] ELF loaded (pack); memlimit probe spawned\r\n");
+                    } else {
+                        kputs("[user] memlimit probe FAILED to load\r\n");
+                    }
+                }
                 /* DDR-1225 P4a: C3.2, gate smoke-netns. One program, twice in
                  * turn: an ordinary process, then a sovereign one. */
                 if (probe_enabled("netns")) {

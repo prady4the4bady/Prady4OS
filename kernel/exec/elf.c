@@ -25,6 +25,7 @@
 #include "pmm.h"
 #include "sched.h"
 #include "mm.h"           /* DDR-1181 */
+#include "rgroup.h"       /* DDR-1225 §13.3 */
 #include "textcache.h"    /* DDR-1189 A6.2: shared interpreter text */
 #include "errno.h"
 #include "cap.h"
@@ -254,13 +255,14 @@ static int elf_dyn_rela(const uint8_t *img, uint64_t image_len,
 /* Map one freshly zeroed user page into `as` at `va` with `flags`, copying any
  * overlapping file bytes first (via the frame's identity view): from `image`,
  * or with `vf` set from that file (DDR-1189 A3 P3a-3: the interpreter is read
- * page by page, never whole). Returns the frame phys, or 0 on failure. */
-static uint64_t load_page(uint64_t as, uint64_t va, uint64_t flags,
-                          const uint8_t *image, const struct vfs_file *vf, cap_t cap,
-                          uint64_t seg_vaddr, uint64_t file_off, uint64_t file_sz) {
+ * page by page, never whole). ELF_OK; ELF_E_NOMEM; or ELF_E_INTERP when the
+ * file could not be read. */
+static int load_page(uint64_t as, uint64_t va, uint64_t flags,
+                     const uint8_t *image, const struct vfs_file *vf, cap_t cap,
+                     uint64_t seg_vaddr, uint64_t file_off, uint64_t file_sz) {
     void *frame = ptnode_alloc();                  /* zeroed -> BSS/padding is 0 */
     if (!frame)
-        return 0;
+        return ELF_E_NOMEM;
     uint64_t phys = (uint64_t)(uintptr_t)frame;
 
     /* Intersect this page [va, va+PAGE) with the file-backed part of the segment
@@ -277,7 +279,7 @@ static uint64_t load_page(uint64_t as, uint64_t va, uint64_t flags,
             if (vfs_read(cap, vf, file_off + seg_off,
                          (uint8_t *)(uintptr_t)phys + page_off, n) != (int)n) {
                 ptnode_free(frame);
-                return 0;
+                return ELF_E_INTERP;
             }
         } else {
             memcpy((uint8_t *)(uintptr_t)phys + page_off,
@@ -287,9 +289,9 @@ static uint64_t load_page(uint64_t as, uint64_t va, uint64_t flags,
 
     if (vmm_map_in(as, va, phys, flags) != 0) {
         ptnode_free(frame);
-        return 0;
+        return ELF_E_NOMEM;
     }
-    return phys;
+    return ELF_OK;
 }
 
 /* The ELF header, and the program-header table inside the first `hdr_len`
@@ -408,15 +410,36 @@ static int elf_map_loads(uint64_t as, const uint8_t *img, const struct elf64_ehd
                 f = pg < tr.npages ? tc_page(&tr, (uint32_t)pg) : 0;
                 if (f && vmm_map_in(as, va, f, flags) != 0) {
                     ptnode_free((void *)(uintptr_t)f);
-                    return ELF_E_INTERP;
+                    return ELF_E_NOMEM;
                 }
             }
-            if (!f && !load_page(as, va, flags, img, vf, cap, ph->p_vaddr + bias,
-                                 ph->p_offset, ph->p_filesz))
-                return vf ? ELF_E_INTERP : ELF_E_NOMEM;
+            int rc = f ? ELF_OK : load_page(as, va, flags, img, vf, cap, ph->p_vaddr + bias,
+                                            ph->p_offset, ph->p_filesz);
+            if (rc != ELF_OK)
+                return rc;
         }
     }
     return ELF_OK;
+}
+
+/* DDR-1225 §13.3: what the PT_LOADs of an image cost. */
+static uint64_t elf_load_pages(const uint8_t *img, const struct elf64_ehdr *eh) {
+    uint64_t n = 0;
+    for (uint16_t i = 0; i < eh->e_phnum; i++) {
+        const struct elf64_phdr *ph = elf_ph(img, eh, i);
+        if (ph->p_type == PT_LOAD && ph->p_memsz)
+            n += rg_area_pages((page_up(ph->p_vaddr + ph->p_memsz) -
+                                page_down(ph->p_vaddr)) / PAGE_SIZE);
+    }
+    return n;
+}
+
+/* A build that failed: what it took goes back, then the charge. */
+static int build_undo(uint64_t as, struct rgroup *g, uint64_t pages, int rc) {
+    if (as)
+        vmm_destroy_address_space(as);
+    rg_mem_uncharge(g, pages);
+    return rc;
 }
 
 /* DDR-1189 A3 P3a-3: the interpreter named by `ip` in `img`, opened, its
@@ -540,11 +563,23 @@ int elf_build_image(const void *image, uint64_t image_len, const char *name,
         ientry = ((const struct elf64_ehdr *)ihdr)->e_entry + ibias;
     }
 
-    uint64_t as = vmm_new_address_space();
-    if (!as) {
+    /* DDR-1225 §13.3: all of the new image at once, before any of it is taken.
+     * In execve the old one is still there, and is given back after the switch. */
+    struct rgroup *g = rg_of(current_thread);
+    uint64_t pages = RG_PROC_PAGES + USER_STACK_EAGER_PAGES + elf_load_pages(img, eh);
+    if (interp)
+        pages += elf_load_pages(ihdr, (const struct elf64_ehdr *)ihdr);
+    uint64_t as = 0;
+    rc = rg_mem_charge(g, pages) < 0 ? ELF_E_NOMEM : ELF_OK;     /* B15 */
+    if (rc == ELF_OK) {
+        as = vmm_new_address_space();
+        if (!as)
+            rc = build_undo(0, g, pages, ELF_E_NOMEM);
+    }
+    if (rc != ELF_OK) {
         if (ihdr)
             ptnode_free(ihdr);
-        return ELF_E_NOMEM;
+        return rc;
     }
 
     rc = elf_map_loads(as, img, eh, bias, 0, 0);
@@ -572,10 +607,8 @@ int elf_build_image(const void *image, uint64_t image_len, const char *name,
         *(uint64_t *)(uintptr_t)(phys + (va & (PAGE_SIZE - 1))) = bias + (uint64_t)r.r_addend;
     }
 
-    if (rc != ELF_OK) {
-        vmm_destroy_address_space(as);
-        return rc;
-    }
+    if (rc != ELF_OK)
+        return build_undo(as, g, pages, rc);
 
     /* DDR-1189 A2 P2-4: AT_PHDR when the file part of a PT_LOAD holds the
      * program headers, else AT_PHDR and AT_PHNUM stay 0. ET_DYN, and (A3
@@ -611,17 +644,18 @@ int elf_build_image(const void *image, uint64_t image_len, const char *name,
     struct user_layout lay;
     lay.stack_top = USER_STACK_TOP - (aslr_random() & (USER_STACK_ASLR_PAGES - 1)) * PAGE_SIZE;
     lay.mmap_base = VMM_MMAP_BASE + (aslr_random() & 0x3FFFFull) * PAGE_SIZE;
+    lay.pages = pages;
 
     uint64_t top_phys = 0;
     for (uint64_t i = 0; i < USER_STACK_EAGER_PAGES; i++) {
         uint64_t va = lay.stack_top - (i + 1) * PAGE_SIZE;
         void *frame = ptnode_alloc();
-        if (!frame) { vmm_destroy_address_space(as); return ELF_E_NOMEM; }
+        if (!frame)
+            return build_undo(as, g, pages, ELF_E_NOMEM);
         uint64_t phys = (uint64_t)(uintptr_t)frame;
         if (vmm_map_in(as, va, phys, VMM_USER | VMM_RW | VMM_NX) != 0) {
             ptnode_free(frame);
-            vmm_destroy_address_space(as);
-            return ELF_E_NOMEM;
+            return build_undo(as, g, pages, ELF_E_NOMEM);
         }
         if (i == 0)
             top_phys = phys;              /* the SysV initial frame lives here */
@@ -757,10 +791,9 @@ int elf_load_args(const void *image, uint64_t image_len, const char *name,
     /* DDR-1181: the mm that will own `as`, made before the thread exists so
      * the thread is never visible without one. */
     struct mm *mm = mm_create(as);
-    if (!mm) {
-        vmm_destroy_address_space(as);
-        return ELF_E_NOMEM;
-    }
+    if (!mm)
+        return build_undo(as, rg_of(current_thread), lay.pages, ELF_E_NOMEM);
+    mm->pages = lay.pages;             /* DDR-1225 §13.1: the caller's group is mm's */
     mm->stack_top = lay.stack_top;     /* DDR-1189 A1 P1-2 */
     mm->mmap_base = lay.mmap_base;
     mm->mmap_next = lay.mmap_base;

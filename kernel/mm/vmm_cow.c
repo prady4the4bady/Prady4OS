@@ -202,9 +202,14 @@ int vmm_stack_fault(uint64_t cr3, uint64_t fault_va, uint64_t stack_top) {
      * an unzeroed growth page would leak a prior process's memory into a fresh
      * stack. */
     struct tcb *ct = current_thread;             /* A2.16: NULL-safe */
-    void *frame = swap_frame_alloc(ct ? ct->mm : 0);  /* A2.2; own mm lock held */
-    if (!frame)
+    struct mm *mm = ct ? ct->mm : 0;             /* its lock is held */
+    if (mm_charge(mm, 1) < 0)                    /* DDR-1225 §13.4: as OOM; B19 */
+        return -1;
+    void *frame = swap_frame_alloc(mm);          /* A2.2 */
+    if (!frame) {
+        mm_uncharge(mm, 1);
         return -1;                   /* OOM -> real fault -> thread is killed, no panic (S2) */
+    }
 
     if (vmm_map_in(cr3, va, (uint64_t)(uintptr_t)frame,
                    VMM_USER | VMM_RW | VMM_NX) != 0) {
@@ -212,6 +217,7 @@ int vmm_stack_fault(uint64_t cr3, uint64_t fault_va, uint64_t stack_top) {
          * the page is present now, someone else mapped it — free our spare and
          * resume rather than double-mapping. */
         ptnode_free(frame);
+        mm_uncharge(mm, 1);
         pte = leaf_pte(cr3, va);
         return (pte && (*pte & VMM_PRESENT)) ? 0 : -1;
     }

@@ -9801,3 +9801,28 @@ QEMU (TCG) only, not verified on real hardware.
 - Limits: the kernel's own work for a group (write-back) is not counted; one
   level, no leaving and no changing a limit. Not gated: listed in DDR-1225 §12.6.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1225 P5b (C3.2): resource groups, a limit on memory
+
+- The second argument of `SYS_RGROUP` (151) is now a number of bytes: what the
+  group's processes may hold together. Whoever needs more gets `-ENOMEM` from the
+  call that asked. Nobody is killed for it, with one exception: a thread that
+  needs a new stack page and gets none ends, as it does when the machine is out
+  of memory.
+- A page is charged before it is taken and given back after it is freed. Counted
+  are mappings with their page tables, program images, stacks, processes and
+  threads, shared memory, pipes, epoll sets, windows, io_uring rings, and the
+  file `execve` reads. `fork` charges the child for everything its parent has;
+  `execve` charges the new program while the old one is still there.
+- `execve` answers `-ENOMEM` when there is no memory for the new image. It was
+  `-ENOEXEC`.
+- Fixed on the way: an `mmap` that failed after an AETHER agent was charged for
+  it never gave the charge back.
+- New gate `smoke-memlimit` (shard 1), arms M0 to M6, one pack program on the FAT
+  disk; `smoke-probepack`'s exact count is `n=37`. Mutants B1 to B20.
+- First local run: the machine's free memory fell by 83 pages where the group was
+  charged 140 (28 scattered mappings), by 161 where it was charged 200 (20
+  threads) and by 40 where it was charged 43 (a child).
+- Limits: the page cache, network buffers and fixed tables are not counted; no
+  swapping within a group; no call reports the count. Not gated: listed in
+  DDR-1225 §13.6. QEMU (TCG) only, not verified on real hardware.

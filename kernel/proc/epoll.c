@@ -15,6 +15,7 @@
 #include "errno.h"
 #include "signal.h"
 #include "irq.h"        /* DDR-1037: g_ticks, for poll()'s timeout deadline */
+#include "rgroup.h"     /* DDR-1225 §13.3: who pays for the set */
 
 #define EPOLL_MAX        64
 #define EPOLLIN          0x001u
@@ -46,7 +47,10 @@ struct epoll_item {
 
 struct epoll {
     struct epoll_item items[EPOLL_MAX];
+    struct rgroup    *grp;                 /* charged for this; NULL = nobody */
 };
+#define EPOLL_PAGES 1u
+_Static_assert(sizeof(struct epoll) <= 2048, "two sets fit in one page");
 
 static struct epoll *epoll_of(struct tcb *t, int epfd) {
     struct fd_entry *e = fd_get(t, epfd);
@@ -98,6 +102,11 @@ static uint32_t fd_ready(struct tcb *t, int fd, uint32_t events) {
     return fd_ready_mask(t, fd) & events;
 }
 
+void epoll_free(struct epoll *ep) {
+    rg_mem_give(&ep->grp, EPOLL_PAGES);
+    kfree(ep);
+}
+
 static long sys_epoll_create(long a_size, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a_size; (void)a2; (void)a3; (void)a4;
@@ -108,6 +117,10 @@ static long sys_epoll_create(long a_size, long a2, long a3, long a4, long a5, lo
     struct epoll *ep = (struct epoll *)kmalloc(sizeof *ep);
     if (!ep)
         return -ENOMEM;
+    if (rg_mem_take(&ep->grp, EPOLL_PAGES) < 0) {                /* B8 */
+        kfree(ep);
+        return -ENOMEM;
+    }
     for (int i = 0; i < EPOLL_MAX; i++)
         ep->items[i].active = 0;
     struct fd_entry *e = &t->fdt.e[fd];

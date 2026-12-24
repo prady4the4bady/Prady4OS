@@ -31,6 +31,7 @@
 #include "tlb.h"
 #include "console.h"      /* kline: one write per line (DDR-1055) */
 #include "sched.h"        /* current_thread: who releases (DDR-1178 A4.10) */
+#include "rgroup.h"       /* DDR-1225 §13.3: who pays for the pages */
 
 struct shm_obj {
     uint32_t used;                     /* 0 free, 1 live, 2 reclaiming, 3 dead (A2.4) */
@@ -43,6 +44,10 @@ struct shm_obj {
     uint64_t fident;                   /* A4.3: FILE key, with file.mnt */
     uint64_t fsize;                    /* A4.3: file size in bytes at first mmap */
     struct vfs_file file;              /* A4.3: copy taken at first mmap */
+    struct rgroup *grp;                /* DDR-1225 §13.3: charged for the frames,
+                                        * NULL = nobody. Owned as `frames` is: by
+                                        * the sizer while `filling`, by the
+                                        * reclaimer in state 2 */
     uint64_t frames[SHM_MAX_PAGES];
 };
 
@@ -90,10 +95,13 @@ int shm_obj_size(int obj, uint32_t npages) {
     spin_unlock_irqrestore(&g_shm_lock, fl);
     if (!ok)
         return -EINVAL;                /* P3: sized exactly once */
+    int paid = rg_mem_take(&o->grp, npages) == 0;      /* B9 */
     for (uint32_t i = 0; i < npages; i++) {
-        void *f = ptnode_alloc();      /* zeroed */
+        void *f = paid ? ptnode_alloc() : 0;           /* zeroed */
         if (!f) {
             free_frames(o->frames, i);
+            if (paid)
+                rg_mem_give(&o->grp, npages);
             fl = spin_lock_irqsave(&g_shm_lock);
             o->filling = 0;            /* stays empty; its holder reclaims it */
             spin_unlock_irqrestore(&g_shm_lock, fl);
@@ -171,6 +179,7 @@ static void put_and_reclaim(int obj, int which) {
     if (!go)
         return;
     free_frames(o->frames, o->npages);
+    rg_mem_give(&o->grp, o->npages);   /* never sized: no group, no pages */
     fl = spin_lock_irqsave(&g_shm_lock);
     o->npages = 0;
     /* DDR-1178 A2.4: a removed segment whose shmids still exist keeps its slot
@@ -288,9 +297,10 @@ int shm_file_attach(const struct vfs_file *f, uint64_t ident, cap_t rcap) {
     /* Read the file eagerly, outside the lock (the read blocks). The tail past
      * `size` stays zero: ptnode_alloc zeroes, as DDR-1112's private path. */
     struct shm_obj *o = &g_shm[idx];
-    int rc = 0;
+    int rc = rg_mem_take(&o->grp, np);
+    int paid = rc == 0;
     uint32_t got = 0;
-    for (; got < (uint32_t)np; got++) {
+    for (; paid && got < (uint32_t)np; got++) {
         void *frame = ptnode_alloc();
         if (!frame) { rc = -ENOMEM; break; }
         o->frames[got] = (uint64_t)(uintptr_t)frame;
@@ -302,6 +312,8 @@ int shm_file_attach(const struct vfs_file *f, uint64_t ident, cap_t rcap) {
     }
     if (rc < 0) {
         free_frames(o->frames, got);
+        if (paid)
+            rg_mem_give(&o->grp, np);
         fl = spin_lock_irqsave(&g_shm_lock);
         o->filling = 0;
         o->used = 0;
@@ -328,6 +340,7 @@ int shm_file_attach(const struct vfs_file *f, uint64_t ident, cap_t rcap) {
     spin_unlock_irqrestore(&g_shm_lock, fl);
     if (other >= 0) {
         free_frames(o->frames, (uint32_t)np);
+        rg_mem_give(&o->grp, np);
         fl = spin_lock_irqsave(&g_shm_lock);
         o->used = 0;
         spin_unlock_irqrestore(&g_shm_lock, fl);

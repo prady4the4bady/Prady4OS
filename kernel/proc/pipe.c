@@ -17,8 +17,10 @@
 #include "pmm.h"
 #include "string.h"
 #include "errno.h"
+#include "rgroup.h"       /* DDR-1225 §13.3: who pays for the ring */
 
 #define PIPE_SIZE 4096u
+#define PIPE_PAGES 1u
 #define PIPE_MASK (PIPE_SIZE - 1u)
 _Static_assert((PIPE_SIZE & PIPE_MASK) == 0, "PIPE_SIZE must be a power of two");
 
@@ -31,14 +33,16 @@ struct pipe {
      * condition is what bounds the waiting loops in sys_read/sys_write (S2). */
     int      readers;      /* read-end fds referencing this pipe      */
     int      writers;      /* write-end fds referencing this pipe     */
+    struct rgroup *grp;    /* charged for the ring; NULL = nobody     */
 };
 
 struct pipe *pipe_create(void) {
     struct pipe *p = (struct pipe *)kmalloc(sizeof *p);
     if (!p)
         return 0;
+    if (rg_mem_take(&p->grp, PIPE_PAGES) < 0) { kfree(p); return 0; }    /* B7 */
     p->buf = pmm_alloc_page();
-    if (!p->buf) { kfree(p); return 0; }
+    if (!p->buf) { rg_mem_give(&p->grp, PIPE_PAGES); kfree(p); return 0; }
     p->head = p->tail = 0;
     p->readers = p->writers = 0;
 #if PIPE_TRACE
@@ -74,6 +78,7 @@ void pipe_destroy(struct pipe *p) {
 #endif
     if (p->buf)
         pmm_free_page(p->buf);
+    rg_mem_give(&p->grp, PIPE_PAGES);
     kfree(p);
 }
 

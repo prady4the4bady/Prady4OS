@@ -6,6 +6,7 @@
 #include "shm.h"
 #include "spinlock.h"
 #include "rgroup.h"
+#include "errno.h"
 
 /* DDR-1190 A2.3: every mm from mm_create to its destroying mm_put. The lock
  * covers the links, the hand and the count; it is never held across a sleep. */
@@ -138,8 +139,11 @@ void mm_put(struct mm *mm) {
     shm_release_vmas(mm);              /* DDR-1178 A2.2: exit is a detach */
     if (mm->cr3)
         vmm_destroy_address_space(mm->cr3);
-    rg_put(mm->grp);                   /* DDR-1225 P5a */
+    struct rgroup *g = mm->grp;
+    uint64_t pages = mm->pages;
     kfree(mm);
+    rg_mem_uncharge(g, pages);         /* DDR-1225 P5b; B14 */
+    rg_put(g);                         /* DDR-1225 P5a */
 }
 
 void mm_attach(struct mm *mm) {
@@ -152,6 +156,22 @@ void mm_detach(struct mm *mm) {
         return;
     __atomic_sub_fetch(&mm->tcbs, 1, __ATOMIC_ACQ_REL);
     mm_put(mm);
+}
+
+int mm_charge(struct mm *mm, uint64_t pages) {
+    if (!mm)
+        return 0;
+    if (rg_mem_charge(mm->grp, pages) < 0)
+        return -ENOMEM;
+    mm->pages += pages;
+    return 0;
+}
+
+void mm_uncharge(struct mm *mm, uint64_t pages) {
+    if (!mm)
+        return;
+    mm->pages -= pages;
+    rg_mem_uncharge(mm->grp, pages);
 }
 
 /* DDR-1189 A1 P1-3: for readers below the scheduler (vmm.c's [stkdepth]

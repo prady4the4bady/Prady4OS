@@ -35,6 +35,8 @@
 #include "uaccess.h"
 #include "kheap.h"
 #include "errno.h"
+#include "pmm.h"               /* PAGE_SIZE */
+#include "rgroup.h"            /* DDR-1225 §13.3 */
 #include "cpu_mitigations.h"   /* cpu_wrmsr, MSR_IA32_FS_BASE (DDR-1205) */
 #include <stddef.h>
 
@@ -79,6 +81,22 @@ static long marshal_vec(long uvec, char *blob, uint32_t cap, uint32_t *off,
     return (long)n;
 }
 
+/* What kmalloc takes for n bytes: at most a page, or a power of two of them. */
+static uint64_t buf_pages(uint32_t n) {
+    uint64_t p = 1;
+    while (p * PAGE_SIZE < n)
+        p <<= 1;
+    return p;
+}
+
+/* The file and the arguments are read, or it failed: neither is needed again. */
+static long exec_drop(uint8_t *buf, char *argblob, struct rgroup *g, uint64_t pages, long rc) {
+    kfree(argblob);
+    kfree(buf);
+    rg_mem_uncharge(g, pages);
+    return rc;
+}
+
 static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a4;
@@ -108,13 +126,15 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
         return -ENOEXEC;
 
     uint32_t isize = (uint32_t)vf.size;
+    struct rgroup *g = rg_of(t);
+    uint64_t bpages = buf_pages(isize);        /* DDR-1225 §13.3; B16: 0 */
+    if (rg_mem_charge(g, bpages) < 0)
+        return -ENOMEM;
     uint8_t *buf = (uint8_t *)kmalloc(isize);
     if (!buf)
-        return -ENOMEM;
-    if (vfs_read(t->fs_cap, &vf, 0, buf, isize) != (int)isize) {
-        kfree(buf);
-        return -EIO;
-    }
+        return exec_drop(0, 0, g, bpages, -ENOMEM);
+    if (vfs_read(t->fs_cap, &vf, 0, buf, isize) != (int)isize)
+        return exec_drop(buf, 0, g, bpages, -EIO);
 
     /* DDR-1032: marshal argv/envp while the caller's address space is still the
      * live one. A failure here is recoverable -- nothing has been committed.
@@ -122,15 +142,18 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
      * after it may have waited for the disk (the interpreter), and by then
      * another process can be here. */
     char *argblob = (char *)kmalloc(EXEC_ARG_MAX_BYTES);   /* not on the kernel stack */
-    if (!argblob) { kfree(buf); return -ENOMEM; }
+    if (!argblob)
+        return exec_drop(buf, 0, g, bpages, -ENOMEM);
     struct exec_args eargs = { argblob, 0, 0, 0 };
     uint32_t off = 0;
     long na = marshal_vec(uargv, argblob, EXEC_ARG_MAX_BYTES, &off,
                           EXEC_ARG_MAX_ENTRIES);
-    if (na < 0) { kfree(argblob); kfree(buf); return na; }
+    if (na < 0)
+        return exec_drop(buf, argblob, g, bpages, na);
     long ne = marshal_vec(uenvp, argblob, EXEC_ARG_MAX_BYTES, &off,
                           (unsigned)(EXEC_ARG_MAX_ENTRIES - na));
-    if (ne < 0) { kfree(argblob); kfree(buf); return ne; }
+    if (ne < 0)
+        return exec_drop(buf, argblob, g, bpages, ne);
     eargs.blob_len = off;
     eargs.argc     = (uint16_t)na;
     eargs.envc     = (uint16_t)ne;
@@ -142,10 +165,9 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     struct elf_fs efs = { t->fs_cap, t->root_mnt };   /* DDR-1189 A3 P3a-3 */
     int rc = elf_build_image(buf, isize, kpath, na > 0 ? &eargs : 0, &efs,
                              &new_as, &entry, &new_rsp, &lay);
-    kfree(argblob);
-    kfree(buf);
+    (void)exec_drop(buf, argblob, g, bpages, 0);
     if (rc != ELF_OK)
-        return -ENOEXEC;
+        return rc == ELF_E_NOMEM ? -ENOMEM : -ENOEXEC;           /* §13.4; B18 */
 
     /* DDR-1178 A4.4: write back the old image's shared file mappings while
      * its address space is still t->cr3 (mm->cr3 moves to new_as below) and
@@ -176,11 +198,14 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     t->mm->stack_top = lay.stack_top;
     t->mm->mmap_base = lay.mmap_base;
     t->mm->mmap_next = lay.mmap_base;
+    uint64_t old_pages = t->mm->pages;
+    t->mm->pages = lay.pages;                  /* charged by elf_build_image */
 
     /* Activate the new AS before freeing the old one — never free the live CR3. */
     __asm__ volatile("mov %0, %%cr3" :: "r"(new_as) : "memory");
     if (old_as)
         vmm_destroy_address_space(old_as);
+    rg_mem_uncharge(g, old_pages);             /* DDR-1225 §13.3; B17 */
     mm_unlock(t);
 
     enter_user_mode(entry, new_rsp, t->user_arg);   /* -> ring 3; never returns */
