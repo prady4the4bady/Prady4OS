@@ -108,7 +108,8 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | USB xHCI: controller, slot, address, config, continuous HID boot keyboard | gated | `smoke-xhci`, `smoke-usbkbd` | A USB keyboard types into the same rings as PS/2 (NSI 46/96). DDR-1235 P2: driven by its own interrupt (MSI-X), or by the boot CPU's clock tick when the controller has none |
 | USB descriptors: one checked parser; a device that breaks a rule is refused | gated | `smoke-usbdesc` | DDR-1235 P1. Bad devices are scripted (`usb_fake.py`); no real device was tried |
 | USB: up to 16 devices on the controller's own ports, set up by a kernel thread; a device that stalls, lies or stays silent stops only itself | gated | `smoke-usbdev` | DDR-1235 P2. The devices are scripted (`usb_fake.py`); no real device was tried |
-| USB hubs, mouse, mass storage | designed | none | DDR-1235 P3 to P6 |
+| USB mouse (boot protocol): moves the same pointer as the tablet, one pixel for each count | gated | `smoke-usbmouse` | DDR-1235 P3. QEMU's mouse and scripted ones; no real device was tried. The compositor was not run with it |
+| USB hubs, mass storage | designed | none | DDR-1235 P4 to P6 |
 | RNG (virtio-rng) | gated | `smoke-rng` | Key material |
 | ACPI poweroff / reboot | gated | `smoke-poweroff`, `smoke-reboot` | Shutdown |
 | Audio (HDA) | deferred | none | — |

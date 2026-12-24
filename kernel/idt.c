@@ -514,12 +514,12 @@ static void timer_tick(struct regs *r) {
          * the compositor's PRADYOS_BTN_STATE transitions to tell a lost event
          * from one coalesced between two ring-3 polls. Both cumulative. */
         { extern void sched_take_rqmiss_stats(uint32_t *, uint32_t *);
-          extern uint32_t virtio_input_btn_edges(void);
+          extern uint32_t pointer_edges(void);
           uint32_t rm = 0, rs = 0;
           sched_take_rqmiss_stats(&rm, &rs);
           kputs(" rqmiss="); kputdec(rm);
           kputs(" rqmst=");  kputdec(rs);
-          kputs(" btnedge="); kputdec(virtio_input_btn_edges()); }
+          kputs(" btnedge="); kputdec(pointer_edges()); }
         /* DDR-1025: beside btnedge, what ring 3 actually asked for and got.
          * btnedge rising while mbtn stays 0 means the press never crossed the
          * ring boundary; mpoll frozen means ring 3 stopped asking at all. */
@@ -529,10 +529,10 @@ static void timer_tick(struct regs *r) {
           kputs(" mbtn=");  kputdec(sys_mouse_poll_btn_count()); }
         { extern uint32_t virtio_input_btn_same_drain(void);
           kputs(" btn1drain="); kputdec(virtio_input_btn_same_drain()); }
-        { extern uint32_t virtio_input_btn_hold_max(void);
-          kputs(" btnhold="); kputdec(virtio_input_btn_hold_max()); }
-        { extern uint32_t virtio_input_mpoll_win(void);
-          kputs(" mpollwin="); kputdec(virtio_input_mpoll_win()); }
+        { extern uint32_t pointer_hold_max(void);
+          kputs(" btnhold="); kputdec(pointer_hold_max()); }
+        { extern uint32_t pointer_polls_max(void);
+          kputs(" mpollwin="); kputdec(pointer_polls_max()); }
         /* DDR-942: rqdepth = entries still sitting in ready queues, rqcpus =
          * how many CPUs hold at least one. Depth staying >0 while a probe
          * reports "never ran" means the queue is not being drained. */

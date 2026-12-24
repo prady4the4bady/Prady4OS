@@ -11,6 +11,8 @@
 #include "xhci.h"
 #include "usb_desc.h"
 #include "usb_kbd.h"
+#include "usb_mouse.h"
+#include "../input/pointer.h"
 #include "console.h"
 #include "fwcfg.h"
 #include "irq.h"
@@ -96,24 +98,25 @@ enum { BAD_SILENT = 20, BAD_STALL, BAD_XFER, BAD_PORT, BAD_COMMAND, BAD_ROOM, BA
 #define STOP_NS        (5000 * MS)              /* xHCI section 4.6.1.2 */
 #define NO_END         (~0ull)
 #define MAX_DEV        16u
-#define MAX_KBD        2u
+#define MAX_HID        2u
 #define MAX_HALTS      8u                       /* V11 */
 
 struct ring { struct trb *r; uint64_t p; uint32_t i, cyc; };
 
-struct kbd {
+struct hid {                        /* a report endpoint: a keyboard's or a mouse's */
     struct ring tr;
     uint8_t *buf; uint64_t buf_p;
     uint64_t cur;                   /* the TRB that waits for a report, or 0 */
     uint32_t dci, mps, exp;
-    uint8_t  addr, iface;
+    uint8_t  addr, iface, mouse;
     uint8_t  halted;                /* the handler: this code ended the report */
     uint8_t  row;                   /* halts since the last good report */
-    uint8_t  let_go;                /* the thread: release the keys */
-    uint32_t gone;                  /* keys released at the last halt */
+    uint8_t  let_go;                /* the thread: release what is held */
+    uint32_t gone;                  /* keys or buttons released at the last halt */
     uint32_t n;                     /* good reports */
     int      said;                  /* the first key has been printed */
-    struct usb_kbd keys;            /* the handler only */
+    struct usb_kbd keys;            /* the handler only: what it holds */
+    struct usb_mouse buttons;
 };
 
 struct usbdev {
@@ -123,8 +126,8 @@ struct usbdev {
     uint8_t *ctx; uint64_t ctx_p;   /* written by the controller */
     struct ring ep0;
     uint8_t *buf; uint64_t buf_p;
-    uint32_t n_kbd, halts;
-    struct kbd kbd[MAX_KBD];
+    uint32_t n_hid, halts;
+    struct hid hid[MAX_HID];
 };
 
 /* V3: one lock, with interrupts off. It guards the rings, the request, and what
@@ -229,10 +232,10 @@ static void wake(void) {
 
 /* Asks for the next report: one whole packet, so a longer one is no error.
  * g_lock held. */
-static void ask(struct usbdev *d, struct kbd *k) {
-    for (int i = 0; i < 8; i++) k->buf[i] = 0;
-    k->cur = ring_put(&k->tr, k->buf_p, k->mps, TRB_TYPE(TRB_NORMAL) | TRB_IOC | TRB_ISP);
-    wr32(X.db, 4 * d->slot, k->dci);
+static void ask(struct usbdev *d, struct hid *h) {
+    for (int i = 0; i < 8; i++) h->buf[i] = 0;
+    h->cur = ring_put(&h->tr, h->buf_p, h->mps, TRB_TYPE(TRB_NORMAL) | TRB_IOC | TRB_ISP);
+    wr32(X.db, 4 * d->slot, h->dci);
 }
 
 /* V3: which TRB of the request in flight an event names, from 1; 0: none. */
@@ -261,13 +264,17 @@ static void on_request(uint32_t slot, uint32_t dci, uint64_t trb, uint32_t cc,
     wake();
 }
 
+static uint32_t release(struct hid *h) {      /* how many keys or buttons went up */
+    return h->mouse ? usb_mouse_release(&h->buttons) : usb_kbd_release(&h->keys);
+}
+
 static void on_command(const struct trb *ev) {
-    /* The thread gives a device up: its keys are let go here, on the boot CPU,
+    /* The thread gives a device up: what it holds is let go here, on the boot CPU,
      * before the command that it waits for ends. */
-    for (uint32_t i = 0; i < MAX_DEV * MAX_KBD; i++) {
-        struct kbd *k = &g_dev[i / MAX_KBD].kbd[i % MAX_KBD];
-        if (__atomic_exchange_n(&k->let_go, 0, __ATOMIC_ACQ_REL))
-            usb_kbd_release(&k->keys);
+    for (uint32_t i = 0; i < MAX_DEV * MAX_HID; i++) {
+        struct hid *h = &g_dev[i / MAX_HID].hid[i % MAX_HID];
+        if (__atomic_exchange_n(&h->let_go, 0, __ATOMIC_ACQ_REL))
+            release(h);
     }
     spin_lock(&g_lock);
     if (ev->status >> 24 == CC_RING_STOPPED)
@@ -281,38 +288,39 @@ static void on_transfer(const struct trb *ev) {
     uint32_t slot = ev->control >> 24, dci = (ev->control >> 16) & 0x1F;
     uint32_t cc = ev->status >> 24, left = ev->status & 0xFFFFFF;
     uint8_t r[8];
-    struct kbd *k = 0;
-    uint32_t port = 0;
+    struct hid *h = 0;
+    uint32_t port = 0, len = 0;
     int good = 0, halted = 0;
 
     spin_lock(&g_lock);
     on_request(slot, dci, ev->param, cc, left, 0);
-    for (uint32_t i = 0; i < MAX_DEV * MAX_KBD; i++) {
-        struct usbdev *d = &g_dev[i / MAX_KBD];
-        struct kbd *t = &d->kbd[i % MAX_KBD];
+    for (uint32_t i = 0; i < MAX_DEV * MAX_HID; i++) {
+        struct usbdev *d = &g_dev[i / MAX_HID];
+        struct hid *t = &d->hid[i % MAX_HID];
         if (!t->cur || t->cur != ev->param || d->slot != slot || t->dci != dci)
             continue;
-        k = t;
+        h = t;
         port = d->port;
         if (cc == CC_OK || cc == CC_SHORT) {
-            for (int b = 0; b < 8; b++) r[b] = k->buf[b];
-            good = left <= k->mps && k->mps - left >= 8;    /* a boot report has 8 bytes */
-            if (good) k->row = 0;
-            ask(d, k);
+            for (int b = 0; b < 8; b++) r[b] = h->buf[b];
+            len = left <= h->mps ? h->mps - left : 0;
+            good = len >= (h->mouse ? USB_MOUSE_MIN : 8);   /* a boot report's size */
+            if (good) h->row = 0;
+            ask(d, h);
         } else {
-            k->cur = 0;
+            h->cur = 0;
             halted = 1;
         }
         break;
     }
     spin_unlock(&g_lock);
-    if (!k)
+    if (!h)
         return;                               /* names nothing that was asked for */
     if (halted) {                             /* V11 */
-        uint32_t gone = usb_kbd_release(&k->keys);
+        uint32_t gone = release(h);
         spin_lock(&g_lock);
-        k->gone = gone;
-        k->halted = (uint8_t)cc;
+        h->gone = gone;
+        h->halted = (uint8_t)cc;
         X.work = 1;
         wake();
         spin_unlock(&g_lock);
@@ -320,17 +328,22 @@ static void on_transfer(const struct trb *ev) {
     }
     if (!good)
         return;
-    if (!k->said && r[2]) {
-        k->said = 1;
-        LINE({ "hid-report cc=", cc }, { "mod=", r[0] }, { "k0=", r[2] }, { "port=", port });
+    if (h->mouse) {
+        usb_mouse_report(&h->buttons, r, len);
+    } else {
+        if (!h->said && r[2]) {
+            h->said = 1;
+            LINE({ "hid-report cc=", cc }, { "mod=", r[0] }, { "k0=", r[2] }, { "port=", port });
+        }
+        usb_kbd_report(&h->keys, r);
     }
-    usb_kbd_report(&k->keys, r);
-    if (++k->n == 4)                          /* the ring is being asked again */
+    if (++h->n == 4)                          /* the ring is being asked again */
         LINE({ "hid-reports n=", 4 }, { "port=", port });
 }
 
-/* V4. The boot CPU only, with interrupts off: ps2kbd_feed has no lock, and IRQ1
- * is its other writer. At most one ring of events in one run. */
+/* V4. The boot CPU only, with interrupts off: ps2kbd_feed and the pointer have no
+ * lock, and IRQ1 and the tablet are their other writers. At most one ring of
+ * events in one run. */
 static void take_events(void) {
     uint32_t n = 0;
     if (!X.poll)
@@ -660,62 +673,66 @@ static int describe(struct usbdev *d, struct usb_config *c) {
     return r;
 }
 
-/* V10: every interface is offered to the drivers. There is one: a boot keyboard,
- * class 3, subclass 1, protocol 1. Protocol 2 is a mouse. */
+/* V10: every interface is offered to the drivers. There are two, for the boot
+ * devices, class 3, subclass 1: protocol 1 is a keyboard, 2 a mouse. */
 static void offer(struct usbdev *d, const struct usb_iface *f) {
     const struct usb_ep *e = 0;
     for (uint32_t i = 0; i < f->n_ep && !e; i++)
         if (f->ep[i].type == USB_EP_INTR && (f->ep[i].addr & 0x80))
             e = &f->ep[i];
-    if (f->bad || f->cls != 3 || f->sub != 1 || f->proto != 1 || !e || d->n_kbd == MAX_KBD) {
+    if (f->bad || f->cls != 3 || f->sub != 1 || (f->proto != 1 && f->proto != 2) || !e ||
+        d->n_hid == MAX_HID) {
         LINE({ "port=", d->port }, { "no-driver class=", f->cls }, { "sub=", f->sub },
              { "proto=", f->proto });
         return;
     }
-    struct kbd *k = &d->kbd[d->n_kbd++];
-    k->iface = f->num;
-    k->addr = e->addr;
-    k->dci = 2u * (e->addr & 15u) + 1u;
-    k->mps = e->mps;
-    k->exp = e->exp;
+    struct hid *h = &d->hid[d->n_hid++];
+    h->mouse = f->proto == 2;
+    h->iface = f->num;
+    h->addr = e->addr;
+    h->dci = 2u * (e->addr & 15u) + 1u;
+    h->mps = e->mps;
+    h->exp = e->exp;
 }
 
 /* Starts the endpoints that the drivers took. */
 static int start(struct usbdev *d) {
     uint32_t add = 1, last = 1;
     int r;
-    for (uint32_t i = 0; i < d->n_kbd; i++) {
-        struct kbd *k = &d->kbd[i];
-        k->buf = page(&k->buf_p);
-        if (!k->buf || page_ring(&k->tr))
+    for (uint32_t i = 0; i < d->n_hid; i++) {
+        struct hid *h = &d->hid[i];
+        h->buf = page(&h->buf_p);
+        if (!h->buf || page_ring(&h->tr))
             return BAD_ROOM;
-        add |= 1u << k->dci;
-        if (k->dci > last) last = k->dci;
+        add |= 1u << h->dci;
+        if (h->dci > last) last = h->dci;
     }
     in_start(add);
     in_slot(d, last);
-    for (uint32_t i = 0; i < d->n_kbd; i++) {
-        struct kbd *k = &d->kbd[i];
-        in_ep(k->dci, EP_INTR_IN, k->mps, k->exp, k->mps, &k->tr);
+    for (uint32_t i = 0; i < d->n_hid; i++) {
+        struct hid *h = &d->hid[i];
+        in_ep(h->dci, EP_INTR_IN, h->mps, h->exp, h->mps, &h->tr);
     }
     r = command(d->end, X.in_p, TRB_TYPE(TRB_CONFIG_EP) | TRB_SLOT(d->slot));
-    for (uint32_t i = 0; i < d->n_kbd; i++)
-        LINE({ "configure-ep ep=", HEX | d->kbd[i].addr }, { "dci=", d->kbd[i].dci },
+    for (uint32_t i = 0; i < d->n_hid; i++)
+        LINE({ "configure-ep ep=", HEX | d->hid[i].addr }, { "dci=", d->hid[i].dci },
              { "cc=", Q.cc }, { "port=", d->port });
     if (r)
         return r;
-    for (uint32_t i = 0; i < d->n_kbd; i++) {
-        r = control(d, SETUP(0x21, 0x0B, 0, d->kbd[i].iface, 0), 0, 0);
+    for (uint32_t i = 0; i < d->n_hid; i++) {
+        r = control(d, SETUP(0x21, 0x0B, 0, d->hid[i].iface, 0), 0, 0);
         if (r)
             return r;
         LINE({ "set-protocol cc=", CC_OK }, { "port=", d->port });
     }
-    for (uint32_t i = 0; i < d->n_kbd; i++) {
+    for (uint32_t i = 0; i < d->n_hid; i++) {
+        struct hid *h = &d->hid[i];
+        if (h->mouse) pointer_start();
         uint64_t f = spin_lock_irqsave(&g_lock);
-        ask(d, &d->kbd[i]);
+        ask(d, h);
         spin_unlock_irqrestore(&g_lock, f);
         LINE({ "hid-armed port=", d->port });
-        LINE({ "port=", d->port }, { "keyboard ep=", HEX | d->kbd[i].addr });
+        LINE({ "port=", d->port }, { h->mouse ? "mouse ep=" : "keyboard ep=", HEX | h->addr });
     }
     return 0;
 }
@@ -731,7 +748,7 @@ static int setup(struct usbdev *d) {
         return r;
     for (uint32_t i = 0; i < c.n_iface; i++)
         offer(d, &c.iface[i]);
-    return d->n_kbd ? start(d) : 0;
+    return d->n_hid ? start(d) : 0;
 }
 
 /* V8: nothing of the device stays in use. Its pages go back only when the
@@ -739,10 +756,10 @@ static int setup(struct usbdev *d) {
 static void give_up(struct usbdev *d) {
     int done = 1;
     uint64_t f = spin_lock_irqsave(&g_lock);
-    for (uint32_t i = 0; i < d->n_kbd; i++) {
-        d->kbd[i].cur = 0;
-        d->kbd[i].halted = 0;
-        __atomic_store_n(&d->kbd[i].let_go, 1, __ATOMIC_RELEASE);
+    for (uint32_t i = 0; i < d->n_hid; i++) {
+        d->hid[i].cur = 0;
+        d->hid[i].halted = 0;
+        __atomic_store_n(&d->hid[i].let_go, 1, __ATOMIC_RELEASE);
     }
     spin_unlock_irqrestore(&g_lock, f);
     if (d->slot) {
@@ -760,23 +777,23 @@ static void give_up(struct usbdev *d) {
         unpage(d->ctx_p);
         unpage(d->ep0.p);
         unpage(d->buf_p);
-        for (uint32_t i = 0; i < d->n_kbd; i++) {
-            unpage(d->kbd[i].tr.p);
-            unpage(d->kbd[i].buf_p);
+        for (uint32_t i = 0; i < d->n_hid; i++) {
+            unpage(d->hid[i].tr.p);
+            unpage(d->hid[i].buf_p);
         }
     }
     f = spin_lock_irqsave(&g_lock);
-    d->port = d->slot = d->n_kbd = 0;
+    d->port = d->slot = d->n_hid = 0;
     spin_unlock_irqrestore(&g_lock, f);
 }
 
 /* V11: starts halted report endpoints again. */
 static void repair(void) {
-    for (uint32_t i = 0; i < MAX_DEV * MAX_KBD; i++) {
-        struct usbdev *d = &g_dev[i / MAX_KBD];
-        struct kbd *k = &d->kbd[i % MAX_KBD];
+    for (uint32_t i = 0; i < MAX_DEV * MAX_HID; i++) {
+        struct usbdev *d = &g_dev[i / MAX_HID];
+        struct hid *h = &d->hid[i % MAX_HID];
         uint64_t f = spin_lock_irqsave(&g_lock);
-        uint32_t cc = d->port ? k->halted : 0, gone = k->gone;
+        uint32_t cc = d->port ? h->halted : 0, gone = h->gone;
         spin_unlock_irqrestore(&g_lock, f);
         if (!cc)
             continue;
@@ -784,9 +801,9 @@ static void repair(void) {
         if (say)
             LINE({ "port=", d->port }, { "halted cc=", cc }, { "released=", gone });
         d->end = ktime_mono_ns() + DEVICE_NS;
-        int r = ++k->row >= MAX_HALTS;
-        if (!r) r = unhalt(d, &k->tr, k->dci);
-        if (!r) r = control(d, SETUP(0x02, 1, 0, k->addr, 0), 0, 0);   /* CLEAR_FEATURE */
+        int r = ++h->row >= MAX_HALTS;
+        if (!r) r = unhalt(d, &h->tr, h->dci);
+        if (!r) r = control(d, SETUP(0x02, 1, 0, h->addr, 0), 0, 0);   /* CLEAR_FEATURE */
         if (r) {
             LINE({ "port=", d->port }, { "lost", NO_VALUE });
             give_up(d);
@@ -795,8 +812,8 @@ static void repair(void) {
         if (say)
             LINE({ "port=", d->port }, { "recovered", NO_VALUE });
         f = spin_lock_irqsave(&g_lock);
-        k->halted = 0;
-        ask(d, k);
+        h->halted = 0;
+        ask(d, h);
         spin_unlock_irqrestore(&g_lock, f);
     }
 }
@@ -822,10 +839,10 @@ static void usb_thread(void *arg) {
         if (r) {
             LINE({ "port=", p }, { "refused reason=", (uint32_t)r });
             refused++;
-        } else if (!d->n_kbd) {
+        } else if (!d->n_hid) {
             unused++;
         }
-        if (d && (r || !d->n_kbd))
+        if (d && (r || !d->n_hid))
             give_up(d);
         repair();
     }

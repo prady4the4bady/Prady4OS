@@ -9962,3 +9962,17 @@ QEMU (TCG) only, not verified on real hardware.
 - Default kernel 1,749,648 B, 8,192 B more.
 - No hub yet, and no device that is plugged in later. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-24 — DDR-1235 P3: the USB mouse (`c41-usb`)
+
+- One pointer (`kernel/drivers/input/pointer.c`) that the virtio driver and the
+  USB driver both feed. A button is down while at least one device holds it.
+- One count of a mouse moves the pointer one pixel. Before, a relative event of
+  the virtio driver moved it 1/32 pixel on a screen of 1,024 pixels.
+- The USB driver takes boot mice (protocol 2) as well as keyboards, up to two
+  report endpoints for each device. A mouse that halts releases its buttons.
+- New gate `smoke-usbmouse` (shard 4), arms O1 to O5, and a test program,
+  `ptrtest`. Mutants MO1 to MO9. Arm B3 of `smoke-usbdesc` now demands the mouse
+  driver and still forbids the keyboard driver.
+- Default kernel 1,749,656 B, 8 B more.
+- QEMU (TCG) only, not verified on real hardware.

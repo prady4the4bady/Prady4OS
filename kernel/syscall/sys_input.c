@@ -8,7 +8,7 @@
 #include "uaccess.h"
 #include "errno.h"
 #include "ps2kbd.h"
-#include "virtio_input.h"
+#include "pointer.h"
 
 #define INPUT_MAX 256
 
@@ -83,7 +83,7 @@ static long sys_mouse_poll(long a1, long a2, long a3, long a4, long a5, long a6)
     struct mouse_state ms;
     int x, y;
     uint32_t btn;
-    if (virtio_input_state(&x, &y, &btn) != 0)
+    if (pointer_state(&x, &y, &btn) != 0)
         return -ENODEV;
     /* DDR-1026: OR in any press edge that completed since the last poll. Without
      * this a click is observable only if a poll lands inside the ~200 ms the
@@ -91,11 +91,11 @@ static long sys_mouse_poll(long a1, long a2, long a3, long a4, long a5, long a6)
      * polls inside a window, against ~1,000 polls a second. The latch is
      * read-and-clear, so the edge is reported to exactly one poll and the next
      * one sees the live state again: a down followed by an up, i.e. one click. */
-    btn |= virtio_input_btn_latch();
+    btn |= pointer_take_presses();
     ms.x = x; ms.y = y; ms.buttons = btn;
     if (btn)
         __atomic_add_fetch(&g_mouse_poll_btn, 1, __ATOMIC_RELAXED);
-    ms.wheel = virtio_input_wheel();      /* DDR-725: detents since last poll */
+    ms.wheel = pointer_take_wheel();      /* DDR-725: detents since last poll */
     if (copyout((void __user *)a1, &ms, sizeof ms) < 0)
         return -EFAULT;
     return 0;

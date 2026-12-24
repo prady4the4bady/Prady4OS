@@ -21,23 +21,32 @@ CTRL, INT = 100, 103
 OK, STALL = 0, 4
 CAPS = 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6    # connect version, endpoint size, 64-bit ids, 32-bit length
 FULL, HIGH = 1, 2                           # usbredir's numbers for the speeds
-KBD, ODD = (3, 1, 1), (255, 0, 0)           # class, subclass, protocol
+KBD, MOUSE, ODD = (3, 1, 1), (3, 1, 2), (255, 0, 0)     # class, subclass, protocol
 NONE, SHIFT, A, B = bytes(8), bytes([2] + [0] * 7), bytes([0, 0, 4] + [0] * 5), bytes([0, 0, 5] + [0] * 5)
+
+
+def packet(interface):
+    return 4 if interface == MOUSE else 8
+
+
+def m(buttons, right=0, down=0, wheel=0):
+    """A mouse's report."""
+    return bytes([buttons, right & 255, down & 255, wheel & 255])
 
 
 def device(*interfaces, speed=HIGH, **how):
     """One interrupt endpoint for each interface: 81, 82, ... How it behaves:
     mute    answers nothing              stall   refuses all but these requests
     delay   seconds before each answer   nocfg   refuses GET_CONFIGURATION
-    start   reports each time the endpoint is started, None is a STALL
+    start   for an endpoint: reports each time it is started, None is a STALL
     clear   the same, once CLEAR_FEATURE(ENDPOINT_HALT) has come
     every   seconds between empty reports, without end"""
     cfg = bytearray(struct.pack("<BBHBBBBB", 9, 2, 0, len(interfaces), 1, 0, 0xA0, 50))
     for i, f in enumerate(interfaces):
         cfg += bytes([9, 4, i, 0, 1, *f, 0])
-        if f == KBD:
+        if f[0] == 3:
             cfg += bytes([9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0])
-        cfg += bytes([7, 5, 0x81 + i, 3, 8, 0, 7])
+        cfg += bytes([7, 5, 0x81 + i, 3, packet(f), 0, 7])
     struct.pack_into("<H", cfg, 2, len(cfg))
     dev = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0, 0, 0, 64, 0x1209, 1, 0x100, 0, 0, 0, 1)
     return dict(dev=dev, cfg=cfg, speed=speed, interfaces=interfaces, **how)
@@ -76,9 +85,16 @@ PROFILES = {
     "odd-kbd": lambda: device(ODD, KBD),
     "kbd-full": lambda: device(KBD, speed=FULL),
     "odd": lambda: device(ODD),
-    "kbd-keys": lambda: device(KBD, start=(A, NONE, B, NONE)),
-    "kbd-halt": lambda: device(KBD, start=(SHIFT, None), clear=(A, NONE, B, NONE)),
-    "kbd-dead": lambda: device(KBD, start=(None,), clear=(None,)),
+    "kbd-keys": lambda: device(KBD, start={0x81: (A, NONE, B, NONE)}),
+    "kbd-halt": lambda: device(KBD, start={0x81: (SHIFT, None)}, clear={0x81: (A, NONE, B, NONE)}),
+    "kbd-dead": lambda: device(KBD, start={0x81: (None,)}, clear={0x81: (None,)}),
+    # section 12.3, O1 to O3
+    "mouse-all": lambda: device(MOUSE, start={0x81: [m(0, -128, -128)] * 10 + [m(0, 100, 50)]
+                                + [m(0, 0, 1)] * 50 + [m(0, -30, -20), m(1), m(0)]
+                                + [m(0, wheel=1)] * 3 + [m(0, wheel=-1)]}),
+    "mouse-hold": lambda: device(MOUSE, start={0x81: [m(1)]}),
+    "mouse-click": lambda: device(MOUSE, start={0x81: [m(1), m(0)]}),
+    "kbd-mouse": lambda: device(KBD, MOUSE, start={0x82: [m(2), None]}, clear={0x82: [m(0, 7, 9)]}),
 }
 
 
@@ -144,7 +160,7 @@ class Device(threading.Thread):
         kind[0] = kind[16] = 0
         size[0] = size[16] = 64
         for i in range(len(ifs)):                       # interrupt IN 1, 2, ...
-            kind[17 + i], size[17 + i], owner[17 + i] = 3, 8, i
+            kind[17 + i], size[17 + i], owner[17 + i] = 3, packet(ifs[i]), i
         self.send(EPINFO, bytes(kind) + bytes([7] * 32) + bytes(owner) + struct.pack("<32H", *size))
         self.send(CONNECT, struct.pack("<BBBBHHH", self.d["speed"], 0, 0, 0, 0x1209, 1, 0x100))
 
@@ -182,7 +198,7 @@ class Device(threading.Thread):
             self.say("interrupt endpoint %02x %s" % (b[0], "started" if kind == STARTINT else "stopped"))
             self.send(INTSTAT, bytes([OK, b[0]]), ident)
             if kind == STARTINT:
-                for r in self.d.get(self.when, ()):
+                for r in self.d.get(self.when, {}).get(b[0], ()):
                     self.report(b[0], r)
                 if "every" in self.d:
                     threading.Thread(target=self.endless, args=(b[0],), daemon=True).start()

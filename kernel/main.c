@@ -3061,6 +3061,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); FIPS 202 SHAKE vector probe spawned\r\n");
                     }
                 }
+                /* DDR-1235 P3: what a program sees of the pointer, gate smoke-usbmouse. */
+                if (probe_enabled("ptr")) {
+                    struct tcb *pt = probe_spawn("ptrtest", "PTR");
+                    if (pt) {
+                        sched_unblock(pt);
+                        kputs("[user] ELF loaded (pack); pointer probe spawned\r\n");
+                    } else {
+                        kputs("[user] pointer probe FAILED to load\r\n");
+                    }
+                }
                 /* DDR-1234: BLAKE2b and Argon2id, gate smoke-argon2. */
                 if (probe_enabled("argon2")) {
                     struct tcb *a2 = probe_spawn("argon2test", "ARGON2");
