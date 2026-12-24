@@ -91,7 +91,6 @@ Not changed: who may write where. A page that was never writable (program text, 
 | Mutant | Change | Red on |
 |---|---|---|
 | CW1 | D1 without the walk | R, S, T, C, V `done`, G |
-| CW2 | `copyout` does not repeat | G `bad` |
 | CW3 | without D4 | W |
 | CW4 | D3 without the shootdown | V `stale` |
 | CW5 | `mprotect` does not set the bit | P, Q |
@@ -102,6 +101,7 @@ Not changed: who may write where. A page that was never writable (program text, 
 
 **Not gated:**
 
+- That `copyout` repeats. Mutant CW2 takes the repeat out and stays green: no copy was refused in 27,415 copies beside 678 forks, nor in 2,338 copies beside 1,120 forks from two threads that fork back to back (local, QEMU). The gap runs from the check, which gives up the mm lock, to the first access to the page: a few instructions with interrupts off, and no copy is longer than 4 KiB. A `fork` that waits for the lock is asleep, and by the time it runs, the copy is over. The repeat stays, because a hypervisor can stop a CPU inside that gap for any length of time.
 - Steps 1 and 3 of D3. The time between them and a wrong order is a few instructions, and no arm could hit it reliably.
 - `mm->rc_hold` during the walk. It needs memory pressure at the moment of a write.
 - `SYS_IO_URING_ENTER` with a shared ring. It uses the same function as R.

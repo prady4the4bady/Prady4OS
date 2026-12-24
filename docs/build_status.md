@@ -9575,8 +9575,10 @@ QEMU (TCG) only, not verified on real hardware.
 - New gate `smoke-cowpages` (shard 4), arms R, S, T, C, W, V, P, Q, X, G. On
   the unfixed kernel every arm except the guard X fails: V reads 32 old values
   in 32 tries, and 37,529 of 37,881 copies fail in G.
-- Mutants CW1 to CW7, one for each part of the fix.
+- Mutants CW1 and CW3 to CW7, one for each part of the fix that a test can
+  reach.
 - `kernel.bin` stays at 1,864,272 B; no warnings.
-- Not gated: two threads at a page while memory runs out, and the ledger's
+- Not gated: that `copyout` repeats (CW2 stays green, DDR-1228 §4), two
+  threads at a page while memory runs out, and the ledger's
   copy under a lock, which does not repeat (DDR-1228 §5). QEMU (TCG) only, not
   verified on real hardware.
