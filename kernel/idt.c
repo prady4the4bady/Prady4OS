@@ -845,7 +845,7 @@ void isr_dispatch(struct regs *r) {
         }
         int hr = hrt_irq();
         if (hr != HRT_TICK) {                  /* DDR-1188 A3: an early one-shot is */
-            if (hr == HRT_WOKE)                /* not a tick: no tick work at all.  */
+            if (0 && hr == HRT_WOKE)                /* not a tick: no tick work at all.  */
                 sched_oneshot_preempt();       /* A11: but its sleeper runs now     */
             return;
         }
