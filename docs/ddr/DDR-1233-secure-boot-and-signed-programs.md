@@ -36,7 +36,7 @@ So the test setup really enforces signatures (A, E), and **signing the loader al
 
 The kernel becomes part of the loader's own file, as in boot D. The firmware then checks both with one signature.
 
-- Our loader needs no signature code and no file access. It copies the kernel from its own image to the usual address.
+- To start the kernel, our loader needs no signature code and no file. It copies the kernel from its own image to the usual address.
 - Loader and kernel cannot get out of step, and an update replaces one file.
 - `KERNEL.BIN` disappears from the boot partition. If a file of that name is there, it is ignored.
 - The unsigned file stays the same for the same source. The signature is added afterwards.
@@ -44,7 +44,7 @@ The kernel becomes part of the loader's own file, as in boot D. The firmware the
 
 Two things need care:
 
-1. **The installer.** Today the kernel image contains the loader, and the installer writes that copy. The loader cannot also contain the kernel. So the loader leaves the kernel image, and the installer gets the signed file from memory: the UEFI loader keeps a copy of the whole file where it now keeps a copy of the kernel. In the BIOS image the loader's code and the signature, about 9 KB, follow the kernel, so that an install started from a BIOS boot can write the same signed file.
+1. **The installer.** Today the kernel image contains the loader, and the installer writes that copy. The loader cannot also contain the kernel. So the loader leaves the kernel image, and the installer gets the signed file from memory. The image that the firmware loaded cannot serve for that, because the signature is not part of it. So the UEFI loader also reads its own file from the boot partition, with the code that reads `KERNEL.BIN` today, and keeps it where it now keeps a copy of the kernel. It compares the kernel in the file with the one it is about to start. If the file cannot be read, or differs, it keeps no copy, and the installer refuses, as it does today without a kernel copy. A bad copy could not weaken anything: the firmware checks the installed file at the next start. In the BIOS image the loader's code and the signature, about 9 KB, follow the kernel, so that an install started from a BIOS boot can write the same signed file.
 2. **The kernel says what it knows.** The loader passes on whether the firmware had Secure Boot on. The boot log prints `[sb] on`, `[sb] off` or `[sb] none` (BIOS).
 
 I looked at two alternatives. The loader could contain the kernel's hash, or a public key and the code to check a separate signature file. Both put more code into the loader, and both keep two files that have to match.
@@ -58,19 +58,31 @@ I looked at two alternatives. The loader could contain the kernel's hash, or a p
 
 - **No private key is ever in the repository or in CI, and I never see one.** The repository holds the public halves only.
 - CI signs with test keys: the firmware package's own for the boot file, a published one for the list. A build with the test key says `[sign] TEST KEY` at boot, and the release gate (C10.1) refuses such a build.
-- A new release can bring a new release key: the old key signs the kernel that contains the new one. If the private key is lost, installed systems cannot be updated any more. That is why section 6 asks for two copies.
+- **Changing the release key** takes one update with three signatures, each checked by someone else:
+
+  | Signed with | What | Checked by |
+  |---|---|---|
+  | old release key | the whole update | the running kernel, before it installs anything |
+  | boot key | the new boot file in it | the firmware, at the next start |
+  | new release key | the new list in it | the new kernel, which holds the new public half |
+
+  The boot key alone does not show that the owner of the old release key agreed. So the running kernel has to check the update.
+- **If the release key is lost,** installed systems accept no update any more. A new release can still be installed from a medium. **If the boot key is lost,** no new boot file starts with Secure Boot on until the owner enrols a new certificate. That is why question 3 asks for two copies of both.
+- Nothing here can call back a stolen key. The owner of a machine has to remove the certificate in the firmware settings.
 
 ### 3.3 Signed programs (P2)
 
-- A program is identified by the root of a SHA-256 tree over its 4 KiB pages. The tree lets the kernel check a library page by page as it is read. The same identifier can name packages in C5.1.
-- The release has one list: path, size and identifier of every program and library, a version number, and the two signatures.
-- `execve` reads the whole file and then builds the program from that same buffer, so the check goes between the two. Pages of a library are checked when the shared-page cache reads them.
+- A program is identified by the root of a SHA-256 tree over its 4 KiB pages. The same identifier can name packages in C5.1.
+- The release has one list: path, size, identifier and page hashes (32 bytes per page) of every program and library, a version number, and the two signatures. With the page hashes, one page can be checked alone.
+- `execve`, and the kernel when it starts a program from the disk at boot, read the whole file and then build the program from that same buffer. The check goes between the two.
+- The interpreter and the libraries are read page by page, in four places: the shared-page cache (`tc_page`), and three that copy a page when the cache does not have it, because the page is partial, the file is larger than 1 MiB or a read failed: `load_page` for the interpreter, `mmap`, and `mmap` over an existing area (`fixed_replace`). All four check a page after reading it and before mapping it. The unit is always a whole 4 KiB page of the file, the last one filled up with zeros, even if only a part of it is mapped. Data pages are checked as well, because a changed address table is as bad as changed code.
+- A process with the sovereign right, or an agent, can map code only from listed files, and a process that has mapped an unlisted library can become neither. Otherwise a listed program could be made to load an unlisted library, which would then have its rights. This belongs to answer a) of question 4.
 - A file that is listed and matches runs as today. A listed file that does not match is treated like an unlisted one, and the audit log names it.
 - **What an unlisted program may do is question 4.** I recommend: it runs, but it can never hold the sovereign right or act as an agent, even if the program that starts it does. Refusing every unlisted program would stop people from running their own.
 
 ### 3.4 Updates
 
-The format is part of this record: a new boot file plus a new list with a higher version number, both signed. The mechanism (two slots, switching over, going back) is C5.1. The kernel refuses a list older than the one it was built with.
+The format is part of this record: one package, signed with the release key that the running system knows. It holds a new boot file and a new list with a higher version number, each with its own signature (3.2). The mechanism (two slots, switching over, going back) is C5.1. The kernel refuses a list older than the one it was built with.
 
 ## 4. Gates
 
@@ -100,16 +112,17 @@ S1 and S3 test the firmware, not our code. They show that the setup enforces sig
 | G1 | a listed program is started by a sovereign one | runs and keeps the right |
 | G2 | the same file with one byte changed | runs without the right, audit entry |
 | G3 | an unlisted program | runs without the right |
-| G4 | a listed library with one changed page | the mapping fails when that page is read |
+| G4 | a listed library with one changed page: once a page from the shared cache, once one that is copied | the mapping fails when that page is read |
 | G5 | a list with a bad signature: each of the two in turn | the list is ignored |
 | G6 | a list older than the kernel's | the list is ignored |
+| G7 | a sovereign program maps code from an unlisted library | refused |
 
-Mutants: skip the comparison (G2), keep the right for unlisted files (G3), check only the first page (G4), check only one of the two signatures (G5, one mutant each), ignore the version number (G6).
+Mutants: skip the comparison (G2), keep the right for unlisted files (G3), check only the first page (G4), check only pages from the cache (G4), check only one of the two signatures (G5, one mutant each), ignore the version number (G6), let any program load any library (G7).
 
 ## 5. What this does not protect
 
 - **BIOS boots.** Nothing checks the first sector, so there is no chain to build on. The boot log says `[sb] none`.
-- **Someone who can change the firmware settings.** They can turn Secure Boot off or enrol their own key. The disk encryption with the TPM (DDR-1144, DDR-1145) is what still protects the data then.
+- **Someone who can change the firmware settings.** They can turn Secure Boot off or enrol their own key. The TPM then no longer unlocks the disk by itself, because its measurements changed (DDR-1144, DDR-1145). But a replaced kernel can still show a false passphrase prompt and keep what the user types. DDR-1145 names that gap in its section 6, point 6, and does not close it.
 - A bug in the running kernel, or in a signed program.
 - Data and settings. Only programs and libraries are listed.
 - Going back to an older release that was signed properly. Its own list matches its own kernel. Preventing that needs a counter in the TPM.
@@ -121,7 +134,7 @@ Mutants: skip the comparison (G2), keep the right for unlisted files (G3), check
 2. **Which certificate should the firmware trust?**
    - a) Our own. The owner of the machine enrols it once in the firmware settings, or leaves Secure Boot off. *Recommended for V1: it needs nobody else.*
    - b) Microsoft's, through a signed first-stage loader. Works without enrolling, but it is an application by a legal entity with an outside review. It can follow later without changing 3.1.
-   - c) None: Secure Boot stays unsupported in V1, as decided on Oct 3. Then I build 3.3 only. It stops changed programs under a genuine kernel, but only the TPM's measurement (DDR-1145) would notice a changed kernel.
+   - c) None: Secure Boot stays unsupported in V1, as decided on Oct 3. Then I build 3.3 only. Under a genuine kernel a changed program is then treated as question 4 decides, but only the TPM's measurement (DDR-1145) would notice a changed kernel.
 3. **Will you create the two private keys yourself, offline?** I would write the exact commands and the signing script; you run them on your own machine, keep two copies apart from each other, and send me the public halves. *Recommended: yes. Until then everything is built and tested with the test keys.*
 4. **What may an unlisted program do?** a) Run without the sovereign right and never as an agent (*recommended*), b) not run at all, c) run as today, with a line in the audit log.
 5. **Does your approval of Sept 26 for the disk encryption, the recovery key and the TPM (DDR-1144, DDR-1146, DDR-1145) still stand?** They create keys on the user's machine, and your later rule tells me to stop at that. `swtpm` would also go into the package list of `ci.yml`. *Recommended: yes, in the approved order.*
