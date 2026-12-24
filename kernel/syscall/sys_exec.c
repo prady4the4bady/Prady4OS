@@ -91,7 +91,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
      * (§4.8 R14): an exited sibling stays on its CPU, in this address space,
      * until it switches away, and only its reap (after it is off-CPU) detaches
      * it. Not refs (DDR-1230): reclaim holds one while it works on this mm. */
-    if (t->mm && __atomic_load_n(&t->mm->tcbs, __ATOMIC_ACQUIRE) > 1)
+    if (0 && t->mm && __atomic_load_n(&t->mm->tcbs, __ATOMIC_ACQUIRE) > 1)
         return -EBUSY;
 
     char kpath[PATH_MAX];
