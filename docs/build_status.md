@@ -9578,5 +9578,5 @@ QEMU (TCG) only, not verified on real hardware.
 - Mutants CW1 to CW7, one for each part of the fix.
 - `kernel.bin` stays at 1,864,272 B; no warnings.
 - Not gated: two threads at a page while memory runs out, and the ledger's
-  copy under a lock, which does not repeat (DDR-1228 §6). QEMU (TCG) only, not
+  copy under a lock, which does not repeat (DDR-1228 §5). QEMU (TCG) only, not
   verified on real hardware.
