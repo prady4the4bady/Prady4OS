@@ -5482,10 +5482,12 @@ smoke-killblock: $(IMG) fat-image sfs-image
 # kernel produced: mask (A), SIGKILL unmaskable (B), si_pid from the kernel's
 # send record (C), SIGCHLD status (D), EINTR == -4 exactly (E), SA_RESTART
 # restarting with the data (F). Mutants M1-M4 in DDR-1174 sec.3.
+# DDR-1227: SIGKILL ends a process inside its own handler (G), every other
+# signal still waits for that handler (H); mutants KH1, KH2 in its sec.4.
 smoke-sigsem: $(IMG) fat-image sfs-image
 	@rm -f build/sigsem.log
 	@SERIAL_LOG=build/sigsem.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=sigsem \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_SIGSEM_A pre=0 post=1\nPRADYOS_SIGSEM_B kill=0\nPRADYOS_SIGSEM_C sipid_ok=1 runs=1\nPRADYOS_SIGSEM_D chld_ok=1 status=42 code=1\nPRADYOS_SIGSEM_E rc=-4 runs=1\nPRADYOS_SIGSEM_F rc=2 data=1 runs=1\nPRADYOS_SIGSEM_DONE')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SIGSEM_A pre=0 post=1\nPRADYOS_SIGSEM_B kill=0\nPRADYOS_SIGSEM_C sipid_ok=1 runs=1\nPRADYOS_SIGSEM_D chld_ok=1 status=42 code=1\nPRADYOS_SIGSEM_E rc=-4 runs=1\nPRADYOS_SIGSEM_F rc=2 data=1 runs=1\nPRADYOS_SIGSEM_G spin=1 sleep=1\nPRADYOS_SIGSEM_H nest=0 after=1\nPRADYOS_SIGSEM_DONE')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[sigsem] PASS"
 

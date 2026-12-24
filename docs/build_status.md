@@ -9544,6 +9544,46 @@ QEMU (TCG) only, not verified on real hardware.
 - A volume already damaged this way is not repaired. QEMU (TCG) only, not
   verified on real hardware.
 
+## 2026-12-24 — DDR-1200 A4: the RCU test sets a deadline only when its waiters exist
+
+- **Bug in the test, not in the kernel:** `smoke-rcu` arms RE (b), (d) and (f)
+  set one deadline and then created their 80, 33 or 64 threads. On a slow
+  runner all 64 of (f) started after it, and the arm gave up in its setup
+  (`aborted=6`, run 51365252379).
+- **Fix:** the threads are created first and report that they run; then all of
+  them get one deadline, as far ahead as before. If one never runs, the arm
+  aborts as before. No asserted field or bound changes.
+- The shipped kernel is the same file, byte for byte: `kernel.bin` 1,860,176 B,
+  sha256 `2743eb5dff72…` before and after. The test exists only in the
+  `RCU_TORTURE=1` build.
+- Local: `smoke-rcu` passes. U8 (a per-sweep cap of 32) runs again in CI,
+  because its arm is one of the three.
+
+## 2026-12-23 — DDR-1227: `SIGKILL` ends a process inside its own signal handler
+
+- **Bug:** `signal_deliver` (`kernel/proc/signal.c`) returned before it looked
+  at pending signals while a handler of the thread ran. A handler that spun, or
+  slept in a loop, made its process unkillable: by `SYS_KILL`, by the
+  sovereign's kill switch for agents, by a rollback, and when another thread
+  ended the process.
+- **Fix:** `SIGKILL` is looked for first, before the running-handler check and
+  before any lower signal number. Every other signal still waits for the
+  handler.
+- `smoke-sigsem` gets two arms:
+  - G: a child inside its handler ends after `SIGKILL`, once spinning in ring 3
+    and once sleeping in a loop. Unfixed kernel: `spin=0 sleep=0`; fixed:
+    `spin=1 sleep=1`.
+  - H: `SIGUSR2` raised inside `SIGUSR1`'s handler runs only after it
+    (`nest=0 after=1`).
+- Mutants KH1 (the running-handler check first again) and KH2 (that check
+  removed).
+- Local: `smoke-sigsem`, `smoke-shell`, `smoke-rollback` and `smoke-thread`
+  pass; no warnings; `kernel.bin` 1,864,272 B (was 1,860,176 B: the code
+  crossed a 4 KiB page).
+- Not gated: each sender of `SIGKILL` by itself, and `SIGKILL` pending together
+  with a lower-numbered signal that has a handler. QEMU (TCG) only, not
+  verified on real hardware.
+
 ## 2026-12-24 — DDR-1188 A11: a short sleep on a busy CPU ends on time
 
 - Before: a sleep that ends before the next tick is ended by a one-shot timer,

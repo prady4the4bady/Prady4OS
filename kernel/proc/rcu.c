@@ -312,12 +312,14 @@ struct rcu_w {
     volatile int      done;
     volatile uint32_t phase;          /* (c): 1 first wait, 2 second wait   */
     uint64_t          timeout;        /* ticks, or 0 with abs set           */
-    uint64_t          abs;            /* absolute deadline in g_ticks       */
+    volatile uint64_t abs;            /* absolute deadline in g_ticks       */
     uint64_t          timeout2;       /* (c): the second wait               */
     uint64_t          until;          /* (e): churn until this tick         */
     int32_t           pin;
     struct tcb       *self;
     volatile uint32_t armed, finished;
+    uint32_t          gated;          /* A4: wait for abs to be published   */
+    volatile uint32_t ready;          /* A4: this gated waiter is running   */
     int               rc, rc2;
     uint64_t          late, late_tsc, dl1;
     uint32_t          early, early2;
@@ -342,6 +344,7 @@ static void rcu_w_reset(struct rcu_w *w) {
     w->late = 0; w->late_tsc = 0; w->dl1 = 0;
     w->early = 0; w->early2 = 0; w->late2 = 0; w->waits = 0;
     w->late_start = 0;
+    w->gated = 0; w->ready = 0;
     spin_unlock_irqrestore(&w->lk, fl);
 }
 
@@ -374,6 +377,11 @@ static void rcu_t_waiter(void *arg) {
     struct rcu_w *w = arg;
     __atomic_store_n(&w->self, current_thread, __ATOMIC_RELEASE);
     uint64_t to = w->timeout;
+    if (w->gated) {
+        __atomic_store_n(&w->ready, 1u, __ATOMIC_RELEASE);
+        while (!__atomic_load_n(&w->abs, __ATOMIC_ACQUIRE))
+            yield();
+    }
     if (w->abs) {
         uint64_t now = g_ticks;
         if (now >= w->abs) {
@@ -482,6 +490,25 @@ static uint32_t rcu_w_armed(uint32_t first, uint32_t n) {
         a += __atomic_load_n(&g_w[i].armed, __ATOMIC_ACQUIRE);
     return a;
 }
+/* A4: wait until the n gated waiters from first all run, then give them one
+ * deadline `in` ticks from now, which is returned. If one never does, the
+ * deadline is a past tick: the others end, and the sub-arm aborts. */
+static uint64_t rcu_w_open(uint32_t first, uint32_t n, uint64_t in) {
+    uint64_t dl = g_ticks + RCU_T_SETTLE;
+    uint32_t r;
+    for (;;) {
+        r = 0;
+        for (uint32_t i = first; i < first + n; i++)
+            r += __atomic_load_n(&g_w[i].ready, __ATOMIC_ACQUIRE);
+        if (r == n || g_ticks >= dl)
+            break;
+        yield();
+    }
+    uint64_t abs = r == n ? g_ticks + in : 1;
+    for (uint32_t i = first; i < first + n; i++)
+        __atomic_store_n(&g_w[i].abs, abs, __ATOMIC_RELEASE);
+    return abs;
+}
 static inline void rcu_umax32(uint32_t *m, uint64_t v) { if (v > *m) *m = (uint32_t)v; }
 static inline void rcu_umax64(uint64_t *m, uint64_t v) { if (v > *m) *m = v; }
 
@@ -560,15 +587,15 @@ void rcu_torture_p5b(struct rcu_p5b_result *out) {
      * sat_acts_max is the most timeouts any single sweep acted on in (b). */
     {
         const uint32_t n = 80;
-        uint64_t abs = g_ticks + 60;
         for (uint32_t i = 0; i < n; i++) {
             rcu_w_reset(&g_w[i]);
-            g_w[i].abs = abs;
+            g_w[i].gated = 1;
         }
         __atomic_store_n(&g_rcu_sw.acts_max, 0, __ATOMIC_RELAXED);
         for (uint32_t i = 0; i < n; i++)
             if (!rcu_t_spawn(rcu_t_waiter, &g_w[i], "rcuwb", -1))
                 out->aborted = 2;
+        uint64_t abs = rcu_w_open(0, n, 60);
         while (g_ticks + 5 < abs && rcu_w_armed(0, n) < n)
             yield();
         out->sat_armed = rcu_w_armed(0, n);
@@ -627,10 +654,9 @@ void rcu_torture_p5b(struct rcu_p5b_result *out) {
      * for 20 ticks, and one more on a free lock, all on one deadline. */
     {
         const uint32_t n = 33;
-        uint64_t abs = g_ticks + 40;
         for (uint32_t i = 0; i < n; i++) {
             rcu_w_reset(&g_w[i]);
-            g_w[i].abs = abs;
+            g_w[i].gated = 1;
         }
         /* A new tcb goes into the ring right after its creator, so the
          * thread created first ends up last in the walk from idle0. g_w[32],
@@ -641,6 +667,7 @@ void rcu_torture_p5b(struct rcu_p5b_result *out) {
         for (uint32_t i = 0; i < 32; i++)
             if (!rcu_t_spawn(rcu_t_waiter, &g_w[i], "rcuwd", -1))
                 out->aborted = 4;
+        uint64_t abs = rcu_w_open(0, n, 40);
         while (g_ticks + 3 < abs)
             yield();
         /* This thread holds the 32 locks with IF clear for 20 ticks of g_ticks.
@@ -767,13 +794,13 @@ void rcu_torture_p5b(struct rcu_p5b_result *out) {
                 out->aborted = 6;
             }
         }
-        uint64_t abs = g_ticks + 60;
         for (uint32_t i = 0; i < n; i++) {
             rcu_w_reset(&g_w[i]);
-            g_w[i].abs = abs;
+            g_w[i].gated = 1;
             if (!rcu_t_spawn(rcu_t_waiter, &g_w[i], "rcuwf", tc))
                 out->aborted = 6;
         }
+        rcu_w_open(0, n, 60);
         int joined = rcu_w_join(0, n, RCU_T_SETTLE);
         __atomic_store_n(&g_yield_stop, 1u, __ATOMIC_RELEASE);
         uint64_t dl = g_ticks + RCU_T_SETTLE;
