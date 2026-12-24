@@ -671,3 +671,105 @@ Three notes on the test itself:
 ### 12.7 Stop-list check
 
 It stores a few numbers per group. No key, trust root, boot loader, KASLR, workflow or merge setting. A process in no group behaves as before. One gate is added; `smoke-probepack`'s exact count rises by one.
+
+## 13. Amendment 8: P5b, the memory limit (before the code)
+
+The third limit of a group: how many pages its processes may hold together. Whoever needs more gets `-ENOMEM` from the call that asked. Nobody is killed for it, with one exception (13.4).
+
+It builds on DDR-1230, which makes `execve` replace the address space under its lock.
+
+### 13.1 The count
+
+Each group has one count of pages. **A page is charged before it is taken and given back after it is freed, so the count is never below what the group holds.** It can be above: page tables and shared pages are counted at their worst case.
+
+| Where | What is new |
+|---|---|
+| `struct rgroup` | the limit and the count, in pages. A charge is a compare-and-swap loop, with no lock |
+| `struct mm` | `pages`: what this address space is charged for. Kept for every process, because it brings them along when it joins a group. Changed only under the mm lock |
+| a thread, a shared memory object, a pipe, an epoll set, a window | the group that paid for it, with a reference, because each can outlive the process that made it |
+
+### 13.2 The call
+
+`mem` in `SYS_RGROUP(cpu, mem, io)`: bytes, 4096 to 2^40, rounded down to whole pages. 0 means no limit. The call is refused with `-EINVAL` when all three are 0.
+
+Joining charges what the caller already has: its `pages` and its one thread. If that is over the limit, the call is `-ENOMEM` and the caller stays outside. Pipes, shared objects and windows made before are not counted, so a launcher's child joins first.
+
+### 13.3 What costs how much
+
+| What | Pages | Given back |
+|---|---|---|
+| a mapping of n pages, anonymous or of a file, private | n + n/256 + 4 | `munmap`, the program's end or `execve` |
+| a mapping of a shared object | n/256 + 4 | the same |
+| the shared object itself (SysV, `shm_open`, a file mapped shared) | n, once, to whoever sizes it or maps the file first | when nothing uses it any more |
+| each segment of a program and of its interpreter | n + n/256 + 4 | the program's end or `execve` |
+| a process | 13, and 8 for the start of its stack | its end |
+| a further stack page | 1 | the program's end or `execve` |
+| a thread | 10 | when its memory is freed |
+| a pipe, an epoll set | 1 each | when it is freed |
+| a window of n pages (a power of two) | n + 3 | when it is closed or resized |
+| a call of `io_uring_setup` | 5 | the program's end or `execve`; the kernel has no call that removes a ring |
+| the program file `execve` reads | up to 64 | before the new program starts |
+
+`n/256 + 4` is more than the page tables that n neighbouring pages can need. The 13 of a process: its top table and the next one (2), the tables of its stack (6), those of the two pages the kernel shows every program (3), and the kernel's own records (2). The 10 of a thread: its record (4), its kernel stack (4) and the records of 64 open files (2).
+
+Three consequences:
+
+- **`fork` charges the child for everything its parent has**, although the pages are shared until one of them writes. The kernel cannot know which will be written. So a process that holds more than half of the limit cannot fork.
+- **`execve` charges the new program while the old one is still there.** It must be able to fail and let the old one go on.
+- A page counts for every process that maps it, shared program text included. Pages moved to swap stay counted.
+
+### 13.4 At the limit
+
+`mmap`, `shmat`, `ftruncate` of a shared object, `fork`, thread and program start, `execve`, `pipe`, `epoll_create`, `io_uring_setup` and making or resizing a window return `-ENOMEM` and change nothing. After a refused `execve` the old program goes on. Today `execve` answers `-ENOEXEC` for every failure to build the image; for lack of memory that becomes `-ENOMEM`, group or not.
+
+**The exception is a new stack page.** No call is running that could fail. The thread ends, as it does today when the machine has no page left.
+
+### 13.5 What it does not do
+
+- Not counted, because it belongs to the machine: the page cache and the cache of program text, network buffers (fixed pools), and fixed tables such as those for file locks and mounts.
+- Not counted, because it is small: one page that some calls use while they run, and the page tables with which uid 0 looks at the screen or at other programs' windows (about 50 pages a process).
+- No swapping within a group, no killing of its largest process, no call that reports the count. `SYS_MEMINFO` still shows the machine.
+- The 128 MiB limit of an agent stays as it is. One defect goes with it: an `mmap` that failed after the agent was charged never gave the charge back, so an agent whose mappings failed often enough was killed.
+
+### 13.6 Gate `smoke-memlimit` (a pack program on the FAT disk)
+
+Almost every number is exact. The program finds out how much room its group has left by looking for the largest mapping that is still accepted; its cost is the room. It measures before and after each step, in a group of 300 pages.
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| M0 | refused: four bad values (1, 4095, 2^40 + 1, -1); one page, which the caller itself is above. It stays outside: a good value is accepted afterwards | `val=4 low=-12 then=0` |
+| M1 | the group is full: a mapping of one page is refused, while a process outside maps 1 MiB. After `munmap` the room is the same as before. A private mapping of a file of 16 pages costs 20, a huge page 518 | `over=-12 out=1 back=1 file=20 huge=518` |
+| M2 | the machine's free memory falls by no more than the count rises: for 28 mappings of one page, 1 GiB apart (each needs two tables of its own); for 20 threads; for a child | `area=1 thr=1 kid=1` |
+| M3 | what one of each costs: a thread, a pipe, an epoll set, a shared object of 64 pages, mapping it, a file of 16 pages mapped shared, a ring, a window of 100 x 100, the same resized to 200 x 200. All but the ring come back | `thr=10 pipe=1 ep=1 shm=64 map=4 fshr=20 ring=5 win=19 size=67 back=1` |
+| M4 | a child costs what its parent has. With more than half of the group in use, `fork` is refused. After a child has ended the room is as before | `same=1 big=-12 back=1` |
+| M5 | `execve` with one page too little: refused, and the program goes on. With just enough: it works, and the old program's pages are back | `miss=-12 fit=1 back=1` |
+| M6 | 20 further stack pages cost 20. With no page left, a process that needs one ends, and its parent goes on | `grow=20 dead=1` |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| B1 | a private mapping is not charged | M1 `over` |
+| B2 | page tables are not counted | M1 `file`, M2 `area`, M3 `map` |
+| B3 | `munmap` gives nothing back | M1 `back` |
+| B4 | a huge page counts as one page | M1 `huge` |
+| B5 | a thread is not charged | M2 `thr`, M3 `thr` |
+| B6 | a thread's pages do not come back | M3 `back` |
+| B7 | a pipe is not charged | M3 `pipe` |
+| B8 | an epoll set is not charged | M3 `ep` |
+| B9 | a shared object is not charged | M3 `shm`, `fshr` |
+| B10 | mapping a shared object charges its pages again | M3 `map`, `fshr` |
+| B11 | a ring is not charged | M3 `ring` |
+| B12 | a window is not charged | M3 `win`, `size` |
+| B13 | `fork` charges nothing | M2 `kid`, M4 `same`, `big` |
+| B14 | the pages of an ended process do not come back | M4 `back` |
+| B15 | `execve` charges nothing for the new program | M5 `miss` |
+| B16 | the program file is not charged | M5 `miss` |
+| B17 | the old program's pages do not come back | M5 `back` |
+| B18 | a refused `execve` is `-ENOEXEC`, as today | M5 `miss` |
+| B19 | a stack page is not charged | M6 `grow`, `dead` |
+| B20 | joining charges nothing | M0 `low` |
+
+**Not gated:** two CPUs charging the last page in the same instant (the compare-and-swap loop); giving back after a failure that is not the limit's (no page left in the machine, a read error), the agent's charge among them; SysV segments (the same function as `shm_open`'s); a program started by an agent call rather than by `fork` and `execve`.
+
+### 13.7 Stop-list check
+
+It stores a few numbers. No key, trust root, boot loader, KASLR, workflow or merge setting. A process in no group behaves as before, but for `-ENOMEM` instead of `-ENOEXEC` when `execve` finds no memory. One gate is added; `smoke-probepack`'s exact count rises by one.
