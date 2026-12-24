@@ -9669,3 +9669,13 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: the window is a few instructions on another CPU, and the read
   error needs a disk that fails once. The arms for the rules are unchanged.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1222 Amendment 6: listing a directory needs its read bit
+
+- `SYS_GETDENTS` checked only the capability, so a user who could neither read
+  nor search a directory still got every name in it. It now needs read on the
+  directory and search on every directory above it, and returns `-EACCES`
+  instead of "no more entries" when that is refused. Root is not checked.
+- Limit: FAT32 stores no owners, and ext4's directories are not checked.
+- `smoke-dac` arm D20; mutants A17 (no check) and A18 (search instead of
+  read). Never on `dev/phase1`. QEMU (TCG) only, not verified on real hardware.

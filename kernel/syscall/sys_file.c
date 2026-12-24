@@ -269,8 +269,9 @@ static long sys_getdents(long upath, long index, long ubuf, long a4, long a5, lo
         return -EFAULT;
     char name[256];
     uint32_t sz = 0;
-    if (vfs_readdir(t->fs_cap, t->root_mnt, path, (int)index, name, &sz) != 0)
-        return 0;                              /* no entry at this index = end of dir */
+    int r = vfs_readdir(t->fs_cap, t->root_mnt, path, (int)index, name, &sz);
+    if (r != 0)                                /* DDR-1222 A6: a refusal is not the end */
+        return r == -EACCES ? r : 0;           /* no entry at this index = end of dir */
     int len = 0;
     while (len < 255 && name[len]) len++;
     if (copyout((void __user *)(uintptr_t)ubuf, name, (size_t)len + 1) < 0)
