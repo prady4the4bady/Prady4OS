@@ -117,16 +117,20 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     }
 
     /* DDR-1032: marshal argv/envp while the caller's address space is still the
-     * live one. A failure here is recoverable -- nothing has been committed. */
-    static char argblob[EXEC_ARG_MAX_BYTES];   /* not on the kernel stack */
+     * live one. A failure here is recoverable -- nothing has been committed.
+     * DDR-1229: the buffer is this call's own. elf_build_image reads it last,
+     * after it may have waited for the disk (the interpreter), and by then
+     * another process can be here. */
+    char *argblob = (char *)kmalloc(EXEC_ARG_MAX_BYTES);   /* not on the kernel stack */
+    if (!argblob) { kfree(buf); return -ENOMEM; }
     struct exec_args eargs = { argblob, 0, 0, 0 };
     uint32_t off = 0;
-    long na = marshal_vec(uargv, argblob, sizeof argblob, &off,
+    long na = marshal_vec(uargv, argblob, EXEC_ARG_MAX_BYTES, &off,
                           EXEC_ARG_MAX_ENTRIES);
-    if (na < 0) { kfree(buf); return na; }
-    long ne = marshal_vec(uenvp, argblob, sizeof argblob, &off,
+    if (na < 0) { kfree(argblob); kfree(buf); return na; }
+    long ne = marshal_vec(uenvp, argblob, EXEC_ARG_MAX_BYTES, &off,
                           (unsigned)(EXEC_ARG_MAX_ENTRIES - na));
-    if (ne < 0) { kfree(buf); return ne; }
+    if (ne < 0) { kfree(argblob); kfree(buf); return ne; }
     eargs.blob_len = off;
     eargs.argc     = (uint16_t)na;
     eargs.envc     = (uint16_t)ne;
@@ -138,6 +142,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     struct elf_fs efs = { t->fs_cap, t->root_mnt };   /* DDR-1189 A3 P3a-3 */
     int rc = elf_build_image(buf, isize, kpath, na > 0 ? &eargs : 0, &efs,
                              &new_as, &entry, &new_rsp, &lay);
+    kfree(argblob);
     kfree(buf);
     if (rc != ELF_OK)
         return -ENOEXEC;
