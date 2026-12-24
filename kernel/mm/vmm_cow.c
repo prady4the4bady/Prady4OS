@@ -192,7 +192,10 @@ void vmm_cow_break_range(uint64_t cr3, uint64_t va, uint64_t len) {
         uint64_t e = vmm_resolve_leaf(cr3, va, &span);
         if (!(e & VMM_PRESENT) || !(e & VMM_USER))
             return;
-        if (!(e & VMM_RW) && (!(e & PTE_SW_COW) || vmm_cow_fault(cr3, va) != 0))
+        if (!(e & (VMM_RW | PTE_SW_COW))) {
+            *leaf_pte(cr3, va) |= VMM_RW;
+            invlpg(va);
+        } else if (!(e & VMM_RW) && vmm_cow_fault(cr3, va) != 0)
             return;
         va = (va & ~(span - 1)) + span;
     }
