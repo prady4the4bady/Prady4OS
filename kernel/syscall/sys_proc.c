@@ -310,7 +310,7 @@ static long sys_nanosleep(long ureq, long urem, long a3, long a4, long a5, long 
          * come first (DDR-1188 A11 I22). The next tick can be close, and `+ 1`
          * could then wake us before the deadline. On a busy CPU we would wait
          * in the queue, and the one-shot, finding us awake, asks for no switch. */
-        uint64_t ticks = rem / NS_PER_TICK + 1 + (hr != 0);
+        uint64_t ticks = rem / NS_PER_TICK + 1;
         volatile int done = 0;
         sched_block_timeout(&g_nsleep_lk, &done, ticks);
     }
