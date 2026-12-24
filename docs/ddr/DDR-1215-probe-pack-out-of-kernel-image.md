@@ -480,3 +480,43 @@ already cover the loader. One new mutant, for the new argument path:
 **A3.5 Not covered.** `skip` is not in every gate's forbidden list; a missing
 pack shows as a missing sentinel, as in P1. QEMU (TCG) only, not verified on
 real hardware.
+
+## Amendment 4 (before code): batch 3, six programs
+
+**Why now.** The stack canaries (DDR-1232 P1) leave the `LOCKDEP=1` kernel
+28,016 B under the size gate: 1,872,528 B, local build of `c33-harden`
+`6e2fff9e`. The next step of that design, the call checks, costs about
+21,000 B. The fixes DDR-1227 to DDR-1230 are not in that tree yet and need
+room as well.
+
+**What moves** (stripped ELF sizes; 147,176 B in all): `acctest` 38,200,
+`stackdemand` 30,760, `shmtest` 28,496, `pcachetest` 21,160, `dyntest` 14,592,
+`accrottest` 13,968. Every launch site is already behind `probe_enabled`, so
+no default boot and no installed system starts any of them, before or after.
+The timing tests (`threadtest`, `schedtest`) and the memory-pressure tests
+(`memtest`, `swaptest`) stay in the kernel for now.
+
+**A4.1 Rules kept at each site.** Authority flags, the root mount and
+`smnt_pid` are set on the blocked thread, before `sched_unblock`: `accrottest`
+once sovereign and once as an agent, `shmtest` on the FAT mount, `pcachetest`
+sovereign, and its second instance on the SFS mount with its `smnt_pid` slot.
+
+**A4.2 Arguments.** The second `pcachetest` takes an `argv`, through
+`probe_spawn_args` (A3.2).
+
+**A4.3 Failure lines.** `smoke-stack-demand` and `smoke-pagecache` forbid
+`FAILED to load` lines; those lines stay in the kernel. The two `ACCROT ...
+elf_load FAILED rc=` lines go: no gate names them, and `LOADFAIL` carries the
+same code.
+
+**A4.4 Gates and mutants.** No new behaviour, so no new gate and no new
+mutant. `smoke-probepack` counts the pack exactly: 38 becomes 44. Each moved
+program is run by its own gate, whose sentinel is missing if the program does
+not start: `smoke-acc`, `smoke-acc-rotate`, `smoke-stack-demand`, `smoke-shm`,
+`smoke-pagecache`, `smoke-dynlink`. K1 to K4 cover the loader.
+
+**A4.5 Free memory.** The loader copies a program into free pages and gives
+them back before the program runs. `smoke-shm` compares free pages only while
+it runs, so the copy does not count.
+
+**A4.6 Not covered.** As A3.5. QEMU (TCG) only, not verified on real hardware.
