@@ -773,3 +773,137 @@ Almost every number is exact. The program finds out how much room its group has 
 ### 13.7 Stop-list check
 
 It stores a few numbers. No key, trust root, boot loader, KASLR, workflow or merge setting. A process in no group behaves as before, but for `-ENOMEM` instead of `-ENOEXEC` when `execve` finds no memory. One gate is added; `smoke-probepack`'s exact count rises by one.
+
+## 14. Amendment 9: P6a, mandatory access control hooks (before the code)
+
+Settles §3's P6 line. After this, uid 0 can load one policy for the machine, and a process can be put into a **profile** of it. From then on every use of a file, another process, the network, shared memory, agent messages, a window or uid 0's own powers must also be allowed by the profile. Capabilities, mode bits and the namespaces before it still decide first. A profile only ever takes away.
+
+With no policy loaded, and for every process in no profile, nothing changes: a hook is then one load and one branch.
+
+### 14.1 State
+
+- **The policy** (`kernel/mac.c`): one per boot, loaded once, never changed and never freed. So a hook needs no lock, and nobody can load a softer one later. It holds 15 profiles (1 to 15) and up to 64 file rules.
+- **The profile** a process is in: one byte in `struct cred`, 0 for none. Threads share it, children and agents get it by the copy, `execve` keeps it. It is set once.
+
+### 14.2 The call
+
+`SYS_MAC(op, arg, len)`, number 152.
+
+**Load (op 0)**, for uid 0 of the machine: not in a process namespace, as for the logs (§6.3), and with no view of its own (§9). `arg` points to `len` bytes: a header `{u32 version = 1, u16 rules, u16 zero, {u16 may, u16 sig} profile[16]}`, then the rules, `{u8 profile, u8 rights, u8 zero[6], char path[120]}` each.
+
+- `-EPERM`: anybody else. `-EBUSY`: a policy is loaded.
+- `-EINVAL`: a wrong length or version, an unknown bit, a zero field that is not zero, a rule for a profile without its "exists" bit, no rights, a path that does not start with `/` or has no end.
+- Each path is resolved **once, at load**, by the code that resolves every other path (§9.3's walk): `.`, `..` and mount points are gone, and the rule holds a mount, its generation (DDR-1213 P2b) and a name on it. The file need not exist. After an unmount the rule fits nothing.
+
+**Enter (op 1)**: `arg` is the profile, `len` is 0. No privilege is needed, because it only takes away.
+
+- `-ENOENT`: no policy. `-EINVAL`: no such profile. `-EPERM`: already in one; sovereign; or a task with an undo log (DDR-1171), whose undo the profile could refuse. `-EBUSY`: more than one thread.
+- The last rule makes the sovereign one complete. A thread never inherits that flag, so no process in a profile has a sovereign thread. A launcher forks, the child takes its namespaces, enters, and runs the program.
+
+### 14.3 The hooks
+
+`may` has one bit for "this profile exists" and one for each class marked with a bit below. `sig` has one bit per profile, bit 0 for processes in none.
+
+| Class | Allowed when | Where |
+|---|---|---|
+| 1 files | the rules give the right (§14.4) | `vfs_route`, the one place every path of a process goes through |
+| 2 running | right X on the program and on its interpreter; an executable mapping needs X on the file too (§14.5) | `execve`, the ELF loader, `mmap` |
+| 3 signals | the target is in the same profile, or its profile's bit is in `sig` | `sched_signal_user_pid`, after the uid check |
+| 4 network | bit | connect and DNS, where the network namespace is checked |
+| 5 shared memory | the object was made in the same profile | attaching: `mmap` of a `shm_open` descriptor, `shmat` |
+| 6 agent messages and the shared agent memory | bit | `SYS_IPC_SEND`, `SYS_IPC_RECV`, `SYS_MEMORY_READ`, `SYS_MEMORY_WRITE` |
+| 7 windows | bit | `SYS_SURFACE_CREATE`; the other calls need a window of one's own |
+| 8 uid 0's powers | bit; without it uid 0 counts as an ordinary user for calls that reach beyond its own files and processes | the shared checks behind the logs, screen, input, trim, snapshots, `SYS_UNSHARE`, `SYS_MOUNTNS`, `SYS_USERMAP`, `SYS_RGROUP`, hostname and network rules |
+
+A refusal is `-EACCES` for files, running and shared memory, `-EPERM` for the rest, as the calls answer today. A refused interpreter makes `execve` return `-ENOEXEC`, like every interpreter that cannot be used.
+
+**No hook, on purpose:** `io_uring` (it reads and writes descriptors, and opens nothing); pipes and inherited descriptors (the launcher chose them); futexes (they need shared memory first); real-time scheduling, the console and the agent domains (granted by the kernel per process, never by asking); the experiment interpreter (it runs no machine code).
+
+### 14.4 File rules
+
+- **Rights:** R to open for reading and to list a directory; W to open for writing, create, truncate, make a directory, remove, rename and link; X to run.
+- **Rules only allow, and add up.** The rights on a name are those of every rule whose path is the name itself or a directory above it. There is no order and no "except". A name spelled another way, or FAT32's short name, can therefore only lose rights, never gain them.
+- `/data` does not cover `/database`: a rule ends at a `/`.
+- **Rename and link** need W on both names. The new name must not give a right the old one did not have, and no rule of the profile may lie below the new name. Otherwise a file the process may write but not read could be moved to where it may be read.
+- `SYS_FCHMOD` and `SYS_FCHOWN` need a descriptor open for writing, because a descriptor for reading only shows R.
+- A process with a view (§9) is judged by the outside name, which is the one the rule was written with.
+- `SYS_GETDENTS` returns the refusal instead of "no more entries", as for mode bits (DDR-1222 §14).
+
+### 14.5 Running
+
+[Certain] Apart from the program and its interpreter, a page can be executable only if it comes from a private mapping of a file opened for reading only (DDR-1189 A3). Nothing else puts machine code into a process. So whoever decides what may be opened for running decides all code the process runs.
+
+The open file remembers the profile that had X on it when it was opened, 0 if none did. A process in a profile gets an executable mapping, now or later through `mprotect`, only from a file opened in that profile with X. So a descriptor from the launcher can be read and never run.
+
+### 14.6 The record
+
+The first refusal of each class in each profile writes one audit entry, `AR_MAC_DENIED` = 31, with `(profile << 32) | class`. Later ones are not recorded: a program that is refused in a loop, or that starts children to be refused, must not push older entries out of the log. That is at most 120 entries per boot.
+
+### 14.7 What it does not do
+
+- No policy ships with PRADYOS, and nothing enters a profile by itself. Choosing one for agents, and for a program by its path, is P6b.
+- Rules name paths, not files. A second name made by a process outside the profile reaches the same file.
+- What the process had before it entered stays: open descriptors for reading and writing, mapped memory, windows.
+- On FAT32 the rule against gaining rights by renaming holds for names spelled as in the rules.
+- Reading about others (the process list, window titles, counters) is not hooked. A process namespace hides processes.
+- `execve` still checks no mode bits (DDR-1222 §9.1 item 13).
+
+### 14.8 Gate `smoke-mac` (a pack program on the SFS disk)
+
+The program is started three times. The first is sovereign uid 0: it prepares the files, loads the policy, and forks a child for each arm. The other two have the network, agent message and agent memory grants, which a child never gets; one enters profile 1, which allows nothing, the other profile 2, which has every bit.
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| P0 | the call: enter before a load; load as uid 1000; how many of eight bad policies are refused; the load; a second one; enter while sovereign; an unknown profile; twice | `early=-2 user=-1 bad=8 load=0 again=-16 sov=-1 unk=-22 twice=-1` |
+| P1 | files: read where R; write there; no rule; the same through `..`; a name that only begins like a rule; list a directory with R and one without | `rd=1 wr=-13 no=-13 up=-13 pre=-13 ls=1 lsno=-13` |
+| P2 | names: make a directory where W and where only R; remove where only R; rename out of and into R; rename inside W | `mk=0 mkro=-13 rm=-13 out=-13 in=-13 mv=0` |
+| P2B | link and rename from W without R to R and W; a directory renamed above a rule | `ln=-13 rn=-13 above=-13` |
+| P3 | a program with X runs; one without; one whose interpreter has no X | `run=7 no=-13 interp=-8` |
+| P3B | executable mappings: a file with X; one with only R, at once and through `mprotect`; the launcher's descriptor | `x=1 r=-13 late=-13 given=-13` |
+| P4 | mode and owner through a descriptor for reading, mode through one for writing | `mode=-13 own=-13 wmode=0` |
+| P5 | a signal to its own profile, to one in `sig`, to a process in no profile | `own=0 listed=0 out=-1` |
+| P6 | connect and DNS, profile 1 and 2 | `net=-1 dns=-1` and `net=1 dns=1` |
+| P7 | the launcher's segment and `shm_open` object; its own | `seg=-13 obj=-13 own=1` |
+| P8 | send, receive, shared agent memory read and write, profile 1 and 2 | `n=4` and `n=0` refused |
+| P9 | a window, profile 1 and 2 | `win=-1` and `win=1` |
+| P10 | how many of userns' six uid 0 calls are refused, profile 1 and 2 | `n=6` and `n=0` |
+| P11 | a child, and a program it runs, open a file without a rule | `kid=-13 exec=13` |
+| P12 | uid 0 with its root moved into the R directory, then in the profile: a file there | `in=1` |
+| P13 | audit entries for the file class of the profile above, after its many refusals; for a class nobody was refused | `file=1 none=0` |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| K1 | no file check | P1 `no=1` |
+| K2 | a rule fits every name that begins like it | P1 `pre=1` |
+| K3 | the name is compared as the caller wrote it, before `..` and the view are resolved | P1 `up=1`, P12 `in=-13` |
+| K4 | any right is enough | P1 `wr=1` |
+| K5 | a rename or link may gain rights | P2B `ln=0 rn=0` |
+| K6 | a rule below the new name is ignored | P2B `above=0` |
+| K7 | `execve` asks for R | P3 `no` |
+| K8 | so does the interpreter | P3 `interp` |
+| K9 | an executable mapping is not checked | P3B `r=1` |
+| K10 | nor one that becomes executable later | P3B `late=0` |
+| K11 | the file remembers X without the profile | P3B `given` |
+| K12 | `fchmod` takes any descriptor | P4 `mode=0` |
+| K13 | so does `fchown` | P4 `own=0` |
+| K14 | no signal check | P5 `out=0` |
+| K15 | `sig` is ignored | P5 `listed=-1` |
+| K16 | connect is not checked | P6 `net=1` |
+| K17 | nor DNS | P6 `dns=1` |
+| K18 | nor `shmat` | P7 `seg=1` |
+| K19 | nor a `shm_open` descriptor | P7 `obj=1` |
+| K20 | nor agent messages and memory | P8 `n=0` |
+| K21 | nor windows | P9 `win=1` |
+| K22 | nor uid 0's powers | P10 `n=0` |
+| K23 | a new process is in no profile | P11 `kid=1` |
+| K24 | a second enter is allowed | P0 `twice=0` |
+| K25 | a second load is allowed | P0 `again=0` |
+| K26 | anybody may load | P0 `user=0` |
+| K27 | a sovereign process may enter | P0 `sov=0` |
+| K28 | every refusal is recorded | P13 `file` above 1 |
+
+**Not gated:** the mount generation (it needs an unmount under a running policy); the refusals of enter for a task with an undo log and for a second thread; each bad policy by itself (one that is accepted shows as `bad=7`); trim, snapshots and `SYS_RGROUP` under class 8 (the same function as P10's calls); an agent started inside a profile (it gets the profile through the copy K23 covers).
+
+### 14.9 Stop-list check
+
+It adds refusals and grants nothing. No key, trust root, boot loader, KASLR, workflow or merge setting. No check becomes weaker, and without a loaded policy no process can do less than before. One gate is added; `smoke-probepack`'s exact count rises by one. QEMU (TCG) only, not verified on real hardware.
