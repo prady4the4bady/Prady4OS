@@ -880,3 +880,65 @@ These indicate, they do not decide. Naming the mechanism still needs the phase a
 **I11. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No kernel change. This is instrumentation for a BLOCKED chunk's own next item, as A9 was.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 11 (2026-12-24): arm C's mechanism, a one-shot's wake waits for the running thread's slice
+
+Design, written before the kernel change. It names the mechanism behind the `early_ok=0` failures (blocker record #45 7871541853) and fixes it in the kernel. No assertion and no threshold changes.
+
+**I12. What A9's and A10's data say.** Every failing boot whose log has A10's line. 50 sleeps of 2 ms each; a 100 Hz tick gives `ms / 10` interrupts:
+
+| Run | `early` of 50 | `C2 ms` | `tirq` | one-shots (`tirq - ms/10`) |
+|---|---|---|---|---|
+| 51514421964 (R3) | 0 | 1016 | 150 | 48 |
+| 50748006681 (W53) | 0 | 1010 | 150 | 49 |
+| 50768272417 (A10) | 0 | 1006 | 150 | 49 |
+| 51376832409 (`dev/phase1`) | 3 | 951 | 144 | 49 |
+| 50745569202 (A9) | 6 | 885 | 138 | 50 |
+| 50683670903 (W59) | 10 | 731 | 118 | 45 |
+| 51304481758 (UD2) | 18 | 643 | 112 | 48 |
+| 51279300685 (DM1) | 22 | 545 | 100 | 46 |
+| 51514650656 (KH1) | 22 | 585 | 107 | 49 |
+
+- There is about one one-shot for each sleep, in the worst boots too. So the one-shots fire. Both candidates of I8 (the timer stopped; the slot never armed) are excluded.
+- With `early=0`, 50 sleeps take 1,006 to 1,016 ms: 20 ms each, the length of a `SCHED_OTHER` slice (`QUANTUM`, 2 ticks).
+
+**I13. The mechanism,** from the code:
+1. The early one-shot wakes the sleeper: `hrt_irq`, `hr_expire`, `futex_kick`, `sched_unblock`. The sleeper goes into the run queue of its CPU.
+2. `isr_dispatch` then returns without asking for a switch (`if (!hrt_irq()) return;`).
+3. On an idle CPU the idle loop sees the queue and runs the sleeper, about 2.1 ms after the sleep began. When another thread is running there, the sleeper waits until that thread's slice ends on a tick, 10 to 20 ms later.
+
+Arm C pins itself to CPU 2, so no other CPU may take it. Arm B is not pinned: an idle CPU is kicked and takes it, which is why B never failed.
+
+What kept CPU 2 busy: the boot's own SFS self-tests, a kernel thread that uses its whole slice. All 14 failing boots whose logs I kept print 14 to 33 `[sfs]` lines during arm C. The five passing logs print 0, 0, 0, 0 and 6. [Likely] the self-test thread was on CPU 2 in the failing boots; the logs do not name the CPU.
+
+**I14. Reproduced.** Arm C3 (I17) runs arm C's sleeps with an ordinary thread spinning on the same CPU. On the unfixed kernel (local boot): `[sched] C3 early=0 of 50 slept=50 min_us=19785 max_us=20236 ms=1003 spins=189024278`.
+
+**I15. The change.**
+- `sched_unblock` answers 1 when it made the thread ready and the thread now waits for the calling CPU: it is on this CPU's queue and no idle CPU was asked to take it. `futex_kick` passes the answer on, and `hr_expire` collects it.
+- `hrt_irq` answers `HRT_WOKE` instead of `HRT_EARLY` when an early one-shot woke such a thread.
+- `isr_dispatch` then calls `sched_oneshot_preempt`, which runs the scheduler when the current thread is of the ordinary class. The thread it displaces keeps the rest of its slice.
+- The rule that picks a thread's queue (pinned CPU, isolated CPU) moves from `rq_push` into `rq_home`, because both functions now need it.
+
+**I16. What it does not change.**
+- A real-time, deadline or boosted current thread keeps the CPU. The tick decides about those (A4 S2, S4, S5; A5).
+- The picker still decides who runs. A thread that has waited longer on the same CPU can go first, so a one-shot on a CPU with several busy threads can still be late.
+- A deadline that falls on the tick itself is woken by the tick, and the tick's rule applies: the sleeper waits for the slice.
+- Every other wake (futex, I/O, the tick's sweep) keeps its rule.
+- The cost is bounded by T4 and T5: at most 1,000 one-shots per thread per second, and 50 us between two on one CPU. Each can cost one switch.
+
+**I17. Gate.** `smoke-schedclass`, two arms after the real-time arms, when the boot's self-tests are over:
+- **C3:** an ordinary thread spins on CPU 2 while arm C's 50 sleeps run there. `PRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1`: at least 25 sleeps end within 4 ms (arm C's threshold), and the spinner made progress.
+- **C4:** a FIFO thread spins on CPU 2, five times for 40 ms, while an ordinary thread pinned there sleeps 2 ms at a time. Its one-shot fires during the spin. `PRADYOS_SCHED_C4 ran=0 live_ok=1`: it never ran inside a spin, and it did run between them.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| OS1 | `isr_dispatch` ignores `HRT_WOKE` (the unfixed kernel) | C3 `early_ok=0` |
+| OS2 | `sched_oneshot_preempt` does not look at the current thread's class | C4 `ran` above 0 |
+
+Not gated: the guard for a CPU inside a switch (the same guard as `sched_tick`'s; a test cannot place an interrupt there), and the rule that an idle CPU which was asked takes the thread instead (the result differs only in which CPU runs it).
+
+**I18. Arm C's record.** Arm C is unchanged and stays a merge condition. A red arm C after this change is a new failure and gets its own look at `tirq`: about 50 one-shots with late sleeps would mean more than one busy thread on CPU 2 (I16, second point).
+
+**I19. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order.
+
+QEMU (TCG) only, not verified on real hardware.
