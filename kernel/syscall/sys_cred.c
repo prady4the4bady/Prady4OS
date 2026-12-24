@@ -55,6 +55,8 @@ static long sys_mountns(long upath, long hide, long flags, long a4, long a5, lon
         return -EFAULT;
     if (!cred_is_root())                 /* Z6: 0 && */
         return -EPERM;
+    if (current_thread->rb_log)          /* its undo goes by names; Z12: 0 && */
+        return -EPERM;
     if (current_thread->root_mnt < 0)
         return -ENOENT;
     return vfs_set_view(path, (uint32_t)hide);

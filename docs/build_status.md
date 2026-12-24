@@ -9683,7 +9683,9 @@ QEMU (TCG) only, not verified on real hardware.
 - `SYS_MOUNTNS` (149) gives the calling process its own view of the file tree: a
   directory becomes its `/`, and any of the mount points `/fat`, `/sfs`, `/ext4`
   and `/persist` can be removed. A view only ever shrinks. uid 0 only; it covers
-  every thread at once and is inherited by new processes.
+  every thread at once and is inherited by new processes. A task with an undo
+  log may not call it, because its undo goes by names (`smoke-rollback`:
+  `view=-1`; mutant Z12).
 - One place translates paths: `vfs_route` (`kernel/fs/vfs/vfs.c`). `..` stops at
   the view's root, and a removed name is `-ENOENT`.
 - New gate `smoke-mountns` (shard 8), arms V0 to V11, one pack program;
