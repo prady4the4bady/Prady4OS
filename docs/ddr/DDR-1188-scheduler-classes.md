@@ -920,7 +920,7 @@ What kept CPU 2 busy: the boot's own SFS self-tests, a kernel thread that uses i
 - The rule that picks a thread's queue (pinned CPU, isolated CPU) moves from `rq_push` into `rq_home`, because both functions now need it.
 
 **I16. What it does not change.**
-- A real-time, deadline or boosted current thread keeps the CPU. The tick decides about those (A4 S2, S4, S5; A5).
+- A real-time, deadline or boosted current thread keeps the CPU. The tick decides about those (A4 S2, S4, S5; A5). Without this check the scheduler would put a running FIFO thread behind a waiting one of the same priority (A4 S2 and arm F say never).
 - The picker still decides who runs. A thread that has waited longer on the same CPU can go first, so a one-shot on a CPU with several busy threads can still be late.
 - A deadline that falls on the tick itself is woken by the tick, and the tick's rule applies: the sleeper waits for the slice.
 - Every other wake (futex, I/O, the tick's sweep) keeps its rule.
@@ -928,14 +928,16 @@ What kept CPU 2 busy: the boot's own SFS self-tests, a kernel thread that uses i
 
 **I17. Gate.** `smoke-schedclass`, two arms after the real-time arms, when the boot's self-tests are over:
 - **C3:** an ordinary thread spins on CPU 2 while arm C's 50 sleeps run there. `PRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1`: at least 25 sleeps end within 4 ms (arm C's threshold), and the spinner made progress.
-- **C4:** a FIFO thread spins on CPU 2, five times for 40 ms, while an ordinary thread pinned there sleeps 2 ms at a time. Its one-shot fires during the spin. `PRADYOS_SCHED_C4 ran=0 live_ok=1`: it never ran inside a spin, and it did run between them.
+- **C4:** two FIFO threads of one priority and an ordinary thread are pinned to CPU 2. Five times, the first FIFO thread wakes the second, which then waits behind it, and spins for 40 ms. The ordinary thread sleeps 2 ms at a time, so its one-shot fires during the spin. `PRADYOS_SCHED_C4 ran=0 rot=0 live_ok=1`: neither the ordinary thread (`ran`) nor the second FIFO thread (`rot`) ran inside a spin, and both ran between the spins.
 
 | Mutant | Change | Red on |
 |---|---|---|
 | OS1 | `isr_dispatch` ignores `HRT_WOKE` (the unfixed kernel) | C3 `early_ok=0` |
-| OS2 | `sched_oneshot_preempt` does not look at the current thread's class | C4 `ran` above 0 |
+| OS2 | `sched_oneshot_preempt` does not look at the current thread's class | C4 `rot` above 0 |
 
-Not gated: the guard for a CPU inside a switch (the same guard as `sched_tick`'s; a test cannot place an interrupt there), and the rule that an idle CPU which was asked takes the thread instead (the result differs only in which CPU runs it).
+C4 first had one FIFO thread, and OS2 passed it (local boot, `ran=0`): the picker takes the highest priority, so it chose the same thread again. The class check shows only when a second thread of that priority waits, because `schedule` puts the running thread at the end of its level.
+
+Not gated: the guard for a CPU inside a switch (the same guard as `sched_tick`'s; a test cannot place an interrupt there), that the displaced thread keeps the rest of its slice, and the rule that an idle CPU which was asked takes the thread instead (the result differs only in which CPU runs it).
 
 **I18. Arm C's record.** Arm C is unchanged and stays a merge condition. A red arm C after this change is a new failure and gets its own look at `tirq`: about 50 one-shots with late sleeps would mean more than one busy thread on CPU 2 (I16, second point).
 
