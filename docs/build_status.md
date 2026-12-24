@@ -9248,13 +9248,18 @@ QEMU (TCG) only, not verified on real hardware.
   (`blk_wait_tkt`, `blk_wait_g0`) with initialisers; a spurious-wake
   re-queue keeps both.
 - `smoke-blkslot`: probe `iosched`, arms I1 (`order=0,1,2`), I0
-  (`order=3,1,4,0,2`), I2 (`order=1,2,3,4,0,5`) and `clean=1 tmo=0`. On the
+  (`order=3,1,4,0,2`), I2 (`order=1,2,3,4,0,5`) and `clean=1 err=0`. On the
   FIFO tree I0 printed `0,1,2,3,4` and I2 `0,1,2,3,4,5`; I1 passes there and
-  gets its strength from mutant IO2. Mutants IO1 to IO3. The re-queue,
+  gets its strength from mutant IO2. Mutants IO1 to IO4. `err` counts
+  every read that failed or did not finish (#244 review). The re-queue,
   deadline and inherited priority are not gated. QEMU (TCG) only, not
   verified on real hardware.
 - The probe's lines are built with `kline` and printed in one call each
   (DDR-1055), so another thread cannot split a line the gate requires.
+- After a read that timed out, the probe no longer frees the slot the device
+  still owns, and runs no further arm; its real-time readers return to the
+  normal class before they end; the trace covers its own disk only (#244
+  review; measured with a stall injected by hand, DDR-1219 §7.3; not gated).
 
 ## 2026-12-20 — DDR-1219 Amendment 2 (C2.3 item 4 P3, snapshot interface)
 
@@ -9602,7 +9607,8 @@ QEMU (TCG) only, not verified on real hardware.
   #242), whatever those disks held. Found by reading the code; no failing artefact.
 - `boot_test.sh`, the other runners and every direct QEMU run that attaches
   disks now pass the fw_cfg file `opt/org.pradyos/testdisks`. With it, boot is
-  unchanged. Without it (real hardware, or QEMU without the marker), attached
+  unchanged, except that a single disk with a zero first sector is not mounted.
+  Without it (real hardware, or QEMU without the marker), attached
   disks that are neither one blank disk nor a PRADYOS installation are not
   mounted or written: the root and the scratch volume are RAM disks registered
   after them.
@@ -9613,12 +9619,48 @@ QEMU (TCG) only, not verified on real hardware.
   virtio, one NVMe).
   U1 their sha256 is unchanged, U2 the RAM root is chosen, U3 user space comes
   up. U4 is a second boot with one whole-disk ext4, whose zero first sector
-  makes it look blank. Mutants UD1 to UD5, one per disk.
+  makes it look blank. U5 is a third boot with the marker passed as `0`. Mutants
+  UD1 to UD6, one per disk.
+- Only a marker holding exactly `1` counts. The first version looked at the file's
+  name and never read it, so `string=0` would have allowed the writes (found by
+  CodeRabbit on #242).
 - `smoke-install`'s negative arm boots a foreign disk, which now gets a RAM
   root: it waits for `PRISM_READY`, keeps its three forbidden lines and also
   requires the RAM root line.
 - Not gated: AHCI disks, and an installed disk that is not the only
   disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-24 — DDR-1229: each `execve` has its own argument buffer
+
+- `sys_execve` kept the arguments and the environment in one static buffer for
+  the whole machine while it opened and read the program's interpreter. Two
+  processes that called it at the same moment could start with each other's
+  strings. Since DDR-1032.
+- New test in `smoke-execve-argv`, now with four CPUs: four processes run
+  themselves 20 times through `execve` and check their own strings.
+  `PRADYOS_ARGV_PAR done=1 bad=3` on the unfixed kernel, `done=4 bad=0` with the
+  fix. Mutant EX1 (the buffer is static again).
+- The test is its own interpreter (`/LIB/ARGPAR.SO`): without one, the gap is so
+  short that three boots showed nothing.
+- `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-24 — DDR-1230: `execve` replaces its page tables under the address space lock
+
+- `sys_execve` stored the new page tables and freed the old ones without the
+  lock that memory reclaim holds while it walks them, also while it sleeps on
+  the swap disk. Reclaim then went on through freed memory. Since DDR-1190 A2.3;
+  only with swap on a disk and memory short.
+- It also took reclaim's reference for a second thread and returned `-EBUSY` to
+  a program with one thread. `struct mm` now counts its threads by themselves
+  (`tcbs`).
+- New line in `smoke-execve-argv`: a probe holds the address spaces of four
+  processes in turn, as reclaim does, while they call `execve`.
+  `PRADYOS_ARGV_RC done=2 held=1 moved=3 busy=2 thr=-16` on the unfixed kernel,
+  `done=4 held=1 moved=0 busy=0 thr=-16` with the fix. Mutants EM1 to EM3.
+- The corruption itself was not reproduced: the probe only watches.
+- `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
 
 ## 2026-12-23 — DDR-1215 Amendment 3: probe pack batch 2

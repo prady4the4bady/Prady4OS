@@ -978,6 +978,35 @@ static long probe_scan(uint64_t upat) {
     return (long)((hits << 32) | written);
 }
 
+/* DDR-1230: one turn of reclaim's ring. Each other address space is taken as
+ * swap_reclaim_pass takes it and held for one tick, as while one of its pages
+ * goes to the disk. Nothing is scanned: page tables that are replaced
+ * meanwhile are only counted. */
+static spinlock_t g_hold_lk;
+static long probe_hold(struct mm *own) {
+    uint64_t took = 0, moved = 0;
+    unsigned n = mm_ring_count();
+    for (unsigned i = 0; i < n; i++) {
+        struct mm *m = mm_ring_next();
+        if (!m)
+            break;
+        int held;
+        if (rc_take(m, own, &held) && m != own) {
+            uint64_t was = __atomic_load_n(&m->cr3, __ATOMIC_ACQUIRE);
+            volatile int never = 0;
+            uint64_t fl = spin_lock_irqsave(&g_hold_lk);
+            (void)sched_block_timeout(&g_hold_lk, &never, 1);
+            spin_unlock_irqrestore(&g_hold_lk, fl);
+            took++;
+            moved += __atomic_load_n(&m->cr3, __ATOMIC_ACQUIRE) != was;
+        }
+        if (held && m != own)
+            kmutex_unlock(&m->lock);
+        mm_put(m);
+    }
+    return (long)((took << 32) | moved);
+}
+
 static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, long a6) {
     (void)a4; (void)a5; (void)a6;
     struct tcb *t = current_thread;
@@ -1046,6 +1075,10 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
         mm_unlock(t);
         return r;
     }
+    case SWAP_PROBE_HOLD:
+        if (!probe_enabled("argv"))
+            return -EPERM;                       /* not on an installed system */
+        return probe_hold(t->mm);
     default:
         return -EINVAL;
     }
