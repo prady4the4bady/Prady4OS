@@ -358,3 +358,27 @@ QEMU (TCG) only, not verified on real hardware.
 4. **Not gated.** 1 and 2 need another CPU inside a window of a few instructions, 3 needs a disk that fails one read. The arms for the rules themselves are unchanged, and A6 now removes the check in its new place.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 14. Amendment 6: listing a directory needs read permission on it (before the code)
+
+**How this was found.** While placing C3.2's access control hooks (DDR-1225 P6) in the path calls. [Certain] from the code at `dce98e4c`: `readdir_r` checks only the capability. §3.2's table does not name `SYS_GETDENTS`, and §6 does not record it as a limit. So a user who can neither read nor search a 0700 directory still gets every name in it. Nothing on `dev/phase1` is affected; it has no user ids.
+
+1. **The rule.** For a caller that is not euid 0, `SYS_GETDENTS` needs read on the directory itself and search on every directory above it, as POSIX has it. Search on the directory itself is not needed.
+2. **How.** `readdir_r` walks `<directory>/.` with `pathattr`, under the mount lock it already holds. The walk reports the directory as the one that holds the last name, also when it is the filesystem's root, so `pathattr` does not change.
+3. **The answer.** `SYS_GETDENTS` returns 0, "no more entries", for every error, so a refusal would read as an empty directory. It now returns `-EACCES`. Every other error still reads as the end, which existing callers rely on for a path that does not exist.
+4. **Limit.** A filesystem without `pathattr` is not checked. FAT32 stores no owners. ext4 has them on its directories, and they are not read here, as for the rest of an ext4 path (§9.1 items 10 and 11).
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| D20 | uid 1000 lists: a root directory with mode 0700; a 0755 directory inside it; a 0711 directory (search only); a 0744 directory (read only), whose one file has a one-letter name | `PRADYOS_DAC_D20 priv=-13 up=-13 x=-13 r=1 .` |
+
+On the unfixed tree each of the four has one entry with a one-letter name, so the line reads `priv=1 up=1 x=1 r=1`.
+
+| Mutant | Change | Arm |
+|---|---|---|
+| A17 | no check | D20 (`priv=1`) |
+| A18 | the directory itself needs search instead of read | D20 (`x=1 r=-13`) |
+
+**Stop-list check.** The check takes something away from users other than root. No capability, key, trust root, boot loader or workflow. No gate is added; `smoke-dac` gets one more line.
+
+QEMU (TCG) only, not verified on real hardware.
