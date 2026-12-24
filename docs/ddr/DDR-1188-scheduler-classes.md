@@ -227,7 +227,7 @@ Design only. No P2 code exists yet. It fills in what §2 leaves open for P2: who
 - A timed wait ends in `sched_timed_sweep`, on a tick, when `g_ticks` reaches its deadline.
 - `nanosleep` (P1) blocks for `rem / 10 ms + 1` ticks. So a 2 ms sleep ends on the first tick at or after 2 ms: between 2 ms and 12 ms after it began.
 
-**T1. The only user in P2 is `nanosleep`.** No new syscall. A sleeper whose deadline is not on a tick gets a one-shot at its deadline. The tick timeout stays as the backstop, unchanged. If no one-shot can be armed (T4, T5), the sleep behaves as it does today.
+**T1. The only user in P2 is `nanosleep`.** No new syscall. A sleeper whose deadline is not on a tick gets a one-shot at its deadline. The tick timeout stays as the backstop, unchanged (A11 I22 later made it one tick longer when a one-shot is armed). If no one-shot can be armed (T4, T5), the sleep behaves as it does today.
 
 **T2. One timer, two jobs: leave periodic mode only while a one-shot is pending.** This is the safe option, and it is a deviation from §2 (below).
 - A CPU with no pending one-shot keeps today's periodic mode, untouched. The tick path that OPEN-2 timing lives on does not change for it.
@@ -676,7 +676,7 @@ Written as design before any P6 code, read from P5's head (`c15-p5` at `b8bead4`
   - On exit, a sleeper due within a tick gets P2's one-shot, as `hrt_irq`'s tick path does. Without that, a LAPIC interrupt slightly early by the TSC left the sleeper a whole tick late (L1 measured 10 ms, then 0.4 ms with the one-shot).
   - Mutant C12b now ignores the sleeper's deadline (the count always runs to the bound).
 - **L1 as first built did not see T2 (b); C12b survived.** On `d83db5b`, C12b's run was green (run [44676499866](https://github.com/prady4the4bady/Prady4OS/actions/runs/44676499866): `L1 late_us=4844 valid=50`, `wake_ok=1`). The line above, "the L1 sleeper waits for the bound", was wrong. The mechanism, read from the code and then measured:
-  - `nanosleep` keeps a tick backstop: each block is `rem / 10 ms + 1` ticks of `g_ticks` (`sched_block_timeout`), and `sched_timed_sweep` runs in every ticking CPU's `sched_tick`. The BSP never stops, so the backstop is always serviced.
+  - `nanosleep` keeps a tick backstop: each block is `rem / 10 ms + 1` ticks of `g_ticks` (`sched_block_timeout`; one more since A11 I22), and `sched_timed_sweep` runs in every ticking CPU's `sched_tick`. The BSP never stops, so the backstop is always serviced.
   - For a 20 ms sleep, `rem` is just under 20 ms, so the backstop is 2 ticks. It fires at or before the deadline, whatever the phase.
   - Its wake kicks CPU 3 out of any stop. The exit then finds the sleeper due within a tick and arms P2's one-shot, which ends the sleep on time. So the wake was precise whether or not the stop counted to the deadline.
   - Measured locally with a diagnostic print (not committed), across L1's 50 sleeps on CPU 3: correct code `stops=50 refused=99 irqs=100`, 50 of 50 under 1 ms late; C12b `stops=49 refused=101 irqs=100`, 44 of 50 under 1 ms late. Same counts, nearly the same timing: the stop's own count was not what ended the sleeps.
@@ -881,9 +881,9 @@ These indicate, they do not decide. Naming the mechanism still needs the phase a
 
 QEMU (TCG) only, not verified on real hardware.
 
-## Amendment 11 (2026-12-24): arm C's mechanism, a one-shot's wake waits for the running thread's slice
+## Amendment 11 (2026-12-24): arm C's two mechanisms, why a short sleep ends late on a busy CPU
 
-Design, written before the kernel change. It names the mechanism behind the `early_ok=0` failures (blocker record #45 7871541853) and fixes it in the kernel. No assertion and no threshold changes.
+Design, written before the kernel changes. It names the two mechanisms behind the `early_ok=0` failures (blocker record #45 7871541853), I13 and I21, and fixes both in the kernel. No existing assertion and no threshold changes.
 
 **I12. What A9's and A10's data say.** Every failing boot whose log has A10's line. 50 sleeps of 2 ms each; a 100 Hz tick gives `ms / 10` interrupts:
 
@@ -894,10 +894,13 @@ Design, written before the kernel change. It names the mechanism behind the `ear
 | 50768272417 (A10) | 0 | 1006 | 150 | 49 |
 | 51376832409 (`dev/phase1`) | 3 | 951 | 144 | 49 |
 | 50745569202 (A9) | 6 | 885 | 138 | 50 |
+| 51629867019 (`dev/phase1`) | 9 | 859 | 134 | 48 |
+| 51643636685 (`dev/phase1`) | 9 | 833 | 130 | 47 |
 | 50683670903 (W59) | 10 | 731 | 118 | 45 |
 | 51304481758 (UD2) | 18 | 643 | 112 | 48 |
 | 51279300685 (DM1) | 22 | 545 | 100 | 46 |
 | 51514650656 (KH1) | 22 | 585 | 107 | 49 |
+| 51654217516 (CW3) | 24 | 547 | 102 | 47 |
 
 - There is about one one-shot for each sleep, in the worst boots too. So the one-shots fire. Both candidates of I8 (the timer stopped; the slot never armed) are excluded.
 - With `early=0`, 50 sleeps take 1,006 to 1,016 ms: 20 ms each, the length of a `SCHED_OTHER` slice (`QUANTUM`, 2 ticks).
@@ -926,21 +929,49 @@ What kept CPU 2 busy: the boot's own SFS self-tests, a kernel thread that uses i
 - Every other wake (futex, I/O, the tick's sweep) keeps its rule.
 - The cost is bounded by T4 and T5: at most 1,000 one-shots per thread per second, and 50 us between two on one CPU. Each can cost one switch.
 
-**I17. Gate.** `smoke-schedclass`, two arms after the real-time arms, when the boot's self-tests are over:
-- **C3:** an ordinary thread spins on CPU 2 while arm C's 50 sleeps run there. `PRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1`: at least 25 sleeps end within 4 ms (arm C's threshold), and the spinner made progress.
-- **C4:** two FIFO threads of one priority and an ordinary thread are pinned to CPU 2. Five times, the first FIFO thread wakes the second, which then waits behind it, and spins for 40 ms. The ordinary thread sleeps 2 ms at a time, so its one-shot fires during the spin. `PRADYOS_SCHED_C4 ran=0 rot=0 live_ok=1`: neither the ordinary thread (`ran`) nor the second FIFO thread (`rot`) ran inside a spin, and both ran between the spins.
+**I17. Gate.** `smoke-schedclass`, two arms after the real-time arms, when the boot's self-tests are over. This is their final form (I20 says what changed):
+- **C3:** an ordinary thread spins on CPU 2 while arm C's 50 sleeps run there. `PRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1 tick_ok=1`: at least 25 sleeps end within 4 ms (arm C's threshold), the spinner made progress, and at most 5 of the 50 one-shots found their sleeper awake already (I23).
+- **C4:** an ordinary thread and two FIFO threads of one priority are pinned to CPU 2. In each round the ordinary thread signals the first FIFO thread just before it sleeps for 2 ms. That one wakes the second, which then waits behind it, and spins for 15 ms, so the sleeper's one-shot fires in the spin. The arm goes on until five spins had such a wake, at most 60 rounds. `PRADYOS_SCHED_C4 ran=0 rot=0 shots=5 live_ok=1`: neither the ordinary thread (`ran`) nor the second FIFO thread (`rot`) ran inside a spin, and the second ran once after each. The 10 ms between two spins keep the FIFO threads below the real-time limit of 19 in 20 ticks (S4). Past it an ordinary thread would rightly run.
 
 | Mutant | Change | Red on |
 |---|---|---|
-| OS1 | `isr_dispatch` ignores `HRT_WOKE` (the unfixed kernel) | C3 `early_ok=0` |
+| OS1 | `isr_dispatch` ignores `HRT_WOKE` (the kernel before I15) | C3 `early_ok=0` |
 | OS2 | `sched_oneshot_preempt` does not look at the current thread's class | C4 `rot` above 0 |
+| OS3 | the tick timeout is `rem / 10 ms + 1` again (the kernel before I22) | C3 `tick_ok=0` |
 
 C4 first had one FIFO thread, and OS2 passed it (local boot, `ran=0`): the picker takes the highest priority, so it chose the same thread again. The class check shows only when a second thread of that priority waits, because `schedule` puts the running thread at the end of its level.
 
 Not gated: the guard for a CPU inside a switch (the same guard as `sched_tick`'s; a test cannot place an interrupt there), that the displaced thread keeps the rest of its slice, and the rule that an idle CPU which was asked takes the thread instead (the result differs only in which CPU runs it).
 
-**I18. Arm C's record.** Arm C is unchanged and stays a merge condition. A red arm C after this change is a new failure and gets its own look at `tirq`: about 50 one-shots with late sleeps would mean more than one busy thread on CPU 2 (I16, second point).
+**I18. Arm C's record.** Arm C is unchanged and stays a merge condition. A red arm C after this change is a new failure. Its data line then also has I23's two counts: many one-shots that woke a waiting thread, with late sleeps, would mean more than one busy thread on CPU 2 (I16, second point).
 
 **I19. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order.
+
+**I20. I15 is only half of the fix.** Found on the same day, before anything was merged:
+- OS2 survived its CI run ([51639419627](https://github.com/prady4the4bady/Prady4OS/actions/runs/51639419627), all 20 jobs green). C4 then had five fixed spins of 40 ms, and `rot` was 0 in all of them. So no one-shot asked for a switch in any spin, and the arm had tested nothing.
+- With I15 alone, only 27 to 38 of C3's 50 sleeps were on time (six boots). Arm C needs 25.
+
+**I21. The second mechanism: the tick comes first.**
+1. `sys_nanosleep` backs the one-shot up with a tick timeout (T1) of `rem / 10 ms + 1` ticks. For a 2 ms sleep that is the boot CPU's next tick. It is 0 to 10 ms away, so it can come before the deadline.
+2. The tick's sweep then makes the sleeper ready. On an idle CPU that costs one needless switch: the sleeper runs, sees that time is left and blocks again. On a busy CPU it waits in the run queue.
+3. When the one-shot fires, the sleeper is not blocked any more. `sched_unblock` answers 0, and no switch is asked for. The sleeper waits for the running thread's slice, as in I13.
+
+Measured on local boots of C3, with counters in `hr_expire`:
+
+| Kernel | On time, of 50 | Longest sleep | One-shots that found the sleeper awake | Late sleeps |
+|---|---|---|---|---|
+| I15 alone | 32 | 18.5 ms | 18 | 18 |
+| I15 alone | 38 | 15.9 ms | 12 | 12 |
+| I15 and I22 | 50 | 2.3 ms | 0 | 0 |
+| I15 and I22 | 49 | 4.8 ms | 0 | 1 |
+
+How many sleeps are late depends on the boot. After a late sleep the next one starts on this CPU's own tick, so the offset between that tick and the boot CPU's decides when the tick comes first again. A small model of this gives 0 of 50 on time for an offset below 2 ms, 25 up to about 4 ms, and 34 to 43 above that. The six measured values fit it. [Likely] with I15 alone arm C would still have failed on a busy CPU in about one boot in five, and would have been at its limit in another fifth.
+
+**I22. The change.** When a one-shot is armed, the tick timeout is one tick longer, `rem / 10 ms + 2`. It then always lies after the deadline and is only a backstop.
+- A sleep without a one-shot (T4: budget spent, or table full) keeps `+ 1`, because there the tick ends the sleep.
+- The cost: if a one-shot is ever lost, that sleep ends up to 20 ms after its deadline instead of up to 10.
+- Arm L1 (A7) uses the backstop to make C12b red. A later backstop only makes C12b's sleeps later.
+
+**I23. Two counters per CPU.** `woke`: one-shots after which a woken thread waited for this CPU. `queued`: due one-shots whose thread was awake already and waiting. Operation 7 of `SYS_SCHED_CPU` returns them as indexes 4 and 5; it answers only in the test boot, as before. C3 and C4 use them, and arm C prints them as data.
 
 QEMU (TCG) only, not verified on real hardware.
