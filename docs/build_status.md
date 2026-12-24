@@ -9555,8 +9555,9 @@ QEMU (TCG) only, not verified on real hardware.
   for this CPU and the running thread is of the ordinary class. A real-time,
   deadline or boosted thread keeps the CPU, as before.
 - New arms in `smoke-schedclass`: C3 (2 ms sleeps beside a spinning thread; on
-  the unfixed kernel 0 of 50 were on time) and C4 (a spinning FIFO thread is not
-  interrupted). Mutants OS1 and OS2.
+  the unfixed kernel 0 of 50 were on time) and C4 (a spinning FIFO thread is
+  interrupted neither for an ordinary thread nor for another FIFO thread of its
+  own priority). Mutants OS1 and OS2.
 - Arm C itself, its threshold and every other arm are unchanged.
 - A sleep that ends on the tick itself still waits for the slice, and so does
   one on a CPU with several busy threads. QEMU (TCG) only, not verified on real
