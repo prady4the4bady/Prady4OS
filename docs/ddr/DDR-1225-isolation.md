@@ -844,7 +844,7 @@ The first refusal of each class in each profile writes one audit entry, `AR_MAC_
 
 ### 14.7 What it does not do
 
-- No policy ships with PRADYOS, and nothing enters a profile by itself. Choosing one for agents, and for a program by its path, is P6b.
+- No policy ships with PRADYOS, and nothing enters a profile by itself. Choosing one for agents, and for a program by its path, is P6b (§15).
 - Rules name paths, not files. A second name made by a process outside the profile reaches the same file.
 - What the process had before it entered stays: open descriptors for reading and writing, mapped memory, windows, connections.
 - On FAT32 the rule against gaining rights by renaming holds for names spelled as in the rules.
@@ -914,3 +914,66 @@ The program is started three times. The first is sovereign uid 0: it prepares th
 ### 14.9 Stop-list check
 
 It adds refusals and grants nothing. No key, trust root, boot loader, KASLR, workflow or merge setting. No check becomes weaker, and without a loaded policy no process can do less than before. One gate is added; `smoke-probepack`'s exact count rises by one. QEMU (TCG) only, not verified on real hardware.
+
+## 15. Amendment 10: P6b, who is in a profile without asking (before the code)
+
+In P6a a process is in a profile only if it, or whoever started it, asked for that. So a policy holds for the launchers that know of it. After P6b the policy itself decides: every agent gets one profile, and a program started from a named place gets the profile of that place. This is what makes the hooks mandatory. Without a policy, or with one that uses neither, nothing changes.
+
+### 15.1 Two more things a policy can say
+
+- **`agent`**, the header's u16 at offset 6 (zero until now): the profile of every agent, 0 for none. It must exist.
+- **S = 8**, a fourth right in a rule ("start"): a program that a process in no profile starts from the rule's path, or from below it, runs in the rule's profile. S needs X in the same rule, because that profile has to be able to run the program.
+- Where several S rules fit, the longest path counts. So `S|X /` takes every program, and longer rules name the exceptions.
+- `-EINVAL` when it is loaded: S without X, two S rules for the same name (after both are resolved), an `agent` that does not exist.
+
+S gives the profile itself nothing: it is ignored where §14.4 compares rights.
+
+### 15.2 Starting a program
+
+`execve` acts as if the process had entered the profile right before the call:
+
+- The interpreter needs X in the new profile as well.
+- A sovereign process and a task with an undo log get `-EPERM`, because neither may be in a profile (§14.2). Running the program without its profile instead would be a silent hole.
+- The profile is set at the moment the new program replaces the old one. An `execve` that fails leaves the process in no profile, as it leaves everything else.
+- A process that is in a profile stays in it, whatever it starts. A profile is set once.
+- The name is the outside one, as for every rule (§14.4). It is a function of the path, the view and the root, and all three stand still during the call, because only one thread is left. So judging the name and opening the file cannot be split by a change of name in between.
+
+By then the old program's mappings are gone, so there is no mark to take away (§14.5). Descriptors 0 to 2 stay, as in every `execve`.
+
+[Certain] `execve` is the only way a process starts a program by its name. The kernel loads the rest from its own image, or at boot, before there can be a policy.
+
+### 15.3 Agents
+
+`SYS_SPAWN_AGENT` and `SYS_SPAWN_TASK` put the new agent into the `agent` profile before its first instruction. If its starter is in a profile, the agent has that one instead, through the copy. The agent's own program is part of the kernel image and is not judged.
+
+### 15.4 What it does not do
+
+- Programs and agents that are already running when the policy is loaded stay as they are.
+- **S is about names.** A process in no profile can start the same file by another name, and is then not covered: a hard link, a copy, or on FAT32 another spelling. It gains nothing by that, because it could do by itself whatever the program does. `S|X /` leaves no other name.
+- No policy ships with PRADYOS, and nothing loads one at boot. A policy file raises the question who may change it, which belongs to signing (C3.3).
+
+### 15.5 Gate: `smoke-mac` grows
+
+The policy of the arms says `agent` = 4, and has four more rules: `S|R|X /MACS` for profile 3; `S|X /MACS/SUB`, `X /MACS` and `R /MACN` for profile 4. P0 refuses 23 bad policies instead of 19. Two old ones now read differently: the header's zero field is an `agent` that does not exist, and right 8 is S without X. New are an `agent` out of range, a right without a meaning (16), S with R but no X, and two S rules for one name, the second spelled with `..`.
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| P14 | an agent started after the load: a process in profile 3, which may signal profile 4 but nobody in no profile, kills it | `agent=0` |
+| P15 | started by a process in no profile: a program below `/MACS`, which then opens a file that 3 has no rule for; one there whose interpreter has no X in 3; what the caller can still open after that; a program below `/MACS/SUB`, which opens the same file. The first program again, by a process that is already in 4; and by the sovereign one | `start=13 interp=-8 after=1 long=0 stay=0 sov=-1` |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| K32 | an agent starts in no profile | P14 `agent=-1` |
+| K33 | S is ignored | P15 `start=0` |
+| K34 | the interpreter is judged as before, by the caller's profile | P15 `interp=-99 after=-99`: the program starts and answers nothing |
+| K35 | the sovereign process is not refused | P15 has no line: the program replaces the test |
+| K36 | the profile is set before the program is loaded | P15 `after=-13` |
+| K37 | the first rule that fits counts | P15 `long=13` |
+| K38 | S moves a process that is in a profile | P15 `stay=13` |
+| K40 | two S rules for one name are accepted | P0 `bad` below 23 |
+
+**Not gated:** the refusal for a task with an undo log (the same condition as K35's); an agent whose starter is in a profile (the copy K23 covers, but not that `agent` leaves it alone: only an agent or a sovereign process may start one, and the test's agents cannot).
+
+### 15.6 Stop-list check
+
+It adds refusals and grants nothing, and only after uid 0 loads a policy that says so. No key, trust root, boot loader, KASLR, workflow or merge setting. No gate is weakened: the two changed values in P0 count more refusals. QEMU (TCG) only, not verified on real hardware.
