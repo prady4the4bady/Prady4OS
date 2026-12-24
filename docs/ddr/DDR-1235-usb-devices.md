@@ -1,6 +1,6 @@
 # DDR-1235: USB: checked descriptors, several devices, mouse, hubs, storage (C4.1)
 
-**Status:** design. P1 and P2 are specified in full (sections 6 and 11). P3 to P6 fix the order and the decisions; each gets an amendment before its code.
+**Status:** design. P1 to P3 are specified in full (sections 6, 11 and 12). P4 to P6 fix the order and the decisions; each gets an amendment before its code.
 **Checklist:** C4.1, "hubs, mouse, mass storage, descriptors hardening". Needs C1.4 (done).
 **Builds on:** DDR-1161 to DDR-1165 and DDR-1167 (xHCI bring-up and one keyboard).
 
@@ -120,7 +120,7 @@ The adjusted total in H3 is needed: a set that is only cut is refused by U3, bef
 
 **P2, device table.** In full in section 11.
 
-**P3, mouse.** Boot protocol: buttons and two movements, and the wheel when a fourth byte comes. The pointer state moves out of `virtio_input.c` into one place that both drivers feed.
+**P3, mouse.** In full in section 12.
 
 **P4, hubs.** USB 2.0 hubs, 5 levels, at most 15 ports each (the limit of the route string). Port power, reset and speed through class requests. The transaction translator fields are set for slow devices behind a high-speed hub.
 
@@ -223,4 +223,63 @@ On today's kernel all four are red: D1 because only port 5 is tried, D2 and D3 b
 
 - A key that is held when its keyboard is pulled out stays pressed.
 - 1 s for a request is less than the 5 s that USB 2.0 section 9.2.6.1 allows at most. A device that needs longer is refused.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 12. Amendment 2: P3, the mouse
+
+### 12.1 What there is
+
+The pointer lives in `virtio_input.c`: position, buttons, wheel, the press that no program has seen yet, and four counters for the heartbeat line. Only the virtio driver writes it. Two things there do not fit a mouse:
+
+1. **A relative step is far too small.** The position is an axis of 32,768 steps for the whole screen. A relative event adds its count to that number, so on a screen of 1,024 pixels 32 counts move the pointer by one pixel. Only QEMU's `virtio-mouse-pci` sends such events, and no gate uses it.
+2. **One device owns the buttons.** With a second one, the last event would decide.
+
+### 12.2 Decisions
+
+**M1. One pointer.** `kernel/drivers/input/pointer.{c,h}` holds all of that state, and both drivers feed it. Only one of the counters stays behind; it is about the virtio queue. The drivers feed it on the boot CPU with interrupts off, like `ps2kbd_feed`: that is where both interrupts go. `SYS_MOUSE_POLL` reads there. Its number, its rights and its answer do not change; it gives ENODEV until the first pointer is there, and the compositor already asks again in every frame.
+
+**M2. One count is one pixel.** A relative step works on whole pixels: the position becomes a pixel, the step is added, the result is kept on the screen, and the middle of that pixel becomes the new position. So no rounding error adds up, whatever the width of the screen. There is no acceleration. Relative events of the virtio driver take the same way, which corrects item 1. Absolute events (the tablet) keep their exact mapping.
+
+**M3. Buttons are counted.** A button is down while at least one device holds it. Each driver remembers what its own device holds and hands over the change. A device that halts or is given up lets go of its own buttons only.
+
+**M4. The boot protocol.** Class 3, subclass 1, protocol 2, with an interrupt IN endpoint; SET_PROTOCOL as for the keyboard. A report has at least 3 bytes: buttons (left, right, middle in bits 0 to 2), then the steps to the right and down, signed. If a fourth byte comes it is the wheel. The HID standard leaves that byte to the device (HID 1.11, appendix B.2). QEMU's mouse sends the wheel there, and Linux's boot mouse driver reads it so.
+
+**M5. The driver.** The keyboard endpoint of section 11 becomes a report endpoint that has a kind. Every rule of section 11 holds for it: time, halts, giving up. A device can have two, so a receiver for a keyboard and a mouse works. New line: `[xhci] port=<n> mouse ep=<address>`. `released=` counts buttons as well as keys.
+
+### 12.3 Gate `smoke-usbmouse`
+
+A test program (`ptrtest`, in the probe pack) waits for a pointer, reads it every 10 ms until nothing has changed for 1 s, and prints one line: the position, all buttons it ever saw, the buttons at the end, and the sum of the wheel steps. The screen has 1,024 × 768 pixels in these boots, and the pointer starts in the middle, at 512, 384.
+
+| Arm | Devices | Required |
+|---|---|---|
+| O1 | a scripted mouse: ten times 128 left and up; 100 right and 50 down; fifty times 1 down; 30 left and 20 up; left button down and up; three wheel steps up and one down | `x=70 y=80 seen=1 held=0 wheel=2` |
+| O2 | two scripted mice; the first presses the left button and keeps it, the second presses and lets go of it | `seen=1 held=1` |
+| O3 | one device with a keyboard and a mouse; the mouse holds its right button and stalls; after CLEAR_FEATURE it moves 7 right and 9 down | keyboard and mouse lines; one button released, recovered; `x=519 y=393 seen=2 held=0` |
+| O4 | QEMU's own `usb-mouse`, moved 300 right and 50 down and clicked through the monitor | `x=812 y=434 seen=1 held=0` |
+| O5 | the same with `virtio-mouse-pci` and no USB device | `x=812 y=434 seen=1 held=0` |
+
+Today nothing drives a USB mouse, so O1 to O4 are red. O5 is red because of item 1 in section 12.1: 300 counts move the pointer 9 pixels.
+
+**Arm B3 of `smoke-usbdesc` changes.** It demanded that QEMU's mouse gets no driver. Now it demands the mouse driver's line and forbids `keyboard ep=`. What it guards stays the same: a mouse is never taken for a keyboard.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| MO1 | the steps are read as unsigned | O1 |
+| MO2 | the pointer is not kept on the screen | O1 |
+| MO3 | the lower edge of the pixel becomes the position, not its middle | O1, O4, O5 (down) |
+| MO4 | the fourth byte is ignored | O1 (wheel) |
+| MO5 | the last device to report decides about the buttons | O2 |
+| MO6 | buttons are not released when the endpoint halts | O3 |
+| MO7 | protocol 2 is not offered to the driver | O1 to O4, B3 |
+| MO8 | a relative step adds its count to the axis, as before | O1, O3, O4, O5 |
+| MO9 | a mouse is driven as a keyboard | O1 to O4, B3 |
+
+The values of O1 to O5, and what MO1 to MO5 and MO8 change, were checked on the build host with the drafted code before the first boot.
+
+**Not gated:** two pointers of different kinds at once (tablet and mouse), a fourth byte that is not a wheel, and the compositor with a USB mouse. The compositor reads the call that O1 to O5 read and that `smoke-mouse` checks with the tablet.
+
+### 12.4 Limits, in addition to sections 9 and 11.4
+
+- No acceleration, and no buttons beyond the third.
+- A mouse that has no boot protocol (subclass 0) is not driven.
 - QEMU (TCG) only, not verified on real hardware.
