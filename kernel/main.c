@@ -3061,6 +3061,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); FIPS 202 SHAKE vector probe spawned\r\n");
                     }
                 }
+                /* DDR-1234: BLAKE2b and Argon2id, gate smoke-argon2. */
+                if (probe_enabled("argon2")) {
+                    struct tcb *a2 = probe_spawn("argon2test", "ARGON2");
+                    if (a2) {
+                        sched_unblock(a2);
+                        kputs("[user] ELF loaded (pack); argon2 probe spawned\r\n");
+                    } else {
+                        kputs("[user] argon2 probe FAILED to load\r\n");
+                    }
+                }
                 if (probe_enabled("mldsa")) {
                     struct tcb *md = probe_spawn("mldsatest", "MLDSA");   /* DDR-1215 P1 */
                     if (md) {

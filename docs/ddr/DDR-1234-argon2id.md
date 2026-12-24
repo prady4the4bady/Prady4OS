@@ -20,10 +20,11 @@ Nothing calls it yet. `kernel.bin` does not contain it and grows only by the tes
 How it behaves:
 
 - **The caller supplies the memory, in equal pieces.** The page allocator gives at most 4 MiB in one piece, and the recommended setting needs 64 MiB.
-- The working area, about 5 KiB, is the caller's too. A kernel stack has 16 KiB.
+- The working area, about 6 KiB (5,736 bytes), is the caller's too. A kernel stack has 16 KiB.
 - It allocates nothing, does no I/O and keeps nothing between calls.
 - It computes the lanes one after the other. The RFC allows any order within a slice, and the result is the same.
 - **Before it returns, it wipes all of the memory and the working area.** They hold values derived from the passphrase.
+- **These two files are compiled with `-O2 -mgeneral-regs-only`.** The rest of the tree is compiled without optimization, and there every 64-bit step of this code would go through the stack. The kernel build for DDR-1144 has to use the same two options, so that the tested code is the code that ships.
 - Settings outside the RFC's limits are refused before anything is written: no passes, no lanes, less than 8 KiB per lane, a result shorter than 4 bytes. I also refuse a salt shorter than 8 bytes, a result longer than 64 bytes (nothing here needs one) and too little memory.
 
 The setting for DDR-1144 is the RFC's second recommendation: 3 passes, 4 lanes, 64 MiB, a 32-byte result. That record's gate has to run it at full size. This one does not, but section 5 records how long it takes.
@@ -64,9 +65,14 @@ Could an arm pass without showing anything?
 ## 4. What this does not show
 
 - **Constant time.** Argon2id picks its blocks independently of the passphrase only in the first half of the first pass. After that the choice depends on it, and someone who watches the caches at that moment could learn something. The RFC accepts this. When the disk is unlocked nothing else is running yet.
+- **Copies outside the two areas.** The compiler keeps some values for a moment in registers or on the stack. Nothing wipes those, and arm G does not look at them.
 - Resistance against guessing. That comes from the algorithm and the setting, not from this gate.
 - QEMU (TCG) only, not verified on real hardware.
 
 ## 5. Results
 
-To be filled in with the code.
+QEMU (TCG) only, not verified on real hardware.
+
+- Locally all eight arms are green, and `smoke-shell` and `smoke-probepack` (46 programs) pass.
+- `kernel.bin` keeps its 1,737,360 B. The test program has 17,080 B and is in the probe pack.
+- Mutants, and the time that the full setting takes: to follow.

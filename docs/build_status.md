@@ -9917,3 +9917,16 @@ QEMU (TCG) only, not verified on real hardware.
   the probe pack.
 - Mutants PR1 to PR4.
 - Default kernel 1,737,360 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1234: BLAKE2b and Argon2id (`c33-argon2`)
+
+- New `kernel/crypto/blake2b.c` and `kernel/crypto/argon2.c`: the function that
+  is to turn a passphrase into a key (DDR-1144, operator decision D5). Nothing
+  calls them yet, and no key is made or stored.
+- New gate `smoke-argon2` (shard 4), arms A to H: the RFCs' own examples, three
+  results of the reference program, memory in several pieces, wiping, and
+  refused settings. Mutants AG1 to AG9.
+- `tools/ci/argon2_ref.py` computes the expected results a second time.
+- The test program is the 46th of the probe pack. `kernel.bin` stays at
+  1,737,360 B.
+- Limits: DDR-1234 section 4. QEMU (TCG) only, not verified on real hardware.

@@ -271,6 +271,8 @@ USER_ML_SRC     := user/memlimittest.c   # DDR-1225 P5b: a group's memory limit
 USER_ML_ELF     := build/memlimittest.elf
 USER_SSPT_SRC   := user/ssptest.c        # DDR-1232 P3: canaries in programs
 USER_SSPT_ELF   := build/ssptest.elf
+USER_ARGON2_SRC := user/argon2test.c     # DDR-1234: BLAKE2b and Argon2id
+USER_ARGON2_ELF := build/argon2test.elf
 USER_MAC_SRC    := user/mactest.c        # DDR-1225 P6a: access profiles
 USER_MAC_ELF    := build/mactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
@@ -293,7 +295,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   dnstest1=$(USER_DNS1_ELF) dnstest2=$(USER_DNS2_ELF) dnstest3=$(USER_DNS3_ELF) \
   acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) \
   shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) \
-  ssptest=$(USER_SSPT_ELF)
+  ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -324,6 +326,9 @@ USER_C_CFLAGS  := --target=x86_64-elf -ffreestanding -fno-pic -fno-pie -mcmodel=
   -Iuser/include -Ibuild/musl/include -I$(MUSL_DIR)/arch/x86_64 -I$(MUSL_DIR)/arch/generic -I$(MUSL_DIR)/include
 # DDR-1232 P3: the same for the programs PRADYOS ships, with stack canaries.
 USER_SHIP_CFLAGS := $(USER_C_CFLAGS) -fstack-protector-strong -mstack-protector-guard=global
+# DDR-1234: optimised, unlike the rest. Whoever guesses passphrases uses fast code
+# too, so a slow build would cost only the owner. No SSE, as in the kernel.
+ARGON2_CFLAGS := -O2 -mgeneral-regs-only
 # DDR-1189 A2: the same, position-independent, for the static-PIE probes.
 USER_PIE_CFLAGS := --target=x86_64-elf -ffreestanding -fPIE -fno-asynchronous-unwind-tables \
   -nostdinc -nostdlib -Wall -Wextra -Werror \
@@ -442,7 +447,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
+.PHONY: smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -800,6 +805,10 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_ML_ELF) build/memlimittest.o
 	$(CC) $(USER_SHIP_CFLAGS) -c $(USER_SSPT_SRC) -o build/ssptest.o
 	$(LD) -nostdlib --strip-all -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/ssptest.o $(MUSL_LIB) -o $(USER_SSPT_ELF)
+	$(CC) $(USER_C_CFLAGS) $(ARGON2_CFLAGS) -c kernel/crypto/blake2b.c -o build/blake2b_user.o
+	$(CC) $(USER_C_CFLAGS) $(ARGON2_CFLAGS) -c kernel/crypto/argon2.c -o build/argon2_user.o
+	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_ARGON2_SRC) -o build/argon2test.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_ARGON2_ELF) build/argon2test.o build/argon2_user.o build/blake2b_user.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_MAC_SRC) -o build/mactest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MAC_ELF) build/mactest.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
@@ -4713,7 +4722,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=45\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=46\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"
@@ -5574,6 +5583,19 @@ smoke-harden: $(IMG) fat-image sfs-image
 	FORBIDDEN_SENTINEL="$$(printf 'ssp probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG) && [ $$s = 0 ]
 	@echo "[harden] PASS: A to G, S, T, U"
+
+# DDR-1234: BLAKE2b (RFC 7693) and Argon2id (RFC 9106) against published results,
+# with the files the kernel will use. argon2_ref.py computes the same results a
+# second way and compares them with user/argon2_kat.h.
+ARGON2_SENT := PRADYOS_ARGON2_A abc=1 self=1 .\nPRADYOS_ARGON2_B tag=1 .\nPRADYOS_ARGON2_C tag=1 .\nPRADYOS_ARGON2_D tag=1 .\nPRADYOS_ARGON2_E tag=1 .\nPRADYOS_ARGON2_F tag=1 over=0 .\nPRADYOS_ARGON2_G left=0 .\nPRADYOS_ARGON2_H no=7 wrote=0 .
+smoke-argon2: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	@s=0; python3 tools/ci/argon2_ref.py || s=1; \
+	SERIAL_LOG=$(CURDIR)/build/gatelogs/argon2.log KEEP_SERIAL=1 TIMEOUT_S=90 QEMU_PROBES=argon2 \
+	EXTRA_SENTINEL="$$(printf '$(ARGON2_SENT)')" \
+	FORBIDDEN_SENTINEL="$$(printf 'argon2 probe FAILED to load\nARGON2TEST FAIL')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG) && [ $$s = 0 ]
+	@echo "[argon2] PASS: A to H"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable

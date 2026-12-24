@@ -266,3 +266,4 @@
 2	smoke-rgroup	120	strict
 1	smoke-memlimit	120	strict
 3	smoke-mac	120	strict
+4	smoke-argon2	60	strict
