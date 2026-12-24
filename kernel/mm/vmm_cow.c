@@ -122,7 +122,7 @@ uint64_t vmm_fork_address_space_cow(uint64_t parent_cr3) {
                          * keeps its write history in the child. DDR-1228 D2:
                          * and a write that mprotect took away stays away. */
                         childflags = (e1 & 0xFFFull) |
-                                     (e1 & (VMM_NX | PTE_SW_EVERW | PTE_SW_NOWRITE));
+                                     (e1 & (VMM_NX | PTE_SW_EVERW));
                     }
 
                     if (vmm_map_in(child, va, frame, childflags) != 0) {
