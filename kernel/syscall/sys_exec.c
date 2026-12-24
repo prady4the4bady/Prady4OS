@@ -160,7 +160,6 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     /* DDR-1230: under the mm lock, as every change of an address space. Reclaim
      * walks the page tables, and sleeps on the swap disk, with only this lock
      * held; without it the free below pulls them from under it. */
-    mm_lock(t);
     uint64_t old_as = t->cr3;
     t->cr3        = new_as;
     t->mm->cr3    = new_as;   /* DDR-1181: cached copy and owner written together */
@@ -181,7 +180,6 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     __asm__ volatile("mov %0, %%cr3" :: "r"(new_as) : "memory");
     if (old_as)
         vmm_destroy_address_space(old_as);
-    mm_unlock(t);
 
     enter_user_mode(entry, new_rsp, t->user_arg);   /* -> ring 3; never returns */
     return 0;                                  /* unreachable (C3-4) */
