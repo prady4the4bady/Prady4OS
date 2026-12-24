@@ -3924,6 +3924,14 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
                     }
                 }
+                /* DDR-1228: private pages still shared after fork. */
+                if (probe_enabled("cowpages")) {
+                    struct tcb *cp = probe_spawn("cowpages", "COWPAGES");
+                    if (cp) {
+                        sched_unblock(cp);
+                        kputs("[user] ELF loaded (pack); copy-on-write probe spawned\r\n");
+                    }
+                }
                 /* DDR-1223: one context per disk. On the default root, and
                  * sovereign so /persist routes. */
                 if (probe_enabled("dmount")) {
