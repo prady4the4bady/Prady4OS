@@ -9599,11 +9599,15 @@ QEMU (TCG) only, not verified on real hardware.
   awake and queued, and the one-shot asked for no switch. That timeout is now
   one tick longer. Locally 49 and 50 of 50 sleeps beside a busy thread are on
   time, 32 and 38 without it.
+- The displaced thread is charged for its time before the switch (found by
+  CodeRabbit on #251). Without that, a busy thread beside a short sleeper was
+  charged only for what a tick found it doing, and got more than its share.
 - New arms in `smoke-schedclass`: C3 (2 ms sleeps beside a spinning thread; on
-  the unfixed kernel 0 of 50 were on time) and C4 (a spinning FIFO thread is
+  the unfixed kernel 0 of 50 were on time; at least half of the time must be
+  charged) and C4 (a spinning FIFO thread is
   interrupted neither for an ordinary thread nor for another FIFO thread of its
-  own priority; it runs until five spins had a one-shot wake). Two counters per
-  CPU, readable only in the test boot, support them. Mutants OS1 to OS3.
+  own priority; it runs until five spins had a one-shot wake). Three counters per
+  CPU, readable only in the test boot, support them. Mutants OS1 to OS4.
 - Arm C itself, its threshold and every other arm are unchanged.
 - A sleep that ends on the tick itself still waits for the slice, and so does
   one on a CPU with several busy threads. QEMU (TCG) only, not verified on real

@@ -694,6 +694,16 @@ static inline uint64_t sched_rdtsc(void) {
     return ((uint64_t)hi << 32) | lo;
 }
 
+/* DDR-1188 A11 I24, for arm C3: cycles charged to the threads pinned to each
+ * CPU. Only in the test boot. */
+static uint64_t g_charged[PERCPU_MAX];
+
+uint64_t sched_charged(int cpu) {
+    if (cpu < 0 || cpu >= PERCPU_MAX)
+        return 0;
+    return __atomic_load_n(&g_charged[cpu], __ATOMIC_RELAXED);
+}
+
 static void sched_charge_elapsed(struct tcb *t) {
     if (!t || !t->vt_in)
         return;
@@ -752,6 +762,8 @@ static void sched_charge_elapsed(struct tcb *t) {
         g_vrjump_chargcp = pc ? pc->cpu_idx : 0xFFFFFFFFu;
     }
     t->vt_in = now;
+    if (g_sched_probe && t->pin_cpu >= 0)
+        __atomic_fetch_add(&g_charged[t->pin_cpu], d, __ATOMIC_RELAXED);
     uint32_t w = t->weight ? t->weight : 1024u;
     t->dbg_vruntime += ((d >> 10) * 1024u) / w;
     if (t->dbg_vruntime > g_dbg_floor)
@@ -3386,12 +3398,14 @@ void sched_tick(void) {
  * CPU now, not when the current thread's slice ends. Interrupt context, no lock
  * held, as in sched_tick. The idle loop looks at the queue itself. A real-time
  * or boosted current thread keeps the CPU: the tick decides about those. Inside
- * a switch (DDR-887) the scheduler must not be entered again. */
+ * a switch (DDR-887) the scheduler must not be entered again. The displaced
+ * thread is charged first: its next dispatch sets vt_in again (I24). */
 void sched_oneshot_preempt(void) {
     struct percpu *pc = this_cpu();
     struct tcb *cur = current_thread;
     if (!pc || !cur || cur->is_idle || sched_eff_prio(cur) || g_in_switch[pc->cpu_idx])
         return;
+    sched_charge_elapsed(cur);
     schedule();
 }
 

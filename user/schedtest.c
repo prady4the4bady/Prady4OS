@@ -733,8 +733,12 @@ static long arm_g(void) {
  * 20 ms. `spun`: the spinner made progress across the sleeps, so the CPU was
  * taken, and the spinner gets it back. `tick_ok`: hardly any one-shot found
  * its sleeper awake already. When the tick timeout behind the one-shot comes
- * before the deadline, that happens to 10 or more of the 50. */
+ * before the deadline, that happens to 10 or more of the 50. `paid_ok`: at
+ * least half of the time was charged to one of the two threads. A spinner that
+ * is displaced without a charge pays only for what a tick finds it doing, a
+ * tenth to a fifth of the time. */
 #define C3_TICK  5
+#define C3_PAID  50
 struct c3_state { volatile long pinned, ready, stop, done; volatile uint64_t n; };
 
 __attribute__((noreturn, force_align_arg_pointer)) static void c3_spinner(long arg) {
@@ -753,8 +757,8 @@ static void arm_c3(void) {
     if (!await_eq(&s->ready, 1, 10)) fail("C3 ready");
     __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
     long early = 0, slept = 0;
-    long q0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 5);
-    uint64_t mn = ~0ull, mx = 0, n0 = s->n, l0 = mono();
+    long q0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 5), c0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 6);
+    uint64_t mn = ~0ull, mx = 0, n0 = s->n, l0 = mono(), r0 = rdtsc();
     for (int i = 0; i < C_TRIES; i++) {
         struct ts req = { 0, (long)C_NS };
         uint64_t t0 = mono();
@@ -767,16 +771,18 @@ static void arm_c3(void) {
         if (d < mn) mn = d;
         if (d > mx) mx = d;
     }
-    uint64_t l1 = mono(), n1 = s->n;
-    long q1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 5);
+    uint64_t r1 = rdtsc(), l1 = mono(), n1 = s->n;
+    long q1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 5), c1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 6);
+    long paid = (long)((uint64_t)(c1 - c0) * 100 / (r1 - r0));
     nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
     __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
     long done = await_eq(&s->done, 1, 10);
-    say("[sched] C3 early=%d of %d slept=%d min_us=%d max_us=%d ms=%d spins=%d queued=%d\n", early,
-        (long)C_TRIES, slept, (long)(mn / 1000), (long)(mx / 1000), (long)((l1 - l0) / MS),
-        (long)(n1 - n0), q1 - q0);
-    say("PRADYOS_SCHED_C3 early_ok=%d pin_ok=%d spun=%d tick_ok=%d\n", (long)(early >= C_MIN),
-        (long)(s->pinned == 2 && done), (long)(n1 > n0), (long)(q1 - q0 <= C3_TICK));
+    say("[sched] C3 early=%d of %d slept=%d min_us=%d max_us=%d ms=%d spins=%d queued=%d paid=%d\n",
+        early, (long)C_TRIES, slept, (long)(mn / 1000), (long)(mx / 1000), (long)((l1 - l0) / MS),
+        (long)(n1 - n0), q1 - q0, paid);
+    say("PRADYOS_SCHED_C3 early_ok=%d pin_ok=%d spun=%d tick_ok=%d paid_ok=%d\n",
+        (long)(early >= C_MIN), (long)(s->pinned == 2 && done), (long)(n1 > n0),
+        (long)(q1 - q0 <= C3_TICK), (long)(paid >= C3_PAID));
 }
 
 /* ---- arm C4 (Amendment 11): never from a real-time thread ----

@@ -173,6 +173,8 @@ static long sys_sched_cpu(long a_op, long a_cpu, long a3, long a4, long a5, long
             return (long)(sched_nohz_stat((int)a_cpu, (int)a3) & 0x7FFFFFFFFFFFull);
         if (a3 == 4 || a3 == 5)                 /* A11 I23: arms C, C3 and C4 */
             return (long)(hrt_stat(tp->cpu_idx, a3 == 5) & 0x7FFFFFFFFFFFull);
+        if (a3 == 6)                            /* A11 I24: arm C3 */
+            return (long)(sched_charged((int)a_cpu) & 0x7FFFFFFFFFFFull);
         return (long)(__atomic_load_n(&tp->tirq, __ATOMIC_RELAXED) & 0x7FFFFFFFFFFFull);
     }
     case 8: {                                   /* DDR-1188 A7 arm L2: one grace period, in us */
