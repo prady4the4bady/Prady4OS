@@ -2045,7 +2045,7 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
         sched_destroy(t);            /* drops the shared caps ref; no mm ref held */
         return 0;
     }
-    mm_get(parent->mm);
+    mm_attach(parent->mm);
     __atomic_add_fetch(&parent->mm->live, 1, __ATOMIC_ACQ_REL);
     t->mm  = parent->mm;
     t->cr3 = parent->cr3;
@@ -4115,7 +4115,7 @@ static void reaper_thread(void *arg) {
             if (!victim)
                 break;
             sched_free_tcb(victim);            /* free outside the lock (cap-2a D2) */
-            mm_put(vmm);                       /* last ref destroys the page tables */
+            mm_detach(vmm);                    /* last ref destroys the page tables */
         }
         sched_reap_deferred();                 /* DDR-1200 D5: one grace period, then free */
         yield();
