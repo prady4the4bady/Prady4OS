@@ -6,6 +6,7 @@
  * from the client's pixels with no copy. Bounded table of 16 surfaces.
  */
 #include "cred.h"
+#include "mac.h"          /* DDR-1225 P6a */
 #include "syscall.h"
 #include "sched.h"
 #include "mm.h"           /* DDR-1181 */
@@ -142,6 +143,8 @@ static long sys_surface_create(long a1, long a2, long a3, long a4, long a5, long
         return -EINVAL;
     if ((uint64_t)w * h * 4 > SURFACE_BYTES_MAX)   /* DDR-1007: the real bound */
         return -EINVAL;
+    if (!mac_may(MAC_WINDOW))                      /* DDR-1225 §14.3; K21: 0 && */
+        return -EPERM;
     /* Allocate + zero the buffer BEFORE the lock (a memset of up to 1 MiB must
      * not run under the IRQ-off slot lock). */
     uint64_t bytes = (uint64_t)w * h * 4;

@@ -12,12 +12,14 @@
 #include "cap.h"
 #include "aether.h"
 #include "agentmem.h"
+#include "mac.h"
 
 /* ring-3 ABI: (key, val, vallen) */
 static long sys_memory_write(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a4;
-    if (!current_thread->is_memory && !current_thread->is_sovereign) {
+    if ((!current_thread->is_memory && !current_thread->is_sovereign) ||
+        !mac_may(MAC_IPC)) {                      /* DDR-1225 §14.3; K20 */
         aether_audit(current_thread->pid, 0, 0, AR_CAP_DENIED);
         return -EPERM;
     }
@@ -45,7 +47,8 @@ static long sys_memory_write(long a1, long a2, long a3, long a4, long a5, long a
 static long sys_memory_read(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a4;
-    if (!current_thread->is_memory && !current_thread->is_sovereign) {
+    if ((!current_thread->is_memory && !current_thread->is_sovereign) ||
+        !mac_may(MAC_IPC)) {                      /* DDR-1225 §14.3; K20 */
         aether_audit(current_thread->pid, 0, 0, AR_CAP_DENIED);
         return -EPERM;
     }

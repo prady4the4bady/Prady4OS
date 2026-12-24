@@ -9826,3 +9826,30 @@ QEMU (TCG) only, not verified on real hardware.
 - Limits: the page cache, network buffers and fixed tables are not counted; no
   swapping within a group; no call reports the count. Not gated: listed in
   DDR-1225 §13.6. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1225 P6a (C3.2): mandatory access control hooks
+
+- New `SYS_MAC` (152): `(0, policy, len)` loads the boot's one policy, `(1,
+  profile, 0)` puts the caller into a profile of it, for good. Loading needs
+  uid 0 of the machine with the full view. A profile says which files its
+  processes may read, write and run, which other profiles they may signal, and
+  whether they may use the network, agent messages and memory, windows and uid
+  0's powers. It only takes away: every older check still applies. Children and
+  the programs a process runs stay in its profile.
+- One hook for each class of object. Files are judged by their name on the mount,
+  after `..`, mount points and the caller's own view are resolved, so a view
+  cannot rename its way around a rule. A rename or a link may not give a file
+  rights it did not have under its old name.
+- Code runs only with the right to run it: `execve`, the ELF interpreter and
+  executable mappings, also when `mprotect` makes them so later. Entering a
+  profile takes that possibility from the mappings made before.
+- The first refusal of each class in each profile is in the audit log
+  (`AR_MAC_DENIED`, 31), later ones are not, so a refused program cannot flood it.
+- New gate `smoke-mac` (shard 3), arms P0 to P13, one pack program started three
+  times on the SFS disk; `smoke-probepack`'s exact count is `n=38`. Mutants K1 to
+  K31.
+- Limits: no policy ships with PRADYOS and nothing enters a profile by itself
+  (P6b); a policy cannot be changed until the next boot; what a process had open
+  or mapped before it entered stays usable, except that it cannot become
+  executable. Not gated: listed in DDR-1225 §14.8. QEMU (TCG) only, not verified
+  on real hardware.

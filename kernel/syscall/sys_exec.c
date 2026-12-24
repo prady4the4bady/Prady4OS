@@ -37,6 +37,7 @@
 #include "errno.h"
 #include "pmm.h"               /* PAGE_SIZE */
 #include "rgroup.h"            /* DDR-1225 §13.3 */
+#include "cred.h"              /* DAC_X */
 #include "cpu_mitigations.h"   /* cpu_wrmsr, MSR_IA32_FS_BASE (DDR-1205) */
 #include <stddef.h>
 
@@ -120,8 +121,9 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
 
     /* Open + size the target before any address-space work. */
     struct vfs_file vf;
-    if (vfs_open(t->fs_cap, t->root_mnt, kpath, &vf) != 0)
-        return -ENOENT;
+    int or = vfs_open_want(t->fs_cap, t->root_mnt, kpath, DAC_X, &vf);      /* K7: DAC_R */
+    if (or != 0)
+        return or == -EACCES ? or : -ENOENT;   /* DDR-1225 §14.3 */
     if (vf.size == 0 || vf.size > EXEC_MAX)
         return -ENOEXEC;
 

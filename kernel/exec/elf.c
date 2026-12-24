@@ -26,6 +26,7 @@
 #include "sched.h"
 #include "mm.h"           /* DDR-1181 */
 #include "rgroup.h"       /* DDR-1225 §13.3 */
+#include "cred.h"         /* DAC_X */
 #include "textcache.h"    /* DDR-1189 A6.2: shared interpreter text */
 #include "errno.h"
 #include "cap.h"
@@ -458,7 +459,8 @@ static int elf_interp_open(const uint8_t *img, uint64_t image_len,
     memcpy(path, img + ip->p_offset, (size_t)ip->p_filesz);
     if (path[0] != '/' || path[ip->p_filesz - 1] != 0)
         return ELF_E_INTERP;                       /* absolute, NUL-terminated */
-    if (vfs_open((cap_t)fs->cap, fs->mnt, path, ivf) != 0 || ivf->size == 0)
+    if (vfs_open_want((cap_t)fs->cap, fs->mnt, path, DAC_X, ivf) != 0 ||     /* K8: DAC_R */
+        ivf->size == 0)
         return ELF_E_INTERP;
     uint32_t n = ivf->size < PAGE_SIZE ? (uint32_t)ivf->size : (uint32_t)PAGE_SIZE;
     if (n < sizeof(struct elf64_ehdr) || vfs_read((cap_t)fs->cap, ivf, 0, hdr, n) != (int)n)

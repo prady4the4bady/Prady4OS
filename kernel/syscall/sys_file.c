@@ -22,6 +22,7 @@
 #include "aether.h"     /* DDR-1171: rollback-task refusals + create log */
 #include "shm.h"        /* DDR-1178 A3: ftruncate/fstat of an FD_SHM */
 #include "cred.h"       /* DDR-1222 P1b */
+#include "mac.h"        /* DDR-1225 P6a */
 
 #define PATH_MAX 256
 
@@ -41,8 +42,9 @@ static int path_busy(struct tcb *t, const char *path) {
     /* DDR-1213 P4.1: a path may resolve on another mount (/sfs/...), so the
      * test is file_busy's, on the opened file's own mount, not the root's. */
     struct vfs_file tmp;
-    if (vfs_open(t->fs_cap, t->root_mnt, path, &tmp) != 0)
-        return 0;                              /* absent: nothing maps it */
+    if (vfs_open_want(t->fs_cap, t->root_mnt, path, DAC_W, &tmp) != 0)
+        return 0;                              /* absent: nothing maps it; or its
+                                                * profile refuses, as the call will */
     return file_busy(&tmp);
 }
 
@@ -196,6 +198,15 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
     return 0;
 }
 
+/* DDR-1225 §14.4: a descriptor for reading shows only that the profile gives R. */
+static int prof_no_write(const struct fd_entry *e) {
+    unsigned p = mac_prof(current_thread->cred);
+    if (!p || fd_can_write(e))
+        return 0;
+    mac_denied(p, MAC_FILE);
+    return 1;
+}
+
 /* DDR-1216 P2.1 item 6: fchmod(fd, mode), permission bits only. No owner
  * check (no accounts before C3.1); the fd's capability must allow writing.
  * Refused under a rollback log (DDR-1171), which does not record a mode. */
@@ -206,6 +217,8 @@ static long sys_fchmod(long fd, long mode, long a3, long a4, long a5, long a6) {
         return -EBADF;
     if (current_thread->rb_log)
         return -EPERM;
+    if (prof_no_write(e))                      /* K12: 0 && */
+        return -EACCES;
     struct vfs_ofd *o = e->ofd;
     vfs_ofd_lock(o);
     int r = vfs_setmode(e->cap, o->file, (uint32_t)mode & 07777);
@@ -273,8 +286,9 @@ static long sys_getdents(long upath, long index, long ubuf, long a4, long a5, lo
         return -EFAULT;
     char name[256];
     uint32_t sz = 0;
-    if (vfs_readdir(t->fs_cap, t->root_mnt, path, (int)index, name, &sz) != 0)
-        return 0;                              /* no entry at this index = end of dir */
+    int r = vfs_readdir(t->fs_cap, t->root_mnt, path, (int)index, name, &sz);
+    if (r != 0)                                /* DDR-1222 A6: a refusal is not the end */
+        return r == -EACCES ? r : 0;           /* no entry at this index = end of dir */
     int len = 0;
     while (len < 255 && name[len]) len++;
     if (copyout((void __user *)(uintptr_t)ubuf, name, (size_t)len + 1) < 0)
@@ -540,6 +554,8 @@ static long sys_fchown(long fd, long uid, long gid, long a4, long a5, long a6) {
         return -EBADF;
     if (current_thread->rb_log)
         return -EPERM;
+    if (prof_no_write(e))                      /* K13: 0 && */
+        return -EACCES;
     struct cred cs;
     cred_snap(current_thread->cred, &cs);
     uint32_t u = (uint32_t)uid, g = (uint32_t)gid;

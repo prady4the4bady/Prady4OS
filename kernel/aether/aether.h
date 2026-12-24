@@ -211,7 +211,10 @@ enum aether_result {
     AR_BUDGET_KILL,
     /* DDR-1171. APPENDED per DDR-832. A rejected rollback task's filesystem
      * effects were replayed backwards. action_id = (undone << 32) | failed. */
-    AR_ROLLBACK
+    AR_ROLLBACK,
+    /* DDR-1225 §14.6. APPENDED per DDR-832. The first refusal of a class by an
+     * access profile. action_id = (profile << 32) | class (kernel/mac.h). */
+    AR_MAC_DENIED
 };
 
 /* DDR-832 — THIS ENUM IS APPEND-ONLY WIRE FORMAT.
@@ -236,6 +239,7 @@ _Static_assert(AR_ACC_REJECTED     == 14, "audit wire format: ACC probe depends 
 _Static_assert(AR_MODE_SET         == 28, "audit wire format: user/compositor.c hardcodes 28");
 _Static_assert(AR_BUDGET_KILL      == 29, "audit wire format: user/budgettest.c hardcodes 29");
 _Static_assert(AR_ROLLBACK         == 30, "audit wire format: user/rbtest.c hardcodes 30");
+_Static_assert(AR_MAC_DENIED       == 31, "audit wire format: user/mactest.c hardcodes 31");
 
 /* DDR-800/801: destination packed into the audit record's action_id. The field
  * is 64-bit and unused on the egress path, so no struct change is needed. */

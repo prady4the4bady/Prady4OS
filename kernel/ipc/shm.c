@@ -32,6 +32,7 @@
 #include "console.h"      /* kline: one write per line (DDR-1055) */
 #include "sched.h"        /* current_thread: who releases (DDR-1178 A4.10) */
 #include "rgroup.h"       /* DDR-1225 §13.3: who pays for the pages */
+#include "mac.h"          /* DDR-1225 P6a: mac_prof */
 
 struct shm_obj {
     uint32_t used;                     /* 0 free, 1 live, 2 reclaiming, 3 dead (A2.4) */
@@ -41,6 +42,7 @@ struct shm_obj {
     uint32_t marked;
     uint32_t filling;                  /* P3: frames being allocated, lock dropped */
     uint32_t kind;                     /* SHM_KIND_ANON (SysV, P3) or SHM_KIND_FILE */
+    uint8_t  prof;                     /* DDR-1225 §14.3: ANON, its maker's profile */
     uint64_t fident;                   /* A4.3: FILE key, with file.mnt */
     uint64_t fsize;                    /* A4.3: file size in bytes at first mmap */
     struct vfs_file file;              /* A4.3: copy taken at first mmap */
@@ -78,6 +80,7 @@ int shm_obj_reserve(void) {
         o->marked = 0;
         o->filling = 0;
         o->kind = SHM_KIND_ANON;
+        o->prof = (uint8_t)mac_prof(current_thread->cred);
     }
     spin_unlock_irqrestore(&g_shm_lock, fl);
     return idx < 0 ? -ENOSPC : idx;
@@ -131,6 +134,10 @@ int shm_obj_create(uint32_t npages) {
     g_shm[idx].holders = 0;            /* the minted capability takes it over */
     spin_unlock_irqrestore(&g_shm_lock, fl);
     return idx;
+}
+
+unsigned shm_obj_prof(int obj) {
+    return g_shm[obj].prof;            /* fixed while the caller holds it */
 }
 
 uint64_t shm_obj_frame(int obj, uint32_t i) {

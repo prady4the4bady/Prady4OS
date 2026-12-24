@@ -26,6 +26,7 @@ int  shm_obj_size(int obj, uint32_t npages);
 /* Frame `i` of object `obj` (a physical address), or 0. */
 uint64_t shm_obj_frame(int obj, uint32_t i);
 uint32_t shm_obj_npages(int obj);
+unsigned shm_obj_prof(int obj);        /* DDR-1225 P6a: its maker's access profile */
 
 /* Attach bookkeeping. shm_attach_begin fails with -EIDRM on a marked segment
  * and -EINVAL on a free slot; every successful begin is paired with exactly one

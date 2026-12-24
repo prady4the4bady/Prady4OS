@@ -6,12 +6,15 @@
 #include "vfs.h"        /* DDR-1225 P3: vfs_set_view */
 #include "uaccess.h"
 #include "errno.h"
+#include "mac.h"
 
-/* DDR-1222 A4 item 2: shared devices and the logs are euid 0 only. */
+/* DDR-1222 A4 item 2: shared devices and the logs are euid 0 only. DDR-1225
+ * §14.3 class 8: and in a profile only with its bit. */
 int cred_is_root(void) {
     struct cred s;
     cred_snap(current_thread->cred, &s);
-    return s.euid == 0;                              /* A16: 1; T10: == s.ubase */
+    return s.euid == 0 &&                            /* A16: 1; T10: == s.ubase */
+           mac_may(MAC_ROOT);                        /* K22 */
 }
 
 /* DDR-1225 §6.3: the logs carry global numbers, so a member cannot read them. */

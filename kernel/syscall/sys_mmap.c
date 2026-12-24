@@ -65,6 +65,7 @@
 #include "string.h"   /* DDR-1190 A6.2: memset of a huge block */
 #include "textcache.h" /* DDR-1189 A6.2: shared text frames */
 #include "rgroup.h"    /* DDR-1225 §13: the caller's group pays for memory */
+#include "mac.h"       /* DDR-1225 P6a: access profiles */
 
 #define PROT_READ   0x1
 #define PROT_WRITE  0x2
@@ -207,10 +208,21 @@ static int map_obj_pages(struct tcb *t, int obj, uint32_t first, uint32_t npages
     return 0;
 }
 
+/* DDR-1225 §14.3 class 5: 1 when the caller's profile refuses this object. */
+static int shm_foreign(int obj) {
+    unsigned p = mac_prof(current_thread->cred);
+    if (!p || shm_obj_prof(obj) == p)
+        return 0;
+    mac_denied(p, MAC_SHM);
+    return 1;
+}
+
 /* DDR-1178 A3.2: mmap(MAP_SHARED) of an FD_SHM fd is an attach of pages
  * off/4096 .. of the object, with the mmap address rules. */
 static long shm_fd_map(struct tcb *t, int obj, uint64_t addr, uint64_t len, int prot,
                        long a_off) {
+    if (shm_foreign(obj))                        /* K19: 0 && */
+        return -EACCES;
     if (a_off < 0 || ((uint64_t)a_off & (PAGE_SIZE - 1)))
         return -EINVAL;
     uint64_t npages = (len + PAGE_SIZE - 1) / PAGE_SIZE;
@@ -253,6 +265,14 @@ static long shm_fd_map(struct tcb *t, int obj, uint64_t addr, uint64_t len, int 
 #define OF_ACCMODE  3
 #define OF_WRONLY   1
 #define OF_RDWR     2
+
+/* May pages of this file become executable? Only from a descriptor for reading
+ * only (DDR-1189 L1), and in a profile only when the file was opened in it with
+ * the right to run it (DDR-1225 §14.5). */
+static int fd_xok(const struct fd_entry *fe) {
+    unsigned p = mac_prof(current_thread->cred);
+    return (fe->flags & OF_ACCMODE) == 0 && (!p || fe->ofd->xprof == p);
+}
 static long file_shared_map(struct tcb *t, struct fd_entry *fe, uint64_t addr,
                             uint64_t len, int prot, long a_off) {
     if (!fe->ofd)
@@ -334,7 +354,7 @@ static long file_shared_map(struct tcb *t, struct fd_entry *fe, uint64_t addr,
 static long fixed_replace(struct tcb *t, struct fd_entry *fe, uint64_t addr,
                           uint64_t npages, int prot, long a_off, int priv) {
     uint64_t end = addr + npages * PAGE_SIZE;
-    int xok = priv && fe && (fe->flags & OF_ACCMODE) == 0 && !(prot & PROT_WRITE);
+    int xok = priv && fe && fd_xok(fe) && !(prot & PROT_WRITE);
     for (int i = 0; i < VM_AREA_MAX; i++) {
         struct vm_area *v = &t->mm->vma[i];
         if (!v->npages || addr >= v->base + v->npages * PAGE_SIZE || v->base >= end)
@@ -526,8 +546,11 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
             return -EACCES;                     /* DDR-1182: the fill reads the
                                                  * file, so an O_WRONLY fd may
                                                  * not be mapped (POSIX) */
-        if ((prot & PROT_EXEC) && (fe->flags & OF_ACCMODE) != 0)
+        if ((prot & PROT_EXEC) && !fd_xok(fe)) {        /* K9: L1's half only */
+            if ((fe->flags & OF_ACCMODE) == 0)
+                mac_denied(mac_prof(t->cred), MAC_RUN);
             return -EACCES;                     /* L1: only a read-only fd */
+        }
         if (a_off < 0 || ((uint64_t)a_off & (PAGE_SIZE - 1)))
             return -EINVAL;                     /* POSIX requires a page-aligned
                                                  * offset — and after this the
@@ -560,7 +583,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
      * -EIO, as the copy's first read would be. Any other miss copies. */
     struct tc_ref tr;
     int use_tc = 0;
-    if ((flags & MAP_PRIVATE) && fe && (fe->flags & OF_ACCMODE) == 0 && !(prot & PROT_WRITE)) {
+    if ((flags & MAP_PRIVATE) && fe && fd_xok(fe) && !(prot & PROT_WRITE)) {
         int trc = tc_open(fe->cap, fe->ofd->file, t->mm, &tr);
         if (trc == -EIO)
             return -EIO;
@@ -635,7 +658,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
     v->npages = npages;
     /* DDR-1189 A3 P3a-1: a private mapping of a read-only fd, not writable,
      * may be executable now or later; anything writable never can be. */
-    v->x_ok   = ((flags & MAP_PRIVATE) && fe && (fe->flags & OF_ACCMODE) == 0 &&
+    v->x_ok   = ((flags & MAP_PRIVATE) && fe && fd_xok(fe) &&       /* K10: as K9 */
                  !(prot & PROT_WRITE)) ? 1 : 0;      /* L1: MAP_PRIVATE (F6) */
     if (addr == 0)
         t->mm->mmap_next = base + npages * PAGE_SIZE;
@@ -844,6 +867,8 @@ static long sys_shmat_locked(long a_id, long a_addr, long a_flags, long a4, long
     int obj = shmid_obj(t, a_id);
     if (obj < 0)
         return obj;
+    if (shm_foreign(obj))            /* K18: 0 && */
+        return -EACCES;
     int rc = shm_attach_begin(obj);
     if (rc < 0)
         return rc;                   /* -EIDRM when marked (D2) */

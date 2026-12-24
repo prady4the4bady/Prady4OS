@@ -65,6 +65,8 @@ struct vfs_ofd {
     struct vfs_inode *ino;
     uint64_t        off;               /* the shared offset (under lock)        */
     int             refs;              /* fds naming it (atomic)                */
+    uint8_t         xprof;             /* DDR-1225 §14.5: the profile it was opened
+                                        * in with the right to run it, else 0   */
     struct kmutex   lock;
 };
 
@@ -256,6 +258,9 @@ int  vfs_default_mnt(void);
 /* DDR-1225 P3: narrow the caller's view of the file tree. hide: bit e removes
  * mount point e (fat, sfs, ext4, persist). 0 or a negative errno. */
 int  vfs_set_view(const char *path, uint32_t hide);
+/* DDR-1225 §14.2: path, as the caller names it, normalised into b (VFS_PATH_MAX
+ * bytes), and the mount it is on. The caller has no view. 0 or an error. */
+int  vfs_rule_path(const char *path, char *b, int *mnt, uint32_t *gen);
 /* DDR-1213 P4.1: bind a fixed prefix ("fat", "sfs", "ext4", "persist") to a
  * device; paths on the system root under /<name> resolve on its newest mount. */
 #define VFS_PATH_MAX 256
@@ -298,6 +303,9 @@ int  vfs_txn_abort (cap_t cap, int mnt);
 /* Capability-gated operations. open/create/unlink/readdir take a mount id;
  * read/write take a vfs_file (which remembers its owning mount). */
 int  vfs_open   (cap_t cap, int mnt, const char *path, struct vfs_file *out);
+/* DDR-1225 §14.4: vfs_open that asks a caller's access profile for `want`
+ * (DAC_R|DAC_W|DAC_X); vfs_open asks for DAC_R. */
+int  vfs_open_want(cap_t cap, int mnt, const char *path, int want, struct vfs_file *out);
 /* DDR-1221 §2.6: vfs_open with the cap checked in `tbl`, not the caller's
  * table, on mount `mnt` exactly (no routing). For a kernel service that runs
  * in other threads' contexts with a cap it was given at boot. */

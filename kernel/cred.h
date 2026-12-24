@@ -72,6 +72,8 @@ struct cred {
                                           * list; set once, under lk */
     uint32_t ubase, ucount;              /* DDR-1225 P4b: ids 0..ucount-1 in ring 3
                                           * are ubase.. here; both 0: no range */
+    uint8_t  prof;                       /* DDR-1225 P6a: its access profile, 0 =
+                                          * none; set once (mac.c) */
 };
 
 /* DDR-1225 §2.3: is system call `num` refused? num is in 0..191. Lock-free:
@@ -95,7 +97,7 @@ int          cred_in_group(const struct cred *snap, uint32_t gid);
 int          cred_dac_ok(const struct cred *snap, uint32_t mode, uint32_t uid,
                          uint32_t gid, int want);           /* DDR-1222 §3.1 */
 int          cred_may_signal(const struct cred *me, struct cred *to);  /* A4 */
-int          cred_is_root(void);                 /* the caller's euid is 0 (A4) */
+int          cred_is_root(void);                 /* the caller's euid is 0 (A4), and its profile lets it use that */
 int          cred_usermap(struct cred *c, uint32_t base, uint32_t count);   /* DDR-1225 P4b: 0 | -EPERM */
 int          cred_id_in(const struct cred *s, uint32_t *id);      /* ring 3's id to ours: 0 | -EINVAL */
 uint32_t     cred_id_out(const struct cred *s, uint32_t id);      /* ours to ring 3's */

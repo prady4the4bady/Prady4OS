@@ -15,6 +15,7 @@
 #include "ext4.h"       /* DDR-1218 §3: VFS_PC_E4CRASH */
 #include "fwcfg.h"      /* DDR-1218 §3: probe_enabled */
 #include "cred.h"       /* DDR-1222 P1b: discretionary checks */
+#include "mac.h"        /* DDR-1225 P6a: access profiles */
 #include "rgroup.h"     /* DDR-1225 P5a: who wrote this */
 
 static const struct vfs_fs_ops *g_fs[VFS_MAX_FS];
@@ -1116,6 +1117,28 @@ static int dir_at(int mnt, const char *p) {
     return r;
 }
 
+/* DDR-1225 §14.4: the profile that judges a name the caller gives on mount mnt.
+ * Kernel code that names another mount (the installer) is not judged. */
+static unsigned path_prof(int mnt) {
+    struct tcb *t = current_thread;
+    return t && t->cred && mnt == t->root_mnt ? mac_prof(t->cred) : 0;
+}
+
+/* p is normalised, on mount mnt. 0 or -EACCES. */
+static int mac_name(unsigned prof, int mnt, const char *p, int want) {
+    if (!prof || mac_path_ok(prof, mnt, g_mounts[mnt].gen, p, want))
+        return 0;
+    mac_denied(prof, want & DAC_X ? MAC_RUN : MAC_FILE);
+    return -EACCES;
+}
+
+int vfs_rule_path(const char *path, char *b, int *mnt, uint32_t *gen) {
+    int e, r = view_walk(0, current_thread->root_mnt, path, b, &e, mnt);
+    if (r == 0)
+        *gen = g_mounts[*mnt].gen;
+    return r;
+}
+
 /* DDR-1225 P3 §9.2: the caller's root becomes `path`, and the mount points in
  * `hide` go. Both are resolved in the view it has, so this only narrows. */
 int vfs_set_view(const char *path, uint32_t hide) {
@@ -1125,6 +1148,8 @@ int vfs_set_view(const char *path, uint32_t hide) {
         return -ENOMEM;
     struct mntns *ov = cred_mnt_get(t->cred);
     int e, m, r = view_walk(ov, t->root_mnt, path, nv->root, &e, &m);
+    if (r == 0)
+        r = mac_name(path_prof(t->root_mnt), m, nv->root, DAC_R);           /* K31: drop */
     if (r == 0)
         r = dir_at(m, nv->root);                           /* Z7: 0 */
     if (r == 0) {
@@ -1170,21 +1195,23 @@ static int is_view_root(const char *p) {
 /* Route a path resolved against the system root (DDR-1213 P4.1). On return
  * *mnt and *path name the mount and the path on it. *buf is a kmalloc'd copy
  * when the path had a dot component (the caller frees it), else 0. A path on
- * another root, or with no prefix, is passed through unchanged. */
-static int vfs_route(int *mnt, const char **path, char **buf) {
+ * another root, or with no prefix, is passed through unchanged. `want` is the
+ * right (DAC_*) a caller's access profile must give on the name. */
+static int vfs_route(int *mnt, const char **path, char **buf, int want) {
     *buf = 0;
-    /* DDR-1225 P3: a process with a view. Kernel code that names another mount
-     * (the installer) is not translated. */
+    /* DDR-1225 P3, P6a: a process with a view or in a profile. Kernel code that
+     * names another mount (the installer) is not translated. */
     struct mntns *v = current_thread && current_thread->cred &&
                       *mnt == current_thread->root_mnt ? cred_mnt_get(current_thread->cred) : 0;
-    if (v) {
+    unsigned prof = path_prof(*mnt);
+    if (v || prof) {
         int e, vr = -ENOMEM;
         *buf = kmalloc(VFS_PATH_MAX);
         if (*buf)
             vr = view_walk(v, *mnt, *path, *buf, &e, mnt);
-        *path = *buf;
+        *path = *buf;                     /* K3: judge what it was */
         mntns_put(v);
-        return vr;
+        return vr ? vr : mac_name(prof, *mnt, *path, want);
     }
     int root = g_default_mnt;
     if (root < 0 || *mnt != root)         /* V9c: drop the second test */
@@ -1276,17 +1303,21 @@ static int vfs_route(int *mnt, const char **path, char **buf) {
 
 static void route_free(char *b) { if (b) kfree(b); }
 
-int vfs_open(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
+int vfs_open_want(cap_t cap, int mnt, const char *path, int want, struct vfs_file *out) {
     char *b;
-    int r = vfs_route(&mnt, &path, &b);
+    int r = vfs_route(&mnt, &path, &b, want);
     if (r == 0) r = open_r(cap, mnt, path, out);
     route_free(b);
     return r;
 }
 
+int vfs_open(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
+    return vfs_open_want(cap, mnt, path, DAC_R, out);
+}
+
 int vfs_create(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
     char *b;
-    int r = vfs_route(&mnt, &path, &b);
+    int r = vfs_route(&mnt, &path, &b, DAC_W);
     if (r == 0) r = create_r(cap, mnt, path, out);
     route_free(b);
     return r;
@@ -1295,8 +1326,11 @@ int vfs_create(cap_t cap, int mnt, const char *path, struct vfs_file *out) {
 int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
                   int want, uint32_t mode, struct vfs_ofd **out) {
     char *b;
-    int r = vfs_route(&mnt, &path, &b);
+    unsigned prof = path_prof(mnt);
+    int r = vfs_route(&mnt, &path, &b, create ? want | DAC_W : want);
     if (r == 0) r = open_desc_r(cap, mnt, path, create, want, mode, out);
+    if (r == 0 && prof && mac_path_ok(prof, mnt, g_mounts[mnt].gen, path, DAC_X))
+        (*out)->xprof = (uint8_t)prof;    /* DDR-1225 §14.5 */
     route_free(b);
     /* DDR-1222 A1 item 10: no pathattr, so the opened file's own attributes. */
     if (r == 0 && !create && want) {
@@ -1321,7 +1355,7 @@ int vfs_open_desc(cap_t cap, int mnt, const char *path, int create,
 /* DDR-1218 A10: routed as vfs_unlink. */
 int vfs_mkdir(cap_t cap, int mnt, const char *path, uint32_t mode) {
     char *b;
-    int r = vfs_route(&mnt, &path, &b);
+    int r = vfs_route(&mnt, &path, &b, DAC_W);
     if (r == 0) r = mkdir_r(cap, mnt, path, mode);
     route_free(b);
     return r;
@@ -1355,44 +1389,46 @@ int vfs_unlink(cap_t cap, int mnt, const char *path) {
         return r;
     if (is_view_root(path))                        /* DDR-1225 P3; Z8: 0 && */
         return -EBUSY;
-    r = vfs_route(&mnt, &path, &b);
+    r = vfs_route(&mnt, &path, &b, DAC_W);
     if (r == 0) r = unlink_r(cap, mnt, path);
     route_free(b);
     return r;
 }
 
-int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
+/* DDR-1213 P5.1: a second name (link), or another one: both on one mount, or
+ * -EXDEV. DDR-1225 §14.4: and in a profile the new one gives no new right. */
+static int two_names(cap_t cap, int mnt, const char *old_path, const char *new_path,
+                     int (*op)(cap_t, int, const char *, const char *)) {
     char *b1, *b2 = 0;
     int m1 = mnt, m2 = mnt;
-    if (is_view_root(old_path) || is_view_root(new_path))  /* DDR-1225 P3; Z9: 0 && */
-        return -EBUSY;
-    int r = vfs_route(&m1, &old_path, &b1);
-    if (r == 0) r = vfs_route(&m2, &new_path, &b2);
+    unsigned prof = path_prof(mnt);
+    int r = vfs_route(&m1, &old_path, &b1, DAC_W);
+    if (r == 0) r = vfs_route(&m2, &new_path, &b2, DAC_W);
     if (r == 0 && m1 != m2)
         r = -EXDEV;                       /* V10: not this check */
-    if (r == 0) r = rename_r(cap, m1, old_path, new_path);
+    if (r == 0 && prof && !mac_move_ok(prof, m1, g_mounts[m1].gen, old_path, new_path)) {
+        mac_denied(prof, MAC_FILE);
+        r = -EACCES;
+    }
+    if (r == 0) r = op(cap, m1, old_path, new_path);
     route_free(b1);
     route_free(b2);
     return r;
 }
 
-/* DDR-1213 P5.1: both names on one mount, or -EXDEV, as rename. */
+int vfs_rename(cap_t cap, int mnt, const char *old_path, const char *new_path) {
+    if (is_view_root(old_path) || is_view_root(new_path))  /* DDR-1225 P3; Z9: 0 && */
+        return -EBUSY;
+    return two_names(cap, mnt, old_path, new_path, rename_r);
+}
+
 int vfs_link(cap_t cap, int mnt, const char *old_path, const char *new_path) {
-    char *b1, *b2 = 0;
-    int m1 = mnt, m2 = mnt;
-    int r = vfs_route(&m1, &old_path, &b1);
-    if (r == 0) r = vfs_route(&m2, &new_path, &b2);
-    if (r == 0 && m1 != m2)
-        r = -EXDEV;
-    if (r == 0) r = link_r(cap, m1, old_path, new_path);
-    route_free(b1);
-    route_free(b2);
-    return r;
+    return two_names(cap, mnt, old_path, new_path, link_r);
 }
 
 int vfs_readdir(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {
     char *b;
-    int r = vfs_route(&mnt, &path, &b);
+    int r = vfs_route(&mnt, &path, &b, DAC_R);
     if (r == 0) r = readdir_r(cap, mnt, path, index, name, size);
     route_free(b);
     return r;
@@ -1713,13 +1749,6 @@ static int dac_sticky(const struct dac_w *w) {
     if ((w->pmode & 01000) && w->c->euid != w->puid && w->c->euid != w->fuid)  /* A5 */
         return -EPERM;
     return 0;
-}
-
-/* DDR-1222 A2: snapshot create, snapshot open and trim are euid 0 only. */
-static int caller_root(void) {
-    struct cred cs;
-    cred_snap(current_thread->cred, &cs);
-    return cs.euid == 0;
 }
 
 /* A walk for a name change: 1 (no pathattr) refuses a non-root caller. */
@@ -2856,7 +2885,7 @@ int vfs_sync_all(void) {
  * mount lock, so no allocation can reuse a run while it is discarded. */
 long vfs_trim(cap_t cap, int mnt, const char *path) {
     char *b;
-    int r = vfs_route(&mnt, &path, &b);
+    int r = vfs_route(&mnt, &path, &b, DAC_W);     /* K30: 0 */
     route_free(b);
     if (r)
         return r;
@@ -2868,7 +2897,7 @@ long vfs_trim(cap_t cap, int mnt, const char *path) {
         return -ENOSYS;
     if (!cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
-    if (!caller_root())                    /* A13: delete */
+    if (!cred_is_root())                   /* DDR-1222 A2; A13: delete */
         return -EPERM;
     if (!mnt_lock_same(m, fs))
         return -EIO;
@@ -2892,7 +2921,7 @@ long vfs_snapshot(cap_t cap, int mnt, const char *path, int op, uint64_t *ids) {
     if (op != VFS_SNAP_CREATE && op != VFS_SNAP_LIST)
         return -EINVAL;
     char *b;
-    int r = vfs_route(&mnt, &path, &b);
+    int r = vfs_route(&mnt, &path, &b, op == VFS_SNAP_CREATE ? DAC_W : DAC_R);     /* K30: 0 */
     int root = r == 0 && is_mount_root(path);
     route_free(b);
     if (r)
@@ -2905,7 +2934,7 @@ long vfs_snapshot(cap_t cap, int mnt, const char *path, int op, uint64_t *ids) {
         return -ENOSYS;
     if (!cap_ok(cap, op == VFS_SNAP_CREATE ? CAP_FS_WRITE : CAP_FS_READ))
         return -EPERM;
-    if (op == VFS_SNAP_CREATE && !caller_root())   /* A11: delete */
+    if (op == VFS_SNAP_CREATE && !cred_is_root())  /* A11: delete */
         return -EPERM;
     if (!root)
         return -EINVAL;
@@ -2931,7 +2960,7 @@ static int open_snap_r(cap_t cap, int mnt, const char *path, uint64_t id,
         return -ENOSYS;
     if (!cap_ok(cap, CAP_FS_READ))
         return -EPERM;
-    if (!caller_root())                    /* A12: delete */
+    if (!cred_is_root())                   /* A12: delete */
         return -EPERM;
     /* kmalloc does not zero: both are cleared before use. */
     struct vfs_ofd *o = (struct vfs_ofd *)kmalloc(sizeof *o);
@@ -2973,7 +3002,7 @@ static int open_snap_r(cap_t cap, int mnt, const char *path, uint64_t id,
 int vfs_open_snap(cap_t cap, int mnt, const char *path, uint64_t id,
                   struct vfs_ofd **out) {
     char *b;
-    int r = vfs_route(&mnt, &path, &b);
+    int r = vfs_route(&mnt, &path, &b, DAC_R);
     if (r == 0) r = open_snap_r(cap, mnt, path, id, out);
     route_free(b);
     return r;

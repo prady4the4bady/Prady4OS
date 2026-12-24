@@ -2263,7 +2263,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
              * down REFORMATS this volume, so it waits on these before
              * umounting. 0 = that probe was never spawned. Locals, not a
              * writable global (DDR-826). */
-            uint32_t smnt_pid[13] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1225 P4b: +userns; P3: +mountns; DDR-1222 A1 item 17: +dac; DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS; P4.2: +vfs M; DDR-1213 P4.5: +VFSTEST4 */
+            uint32_t smnt_pid[14] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }; /* DDR-1225 P6a: +mac; P4b: +userns; P3: +mountns; DDR-1222 A1 item 17: +dac; DDR-1020: +actionhypo; DDR-1182: +accmode; DDR-1190 A3.17: +pcache SFS; DDR-1213 P2b: +vfs SFS; P4.2: +vfs M; DDR-1213 P4.5: +VFSTEST4 */
             if (smnt >= 0) {
                 kputs("[sfs] mounted ");
                 kputs(vfs_fs_name(smnt));
@@ -3844,6 +3844,33 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); netns probe spawned\r\n");
                         uint64_t ddl = g_ticks + 3000;       /* at most 30 s each */
                         while (sched_find_pid(npid) && g_ticks < ddl)
+                            yield();
+                    }
+                }
+                /* DDR-1225 P6a: C3.2, gate smoke-mac. One program on the SFS
+                 * disk, three times in turn: sovereign, to load the policy and
+                 * fork the arms; then twice with the grants a child never gets. */
+                if (probe_enabled("mac")) {
+                    int netallow_add(uint32_t host_be, uint16_t port);
+                    (void)netallow_add(0x7F000001u, 8007);   /* the echo server */
+                    (void)netallow_add(0x7F000001u, 53);     /* nobody answers  */
+                    for (int i = 0; i < 3; i++) {
+                        struct tcb *mc = probe_spawn("mactest", "MACTEST");
+                        if (!mc) {
+                            kputs("[user] mac probe FAILED to load\r\n");
+                            break;
+                        }
+                        smnt_pid[13] = mc->pid;       /* DDR-967 */
+                        mc->root_mnt = smnt;          /* SFS root before unblock */
+                        mc->is_sovereign = i == 0;    /* authority BEFORE the first run */
+                        if (i) {
+                            mc->is_net = mc->is_memory = 1;
+                            ipc_grant(mc);
+                        }
+                        sched_unblock(mc);
+                        kputs("[user] ELF loaded (pack); mac probe spawned\r\n");
+                        uint64_t ddl = g_ticks + 3000;       /* at most 30 s each */
+                        while (sched_find_pid(smnt_pid[13]) && g_ticks < ddl)
                             yield();
                     }
                 }

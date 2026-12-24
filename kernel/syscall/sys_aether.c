@@ -6,6 +6,7 @@
  * attempt but lets the caller survive (only resource abuse is fatal).
  */
 #include "cred.h"
+#include "mac.h"          /* DDR-1225 P6a */
 #include "syscall.h"
 #include "metric_page.h"   /* DDR-812: lockbox read */
 #include "sched.h"
@@ -467,7 +468,7 @@ void ipc_grant(struct tcb *t) {
 static long sys_ipc_send(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a3; (void)a4; (void)a5; (void)a6;
     struct tcb *t = current_thread;
-    if (!t || !t->is_ipc)
+    if (!t || !t->is_ipc || !mac_may(MAC_IPC))    /* K20 */
         return -EPERM;                        /* the door itself */
     if (a1 < 0 || a1 >= AGENT_ROSTER_N)
         return -EINVAL;
@@ -484,7 +485,7 @@ static long sys_ipc_recv(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a4; (void)a5; (void)a6;
     (void)a3;                                  /* timeout: ipc_recv's own bound (DDR-961) */
     struct tcb *t = current_thread;
-    if (!t || !t->is_ipc)
+    if (!t || !t->is_ipc || !mac_may(MAC_IPC))    /* K20 */
         return -EPERM;
     if (a1 < 0 || a1 >= AGENT_ROSTER_N)
         return -EINVAL;

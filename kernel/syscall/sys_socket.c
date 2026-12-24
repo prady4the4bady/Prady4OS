@@ -14,6 +14,7 @@
 #include "aether.h"       /* aether_audit AR_CAP_DENIED (denials are audited) */
 #include "pradyos_net.h"  /* psock_* */
 #include "cred.h"         /* DDR-1225 P4a: cred_net_ok, cred_net_add */
+#include "mac.h"          /* DDR-1225 P6a: mac_may */
 
 /* psock_state() codes (mirror the enum in lwip_port.c). */
 #define PS_CONNECTING 1
@@ -90,8 +91,10 @@ static long sys_sock_connect(long a1, long a2, long a3, long a4, long a5, long a
         return -EPERM;
     }
     /* DDR-1225 P4a: whoever made the caller's network namespace said where it
-     * may go. Ahead of the sovereign bypass too, for DDR-802's reason. */
-    if (!cred_net_ok(current_thread->cred, (uint32_t)a1, (uint16_t)a2)) {  /* Q1: 0 && */
+     * may go. Ahead of the sovereign bypass too, for DDR-802's reason. P6a: and
+     * its access profile whether it may at all. */
+    if (!cred_net_ok(current_thread->cred, (uint32_t)a1, (uint16_t)a2) ||  /* Q1: 0 && */
+        !mac_may(MAC_NET)) {                                               /* K16 */
         aether_audit(current_thread->tgid, ACTION_NET_CONNECT,
                      AETHER_DEST_ID((uint32_t)a1, (uint16_t)a2), AR_CAP_DENIED);
         return -EPERM;
@@ -319,7 +322,8 @@ static long sys_dns_resolve(long a1, long a2, long a3, long a4, long a5, long a6
         aether_audit(pid, ACTION_NET_DNS, id, AR_PRIVACY_BLOCKED);
         return -EPERM;
     }
-    if (!cred_net_ok(current_thread->cred, resolver, 53)) {   /* DDR-1225 P4a; Q2: 0 && */
+    if (!cred_net_ok(current_thread->cred, resolver, 53) ||   /* DDR-1225 P4a; Q2: 0 && */
+        !mac_may(MAC_NET)) {                      /* P6a; K17 */
         aether_audit(pid, ACTION_NET_DNS, id, AR_CAP_DENIED);
         return -EPERM;
     }

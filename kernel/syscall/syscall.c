@@ -23,6 +23,7 @@
 #include "percpu.h"       /* DDR-SMP-3a: %gs:0 probe from syscall context */
 #include "swap.h"         /* DDR-1190 A4.10: swap_wset_repay */
 #include "rgroup.h"       /* DDR-1225 P5a: rg_pay, rgroup_register */
+#include "mac.h"          /* DDR-1225 P6a: mac_register */
 
 void sys_aether_register(void);   /* kernel/syscall/sys_aether.c */
 void sys_socket_register(void);   /* kernel/syscall/sys_socket.c (ADR-027) */
@@ -272,6 +273,7 @@ void syscall_init(void) {
     sys_io_register();                   /* SYS_READ / SYS_WRITE (slice 3) */
     sys_cred_register();                 /* DDR-1222 P1a */
     rgroup_register();                   /* DDR-1225 P5a */
+    mac_register();                      /* DDR-1225 P6a */
     sys_file_register();                 /* SYS_OPEN / SYS_CLOSE / SYS_FSTAT (slice 4) */
     sys_proc_register();                 /* SYS_LSEEK / SYS_GETCWD (slice 5) */
     sys_mmap_register();                  /* SYS_MMAP / SYS_MUNMAP (slice 6) */

@@ -1,6 +1,7 @@
 /* kernel/sched.c — preemptive round-robin kernel scheduler (Phase 2c/2e). */
 #include "sched.h"
 #include "cred.h"            /* DDR-1222 P1a */
+#include "mac.h"             /* DDR-1225 P6a: signals between profiles */
 #include "mm.h"           /* DDR-1181: struct mm */
 #include "rgroup.h"       /* DDR-1225 P5a: CPU time by group */
 #include "shm.h"          /* DDR-1178 A2 */
@@ -4173,14 +4174,19 @@ int sched_signal_user_pid(uint32_t pid, int sig) {
     cred_snap(current_thread->cred, &me);
     uint64_t fl = irq_save();
     struct tcb *t = find_num_locked(pid, 1);            /* DDR-1225: the caller's number */
-    int rc = -ESRCH;
+    int rc = -ESRCH, mac = 0;
     if (t && !cred_may_signal(&me, t->cred)) {      /* A15: && 0; DDR-1222 A4 */
         rc = -EPERM;
+    } else if (t && !mac_sig_ok(mac_prof(&me), mac_prof(t->cred))) {
+        rc = -EPERM;                                /* DDR-1225 §14.3 class 3 */
+        mac = 1;
     } else if (t) {
         sig_raise(t, sig, (int32_t)ns_num(t, current_thread), SI_USER, 0);  /* DDR-1174: atomic; X10 */
         rc = 0;
     }
     irq_restore(fl);
+    if (mac)
+        mac_denied(mac_prof(&me), MAC_SIGNAL);
     return rc;
 }
 

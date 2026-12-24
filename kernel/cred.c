@@ -5,6 +5,7 @@
 #include "string.h"
 #include "errno.h"
 #include "syscall.h"     /* DDR-1225: the three numbers that stay allowed */
+#include "mac.h"         /* DDR-1225 P6a: uid 0's powers in a profile */
 
 /* DDR-1225 P2b: hostnames. g_host_lk is a leaf lock and guards every name,
  * every count and every `host` pointer: one thread can replace its process's
@@ -41,6 +42,7 @@ struct cred *cred_new_root(void) {
     c->mnt = 0;
     c->net = 0;
     c->ubase = c->ucount = 0;
+    c->prof = 0;
     return c;
 }
 
@@ -57,6 +59,7 @@ void cred_snap(struct cred *c, struct cred *out) {
     out->ns = c->ns; out->ns_kids = c->ns_kids;     /* no reference: `c` holds it */
     out->net = c->net;                               /* likewise */
     out->ubase = c->ubase; out->ucount = c->ucount;
+    out->prof = (uint8_t)mac_prof(c);
     out->host = 0; out->mnt = 0;                     /* cred_dup sets them (§8.1) */
     spin_unlock_irqrestore(&c->lk, fl);
 }
@@ -121,7 +124,7 @@ struct cred *cred_dup(struct cred *c) {
     struct cred *n = (struct cred *)kmalloc(sizeof *n);
     if (!n)
         return 0;
-    cred_snap(c, n);                     /* A8: the child gets the root cred */
+    cred_snap(c, n);                     /* A8: the child gets the root cred; K23: then prof 0 */
     cred_lock_init(n);
     n->refs = 1;
     n->ns = n->ns_kids;
@@ -155,6 +158,13 @@ void cred_put(struct cred *c) {
     kfree(c);
 }
 
+/* cred_is_root for a check and a change under c->lk. *mac: only the access
+ * profile refuses, to be recorded once the lock is free. */
+static int root_ok(const struct cred *c, int *mac) {
+    *mac = c->euid == 0 && mac_prof(c) && !mac_has(mac_prof(c), MAC_ROOT);
+    return c->euid == 0 && !*mac;
+}
+
 /* DDR-1225 §6.2, §8.2: NS_PID, a process namespace for the caller's next
  * children (only from the root namespace, once); NS_HOST, its own copy of the
  * hostname, at once; NS_NET (§10.2), an empty list of destinations, at once
@@ -179,13 +189,15 @@ int cred_unshare(struct cred *c, uint32_t flags) {
         nn->list.n = 0;                  /* nowhere */
     }
     uint64_t fl = spin_lock_irqsave(&c->lk);
-    int no = c->euid != 0 || (ns && (c->ns || c->ns_kids));     /* X7, Y5 */
+    int mac, no = !root_ok(c, &mac) || (ns && (c->ns || c->ns_kids));       /* X7, Y5 */
     no |= nn && c->net;                  /* one level (§10.2); Q6: drop this */
     if (!no && ns)
         c->ns_kids = ns;
     if (!no && nn)
         __atomic_store_n(&c->net, nn, __ATOMIC_RELEASE);
     spin_unlock_irqrestore(&c->lk, fl);
+    if (mac)
+        mac_denied(mac_prof(c), MAC_ROOT);
     r = -EPERM;
     if (no)
         goto undo;
@@ -226,9 +238,7 @@ int cred_net_add(struct cred *c, uint32_t host_be, uint16_t port) {
     struct netns *nn = __atomic_load_n(&c->net, __ATOMIC_ACQUIRE);
     if (!nn)
         return 1;
-    struct cred me;
-    cred_snap(c, &me);
-    if (me.euid != 0)                    /* Q4: 0 && */
+    if (!cred_is_root())                 /* Q4: 0 && */
         return -EPERM;
     uint64_t fl = spin_lock_irqsave(&g_host_lk);
     int full = netlist_add(&nn->list, host_be, port);
@@ -257,9 +267,7 @@ int cred_host_set(struct cred *c, const char *name, uint32_t len) {
     for (uint32_t i = 0; i < len; i++)
         if (!host_char(name[i]))         /* Y6: 0 && */
             return -EINVAL;
-    struct cred me;
-    cred_snap(c, &me);
-    if (me.euid != 0)                    /* Y4: 0 && */
+    if (!cred_is_root())                 /* Y4: 0 && */
         return -EPERM;
     uint64_t fl = spin_lock_irqsave(&g_host_lk);
     struct hostns *h = c->host ? c->host : &g_host;
@@ -306,8 +314,9 @@ static int ids_in(const struct cred *c, uint32_t *r, uint32_t *e, uint32_t *s) {
 }
 
 int cred_usermap(struct cred *c, uint32_t base, uint32_t count) {
+    int mac;
     uint64_t fl = spin_lock_irqsave(&c->lk);
-    int no = c->euid != 0;               /* in a range it never is; T8: != c->ubase */
+    int no = !root_ok(c, &mac);          /* in a range euid is never 0; T8: != c->ubase */
     if (!no) {
         c->ubase = base;
         c->ucount = count;
@@ -316,6 +325,8 @@ int cred_usermap(struct cred *c, uint32_t base, uint32_t count) {
         c->ngroups = 0;                              /* T13: keep them */
     }
     spin_unlock_irqrestore(&c->lk, fl);
+    if (mac)
+        mac_denied(mac_prof(c), MAC_ROOT);
     return no ? -EPERM : 0;
 }
 
