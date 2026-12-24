@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""DDR-1232 arms S and T, on the files.
+"""DDR-1232 arms S, T and U, on the files.
 
-usage: harden_check.py <kernel.elf> <liblwip.a>
+usage: harden_check.py <kernel.elf> <liblwip.a> <libc.a> <program.o>...
 
 S: the kernel and lwIP both contain stack canary checks. Counts the functions
 that can call __stack_chk_fail, separately for lwIP (the names its archive
 defines) and for the rest of the kernel.
 T: every indirect call and jump follows a type check on the same register,
 except jumps through a switch table in read-only data and the names in ALLOWED.
+U: musl and each given program contain canary checks. Counts the references to
+__stack_chk_fail, which the compiler makes, before the files are linked.
 Each check also has one of the two forms that cfi_target() in kernel/harden.c
 can read, so that the panic can name the target.
 
@@ -21,6 +23,8 @@ import sys
 MIN_KERNEL = 438
 MIN_LWIP = 21
 MIN_CALLS = 144
+MIN_MUSL = 9
+MIN_PROGRAMS = 22
 
 # smep_probe_jmp jumps to a user address on purpose (DDR-1040).
 ALLOWED = {'smep_probe_jmp'}
@@ -41,7 +45,11 @@ def checked(win, reg):
     return ud2_at - add_at if ok else 0
 
 
-def main(elf, lwip):
+def refs(path):
+    return run('llvm-readelf', '-rW', path).count(' __stack_chk_fail ')
+
+
+def main(elf, lwip, libc, objs):
     syms = [l.split() for l in run('llvm-nm', '--defined-only', elf).splitlines()]
     addr = {s[2]: int(s[0], 16) for s in syms if len(s) == 3}
     ro = range(addr['__text_end'], addr['__rodata_end'])
@@ -95,10 +103,16 @@ def main(elf, lwip):
         print('[harden]   without a check: ' + b)
     for b in form[:10]:
         print('[harden]   the panic cannot read: ' + b)
-    return 0 if s_ok and t_ok else 1
+    c = refs(libc)
+    per = {o.split('/')[-1][:-2]: refs(o) for o in objs}
+    u_ok = c >= MIN_MUSL and sum(per.values()) >= MIN_PROGRAMS and all(per.values())
+    print('[harden] %s U canary checks: musl=%d (at least %d) programs=%d (at least %d): %s'
+          % ('ok' if u_ok else 'FAIL', c, MIN_MUSL, sum(per.values()), MIN_PROGRAMS,
+             ' '.join('%s=%d' % e for e in per.items())))
+    return 0 if s_ok and t_ok and u_ok else 1
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 3:
+    if len(sys.argv) < 5:
         sys.exit(__doc__)
-    sys.exit(main(sys.argv[1], sys.argv[2]))
+    sys.exit(main(*sys.argv[1:4], sys.argv[4:]))

@@ -269,6 +269,8 @@ USER_RGROUP_SRC := user/rgrouptest.c     # DDR-1225 P5a: resource groups
 USER_RGROUP_ELF := build/rgrouptest.elf
 USER_ML_SRC     := user/memlimittest.c   # DDR-1225 P5b: a group's memory limit
 USER_ML_ELF     := build/memlimittest.elf
+USER_SSPT_SRC   := user/ssptest.c        # DDR-1232 P3: canaries in programs
+USER_SSPT_ELF   := build/ssptest.elf
 USER_MAC_SRC    := user/mactest.c        # DDR-1225 P6a: access profiles
 USER_MAC_ELF    := build/mactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
@@ -290,7 +292,8 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   ftrunctest=$(USER_FTRUNC_ELF) auditchaintest=$(USER_ACH_ELF) \
   dnstest1=$(USER_DNS1_ELF) dnstest2=$(USER_DNS2_ELF) dnstest3=$(USER_DNS3_ELF) \
   acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) \
-  shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF)
+  shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) \
+  ssptest=$(USER_SSPT_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -319,6 +322,8 @@ USER_C_LD      := user/user_c.ld
 USER_C_CFLAGS  := --target=x86_64-elf -ffreestanding -fno-pic -fno-pie -mcmodel=large \
   -nostdinc -nostdlib -Wall -Wextra -Werror \
   -Iuser/include -Ibuild/musl/include -I$(MUSL_DIR)/arch/x86_64 -I$(MUSL_DIR)/arch/generic -I$(MUSL_DIR)/include
+# DDR-1232 P3: the same for the programs PRADYOS ships, with stack canaries.
+USER_SHIP_CFLAGS := $(USER_C_CFLAGS) -fstack-protector-strong -mstack-protector-guard=global
 # DDR-1189 A2: the same, position-independent, for the static-PIE probes.
 USER_PIE_CFLAGS := --target=x86_64-elf -ffreestanding -fPIE -fno-asynchronous-unwind-tables \
   -nostdinc -nostdlib -Wall -Wextra -Werror \
@@ -660,23 +665,23 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	# PROC-D step 3: the first C program — compiled against the musl subset and
 	# linked with crt1.o + libc.a using the 3-segment W^X C linker script.
 	@bash tools/build/gen_nsi_header.sh   # DDR-869: NSI header, generated not copied
-	$(CC) $(USER_C_CFLAGS) -c $(USER_CMUSL_SRC) -o build/cmusl.o
+	$(CC) $(USER_SHIP_CFLAGS) -c $(USER_CMUSL_SRC) -o build/cmusl.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/cmusl.o $(MUSL_LIB) -o $(USER_CMUSL_ELF)
 	# 5d: pradyos-init (PID 1), same musl-C link recipe as cmusl.
-	$(CC) $(USER_C_CFLAGS) -c $(USER_INIT_SRC) -o build/init.o
+	$(CC) $(USER_SHIP_CFLAGS) -c $(USER_INIT_SRC) -o build/init.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/init.o $(MUSL_LIB) -o $(USER_INIT_ELF)
 	# 5e: PRISM shell, same musl-C link recipe; embedded + loaded from SFS like init.
-	$(CC) $(USER_C_CFLAGS) -c $(USER_PRISM_SRC) -o build/prism.o
+	$(CC) $(USER_SHIP_CFLAGS) -c $(USER_PRISM_SRC) -o build/prism.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/prism.o $(MUSL_LIB) -o $(USER_PRISM_ELF)
 	# L6: AETHER daemon + agent template, same musl-C link recipe; embedded below
 	# and loaded by the kernel (daemon from SFS like PRISM, agent via elf_load).
-	$(CC) $(USER_C_CFLAGS) -c $(USER_AETHERD_SRC) -o build/aether_daemon.o
+	$(CC) $(USER_SHIP_CFLAGS) -c $(USER_AETHERD_SRC) -o build/aether_daemon.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/aether_daemon.o $(MUSL_LIB) -o $(USER_AETHERD_ELF)
-	$(CC) $(USER_C_CFLAGS) $(USER_AGENT_DEFS) -c $(USER_AGENT_SRC) -o build/agent_base.o
+	$(CC) $(USER_SHIP_CFLAGS) $(USER_AGENT_DEFS) -c $(USER_AGENT_SRC) -o build/agent_base.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/agent_base.o $(MUSL_LIB) -o $(USER_AGENT_ELF)
 	$(CC) $(USER_C_CFLAGS) -c $(USER_INPUT_SRC) -o build/inputtest.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/inputtest.o $(MUSL_LIB) -o $(USER_INPUT_ELF)
-	$(CC) $(USER_C_CFLAGS) -c $(USER_COMP_SRC) -o build/compositor.o
+	$(CC) $(USER_SHIP_CFLAGS) -c $(USER_COMP_SRC) -o build/compositor.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/compositor.o $(MUSL_LIB) -o $(USER_COMP_ELF)
 	$(CC) $(USER_C_CFLAGS) -c $(USER_SURF_SRC) -o build/surfacetest.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/surfacetest.o $(MUSL_LIB) -o $(USER_SURF_ELF)
@@ -684,7 +689,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	# uses printf for its sentinels and the Inter atlas for glyphs. NOT embedded in
 	# the kernel image (no user_image.asm entry): it is spawned on demand by execve
 	# from the FAT root, so the kernel never needs its own copy.
-	$(CC) $(USER_C_CFLAGS) -c $(USER_TERM_SRC) -o build/term.o
+	$(CC) $(USER_SHIP_CFLAGS) -c $(USER_TERM_SRC) -o build/term.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/term.o $(MUSL_LIB) -o $(USER_TERM_ELF)
 	# DDR-729/730: freestanding (no musl) so each stays a few KiB inside the kernel
 	# image budget — links against user.ld's single R+X segment (no writable globals).
@@ -793,6 +798,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_RGROUP_ELF) build/rgrouptest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_ML_SRC) -o build/memlimittest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_ML_ELF) build/memlimittest.o
+	$(CC) $(USER_SHIP_CFLAGS) -c $(USER_SSPT_SRC) -o build/ssptest.o
+	$(LD) -nostdlib --strip-all -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/ssptest.o $(MUSL_LIB) -o $(USER_SSPT_ELF)
 	$(CC) $(USER_C_CFLAGS) -c $(USER_MAC_SRC) -o build/mactest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MAC_ELF) build/mactest.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
@@ -927,7 +934,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SFSROOT_ELF) build/sfsroottest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BIGWRITE_SRC) -o build/bigwritetest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_BIGWRITE_ELF) build/bigwritetest.o
-	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
+	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_SSPT_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
 	@# DDR-1215 P1: the pack and the kernel's pins come from the same ELFs, here,
 	@# so they cannot drift. The PX/PX2 packs are the gate's deliberately broken
 	@# copies (one flipped byte; one table length a sector long). All three are
@@ -1212,6 +1219,7 @@ fat-image: $(KERNEL_BIN) $(P3B_ELFS)
 	mcopy -i $(FAT_IMG) $(USER_ARGP_ELF) ::/ARGPAR.ELF
 	# DDR-1225 P5b: smoke-memlimit's probe execs its own image from here.
 	mcopy -i $(FAT_IMG) $(USER_ML_ELF) ::/MEMLIM.ELF
+	mcopy -i $(FAT_IMG) $(USER_SSPT_ELF) ::/SSPTEST.ELF
 	# DDR-1189 A1: smoke-dynlink's probe execs its own image from here.
 	mcopy -i $(FAT_IMG) $(USER_DYN_ELF) ::/DYNTEST.ELF
 	# DDR-1189 A2: arm C's static PIE and the two images it must see refused.
@@ -4705,7 +4713,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=44\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=45\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"
@@ -5550,15 +5558,22 @@ smoke-mac: $(IMG) fat-image sfs-image
 # file: the kernel and lwIP both contain the checks. C: an indirect call to a
 # function of the expected type works. D: one to another type is refused, and the
 # panic would name the target. E: so is one into the middle of a function. T, on
-# the file: no indirect call is without the check.
-HARDEN_SENT := PRADYOS_SSP_A fresh=1 nul=1 ro=1 src=tsc .\nPRADYOS_SSP_B found=1 hit=1 vec=6 who=1 .\nPRADYOS_CFI_C ok=1 .\nPRADYOS_CFI_D hit=1 vec=6 table=1 who=1 ran=0 .\nPRADYOS_CFI_E hit=1 ran=0 .
+# the file: no indirect call is without the check. F: a program gets 16 random
+# bytes, its canary comes from them, and the next program gets others. G: a
+# program that overwrote its canary is stopped, by the #GP that musl causes, and
+# does not go where the overwritten return address points. U, on the files: musl
+# and the shipped programs contain the checks.
+# The shipped programs in which some function has an array on its stack.
+HARDEN_OBJS := build/compositor.o build/prism.o build/aether_daemon.o build/agent_base.o
+HARDEN_SENT := PRADYOS_SSP_A fresh=1 nul=1 ro=1 src=tsc .\nPRADYOS_SSP_B found=1 hit=1 vec=6 who=1 .\nPRADYOS_CFI_C ok=1 .\nPRADYOS_CFI_D hit=1 vec=6 table=1 who=1 ran=0 .\nPRADYOS_CFI_E hit=1 ran=0 .\nPRADYOS_SSP_F rnd=1 set=1 new=1 .\n[trap] user \#GP general protection pid=\nPRADYOS_SSP_G ok=1 stop=1 ran=0 .
 smoke-harden: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
-	@s=0; python3 tools/ci/harden_check.py $(KERNEL_ELF) $(LWIP_LIB) || s=1; \
-	SERIAL_LOG=$(CURDIR)/build/gatelogs/harden.log KEEP_SERIAL=1 TIMEOUT_S=60 \
+	@s=0; python3 tools/ci/harden_check.py $(KERNEL_ELF) $(LWIP_LIB) $(MUSL_LIB) $(HARDEN_OBJS) || s=1; \
+	SERIAL_LOG=$(CURDIR)/build/gatelogs/harden.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=ssp \
 	EXTRA_SENTINEL="$$(printf '$(HARDEN_SENT)')" \
+	FORBIDDEN_SENTINEL="$$(printf 'ssp probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG) && [ $$s = 0 ]
-	@echo "[harden] PASS: A to E, S, T"
+	@echo "[harden] PASS: A to G, S, T, U"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable

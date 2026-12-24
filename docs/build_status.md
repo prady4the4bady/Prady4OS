@@ -9904,3 +9904,16 @@ QEMU (TCG) only, not verified on real hardware.
   indirect calls, none without a check except the one DDR-1040 needs.
 - Mutants CF1 to CF4.
 - Default kernel 1,729,168 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1232 P3: canaries in musl and the programs that ship (`c33-user`)
+
+- Every program gets 16 random bytes from the kernel (`AT_RANDOM`). musl makes
+  its canary from the first eight and its heap's check value from the others.
+  Both could be computed before.
+- musl and the seven C programs that ship are built with
+  `-fstack-protector-strong`, except the musl files that run before the canary
+  is set.
+- `smoke-harden` gains arms F, G and U; `user/ssptest.c` is the 45th program of
+  the probe pack.
+- Mutants PR1 to PR4.
+- Default kernel 1,737,360 B. QEMU (TCG) only, not verified on real hardware.

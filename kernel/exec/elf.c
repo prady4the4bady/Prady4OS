@@ -91,6 +91,7 @@ _Static_assert(sizeof(struct elf64_phdr) == 56, "Elf64_Phdr must be 56 bytes");
 #define AT_PAGESZ    6
 #define AT_BASE      7
 #define AT_ENTRY     9
+#define AT_RANDOM   25
 
 /* PT_DYNAMIC tags and relocation types P2 reads (DDR-1189 A2 P2-2). */
 #define DT_NULL      0
@@ -709,20 +710,27 @@ int elf_build_image(const void *image, uint64_t image_len, const char *name,
     }
     sp &= ~15ull;                                  /* 16-align the structure end */
 
-    /* The frame is 7 fixed slots (4 auxv + 2 terminators + argc) plus one per
+    /* DDR-1232 P3: AT_RANDOM. musl makes its canary from the first eight bytes
+     * and the value its heap checks itself with from the others. */
+    sp -= 16;
+    *(uint64_t *)(kp + sp) = aslr_random();        /* PR2: 1 */
+    *(uint64_t *)(kp + sp + 8) = aslr_random();    /* PR2: 1 */
+    const uint64_t rnd_uva = top_uva + sp;
+
+    /* The frame is 9 fixed slots (6 auxv + 2 terminators + argc) plus one per
      * string. Each is 8 bytes, so RSP lands 16-aligned only when that TOTAL is
      * EVEN -- pad one slot when it is odd. The pad goes first, at the highest
      * address, where nothing reads it.
      *
-     * The old fixed frame was 7+1+0 = 8, already even, which is why no pad ever
+     * The first fixed frame was 7+1+0 = 8, already even, which is why no pad ever
      * existed and why getting this backwards was easy: the first draft padded on
      * EVEN and shipped a misaligned stack for argc=3/envc=1 (11 slots). Nothing
      * in the assembly receiver can feel that, so `PRADYOS_ARGV_ALIGN` was added
      * to measure RSP at entry -- it read `bad`, which is how this was caught. */
     /* DDR-1189 A2 P2-4: an ET_DYN frame has 4 more auxv pairs, 8 slots, so the
-     * parity this reads is the same; an ET_EXEC frame is byte-for-byte as before. */
+     * parity this reads is the same. */
     /* A3 P3a-3: AT_BASE is one more pair (2 slots), so the parity holds. */
-    const unsigned fixed = 7u + (aux_prog ? 8u : 0u) + (interp ? 2u : 0u);
+    const unsigned fixed = 9u + (aux_prog ? 8u : 0u) + (interp ? 2u : 0u);
     if (((fixed + nargc + nenvc) & 1u) != 0u) { sp -= 8; *(uint64_t *)(kp + sp) = 0; }
 
     /* push high->low so the final (lowest) slot is argc; RSP stays 16-aligned */
@@ -730,6 +738,8 @@ int elf_build_image(const void *image, uint64_t image_len, const char *name,
     sp -= 8; *(uint64_t *)(kp + sp) = AT_NULL;     /* auxv[1].type               */
     sp -= 8; *(uint64_t *)(kp + sp) = PAGE_SIZE;   /* auxv[0].val                */
     sp -= 8; *(uint64_t *)(kp + sp) = AT_PAGESZ;   /* auxv[0].type               */
+    sp -= 8; *(uint64_t *)(kp + sp) = rnd_uva;     /* DDR-1232 P3 */
+    sp -= 8; *(uint64_t *)(kp + sp) = AT_RANDOM;   /* PR1: 1, AT_IGNORE */
     if (interp) {                                  /* A3 P3a-3: the interpreter's bias */
         sp -= 8; *(uint64_t *)(kp + sp) = ibias;
         sp -= 8; *(uint64_t *)(kp + sp) = AT_BASE;

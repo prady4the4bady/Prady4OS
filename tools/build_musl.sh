@@ -47,13 +47,19 @@ echo '#define VERSION "1.2.5"' > "$GENI/version.h"
 # --- toolchain ---------------------------------------------------------------
 CC="clang --target=x86_64-elf"
 # musl's own posture + our requirements: freestanding, no system headers, large
-# code model (user base 0x8000000000 exceeds 32-bit relocs), no stack protector.
+# code model (user base 0x8000000000 exceeds 32-bit relocs).
 # -w: musl is third-party source built with musl's own (non--Werror) warning
 # posture per ADR-023 — silence clang's defaults (e.g. -Wshift-op-parentheses,
 # which musl's style trips) rather than pollute our build output.
 CFLAGS="-std=c99 -nostdinc -ffreestanding -fno-pic -fno-pie -mcmodel=large \
   -fno-stack-protector -fexcess-precision=standard -frounding-math \
   -Wa,--noexecstack -D_XOPEN_SOURCE=700 -Os -pipe -fomit-frame-pointer -w"
+# DDR-1232 P3: stack canaries, except in the files that run before the canary is
+# set. That list is musl's own (NOSSP_OBJS in its Makefile); crt1 and
+# __set_thread_area are compiled below, without it.
+SSP="-fstack-protector-strong -mstack-protector-guard=global"
+NOSSP=" src/env/__libc_start_main.c src/env/__init_tls.c src/env/__stack_chk_fail.c \
+  src/string/memset.c src/string/memcpy.c "
 INC="-I$GENI -I$MUSL/arch/x86_64 -I$MUSL/arch/generic \
   -I$MUSL/src/include -I$MUSL/src/internal -I$MUSL/include"
 
@@ -139,7 +145,8 @@ echo "[musl] compiling ${#SRCS[@]} sources -> $LIB/libc.a"
 OBJS=()
 for s in "${SRCS[@]}"; do
   o="$OBJ/$(echo "$s" | tr '/' '_').o"
-  $CC $CFLAGS $INC -c "$MUSL/$s" -o "$o"
+  case "$NOSSP" in *" $s "*) f="" ;; *) f="$SSP" ;; esac
+  $CC $CFLAGS $f $INC -c "$MUSL/$s" -o "$o"
   OBJS+=("$o")
 done
 
