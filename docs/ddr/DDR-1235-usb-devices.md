@@ -1,6 +1,6 @@
 # DDR-1235: USB: checked descriptors, several devices, mouse, hubs, storage (C4.1)
 
-**Status:** design. P1 is specified in full. P2 to P6 fix the order and the decisions; each gets an amendment before its code.
+**Status:** design. P1 and P2 are specified in full (sections 6 and 11). P3 to P6 fix the order and the decisions; each gets an amendment before its code.
 **Checklist:** C4.1, "hubs, mouse, mass storage, descriptors hardening". Needs C1.4 (done).
 **Builds on:** DDR-1161 to DDR-1165 and DDR-1167 (xHCI bring-up and one keyboard).
 
@@ -116,17 +116,9 @@ The interval of an interrupt endpoint is delivered as the controller wants it, t
 
 The adjusted total in H3 is needed: a set that is only cut is refused by U3, before the walk, and UP1 to UP3 would never read past the end.
 
-## 7. P2 to P6, in outline
+## 7. P3 to P6, in outline
 
-**P2, device table.**
-- Up to 16 devices. Each has its own contexts and rings; memory is taken only for a device that is there.
-- Every root port is tried in turn. A device that fails is given up with one line and its slot is disabled. Its memory is given back only after the controller confirms that. If the controller does not confirm it, the memory is kept: the controller could still write to it.
-- Requests are matched to events by slot, endpoint and TRB address, under one lock.
-- One MSI-X interrupt to the boot CPU (vector 51 is free). Only that CPU takes events off the ring, as now, because `ps2kbd_feed` is safe on that CPU only. The clock tick stays as the fallback for a controller without MSI-X.
-- Limits in time, by `ktime_mono_ns`: 1 s for a request, 5 s for one device, 15 s for the whole scan.
-- STALL: Reset Endpoint and Set TR Dequeue Pointer. Time-out: Stop Endpoint first.
-- The packet size of endpoint 0 is read from the first 8 bytes and set with Evaluate Context.
-- Gate: several scripted devices in one boot, among them one that stalls and one that never answers, in front of a good keyboard.
+**P2, device table.** In full in section 11.
 
 **P3, mouse.** Boot protocol: buttons and two movements, and the wheel when a fourth byte comes. The pointer state moves out of `virtio_input.c` into one place that both drivers feed.
 
@@ -150,3 +142,83 @@ The parser is about 200 lines. On `c33-user`, the last branch below this one who
 ## 10. Stop-list check
 
 No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. The capability model does not change: USB input and disks reach programs through the calls that exist, with the rights that exist. No change to V1 scope or checklist order.
+
+## 11. Amendment 1: P2, the device table
+
+### 11.1 Two more defects
+
+11. **The boot waits for the device.** Setup runs in the PCI scan, before the scheduler, and every wait is a loop of 50,000,000 `pause`. One device that does not answer stops the whole boot for that long, for each request.
+12. **The speed is read before the port reset.** A high-speed device looks like a full-speed one until the reset is over (USB 2.0 section 7.1.7.5). QEMU shows the right speed at once, so no gate sees this.
+
+### 11.2 Decisions
+
+**V1. A thread of its own.** `xhci_init` only starts the controller. When the scheduler runs, the kernel thread `usb` sets the devices up, and later repairs what fails. Each of its waits is a sleep, so nothing else waits for a USB device. The end of the setup is one line: `[xhci] scan done used=<n> unused=<n> refused=<n> pages=<n>`; `pages` counts what the devices hold. Other CPUs print at the same time now, so the driver writes each of its lines in one piece (`kline`). The limit of 15 s for the whole scan from the outline is dropped: it protected the boot, which no longer waits, and it would have let slow devices keep a good one behind them out.
+
+**V2. The table.** 16 entries. Each connected root port in turn: reset, speed, Enable Slot, Address Device, descriptors, configuration, drivers. A device has three pages of its own (context, control ring, data) and two for each endpoint in use (ring, data). The pauses of USB 2.0 are kept, at least: 100 ms before the first port, so that devices have connected (section 7.1.7.3), 10 ms after a reset (7.1.7.5), 2 ms after the address (9.2.6.3).
+
+**V3. An event ends a request only if it names it.** A request is known by the addresses of its TRBs, up to three. An event must name the slot, the control endpoint and one of these addresses; for a command, the address. All other events are dropped. Any of the three counts, because an error is reported where it happened: a real controller names the data or the status TRB, QEMU the first one. One lock with interrupts off guards the rings, the event position and the requests.
+
+**V4. One interrupt.** MSI-X vector 51 to the boot CPU, which alone takes events off the ring, as now (`ps2kbd_feed` is safe on that CPU only). A report is copied under the lock and delivered without it. If the controller has no MSI-X, the clock tick of the boot CPU does the same work and the controller's interrupts stay off. It is one or the other, not both: a tick that also polls would hide a broken interrupt.
+
+**V5. Time.** 1 s for a request, 5 s for a device from its port reset to its last request, measured with `ktime_mono_ns`. A request that gets no answer in time ends the device. No device is tried twice.
+
+**V6. A command can be held up by a device.** Address Device waits for the device to answer SET_ADDRESS, and the device can hold that answer back for ever. A command that takes longer than 1 s is aborted (CRCR, Command Abort). When the controller confirms the stop, the command ring starts afresh: it is cleared, and the controller is given its start again. Without that a command that never ran would still be in the ring and would run later, for a device that is given up. Then the next device is tried. If it does not confirm within 1 s, the driver gives the controller up: `[xhci] FAIL controller`, nothing more is sent, all memory is kept.
+
+**V7. A STALL is an answer.** It halts the control endpoint: Reset Endpoint, then Set TR Dequeue Pointer to the place behind the request. The position must be set, because the controller stands at the failed request. Only GET_CONFIGURATION may be refused in this way; the driver does not need its answer. After any other STALL, and after any other error, the device is given up.
+
+**V8. Giving up.** One line, `[xhci] port=<n> refused reason=<r>`, then Stop Endpoint for what runs, then Disable Slot, then the port is switched off. The last step matters because the device still answers to its address, and the controller may give the same address to the next one. The pages go back only when the controller has confirmed Disable Slot. If it does not, they are kept, because the controller could still write to them. A device that no driver wants ends the same way, without the line.
+
+| Reason | Meaning |
+|---|---|
+| 1 to 10 | descriptors, section 6 |
+| 20 | no answer within 1 s |
+| 21 | STALL |
+| 22 | transfer error |
+| 23 | the port reset failed |
+| 24 | a command for the device failed or was aborted |
+| 25 | no memory, or the table is full |
+| 26 | the 5 s are over |
+
+**V9. Endpoint 0 at full speed.** Its packet size is one of four and only the device knows it. The driver starts with 8, reads 8 bytes, and sets the size from them with Evaluate Context. `usb_parse_mps0` in `usb_desc.c` checks these 8 bytes, so that still nothing outside the parser reads a descriptor. The driver prints the size from the device context, which the controller writes.
+
+**V10. All interfaces.** Each interface is offered to the drivers. P2 has one driver: a boot keyboard, class 3, subclass 1, protocol 1, with an interrupt IN endpoint. Up to two such interfaces for each device; one Configure Endpoint command for all endpoints. Each keyboard keeps its own last report. New line: `[xhci] port=<n> keyboard ep=<address>`.
+
+**V11. When the report endpoint halts.** The handler releases every key this keyboard holds, so that no Shift stays pressed, and wakes the thread. The thread does Reset Endpoint, CLEAR_FEATURE(ENDPOINT_HALT), Set TR Dequeue Pointer, and asks for the next report. After 8 halts without a good report in between the device is given up: `[xhci] port=<n> lost`. During the scan this is looked at after each port.
+
+### 11.3 Gate `smoke-usbdev`
+
+`usb_fake.py` gets more devices. `usb_gate.sh` now also waits for `[xhci] scan done` in every boot, because the setup has moved behind `NEXUS: starting scheduler`; this holds for B1 to B4 too. No device is set up after that line, so a forbidden `hid-armed` cannot come later.
+
+| Arm | Devices, in port order | Required |
+|---|---|---|
+| D1 | eight on one controller: (5) never answers; (6) stalls everything; (7) a keyboard that stalls GET_CONFIGURATION and then sends a report every 10 ms without end; (8) a keyboard that takes 20 ms for each answer; (9) two keyboards in one device at full speed that take 0.75 s for each answer; (10) a device of an unknown class, and a keyboard as second interface; (11) a keyboard at full speed with 64-byte packets; (12) a device of an unknown class only | 5: reason 20. 6: reason 21. 7, 8, 11: keyboard. 9: reason 26. 10: `no-driver` and keyboard. 11: packet size 64. `used=4 unused=1 refused=3` and the exact number of pages |
+| D2 | one keyboard on a controller without MSI and MSI-X | set up, and its fourth report arrives |
+| D3 | (5) a keyboard that holds Shift, stalls its report endpoint, and works again after CLEAR_FEATURE; (6) one that stalls it every time | 5: one key released, recovered, fourth report. 6: lost |
+| D4 | two keyboards; the driver does not tell the controller about the first Address Device command (test switch `usbcmd`) | the abort line; 5: reason 24; 6: keyboard |
+
+On today's kernel all four are red: D1 because only port 5 is tried, D2 and D3 because no such line exists, D4 because there is no abort.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| UT1 | only the first connected port is tried | D1, D3, D4 |
+| UT2 | any transfer event ends the request in flight | D1 (port 8, while port 7 sends) |
+| UT3 | no repair after a STALL on endpoint 0 | D1 (port 7) |
+| UT4 | a request may take 100 s | D1 (port 5: reason 26) |
+| UT5 | a device may take 100 s | D1 (port 9) |
+| UT6 | the interrupt handler is not registered | D1, D3, D4 |
+| UT7 | the clock tick does not poll | D2 |
+| UT8 | the pages of a device that is given up are not returned | D1 (pages) |
+| UT9 | no Evaluate Context | D1 (port 11) |
+| UT10 | only the first interface is offered | D1 (port 10) |
+| UT11 | a halted report endpoint is not repaired | D3 |
+| UT12 | no limit of 8 | D3 (port 6) |
+| UT13 | keys are not released | D3 (port 5) |
+| UT14 | after an abort the ring starts afresh, but the controller is not told | D4 (port 6) |
+
+**Not gated:** the speed after the reset (QEMU shows it before); the pauses (QEMU's devices need none); that a refused device's port is switched off (QEMU ignores that write); the memory that is kept when Disable Slot is not confirmed; a controller that does not confirm an abort. QEMU never does these things.
+
+### 11.4 Limits, in addition to section 9
+
+- A key that is held when its keyboard is pulled out stays pressed.
+- 1 s for a request is less than the 5 s that USB 2.0 section 9.2.6.1 allows at most. A device that needs longer is refused.
+- QEMU (TCG) only, not verified on real hardware.
