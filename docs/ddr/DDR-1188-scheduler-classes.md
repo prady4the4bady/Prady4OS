@@ -978,11 +978,11 @@ How many sleeps are late depends on the boot. After a late sleep the next one st
 **I24. The displaced thread pays for its time.** Found by CodeRabbit on #251, before the merge.
 1. The picker takes the ordinary thread with the smallest `dbg_vruntime`. `sched_charge_elapsed` adds the time since the thread was dispatched or last charged. The tick, `yield` and `sched_block` call it.
 2. I15's switch did not call it. The next dispatch of the displaced thread sets its start stamp again (`rq_pop`), so its time since the last charge was lost.
-3. Beside a thread that sleeps for 2 ms at a time, a busy thread is displaced about every 2 ms. Only the piece that a tick falls into was charged, and only up to the tick: about 1 ms in 10. Its `dbg_vruntime` then stays too small, and it gets more than its share against other ordinary threads.
+3. Beside a thread that sleeps for 2 ms at a time, a busy thread is displaced about every 2 ms. Only the piece that a tick falls into was charged, and only up to the tick. Its `dbg_vruntime` then stays too small, and it gets more than its share against other ordinary threads.
 
 The change: `sched_oneshot_preempt` charges the current thread before it switches. The slice still counts ticks only, so the thread keeps the rest of it (I15).
 
-The gate: in the test boot the kernel adds up, for each CPU, the cycles charged to the threads pinned to it. Both of C3's threads are. Operation 7 returns the sum as index 6. C3 compares it with the time-stamp counter over its 50 sleeps, on the same CPU. Half is the threshold: the fixed kernel should charge nearly all of the time and OS4 a tenth to a fifth.
+The gate: in the test boot the kernel adds up, for each CPU, the cycles charged to the threads pinned to it. Both of C3's threads are. Operation 7 returns the sum as index 6. C3 compares it with the time-stamp counter over its 50 sleeps, on the same CPU. Half is the threshold. Measured locally: 96 % on the fixed kernel, 28 % with OS4.
 
 Two older gaps in the same accounting, not changed here. No failure is known from either:
 - A thread that blocks through `sched_block_on` or `sched_block_timeout` is not charged for its time since the last charge.

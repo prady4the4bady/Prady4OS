@@ -735,8 +735,8 @@ static long arm_g(void) {
  * its sleeper awake already. When the tick timeout behind the one-shot comes
  * before the deadline, that happens to 10 or more of the 50. `paid_ok`: at
  * least half of the time was charged to one of the two threads. A spinner that
- * is displaced without a charge pays only for what a tick finds it doing, a
- * tenth to a fifth of the time. */
+ * is displaced without a charge pays only for what a tick finds it doing: 28 %
+ * of the time when measured. */
 #define C3_TICK  5
 #define C3_PAID  50
 struct c3_state { volatile long pinned, ready, stop, done; volatile uint64_t n; };
