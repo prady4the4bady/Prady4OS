@@ -39,6 +39,10 @@ SECTIONS
     }
     .rodata : AT(ADDR(.rodata) - KERNEL_VBASE + KERNEL_LMA) {
         *(.rodata .rodata.*)
+        . = ALIGN(4);
+        __kcfi_traps = .;          /* DDR-1232 P2: where a failed call check stops */
+        KEEP(*(.kcfi_traps))
+        __kcfi_traps_end = .;
         . = ALIGN(4096);
         __rodata_end = .;
     }

@@ -9894,3 +9894,13 @@ QEMU (TCG) only, not verified on real hardware.
   call checks.
 - No new gate and no new mutant: each program is run by its own gate, and K1 to
   K4 cover the loader. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1232 P2: a type check before every indirect call (`c33-cfi`)
+
+- The kernel and lwIP are built with `-fsanitize=kcfi`. A call through a
+  pointer to a function of another type, or into the middle of one, stops with
+  a panic that names the target.
+- `smoke-harden` gains arms C, D, E and T. T reads the built file: 160 checked
+  indirect calls, none without a check except the one DDR-1040 needs.
+- Mutants CF1 to CF4.
+- Default kernel 1,729,168 B. QEMU (TCG) only, not verified on real hardware.

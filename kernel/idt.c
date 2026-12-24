@@ -1152,7 +1152,7 @@ void isr_dispatch(struct regs *r) {
     }
 
     if (r->vector == 6 && (r->cs & 3) == 0)
-        harden_report(r->rip, r->rdi);      /* DDR-1232: one of the kernel's own checks? */
+        harden_report(r);                   /* DDR-1232: one of the kernel's own checks? */
 
     g_panic_stage = 3;                      /* exception identified */
     dump_line("RIP=", kaslr_unslide(r->rip));   /* DDR-1179 A2: link-time, for sym_at.sh */

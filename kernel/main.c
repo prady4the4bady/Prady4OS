@@ -5484,7 +5484,7 @@ __attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
     smep_selftest();                     /* DDR-1040: SMEP enable + ENFORCEMENT proof */
     smap_selftest();                     /* DDR-1041: SMAP enforcement + shielded path */
     wp_selftest();                       /* DDR-1126: CR0.WP actually REFUSES a ring-0 write */
-    harden_selftest();                   /* DDR-1232: an overwritten stack canary is caught */
+    harden_selftest();                   /* DDR-1232: canaries and call checks stop what they should */
 
     vdso_init();                         /* IMP-C: shared clock page (PIT advances it) */
     metric_page_init();                  /* F#68/DDR-795: sealed objective-function root */

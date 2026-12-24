@@ -365,7 +365,7 @@ KINCLUDES   := -Ikernel -Ikernel/mm -Ikernel/proc -Ikernel/ipc -Ikernel/syscall 
                -Ikernel/fs/ext4 -Ikernel/exec -Ikernel/include -Ikernel/arch/x86_64 -Ikernel/vdso -Ikernel/aether -Ikernel/apic
 KCFLAGS     := --target=$(X64_TRIPLE) -ffreestanding -fno-pic -fno-pie \
                -mcmodel=kernel -mno-red-zone -mgeneral-regs-only \
-               -fstack-protector-strong -mstack-protector-guard=global -fno-omit-frame-pointer \
+               -fstack-protector-strong -mstack-protector-guard=global -fsanitize=kcfi -fno-omit-frame-pointer \
                -nostdlib -Wall -Wextra -Werror $(KINCLUDES)
 # KASAN-style hardening (IMP-B): default ON. Poisons every freed PMM frame and
 # arms an 8-byte slab canary checked on each kmalloc, so all gates double as
@@ -5547,15 +5547,18 @@ smoke-mac: $(IMG) fat-image sfs-image
 # DDR-1232: smoke-harden. A: the value every stack canary is compared with was
 # drawn at this boot, holds a zero byte and is read-only. B: a function that
 # overwrote its canary does not return, and the panic would name it. S, on the
-# file: the kernel and lwIP both contain the checks.
-HARDEN_SENT := PRADYOS_SSP_A fresh=1 nul=1 ro=1 src=tsc .\nPRADYOS_SSP_B found=1 hit=1 vec=6 who=1 .
+# file: the kernel and lwIP both contain the checks. C: an indirect call to a
+# function of the expected type works. D: one to another type is refused, and the
+# panic would name the target. E: so is one into the middle of a function. T, on
+# the file: no indirect call is without the check.
+HARDEN_SENT := PRADYOS_SSP_A fresh=1 nul=1 ro=1 src=tsc .\nPRADYOS_SSP_B found=1 hit=1 vec=6 who=1 .\nPRADYOS_CFI_C ok=1 .\nPRADYOS_CFI_D hit=1 vec=6 table=1 who=1 ran=0 .\nPRADYOS_CFI_E hit=1 ran=0 .
 smoke-harden: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	@s=0; python3 tools/ci/harden_check.py $(KERNEL_ELF) $(LWIP_LIB) || s=1; \
 	SERIAL_LOG=$(CURDIR)/build/gatelogs/harden.log KEEP_SERIAL=1 TIMEOUT_S=60 \
 	EXTRA_SENTINEL="$$(printf '$(HARDEN_SENT)')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG) && [ $$s = 0 ]
-	@echo "[harden] PASS: A, B, S"
+	@echo "[harden] PASS: A to E, S, T"
 
 # DDR-1037: POSIX poll(). The sentinel list asserts VALUES, not presence:
 #   EMPTY n=0        -- an empty pipe is not readable
