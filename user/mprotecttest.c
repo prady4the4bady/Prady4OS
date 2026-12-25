@@ -22,11 +22,10 @@
  *
  * WHY THE ORDER IS mprotect-THEN-fork, AND WHY THAT IS NOT ACCIDENTAL. fork
  * marks a page copy-on-write ONLY IF IT IS WRITABLE (vmm_cow.c:87-92); a
- * read-only page is shared verbatim with no COW tag. Had this probe forked
- * first and protected afterwards, the child's store would have hit
- * vmm_cow_fault, been copied, and SUCCEEDED -- arm B would report "enforced"
- * on a kernel with no enforcement at all. Protecting first is what makes the
- * fault a genuine protection violation.
+ * read-only page is shared verbatim with no COW tag. Until DDR-1228, a page
+ * that was forked first and protected afterwards let the child's store go
+ * through: vmm_cow_fault copied the page and made it writable. smoke-cowpages
+ * arms P and Q check that order now; this probe keeps the other one.
  *
  * ARMS F, G, H (DDR-1202, #112) -- ADDING WRITE MUST NOT REACH ANOTHER PROCESS.
  *
@@ -170,7 +169,7 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
      *
      * `q` was writable across the fork, so fork downgraded it to read-only and
      * tagged it COW in both address spaces (vmm_cow.c:87-92). Removing write
-     * from a COW page is harmless and allowed; ADDING write is refused, because
+     * from a COW page is allowed (DDR-1228 D2); ADDING write is refused, because
      * the hardware RO bit is copy-on-write's trigger (DDR-1031 §3b).
      *
      * So the two calls below discriminate exactly the bit this arm exists for:

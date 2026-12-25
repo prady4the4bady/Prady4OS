@@ -47,6 +47,10 @@
  * carries it (vmm_cow_fault, vmm_protect_range, map_core); the fork walk
  * does not copy it to the child (POSIX: locks are not inherited). */
 #define PTE_SW_LOCKED (1ull << 55)
+/* DDR-1228 D2: bit 56, only together with PTE_SW_COW: mprotect took write away
+ * from a page still shared after fork, so vmm_cow_fault must not give it back.
+ * Set by vmm_protect_range; carried by map_core and the fork walk. */
+#define PTE_SW_NOWRITE (1ull << 56)
 
 /* User virtual range = PML4 slot 1 = [512 GiB, 1 TiB) (ADR-021). The ELF loader
  * mirrors these as its own USER_MIN/USER_MAX; any user pointer the kernel copies
