@@ -622,7 +622,7 @@ Ten findings: four Major, six Minor. Each was checked against the code. Seven ar
 
 **Answered and left.**
 
-9. **Names longer than 15 bytes are missing from `getdents`.** True, and not new: `ext4_readdir` has skipped them since the read-only driver, because `fs_list` in `kernel/main.c` passes a 16-byte buffer through the VFS. Widening it changes the VFS readdir contract for every driver. Recorded as a limit; not changed in P2b.
+9. **Names longer than 15 bytes are missing from `getdents`.** True, and not new: `ext4_readdir` has skipped them since the read-only driver, because `fs_list` in `kernel/main.c` passes a 16-byte buffer through the VFS. Widening it changes the VFS readdir contract for every driver. Recorded as a limit; not changed in P2b. (Repaired by DDR-1237.)
 10. **`sys_open` and `sys_unlink` turn backend errors into `ENOENT`.** True for every driver, and older than P2b. Changing the syscall boundary changes what existing gates see. Recorded as a limit; not changed here.
 
 **Not gated.** Fixes 1, 2, 4, 5 and 6 need an uninitialised extent or an xattr block on a file the guest holds open, or a read error at a chosen block, and there is no fault injection on the virtio-blk path (the same gap as §15.8 item 1). Fix 3 needs a second image without `filetype`. Fix 7 changes a value no arm reads. These join §15.6's not-gated list. Fix 8 makes two existing checks stricter; it adds no arm, so it needs no mutant.
