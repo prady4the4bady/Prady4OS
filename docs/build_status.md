@@ -9671,3 +9671,21 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` stays at 1,868,368 B; no warnings.
 - Not gated: three smaller holes in the same instructions, which the same
   change closes (I28, I32). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1237: long names in directory listings
+
+- **The defect.** The kernel lists `/` and `/DOCS` of the boot disk at every
+  boot, with 16 bytes for each name. A longer name overwrote the kernel's stack.
+  With 200 characters the kernel jumped to `0x746361726168632D`, which is the
+  text `-charact` from the file name. PRADYOS writes no such names on FAT32; the
+  disk has to come from another system.
+- **Fix.** Every kernel caller of `vfs_readdir` passes `VFS_NAME_MAX + 1` (256)
+  bytes, and the compiler refuses a smaller array.
+- ext4 now lists names of every length. It left out those over 15 characters
+  because of the same buffer.
+- ext4 no longer believes the name length of a damaged directory record. The
+  listing could show up to 11 bytes of the memory page behind the block.
+- `smoke-fs` and `smoke-fs-ext4` have a long name on their own copy of the disk,
+  `smoke-fs-ext4` also a damaged record. Mutants LN1 to LN3.
+- `kernel.bin` stays at 1,868,368 B; no warnings. QEMU (TCG) only, not verified
+  on real hardware.
