@@ -119,7 +119,7 @@ Mutants. FT0 is the driver as it was. The host arms are measured; the K arms are
 | FT6 | only the first copy of the FAT is written | F2, F3, F4, F13, F14 | |
 | FT7 | `SYS_GETDENTS` returns 0 for every error | | K1 |
 
-The gate runs the host arms first and stops when one is red. For a mutant that is red on both sides I therefore also run the boot alone.
+A red host arm does not stop the boot, so one run of the gate shows both sides.
 
 The arms on the build host take seconds, so I also remove the other rules there one at a time (section 5).
 
