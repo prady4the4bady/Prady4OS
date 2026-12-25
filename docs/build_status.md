@@ -9631,6 +9631,132 @@ QEMU (TCG) only, not verified on real hardware.
   disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
   hardware.
 
+## 2026-12-23 — DDR-1226: SFS refuses to move a directory into itself
+
+- Before: `rename("/d", "/d/x")` on SFS returned 0 and `/d` was gone with
+  everything in it: one commit wrote the new name inside the directory and
+  removed its only link to the root. PRISM's `mv docs docs/old` did this on any
+  SFS root. FAT32 and ext4 were not affected (both refuse directory renames).
+- `sfs_rename` now returns `-EINVAL` when the new path goes through the old one,
+  before anything is written.
+- Arm D5S in `smoke-vfs` (SFS volume). On the unfixed code it printed
+  `self=0 deep=-2 keep=0 mv=0`; expected `self=-22 deep=-22 keep=1 mv=1`.
+  Mutants R1 to R3.
+- A volume already damaged this way is not repaired. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-24 — DDR-1200 A4: the RCU test sets a deadline only when its waiters exist
+
+- **Bug in the test, not in the kernel:** `smoke-rcu` arms RE (b), (d) and (f)
+  set one deadline and then created their 80, 33 or 64 threads. On a slow
+  runner all 64 of (f) started after it, and the arm gave up in its setup
+  (`aborted=6`, run 51365252379).
+- **Fix:** the threads are created first and report that they run; then all of
+  them get one deadline, as far ahead as before. If one never runs, the arm
+  aborts as before. No asserted field or bound changes.
+- The shipped kernel is the same file, byte for byte: `kernel.bin` 1,860,176 B,
+  sha256 `2743eb5dff72…` before and after. The test exists only in the
+  `RCU_TORTURE=1` build.
+- Local: `smoke-rcu` passes. U8 (a per-sweep cap of 32) runs again in CI,
+  because its arm is one of the three.
+
+## 2026-12-23 — DDR-1227: `SIGKILL` ends a process inside its own signal handler
+
+- **Bug:** `signal_deliver` (`kernel/proc/signal.c`) returned before it looked
+  at pending signals while a handler of the thread ran. A handler that spun, or
+  slept in a loop, made its process unkillable: by `SYS_KILL`, by the
+  sovereign's kill switch for agents, by a rollback, and when another thread
+  ended the process.
+- **Fix:** `SIGKILL` is looked for first, before the running-handler check and
+  before any lower signal number. Every other signal still waits for the
+  handler.
+- `smoke-sigsem` gets two arms:
+  - G: a child inside its handler ends after `SIGKILL`, once spinning in ring 3
+    and once sleeping in a loop. Unfixed kernel: `spin=0 sleep=0`; fixed:
+    `spin=1 sleep=1`.
+  - H: `SIGUSR2` raised inside `SIGUSR1`'s handler runs only after it
+    (`nest=0 after=1`).
+- Mutants KH1 (the running-handler check first again) and KH2 (that check
+  removed).
+- Local: `smoke-sigsem`, `smoke-shell`, `smoke-rollback` and `smoke-thread`
+  pass; no warnings; `kernel.bin` 1,864,272 B (was 1,860,176 B: the code
+  crossed a 4 KiB page).
+- Not gated: each sender of `SIGKILL` by itself, and `SIGKILL` pending together
+  with a lower-numbered signal that has a handler. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-24 — DDR-1188 A11: a short sleep on a busy CPU ends on time
+
+- Before: a sleep that ends before the next tick is ended by a one-shot timer,
+  and its thread was only put into the run queue. When another thread was
+  running on that CPU, the sleeper waited for that thread's slice, 10 to 20 ms.
+  This is the mechanism behind arm C's `early_ok=0` failures of
+  `smoke-schedclass` (blocker record #45 7871541853).
+- Now the one-shot's interrupt runs the scheduler when the thread it woke waits
+  for this CPU and the running thread is of the ordinary class. A real-time,
+  deadline or boosted thread keeps the CPU, as before.
+- A second cause, found when mutant OS2 survived in CI: the tick timeout that
+  backs the one-shot up could fire before the deadline. The sleeper was then
+  awake and queued, and the one-shot asked for no switch. That timeout is now
+  one tick longer. Locally 49 and 50 of 50 sleeps beside a busy thread are on
+  time, 32 and 38 without it.
+- The displaced thread is charged for its time before the switch (found by
+  CodeRabbit on #251). Without that, a busy thread beside a short sleeper was
+  charged only for what a tick found it doing, and got more than its share.
+- New arms in `smoke-schedclass`: C3 (2 ms sleeps beside a spinning thread; on
+  the unfixed kernel 0 of 50 were on time; at least half of the time must be
+  charged) and C4 (a spinning FIFO thread is
+  interrupted neither for an ordinary thread nor for another FIFO thread of its
+  own priority; it runs until five spins had a one-shot wake). Three counters per
+  CPU, readable only in the test boot, support them. Mutants OS1 to OS4.
+- Arm C itself, its threshold and every other arm are unchanged.
+- A sleep that ends on the tick itself still waits for the slice, and so does
+  one on a CPU with several busy threads. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-25 — DDR-1236 P1: FAT32 on a disk that fails or is damaged
+
+- The driver of the boot volume believed every read and every number on the
+  disk. After a failed read it returned the sector read before as the file's
+  data (41 of 60 cases, no error), or wrote that old sector over other files'
+  cluster lists. A circular list never ended. A write past the end showed a
+  deleted file's bytes.
+- `kernel/fs/fat32/fat32.c` is rewritten. Every access is checked, every cluster
+  number is compared with the volume, and every walk ends. A failed access and a
+  damaged list are both `-EIO`. Section 3 of the record has the order of the
+  writes, and what is put back when one of them fails.
+- The last page of a 4 MB file takes 8 accesses to the disk, before 16,000.
+  Listing 1,000 files takes 2,003, before 36,239.
+- `SYS_GETDENTS` returns `-EIO` for a directory that cannot be read. Before, it
+  looked like the end of the directory.
+- New gate `smoke-fat32` (shard 9): sixteen arms on the build host with the
+  kernel's own source file and the sanitizers, `fsck.fat` on the volumes they
+  leave, and a boot with a damaged volume and one unreadable sector (K1 to K4).
+  The old driver is red on all sixteen. Mutants FT0 to FT7.
+- `kernel.bin` stays at 1,868,368 B; no warnings.
+- Not changed yet: a long name that does not exist can open the file whose 8.3
+  name it is cut to (P2). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1236 P2: FAT32 names
+
+- A name that does not exist could open another file: `/document-old.txt` was cut
+  to 8 + 3 characters and opened `DOCUMENT.TXT`, and deleting it deleted that
+  file. Now a name in a path has to be equal to the whole long or the whole 8.3
+  name.
+- Names of up to 255 characters are written as they are, with an 8.3 name for
+  old programs that no other file of the directory has (`REPORT~1.TXT`). Before,
+  the driver cut them without a message.
+- A long name counts only if all its parts are there, in order, and belong to the
+  file. It appears with one sector write. Deleting or moving a file takes its
+  parts along; parts that belong to no file are free room.
+- Names beyond ASCII are shown in UTF-8 and can be opened, replaced and deleted.
+  They cannot be created (section 7.3).
+- `smoke-fat32`: six more arms on the build host (F17 to F22), long names in the
+  arms with failing disks, and two more in the boot (K5, K6). `mdir` and
+  `fsck.fat` read what the driver wrote. Mutants FN0 to FN3.
+- `kernel.bin` 1,880,656 B, 12,288 B more than P1; no warnings. QEMU (TCG) only,
+  not verified on real hardware.
+
 ## 2026-12-24 — DDR-1229: each `execve` has its own argument buffer
 
 - `sys_execve` kept the arguments and the environment in one static buffer for

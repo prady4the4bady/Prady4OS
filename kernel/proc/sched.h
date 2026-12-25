@@ -394,6 +394,7 @@ int  psi_read(long res, long cpu);
 extern volatile uint32_t g_nohz;
 int  sched_iso_set(int cpu, int on);
 uint64_t sched_nohz_stat(int cpu, int which);   /* 1 stops, 2 refused, 3 found work */
+uint64_t sched_charged(int cpu);                /* A11 I24: cycles charged to its pinned threads */
 int  sched_setsched_self(uint32_t policy, uint32_t prio, uint64_t runtime_ns,
                          uint64_t period_ns);   /* A5 D5: -EBUSY on admission */
 /* S3: kernel-only grant of RES_SCHED with `rights`. -EPERM for an agent. */
@@ -505,7 +506,8 @@ void        sched_steal_counts(uint64_t *local, uint64_t *remote);
  * accounting. Probe-gated; never called on a default boot. */
 void        sched_trace_dump(void);
 
-void        sched_unblock(struct tcb *t);                       /* mark a blocked thread ready */
+int         sched_unblock(struct tcb *t);   /* mark a blocked thread ready; 1 = it waits for this CPU (A11) */
+void        sched_oneshot_preempt(void);    /* DDR-1188 A11: from the timer vector */
 struct tcb *sched_find_pid(uint32_t pid);                       /* DDR-837: live thread by pid, or NULL */
 
 /* DDR-1159 (Fix 3): find a live USER thread by pid and act on it ENTIRELY under

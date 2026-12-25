@@ -449,7 +449,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-usbhub smoke-usbstorage smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
+.PHONY: smoke-fat32 smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-usbhub smoke-usbstorage smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -2245,6 +2245,48 @@ smoke-fat32-multicluster: $(IMG) fat-image sfs-image
 	    exit 1; \
 	  fi; \
 	  echo "[smoke] fat32-multicluster: 65536 B / 128 clusters verified, 6 straddles, arm C execve OK ($$n/2 MUSL_OK)"
+
+# DDR-1236: the FAT32 driver on failing disks and damaged volumes.
+#
+# First on the build host, against a disk in memory (tools/ci/fat32_test.c, arms F1
+# to F22), with fsck.fat over the volumes that arms F13 and F18 leave, and mdir over
+# F18's names. Then on the kernel: a copy of the test image with damaged files in
+# /BAD, and QEMU's blkdebug failing every read of one sector (arms K1 to K6 of
+# user/fat32mctest.c); mdir looks at K5's names afterwards. A red host arm does not
+# stop the boot, so that one run shows both.
+FAT32_BAD := build/fat32bad.img
+FAT32_INC := $(foreach d,kernel kernel/mm kernel/proc kernel/drivers/rtc kernel/drivers/blk \
+             kernel/fs/vfs kernel/fs/fat32 kernel/include kernel/ipc,-iquote $(d))
+FAT32_SENT := PRADYOS_FAT32_K1 open=-2 list=-5\nPRADYOS_FAT32_K2 read=-5\nPRADYOS_FAT32_K3 before=4096 at=-5 after=4096\nPRADYOS_FAT32_K4 old=0 right=13 fsync=0\nPRADYOS_FAT32_K5 listed=2 opened=4 old=-2\nPRADYOS_FAT32_K6 open=-2 delete=-2 still=1
+FAT32_LONG := Notes of the year 2026, all of them, in the order in which they were written, with a list at the end.txt
+smoke-fat32: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	cc -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all $(FAT32_INC) \
+	    -o build/fat32_test tools/ci/fat32_test.c kernel/fs/fat32/fat32.c
+	cp $(FAT_IMG) $(FAT32_BAD)
+	mmd -i $(FAT32_BAD) ::/BAD ::/BAD/LOOP ::/BAD/NAMES
+	printf 'far away' > build/far.txt
+	mcopy -i $(FAT32_BAD) build/far.txt ::/BAD/FAR.BIN
+	mcopy -i $(FAT32_BAD) build/bigpat.bin ::/BAD/SECTOR.BIN
+	python3 tools/ci/fat32_bad.py $(FAT32_BAD) build/fat32bad.rules
+	@s=0; ASAN_OPTIONS=detect_leaks=0 timeout 300 build/fat32_test build || s=1; \
+	for k in 1 2 8 names; do \
+	    fsck.fat -n build/fat32-$$k.img > build/gatelogs/fsck-$$k.log 2>&1 || { \
+	        echo "[fat32] FAIL fsck.fat, volume $$k:"; cat build/gatelogs/fsck-$$k.log; s=1; }; \
+	done; \
+	mdir -b -i build/fat32-names.img ::/ 2>&1 | LC_ALL=C sort > build/gatelogs/mdir-names.txt; \
+	LC_ALL=C sort build/fat32-names.txt | cmp - build/gatelogs/mdir-names.txt || { \
+	    echo "[fat32] FAIL mdir lists other names than F18 has written"; s=1; }; \
+	SERIAL_LOG=$(CURDIR)/build/gatelogs/fat32.log KEEP_SERIAL=1 TIMEOUT_S=90 QEMU_PROBES=fat32mc \
+	QEMU_FAT_IMG=$(FAT32_BAD) QEMU_FAT_RULES=build/fat32bad.rules \
+	EXTRA_SENTINEL="$$(printf '$(FAT32_SENT)')" \
+	FORBIDDEN_SENTINEL="FAT32MC FAIL" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG) || s=1; \
+	printf '::/BAD/NAMES/%s\n' 'Notes of 2025.txt' '$(FAT32_LONG)' > build/k5.txt; \
+	mdir -b -i $(FAT32_BAD) ::/BAD/NAMES 2>&1 | cmp - build/k5.txt || { \
+	    echo "[fat32] FAIL mdir shows other names than K5 has written:"; mdir -i $(FAT32_BAD) ::/BAD/NAMES; s=1; }; \
+	[ $$s = 0 ]
+	@echo "[fat32] PASS: F1 to F22 on the host, K1 to K6 on the kernel"
 
 # DDR-958: fat32_rename, driven through PRISM's `mv` builtin.
 #
@@ -5570,7 +5612,7 @@ smoke-pagecache: $(IMG) fat-image sfs-image
 # not a stale copy's 0); O4 a forked child's close leaves the parent's
 # description usable. Mutants V1 (fork copies), V2 (dup2 copies), V3 (the
 # first close frees) each turn their own arm red.
-VFS_SENT := PRADYOS_VFS_M1 ok=1 sfs=1 fat=1\nPRADYOS_VFS_M2 r=-18 kept=1\nPRADYOS_VFS_M3 ok=1 up=1 over=1\nPRADYOS_VFS_M3B up2=1\nPRADYOS_VFS_M3C dbl=1 hops=1\nPRADYOS_VFS_M5 r=-2\nPRADYOS_VFS_W5 r=-30\nPRADYOS_VFS_O1 off1=2 off2=2 len=2\nPRADYOS_VFS_O1D ab\nPRADYOS_VFS_O2 off=2 len=2 saw=1\nPRADYOS_VFS_O2D cp\nPRADYOS_VFS_O3 seek=0 got=100 same=1\nPRADYOS_VFS_O4 st=0 seek=0 rd=3 same=1\nPRADYOS_VFS_O4W wr=1 close=0\nPRADYOS_VFS_I1 unlink=0 got=8192 same=1\nPRADYOS_VFS_I2F unlink=0 old=1 new=1\nPRADYOS_VFS_I3 used=16 held=1 same=1\nPRADYOS_VFS_I4 grow=4096 got=4 same=1\nPRADYOS_VFS_I4B trunc=0 got=8 same=1\nPRADYOS_VFS_I7 size1=0 size2=0 rd=0\nPRADYOS_VFS_I11 got=8192 same=1 used=16\nPRADYOS_VFS_I13 rename=0 fd=1 b=1 a=1\nPRADYOS_VFS_I14 dirty0=1 dirty1=1 got=8192 same=1\nPRADYOS_VFS_D1 ok=1 bad=0\nPRADYOS_VFS_D2 miss=1 made=1 open=1\nPRADYOS_VFS_D3 rename=0 held=1 a=1\nPRADYOS_VFS_L4 r=-1 .\nPRADYOS_VFS_FL1F ex=-11 sh=-11 after=0\nPRADYOS_VFS_W4 r=-1 mode=0100644\nPRADYOS_VFS_DONE\nPRADYOS_VFS_I1B unlink=0 got=16384 same=1\nPRADYOS_VFS_I2S unlink=0 old=1 new=1\nPRADYOS_VFS_I5 size1=0 size2=0 rd=0\nPRADYOS_VFS_I6 ok=1 bad=0\nPRADYOS_VFS_D1S ok=1 bad=0\nPRADYOS_VFS_D2S miss=1 made=1 open=1\nPRADYOS_VFS_D3S rename=0 held=1 a=1\nPRADYOS_VFS_M4 r=-2\nPRADYOS_VFS_D4S r=-17 keep=1\nPRADYOS_VFS_L1 link=0 na=2 nb=2 same=1 .\nPRADYOS_VFS_L2 unlink=0 rd=1 n=1 .\nPRADYOS_VFS_L3 unlink=0 freed=1 .\nPRADYOS_VFS_L5 miss=1 link=0 open=1 .\nPRADYOS_VFS_L6 size=0 n=2 .\nPRADYOS_VFS_L7 got=1 .\nPRADYOS_VFS_L8 n=1 freed=1 .\nPRADYOS_VFS_L9 rename=0 a=1 b=1 n=2 .\nPRADYOS_VFS_FL1 ex=-11 sh=-11 after=0\nPRADYOS_VFS_FL2 sh1=0 sh2=0 ex=-11\nPRADYOS_VFS_FL3 un=0 other=0\nPRADYOS_VFS_FL4 other=0\nPRADYOS_VFS_FL5 woke=1\nPRADYOS_VFS_FL6 mid=-11 tail=0 gl=1\nPRADYOS_VFS_FL7 child=0\nPRADYOS_VFS_FL8 hole=0 left=-11 right=-11\nPRADYOS_VFS_FL9 dl=-35\nPRADYOS_VFS_FL10 after=0\nPRADYOS_VFS_FL11 r=-4\nPRADYOS_VFS_FL12 fl=0 px=0\nPRADYOS_VFS_FL13 child=-11 thr=0\nPRADYOS_VFS_FL14 got=0\nPRADYOS_VFS_FL15 held=-11 after=0\nPRADYOS_VFS_FL16 dl1=-35 dl2=-35 .\nPRADYOS_VFS_W1 mode=0100644 uid=0 gid=0\nPRADYOS_VFS_W2 r=0 mode=0100600\nPRADYOS_VFS_SFS_DONE
+VFS_SENT := PRADYOS_VFS_M1 ok=1 sfs=1 fat=1\nPRADYOS_VFS_M2 r=-18 kept=1\nPRADYOS_VFS_M3 ok=1 up=1 over=1\nPRADYOS_VFS_M3B up2=1\nPRADYOS_VFS_M3C dbl=1 hops=1\nPRADYOS_VFS_M5 r=-2\nPRADYOS_VFS_W5 r=-30\nPRADYOS_VFS_O1 off1=2 off2=2 len=2\nPRADYOS_VFS_O1D ab\nPRADYOS_VFS_O2 off=2 len=2 saw=1\nPRADYOS_VFS_O2D cp\nPRADYOS_VFS_O3 seek=0 got=100 same=1\nPRADYOS_VFS_O4 st=0 seek=0 rd=3 same=1\nPRADYOS_VFS_O4W wr=1 close=0\nPRADYOS_VFS_I1 unlink=0 got=8192 same=1\nPRADYOS_VFS_I2F unlink=0 old=1 new=1\nPRADYOS_VFS_I3 used=16 held=1 same=1\nPRADYOS_VFS_I4 grow=4096 got=4 same=1\nPRADYOS_VFS_I4B trunc=0 got=8 same=1\nPRADYOS_VFS_I7 size1=0 size2=0 rd=0\nPRADYOS_VFS_I11 got=8192 same=1 used=16\nPRADYOS_VFS_I13 rename=0 fd=1 b=1 a=1\nPRADYOS_VFS_I14 dirty0=1 dirty1=1 got=8192 same=1\nPRADYOS_VFS_D1 ok=1 bad=0\nPRADYOS_VFS_D2 miss=1 made=1 open=1\nPRADYOS_VFS_D3 rename=0 held=1 a=1\nPRADYOS_VFS_L4 r=-1 .\nPRADYOS_VFS_FL1F ex=-11 sh=-11 after=0\nPRADYOS_VFS_W4 r=-1 mode=0100644\nPRADYOS_VFS_DONE\nPRADYOS_VFS_I1B unlink=0 got=16384 same=1\nPRADYOS_VFS_I2S unlink=0 old=1 new=1\nPRADYOS_VFS_I5 size1=0 size2=0 rd=0\nPRADYOS_VFS_I6 ok=1 bad=0\nPRADYOS_VFS_D1S ok=1 bad=0\nPRADYOS_VFS_D2S miss=1 made=1 open=1\nPRADYOS_VFS_D3S rename=0 held=1 a=1\nPRADYOS_VFS_M4 r=-2\nPRADYOS_VFS_D4S r=-17 keep=1\nPRADYOS_VFS_D5S self=-22 deep=-22 keep=1 mv=1\nPRADYOS_VFS_L1 link=0 na=2 nb=2 same=1 .\nPRADYOS_VFS_L2 unlink=0 rd=1 n=1 .\nPRADYOS_VFS_L3 unlink=0 freed=1 .\nPRADYOS_VFS_L5 miss=1 link=0 open=1 .\nPRADYOS_VFS_L6 size=0 n=2 .\nPRADYOS_VFS_L7 got=1 .\nPRADYOS_VFS_L8 n=1 freed=1 .\nPRADYOS_VFS_L9 rename=0 a=1 b=1 n=2 .\nPRADYOS_VFS_FL1 ex=-11 sh=-11 after=0\nPRADYOS_VFS_FL2 sh1=0 sh2=0 ex=-11\nPRADYOS_VFS_FL3 un=0 other=0\nPRADYOS_VFS_FL4 other=0\nPRADYOS_VFS_FL5 woke=1\nPRADYOS_VFS_FL6 mid=-11 tail=0 gl=1\nPRADYOS_VFS_FL7 child=0\nPRADYOS_VFS_FL8 hole=0 left=-11 right=-11\nPRADYOS_VFS_FL9 dl=-35\nPRADYOS_VFS_FL10 after=0\nPRADYOS_VFS_FL11 r=-4\nPRADYOS_VFS_FL12 fl=0 px=0\nPRADYOS_VFS_FL13 child=-11 thr=0\nPRADYOS_VFS_FL14 got=0\nPRADYOS_VFS_FL15 held=-11 after=0\nPRADYOS_VFS_FL16 dl1=-35 dl2=-35 .\nPRADYOS_VFS_W1 mode=0100644 uid=0 gid=0\nPRADYOS_VFS_W2 r=0 mode=0100600\nPRADYOS_VFS_SFS_DONE
 smoke-vfs: $(IMG) fat-image sfs-image ext4-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/vfs.log KEEP_SERIAL=1 TIMEOUT_S=180 QEMU_PROBES=vfs \
@@ -5888,10 +5930,12 @@ smoke-killblock: $(IMG) fat-image sfs-image
 # kernel produced: mask (A), SIGKILL unmaskable (B), si_pid from the kernel's
 # send record (C), SIGCHLD status (D), EINTR == -4 exactly (E), SA_RESTART
 # restarting with the data (F). Mutants M1-M4 in DDR-1174 sec.3.
+# DDR-1227: SIGKILL ends a process inside its own handler (G), every other
+# signal still waits for that handler (H); mutants KH1, KH2 in its sec.4.
 smoke-sigsem: $(IMG) fat-image sfs-image
 	@rm -f build/sigsem.log
 	@SERIAL_LOG=build/sigsem.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=sigsem \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_SIGSEM_A pre=0 post=1\nPRADYOS_SIGSEM_B kill=0\nPRADYOS_SIGSEM_C sipid_ok=1 runs=1\nPRADYOS_SIGSEM_D chld_ok=1 status=42 code=1\nPRADYOS_SIGSEM_E rc=-4 runs=1\nPRADYOS_SIGSEM_F rc=2 data=1 runs=1\nPRADYOS_SIGSEM_DONE')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SIGSEM_A pre=0 post=1\nPRADYOS_SIGSEM_B kill=0\nPRADYOS_SIGSEM_C sipid_ok=1 runs=1\nPRADYOS_SIGSEM_D chld_ok=1 status=42 code=1\nPRADYOS_SIGSEM_E rc=-4 runs=1\nPRADYOS_SIGSEM_F rc=2 data=1 runs=1\nPRADYOS_SIGSEM_G spin=1 sleep=1\nPRADYOS_SIGSEM_H nest=0 after=1\nPRADYOS_SIGSEM_DONE')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[sigsem] PASS"
 
@@ -5918,7 +5962,7 @@ smoke-thread: $(IMG) fat-image sfs-image
 smoke-schedclass: $(IMG) fat-image sfs-image
 	@rm -f build/schedclass.log
 	@SERIAL_LOG=build/schedclass.log KEEP_SERIAL=1 TIMEOUT_S=240 QEMU_SMP=4 QEMU_PROBES=schedclass \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_SCHED_A back=0 xback=0 sys_ok=1 pin_ok=1 rt_ok=1\nPRADYOS_SCHED_B slept_ok=5 einval=3\nPRADYOS_SCHED_B2 eintr_ok=1 killed_ok=1\nPRADYOS_SCHED_B3 term_ok=1\nPRADYOS_SCHED_C early_ok=1 pin_ok=1\nPRADYOS_SCHED_M capped_ok=1\nPRADYOS_SCHED_H fork_eperm=1 agent_grant_eperm=1 own_ok=1\nPRADYOS_SCHED_HA eperm=1\nPRADYOS_SCHED_D preempt_ok=1\nPRADYOS_SCHED_N prio_ok=1\nPRADYOS_SCHED_E rr_ok=1\nPRADYOS_SCHED_F fifo_ok=1\nPRADYOS_SCHED_G throttle_ok=1\nPRADYOS_SCHED_P pi_ok=1 main_pin=1\nPRADYOS_SCHED_I adm_ok=1\nPRADYOS_SCHED_J edf_ok=1\nPRADYOS_SCHED_Q cbs_ok=1\nPRADYOS_SCHED_K some_ok=1\nPRADYOS_SCHED_K0 idle_ok=1\nPRADYOS_SCHED_O io_ok=1\nPRADYOS_SCHED_L nohz_ok=1\nPRADYOS_SCHED_L1 wake_ok=1\nPRADYOS_SCHED_L2 eqs_ok=1\nPRADYOS_SCHED_DONE')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SCHED_A back=0 xback=0 sys_ok=1 pin_ok=1 rt_ok=1\nPRADYOS_SCHED_B slept_ok=5 einval=3\nPRADYOS_SCHED_B2 eintr_ok=1 killed_ok=1\nPRADYOS_SCHED_B3 term_ok=1\nPRADYOS_SCHED_C early_ok=1 pin_ok=1\nPRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1 tick_ok=1 paid_ok=1\nPRADYOS_SCHED_C4 ran=0 rot=0 shots=5 live_ok=1\nPRADYOS_SCHED_M capped_ok=1\nPRADYOS_SCHED_H fork_eperm=1 agent_grant_eperm=1 own_ok=1\nPRADYOS_SCHED_HA eperm=1\nPRADYOS_SCHED_D preempt_ok=1\nPRADYOS_SCHED_N prio_ok=1\nPRADYOS_SCHED_E rr_ok=1\nPRADYOS_SCHED_F fifo_ok=1\nPRADYOS_SCHED_G throttle_ok=1\nPRADYOS_SCHED_P pi_ok=1 main_pin=1\nPRADYOS_SCHED_I adm_ok=1\nPRADYOS_SCHED_J edf_ok=1\nPRADYOS_SCHED_Q cbs_ok=1\nPRADYOS_SCHED_K some_ok=1\nPRADYOS_SCHED_K0 idle_ok=1\nPRADYOS_SCHED_O io_ok=1\nPRADYOS_SCHED_L nohz_ok=1\nPRADYOS_SCHED_L1 wake_ok=1\nPRADYOS_SCHED_L2 eqs_ok=1\nPRADYOS_SCHED_DONE')" \
 	FORBIDDEN_SENTINEL="$$(printf 'SCHED FAIL\nschedclass probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@grep -a "\[time\] tsc skew\|\[sched\]\|PRADYOS_SCHED\|SCHED FAIL" build/schedclass.log || true

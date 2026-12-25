@@ -190,8 +190,18 @@ if [ -n "${QEMU_FAT_IMG:-}" ] && [ ! -f "$FAT_IMG_PATH" ]; then
     echo "[smoke] FAIL — QEMU_FAT_IMG=$FAT_IMG_PATH does not exist."
     exit 1
 fi
+# DDR-1236: QEMU_FAT_RULES names a file of rules for QEMU's blkdebug driver, which
+# then makes some accesses to that image fail (smoke-fat32's unreadable sector).
+FAT_FILE="$FAT_IMG_PATH"
+if [ -n "${QEMU_FAT_RULES:-}" ]; then
+    if [ ! -f "$QEMU_FAT_RULES" ]; then
+        echo "[smoke] FAIL — QEMU_FAT_RULES=$QEMU_FAT_RULES does not exist."
+        exit 1
+    fi
+    FAT_FILE="blkdebug:$QEMU_FAT_RULES:$FAT_IMG_PATH"
+fi
 if [ -f "$FAT_IMG_PATH" ]; then
-    FATDISK=(-drive if=none,format=raw,file="${FAT_IMG_PATH//,/,,}",id=disk1
+    FATDISK=(-drive if=none,format=raw,file="${FAT_FILE//,/,,}",id=disk1
              -device virtio-blk-pci,drive=disk1)
 fi
 SFSDISK=()

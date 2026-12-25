@@ -272,7 +272,10 @@ static long sys_ftruncate(long fd, long len, long a3, long a4, long a5, long a6)
 /* DDR-742: enumerate a directory one entry at a time. Resolves `path` against
  * the caller's root mount + fs cap (honoring per-process roots, DDR-739), reads
  * the index-th name via vfs_readdir, and copies it out NUL-terminated. Returns
- * the name length (>0), 0 when index is past the last entry (end), or -errno. */
+ * the name length (>0), 0 when index is past the last entry (end), or -errno.
+ * DDR-1236 R7, DDR-1222 A6: a directory that cannot be read (-EIO) or that the
+ * caller may not read (-EACCES) is not its end. Any other error still is, because
+ * the filesystems name the end differently. */
 static long sys_getdents(long upath, long index, long ubuf, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a4;
@@ -287,8 +290,8 @@ static long sys_getdents(long upath, long index, long ubuf, long a4, long a5, lo
     char name[256];
     uint32_t sz = 0;
     int r = vfs_readdir(t->fs_cap, t->root_mnt, path, (int)index, name, &sz);
-    if (r != 0)                                /* DDR-1222 A6: a refusal is not the end */
-        return r == -EACCES ? r : 0;           /* no entry at this index = end of dir */
+    if (r != 0)                                /* no entry at this index = end of dir */
+        return r == -EIO || r == -EACCES ? r : 0;
     int len = 0;
     while (len < 255 && name[len]) len++;
     if (copyout((void __user *)(uintptr_t)ubuf, name, (size_t)len + 1) < 0)

@@ -5,7 +5,7 @@
 struct tcb;
 
 /* sig_raise: wake `t` if it sleeps in FUTEX_WAIT, so the signal is seen (A1.3). */
-void futex_kick(struct tcb *t);
+int futex_kick(struct tcb *t);
 
 /* Wake up to `n` waiters on the word at user VA `uaddr` of `t`'s address space,
  * keyed as a FUTEX_WAKE without the private flag. Returns the count, or -errno.

@@ -694,7 +694,7 @@ static void arm_m(void) {
 /* M5 (P4.5): a caller that is not sovereign is not routed, so /sfs/FILE0
  * (one of the ten files the kernel makes on the SFS root before any probe
  * runs) is looked up on the FAT32 root, where it does not exist. getdents
- * cannot tell: it reports every error as the end of the directory. */
+ * cannot tell: it reports any error but -EIO as the end of the directory. */
 static void arm_m5(void) {
     long r = nsi(SYS_OPEN, (long)"/sfs/FILE0", 0, 0);
     if (r >= 0) {
@@ -730,6 +730,30 @@ static void arm_d4s(void) {
         nsi(SYS_CLOSE, n, 0, 0);
     }
     say("PRADYOS_VFS_D4S r=", rn, " keep=", n >= 0 && same(got, "keep", 4), 0, 0, 0, 0);
+}
+
+/* DDR-1226: a directory may not move into its own tree, because its name is
+ * its only link to the root. Moving it elsewhere still works, also to a name
+ * that begins with its own. */
+static void arm_d5s(void) {
+    long f = open_new("/D5D/F");                    /* SFS makes /D5D */
+    put(f, "keep", 4);
+    nsi(SYS_CLOSE, f, 0, 0);
+    nsi(SYS_CLOSE, open_new("/D5D/E/G"), 0, 0);
+    long self = nsi(SYS_RENAME, (long)"/D5D", (long)"/D5D/X", 0);
+    long deep = nsi(SYS_RENAME, (long)"/D5D", (long)"/D5D/E/X", 0);
+    char got[4] = { 0, 0, 0, 0 };
+    long n = nsi(SYS_OPEN, (long)"/D5D/F", 0, 0);
+    if (n >= 0) {
+        nsi(SYS_READ, n, (long)got, 4);
+        nsi(SYS_CLOSE, n, 0, 0);
+    }
+    long mv = nsi(SYS_RENAME, (long)"/D5D", (long)"/D5DX", 0);
+    long m = nsi(SYS_OPEN, (long)"/D5DX/E/G", 0, 0);
+    if (m >= 0)
+        nsi(SYS_CLOSE, m, 0, 0);
+    say("PRADYOS_VFS_D5S self=", self, " deep=", deep,
+        " keep=", n >= 0 && same(got, "keep", 4), " mv=", mv == 0 && m >= 0);
 }
 
 /* ---- DDR-1213 P5.1: hard links ------------------------------------------ */
@@ -1512,6 +1536,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void vfs_main(long *sp)
         arm_d3("PRADYOS_VFS_D3S rename=");
         arm_m4();
         arm_d4s();                                  /* P3.3 item 5 */
+        arm_d5s();                                  /* DDR-1226 */
         arm_l1_l3();
         arm_l5_l9();
         arm_fl();                                   /* DDR-1216 P1 */
