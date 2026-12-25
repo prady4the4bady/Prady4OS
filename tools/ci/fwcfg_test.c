@@ -6,26 +6,33 @@
 static int g_bad;
 
 static void good(const char *line, int dir, int action, int proto, const char *addr, int prefix,
-                 int lo, int hi) {
+                 int lo, int hi, unsigned rate) {
     struct fw_rule r;
     unsigned char a[16];
     if (inet_pton(AF_INET6, addr, a) != 1 || !fw_line(line, &r) || r.dir != dir ||
         r.action != action || r.proto != proto || memcmp(a, r.addr, 16) || r.prefix != prefix ||
-        r.port_lo != lo || r.port_hi != hi || r.rate || r.zero || r.hits) {
+        r.port_lo != lo || r.port_hi != hi || r.rate != rate || r.zero || r.hits) {
         printf("[fwcfg] FAIL: read wrongly: %s\n", line);
         g_bad = 1;
     }
 }
 
 int main(void) {
-    good("in allow tcp 10.0.0.0/8 8007", FW_IN, FW_ALLOW, FW_TCP, "::ffff:10.0.0.0", 104, 8007, 8007);
-    good("in allow ping any", FW_IN, FW_ALLOW, FW_PING, "::", 0, 0, 65535);
-    good("out drop any [2001:db8::]/32", FW_OUT, FW_DROP, FW_ANY, "2001:db8::", 32, 0, 65535);
-    good("out drop udp 192.0.2.7 0-1023", FW_OUT, FW_DROP, FW_UDP, "::ffff:192.0.2.7", 128, 0, 1023);
-    good(" in  drop  tcp  [::1]  65535 ", FW_IN, FW_DROP, FW_TCP, "::1", 128, 65535, 65535);
-    good("in drop any 0.0.0.0/0", FW_IN, FW_DROP, FW_ANY, "::ffff:0.0.0.0", 96, 0, 65535);
+    good("in allow tcp 10.0.0.0/8 8007", FW_IN, FW_ALLOW, FW_TCP, "::ffff:10.0.0.0", 104, 8007, 8007, 0);
+    good("in allow ping any", FW_IN, FW_ALLOW, FW_PING, "::", 0, 0, 65535, 0);
+    good("out drop any [2001:db8::]/32", FW_OUT, FW_DROP, FW_ANY, "2001:db8::", 32, 0, 65535, 0);
+    good("out drop udp 192.0.2.7 0-1023", FW_OUT, FW_DROP, FW_UDP, "::ffff:192.0.2.7", 128, 0, 1023, 0);
+    good(" in  drop  tcp  [::1]  65535 ", FW_IN, FW_DROP, FW_TCP, "::1", 128, 65535, 65535, 0);
+    good("in drop any 0.0.0.0/0", FW_IN, FW_DROP, FW_ANY, "::ffff:0.0.0.0", 96, 0, 65535, 0);
+
+    good("in allow tcp any 8007 rate 50000", FW_IN, FW_ALLOW, FW_TCP, "::", 0, 8007, 8007, 50000);
+    good("out allow any [::1]/8 rate 125000000", FW_OUT, FW_ALLOW, FW_ANY, "::1", 8, 0, 65535, 125000000);
+    good("out allow udp any rate 8000", FW_OUT, FW_ALLOW, FW_UDP, "::", 0, 0, 65535, 8000);
 
     static const char *const wrong[] = {
+        "in allow tcp any rate", "in allow tcp any 80 rate", "in allow tcp any rate 7999",
+        "in allow tcp any rate 125000001", "in allow tcp any rate 9000x", "in drop tcp any rate 9000",
+        "in allow ping any rate 9000", "in allow tcp any rate 9000 80", "in allow tcp any 80 fast 9000",
         "", "in", "in allow", "in allow tcp", "on allow tcp any", "in permit tcp any",
         "in allow sctp any", "in allow tcp 10.0.0.0/33", "in allow tcp 10.0.0.0/",
         "in allow tcp 10.0.0", "in allow tcp [2001:db8::]/129", "in allow tcp [2001:db8::",

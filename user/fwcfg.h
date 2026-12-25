@@ -85,7 +85,7 @@ static int fw_line(const char *s, struct fw_rule *r) {
     r->port_hi = 65535;
     if (!fw_word(&s, w, sizeof w))
         return 0;
-    if (*w) {
+    if (*w && strcmp(w, "rate")) {
         const char *p = w;
         long lo = fw_num(&p, 65535), hi = lo;
         if (*p == '-') {
@@ -96,6 +96,17 @@ static int fw_line(const char *s, struct fw_rule *r) {
             return 0;                            /* a ping has no port */
         r->port_lo = (uint16_t)lo;
         r->port_hi = (uint16_t)hi;
+        if (!fw_word(&s, w, sizeof w))
+            return 0;
+    }
+    if (*w) {
+        const char *p = w;
+        if (strcmp(w, "rate") || !fw_word(&s, w, sizeof w))
+            return 0;
+        long rate = fw_num(&p, FW_RATE_MAX);
+        if (rate < (long)FW_RATE_MIN || *p || r->action != FW_ALLOW || r->proto == FW_PING)
+            return 0;
+        r->rate = (uint32_t)rate;
     }
     return fw_word(&s, w, sizeof w) && !*w;
 }

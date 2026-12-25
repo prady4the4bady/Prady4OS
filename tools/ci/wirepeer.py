@@ -130,6 +130,7 @@ class Wire:
         self.segs = 0                        # segments of IPv6 connections to port 7777
         self.errs = 0                        # ICMP errors
         self.lie = False                     # a wrong answer before each right one
+        self.meter = None                    # with []: (when, bytes) of frames from port 8007
 
     def say(self, line):
         self.log.write(line + "\n")
@@ -316,6 +317,8 @@ class Wire:
                 self.badsum += 1
                 return
             sp, dp, seq, ack, off, fl = struct.unpack("!HHIIBB", p[:14])
+            if self.meter is not None and sp == 8007:
+                self.meter.append((time.monotonic(), 14 + total))
             if dp < 40000:
                 self.serve(4, src, dst, p)
                 return
@@ -404,7 +407,8 @@ class Tcp:
     silence: repeated acknowledgements would make it send again without its
     timer, and the timer is what the test is about."""
 
-    def __init__(self, wire, sport, dport, lossy=False):
+    def __init__(self, wire, sport, dport, lossy=False, me=IP):
+        self.me, self.gaps = me, 0
         self.w, self.sport, self.dport, self.lossy = wire, sport, dport, lossy
         self.iss = 0x10000000 + sport
         self.nxt = 0                         # next sequence number we expect
@@ -416,7 +420,7 @@ class Tcp:
         self.peer_fin = False
 
     def out(self, off, flags, data=b"", opt=b""):
-        self.w.send_ip(ipv4(IP, LEASE, 6, tcp_seg(IP, LEASE, self.sport, self.dport,
+        self.w.send_ip(ipv4(self.me, LEASE, 6, tcp_seg(self.me, LEASE, self.sport, self.dport,
                        self.iss + off, self.nxt, flags, data, opt)))
 
     def mine(self, p):
@@ -424,7 +428,7 @@ class Tcp:
 
     def open(self):
         for _ in range(10):
-            self.w.send_ip(ipv4(IP, LEASE, 6, tcp_seg(IP, LEASE, self.sport, self.dport,
+            self.w.send_ip(ipv4(self.me, LEASE, 6, tcp_seg(self.me, LEASE, self.sport, self.dport,
                            self.iss, 0, SYN, b"", b"\x02\x04\x05\xb4")))
             p = self.w.wait(self.mine, 2)
             if p and p[5] & (SYN | ACK) == SYN | ACK and p[4] == self.iss + 1:
@@ -452,6 +456,7 @@ class Tcp:
         if fl & ACK and self.una < acked < 1 << 31:
             self.una = acked
         if rel > 0:
+            self.gaps += 1
             return False                     # a gap: silence
         new = data[-rel:] if rel else data
         self.got += new
@@ -648,10 +653,105 @@ def ping6_behind(w, me, ident, kind):
     return 0
 
 
+def echo_many(w, jobs, timeout, window, first=None):
+    """Several echoes at once, [(Tcp, data)]. Which ones came back whole, in the
+    order in which they were ready. `first` runs when the first data is sent."""
+    sent, mark, ready = [0] * len(jobs), [time.monotonic()] * len(jobs), []
+    end = time.monotonic() + timeout
+    while len(ready) < len(jobs) and time.monotonic() < end:
+        for i, (c, data) in enumerate(jobs):
+            while sent[i] < len(data) and sent[i] - len(c.got) + SEG <= window:
+                c.out(1 + sent[i], ACK | PSH, data[sent[i]:sent[i] + SEG])
+                sent[i] += SEG
+        if first:
+            first()
+            first = None
+        p = w.wait(lambda p: any(c.mine(p) for c, _ in jobs), 0.1)
+        for i, (c, data) in enumerate(jobs):
+            if p and c.mine(p):
+                if c.take(p):
+                    c.out(1 + sent[i], ACK)
+                mark[i] = time.monotonic()
+                if c.got == data and i not in ready:
+                    ready.append(i)
+            elif time.monotonic() - mark[i] > 1 and c.una < sent[i]:
+                for o in range(c.una, sent[i], SEG):
+                    c.out(1 + o, ACK | PSH, data[o:o + SEG])
+                mark[i] = time.monotonic()
+    for i, (c, _) in enumerate(jobs):
+        c.out(1 + sent[i], RST | ACK)
+    return ready
+
+
+def opened(w, sport, me=IP):
+    c = Tcp(w, sport, 8007, me=me)
+    c.open()
+    return c
+
+
+RATE = 16000                                 # user/fwtest.c, R2
+STREAM = bytes((i * 7 + (i >> 8)) & 0xff for i in range(40960))
+
+
+def stream(w, sport):
+    """40 KB through the echo server: the frames that came, with their times from
+    the start; what came back; frames that overtook others."""
+    c = opened(w, sport)
+    w.meter = []
+    t = time.monotonic()
+    echo_many(w, [(c, STREAM)], 40, WINDOW)
+    m, w.meter = [(at - t, n) for at, n in w.meter], None
+    return m, len(c.got) if c.got == STREAM else 0, c.gaps
+
+
+def shape_arm(w, what, keep):
+    """The arms of DDR-1240 section 4."""
+    if what == b"a":
+        m, n, _ = stream(w, 43100)
+        size = sum(n for _, n in m)
+        least = (size - RATE / 10 - 2 * 1514) / (1.25 * RATE)
+        w.say("wire peer: without a rate %d bytes in %d ms" % (size, m[-1][0] * 1000 if m else 0))
+        w.say("WIRE_R1 echo=%d free=%d" % (n, bool(m) and m[-1][0] < least / 2))
+    elif what == b"b":
+        m, n, gaps = stream(w, 43101)
+        size, over = 0, 0
+        for at, k in m:
+            size += k
+            over |= size > 1.25 * RATE * at + RATE / 10 + 2 * 1514
+        took = m[-1][0] if m else 0
+        w.say("wire peer: with a rate %d bytes in %d ms" % (size, took * 1000))
+        w.say("WIRE_R2 echo=%d over=%d slow=%d" % (n, over, took > 3 * size / RATE))
+        w.say("WIRE_R3 gaps=%d" % gaps)
+    elif what == b"c":
+        jobs = [(opened(w, 43102), STREAM[:6144]), (opened(w, 43103, NINE), STREAM[:12288])]
+        pong = []
+        ready = echo_many(w, jobs, 20, 6144, lambda: pong.append(w.ping(0x810, 1, 56, 1)))
+        w.say("WIRE_R4 other=%d both=%d ping=%d" % (ready[:1] == [1], len(ready) == 2, pong[0]))
+    elif what == b"d":
+        jobs = [(opened(w, 43110 + i), STREAM[:8192]) for i in range(6)]
+        w.say("WIRE_R5 all=%d" % len(echo_many(w, jobs, 60, 8192)))
+    elif what == b"g":
+        c = opened(w, 43120)
+        w.meter = keep
+        for o in range(0, 8192, SEG):
+            c.out(1 + o, ACK | PSH, STREAM[o:o + SEG])
+    elif what == b"h":
+        t = time.monotonic() + 3
+        while time.monotonic() < t:
+            w.poll(0.5)
+        w.meter = None
+        w.say("wire peer: %d bytes came before the rules changed" % sum(n for _, n in keep))
+        w.say("WIRE_R6 some=%d late=%d" % (bool(keep), sum(n - 54 for _, n in keep) >= 8192))
+    else:
+        return False
+    return True
+
+
 def arms_fw(w):
     """user/fwtest.c changes the rules and sends one letter for each phase."""
     w.ports, w.held = (7777, 7778, 7781, 7999), []
     me = address_in(w, NET6, 60)
+    keep = []
     old = Tcp(w, 43000, 8007)
     end = time.monotonic() + 200
     while time.monotonic() < end:
@@ -700,7 +800,7 @@ def arms_fw(w):
                 w.poll(0.5)
             w.say("WIRE_F5 cutout=%d other=%s" % (w.segs == 0,
                   ",".join(map(str, sorted(set(w.other)))) or "none"))
-        elif what != b"e":
+        elif what != b"e" and not shape_arm(w, what, keep):
             w.say("wire peer: unknown phase %r" % what)
         answer()
         if what == b"e":

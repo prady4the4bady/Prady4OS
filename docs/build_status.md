@@ -10383,3 +10383,12 @@ QEMU (TCG) only, not verified on real hardware.
 - **Local result** (QEMU only, not verified on real hardware): `smoke-firewall` green on its first boot, 64 s: `WIRE_F1 open=1 rst=1 stray=0 udp=0 proto=0 ping=1`, `WIRE_F2 nine=1 other=0 ping=1 six=1`, `WIRE_F3 cut=1 open=0 ping=0`, `WIRE_F4 six=7777,7781 four=7778`, `WIRE_F5 cutout=1 other=none`, `WIRE_F6 whole=1 six=1 tiny=0 ext=0`.
 - **Size:** default `kernel.bin` 1,853,464 B, 0 warnings. Pack n=51.
 - **Mutants** FW1–FW12: not run yet.
+
+## 2026-12-25 — DDR-1240 P2 (C3.4): traffic shaping
+
+- **What:** `rate` in an allow rule limits what goes out through it, 8000 to 125,000,000 bytes per second. A frame over the limit waits in a queue of 48 places, 16 for one rule, and goes out in order; a rule without credit does not hold up another; a new list empties the queue. `fw=` lines take `rate N` at the end.
+- **Gate:** arms R1 to R7 in `smoke-firewall`, measured by `tools/ci/wirepeer.py` on its own clock; the reader's part in `tools/ci/fwcfg_test.c`.
+- **Local result** (QEMU only, not verified on real hardware): green, 62 s. 42,526 bytes of frames took 9 ms without a rate and 2463 ms with 16,000 bytes per second; the ideal is about 2460 ms.
+- **First boot red on R5** (`full=0`), a mistake in the test: four connections of 4 KB make about twelve full frames and never fill sixteen places. Now six of 8 KB.
+- **Limits:** nothing slows down what others send to us; no priorities, no limit per program.
+- **Size:** default `kernel.bin` 1,853,464 B, 0 warnings. Mutants SH1–SH7: not run yet.

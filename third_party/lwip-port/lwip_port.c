@@ -105,6 +105,8 @@ static err_t pradyos_linkoutput(struct netif *netif, struct pbuf *p) {
     pbuf_copy_partial(p, frame, p->tot_len, 0);
     if (!fw_frame(frame, p->tot_len, FW_OUT))
         return ERR_OK;                           /* DDR-1240: as if the wire had lost it */
+    if (!fw_shape(frame, p->tot_len))
+        return ERR_OK;                           /* it goes out later */
     return virtio_net_tx(frame, p->tot_len) == 0 ? ERR_OK : ERR_IF;
 }
 
@@ -256,6 +258,7 @@ static void net_drain_locked(void) {
         if (!did)
             break;
     }
+    fw_release(virtio_net_tx);                   /* DDR-1240 P2 */
 }
 
 /* DDR-1239 A2: empty the queue of received frames if nobody is in lwIP. Called

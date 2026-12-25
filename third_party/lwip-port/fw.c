@@ -20,6 +20,18 @@ static struct fw_rule g_rule[FW_RULES_MAX] = {
 };
 static uint32_t g_rules = 2;
 static uint64_t g_drops[2];                      /* in, out */
+static uint32_t g_by;                            /* the rule judge() took; FW_RULES_MAX: none */
+
+/* DDR-1240 P2: a credit for each rule, in bytes x 100, and the frames that wait
+ * for it, oldest first. */
+#define HZ          100u
+#define FRAME_MAX   1514u
+#define WAIT_MAX    48u
+#define WAIT_RULE   16u
+static struct { uint64_t credit, at; uint32_t waiting; } g_shape[FW_RULES_MAX];
+static struct { uint16_t len, rule; uint8_t frame[1532]; } g_wait[WAIT_MAX];
+static uint8_t g_order[WAIT_MAX];                /* places of g_wait; the first g_waits are taken */
+static uint32_t g_waits;
 
 /* What was asked over UDP, so that an answer is known as one. */
 #define UDP_ASKED 16
@@ -37,6 +49,7 @@ static int in_prefix(const struct fw_rule *r, const struct netaddr *a) {
 
 /* The first rule that fits, or `none`. */
 static int judge(int dir, int proto, const struct netaddr *other, uint16_t port, int none) {
+    g_by = FW_RULES_MAX;
     for (uint32_t i = 0; i < g_rules; i++) {
         struct fw_rule *r = &g_rule[i];
         if (r->dir != dir || (r->proto != FW_ANY && r->proto != proto) || !in_prefix(r, other))
@@ -44,6 +57,7 @@ static int judge(int dir, int proto, const struct netaddr *other, uint16_t port,
         if (proto != FW_PING && (port < r->port_lo || port > r->port_hi))
             continue;
         r->hits++;
+        g_by = i;
         return r->action;
     }
     return none;
@@ -229,6 +243,7 @@ int fw_frame(const uint8_t *f, uint32_t len, int dir) {
     if (type != 0x0800 && type != 0x86dd)
         return 1;                                /* ARP; the stack drops what it does not know */
     struct pkt k;
+    g_by = FW_RULES_MAX;
     int what = type == 0x0800 ? parse4(f + 14, len - 14, &k) : parse6(f + 14, len - 14, &k);
     int ok = what == 2 || what == 3;             /* a later piece is nothing without the first */
     if (dir == FW_OUT)
@@ -242,6 +257,58 @@ int fw_frame(const uint8_t *f, uint32_t len, int dir) {
     return ok;
 }
 
+/* May `len` more bytes go out through rule `i` now? Then they are paid for. */
+static int pay(uint32_t i, uint32_t len) {
+    if (!g_rule[i].rate)
+        return 1;
+    uint64_t rate = g_rule[i].rate, most = rate * (HZ / 10) + (uint64_t)FRAME_MAX * HZ;
+    uint64_t c = g_shape[i].credit + (g_ticks - g_shape[i].at) * rate;
+    g_shape[i].at = g_ticks;
+    g_shape[i].credit = c > most ? most : c;     /* SH2: c */
+    if (g_shape[i].credit < (uint64_t)len * HZ)
+        return 0;
+    g_shape[i].credit -= (uint64_t)len * HZ;
+    return 1;
+}
+
+/* Right after fw_frame() let `f` out. 1: send it now. 0: it waits, or is lost. */
+int fw_shape(const uint8_t *f, uint32_t len) {
+    uint32_t i = g_by;
+    if (i >= g_rules || !g_rule[i].rate || len > FRAME_MAX)      /* SH1: 1 || */
+        return 1;
+    if (!g_shape[i].waiting && pay(i, len))
+        return 1;
+    if (g_waits == WAIT_MAX || g_shape[i].waiting == WAIT_RULE) {
+        g_drops[1]++;                            /* SH5: only return 1 */
+        return 0;
+    }
+    uint32_t w = g_order[g_waits++];             /* SH3: put in front */
+    g_wait[w].len = (uint16_t)len;
+    g_wait[w].rule = (uint16_t)i;
+    memcpy(g_wait[w].frame, f, len);
+    g_shape[i].waiting++;
+    return 0;
+}
+
+/* Send what may go now. A rule that has to wait does not hold up another. */
+void fw_release(int (*send)(const void *, uint32_t)) {
+    uint32_t stop = 0, kept = 0, sent = 0;
+    uint8_t gone[WAIT_MAX];
+    for (uint32_t n = 0; n < g_waits; n++) {
+        uint32_t w = g_order[n], i = g_wait[w].rule;
+        if ((stop & 1u << i) || !pay(i, g_wait[w].len)) {
+            stop |= 1u << i;                     /* SH4: ~0u */
+            g_order[kept++] = (uint8_t)w;
+            continue;
+        }
+        send(g_wait[w].frame, g_wait[w].len);
+        g_shape[i].waiting--;
+        gone[sent++] = (uint8_t)w;
+    }
+    memcpy(&g_order[kept], gone, sent);
+    g_waits = kept;
+}
+
 int fw_may_connect(const struct netaddr *to, int proto, uint16_t port) {
     return is_own(to) || judge(FW_OUT, proto, to, port, FW_ALLOW) == FW_ALLOW;   /* FW7: 1 || */
 }
@@ -250,7 +317,9 @@ int fw_valid(const struct fw_rule *r) {
     return (r->dir == FW_IN || r->dir == FW_OUT) &&
            (r->action == FW_ALLOW || r->action == FW_DROP) &&
            (r->proto == FW_ANY || r->proto == FW_PING || r->proto == FW_TCP || r->proto == FW_UDP) &&
-           r->prefix <= 128 && r->port_lo <= r->port_hi && !r->rate && !r->zero;
+           r->prefix <= 128 && r->port_lo <= r->port_hi && !r->zero &&
+           (!r->rate || (r->action == FW_ALLOW && r->proto != FW_PING &&
+                         r->rate >= FW_RATE_MIN && r->rate <= FW_RATE_MAX));   /* SH7: no MIN */
 }
 
 void fw_replace(const struct fw_rule *r, uint32_t n) {
@@ -258,6 +327,11 @@ void fw_replace(const struct fw_rule *r, uint32_t n) {
     for (uint32_t i = 0; i < n; i++)
         g_rule[i].hits = 0;
     g_rules = n;
+    /* The old rules let the waiting frames out; the new ones have not been asked. */
+    g_waits = 0;                                 /* SH6: gone */
+    for (uint32_t i = 0; i < WAIT_MAX; i++)
+        g_order[i] = (uint8_t)i;
+    memset(g_shape, 0, sizeof g_shape);
 }
 
 uint32_t fw_copy(struct fw_rule *out) {

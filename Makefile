@@ -3461,7 +3461,7 @@ smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
 # DDR-770: a host-provisioned SFS ROOT image carrying the real /etc/aether/config
 # (nested-dir provisioning, DDR-769). The kernel roots the AETHER daemon here
 # instead of formatting+provisioning blk2, so the boot policy ships in the build.
-AETHER_CFG_TEXT := mode=sovereign\ntask=verify-boot-chain\nslot=0\nnet=10.0.2.2:11434\nnet=[2001:db8::7]:11434\nfw=in allow ping any\nfw=in allow tcp 10.0.2.0/24 8007\nfw=out drop tcp [2001:db8:bad::]/48 25\n
+AETHER_CFG_TEXT := mode=sovereign\ntask=verify-boot-chain\nslot=0\nnet=10.0.2.2:11434\nnet=[2001:db8::7]:11434\nfw=in allow ping any\nfw=in allow tcp 10.0.2.0/24 8007 rate 50000\nfw=out drop tcp [2001:db8:bad::]/48 25\n
 # DDR-1085: `Makefile` is a real prerequisite — the image's CONTENT is defined by
 # AETHER_CFG_TEXT above, and without this an edit to that variable left a stale
 # build/sfsroot.img locally while CI (fresh clone) built the new one, so the same
@@ -3479,7 +3479,7 @@ smoke-aether-sfsroot: $(IMG) fat-image sfs-image ext4-image build/sfsroot.img
 	cc -O1 -Wall -Wextra -Werror -o build/fwcfg_test tools/ci/fwcfg_test.c   # DDR-1240 F9
 	build/fwcfg_test
 	TIMEOUT_S=90 QEMU_SFSROOT=1 \
-	    EXTRA_SENTINEL="$$(printf 'blk4 ready\nrooted at provisioned mkfs image\nPRADYOS_AETHER_CFG_OK mode=sovereign\nPRADYOS_NET_ALLOW_OK n=2\nPRADYOS_FW_CFG rc=0 n=3 bad=0 last=25')" \
+	    EXTRA_SENTINEL="$$(printf 'blk4 ready\nrooted at provisioned mkfs image\nPRADYOS_AETHER_CFG_OK mode=sovereign\nPRADYOS_NET_ALLOW_OK n=2\nPRADYOS_FW_CFG rc=0 n=3 bad=0 last=25 rate=50000')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # ADR-032: FS write-budget token-bucket. The kernel self-test writes 1.5 MiB
@@ -4082,8 +4082,8 @@ smoke-ipv6: $(IMG) fat-image sfs-image
 # tools/ci/wirepeer.py tries from outside what they forbid and what they allow.
 smoke-firewall: $(IMG) fat-image sfs-image
 	TIMEOUT_S=240 QEMU_RNG=1 QEMU_PROBES=fw \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_FW_F0 n=2 ping=1 port=8007 .\nPRADYOS_FW_F3 set=0 .\nPRADYOS_FW_F2 set=0 aud=3 .\nPRADYOS_FW_F8 n=3 allow=1 drop=1 rest=1 .\nPRADYOS_FW_F7 dir=-22 bits=-22 range=-22 rate=-22 act=-22 many=-22 .\nPRADYOS_FW_F7 kept=1 ptr=-14 op=-22 .\nPRADYOS_FW_F7 plain=0 set=-1 get=-1 drops=-1 .\nPRADYOS_FW_F7 ns=0 set=-1 get=-1 drops=-1 .\nPRADYOS_FW_F6 self=1 .\nPRADYOS_FW_F8 dns=0 last=1 wrong=1 .\nPRADYOS_FW_F4 lo=1 first=-1 last=-1 hi=1 four=1 aud=7780 .\nPRADYOS_FW_F5 wrote=4 out=1 .\nPRADYOS_FW_DONE r=1 .')" \
-	WIRE_REQUIRED="$$(printf 'WIRE_F1 open=1 rst=1 stray=0 udp=0 proto=0 ping=1\nWIRE_F1 old=1\nWIRE_F3 cut=1 open=0 ping=0\nWIRE_F2 nine=1 other=0 ping=1 six=1\nWIRE_F6 whole=1 six=1 tiny=0 ext=0\nWIRE_F4 six=7777,7781 four=7778\nWIRE_F5 cutout=1 other=none\nWIRE_SUM bad=0')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_FW_F0 n=2 ping=1 port=8007 .\nPRADYOS_FW_F3 set=0 .\nPRADYOS_FW_F2 set=0 aud=3 .\nPRADYOS_FW_F8 n=3 allow=1 drop=1 rest=1 .\nPRADYOS_FW_F7 dir=-22 bits=-22 range=-22 rate=-22 act=-22 many=-22 .\nPRADYOS_FW_F7 kept=1 ptr=-14 op=-22 .\nPRADYOS_FW_F7 plain=0 set=-1 get=-1 drops=-1 .\nPRADYOS_FW_F7 ns=0 set=-1 get=-1 drops=-1 .\nPRADYOS_FW_F6 self=1 .\nPRADYOS_FW_F8 dns=0 last=1 wrong=1 .\nPRADYOS_FW_F4 lo=1 first=-1 last=-1 hi=1 four=1 aud=7780 .\nPRADYOS_FW_F5 wrote=4 out=1 .\nPRADYOS_FW_R5 set=0,0 full=1 .\nPRADYOS_FW_R7 low=-22 high=-22 drop=-22 ping=-22 most=0 .\nPRADYOS_FW_DONE r=1 .')" \
+	WIRE_REQUIRED="$$(printf 'WIRE_F1 open=1 rst=1 stray=0 udp=0 proto=0 ping=1\nWIRE_F1 old=1\nWIRE_F3 cut=1 open=0 ping=0\nWIRE_F2 nine=1 other=0 ping=1 six=1\nWIRE_F6 whole=1 six=1 tiny=0 ext=0\nWIRE_F4 six=7777,7781 four=7778\nWIRE_F5 cutout=1 other=none\nWIRE_R1 echo=40960 free=1\nWIRE_R2 echo=40960 over=0 slow=0\nWIRE_R3 gaps=0\nWIRE_R4 other=1 both=1 ping=1\nWIRE_R5 all=6\nWIRE_R6 some=1 late=0\nWIRE_SUM bad=0')" \
 	    bash tools/ci/wire_gate.sh $(IMG) smoke-firewall fw
 
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only

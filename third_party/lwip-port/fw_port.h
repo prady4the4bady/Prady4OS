@@ -5,6 +5,8 @@
 #include "fw.h"
 #include "netlist.h"
 int      fw_frame(const uint8_t *frame, uint32_t len, int dir);          /* 1: let it through */
+int      fw_shape(const uint8_t *frame, uint32_t len);                    /* 1: send it now */
+void     fw_release(int (*send)(const void *, uint32_t));
 int      fw_may_connect(const struct netaddr *to, int proto, uint16_t port);
 int      fw_valid(const struct fw_rule *r);
 void     fw_replace(const struct fw_rule *r, uint32_t n);                /* n <= FW_RULES_MAX, all valid */

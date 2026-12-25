@@ -203,6 +203,44 @@ static void wrong(const struct fw_rule *old, long had) {
         { " op=", nsi(SYS_FIREWALL, 9, 0, 0) });
 }
 
+/* DDR-1240 section 4: rates. The peer measures. */
+static void rates(const struct fw_rule *old, long had) {
+    struct fw_rule r[3];
+    addr any = four(0);
+    long v[5];
+    static const unsigned bad[4] = { FW_RATE_MIN - 1, FW_RATE_MAX + 1, FW_RATE_MIN, FW_RATE_MIN };
+    phase('a');
+    r[0] = rule(FW_IN, FW_ALLOW, FW_TCP, four(1), 128, 8007, 8007);
+    r[1] = rule(FW_IN, FW_ALLOW, FW_TCP, four(9), 128, 8007, 8007);
+    r[2] = rule(FW_IN, FW_ALLOW, FW_ANY, any, 0, 0, 65535);
+    r[0].rate = 16000;                           /* tools/ci/wirepeer.py: RATE */
+    r[1].rate = 64000;
+    v[0] = set(r, 3);
+    phase('b');
+    r[0].rate = FW_RATE_MIN;
+    v[1] = set(r, 3);
+    phase('c');
+    unsigned long was = dropped(1);
+    phase('d');
+    SAY({ "PRADYOS_FW_R5 set=", v[0] }, { ",", v[1] }, { " full=", dropped(1) > was });
+    set(r, 3);                                   /* a new list: full credit, nothing waits */
+    phase('g');
+    r[0] = rule(FW_IN, FW_DROP, FW_TCP, any, 0, 8007, 8007);
+    set(&r[0], 1);
+    phase('h');
+    for (int i = 0; i < 4; i++) {
+        r[0] = rule(FW_IN, i == 2 ? FW_DROP : FW_ALLOW, i == 3 ? FW_PING : FW_TCP, any, 0, 0, 65535);
+        r[0].rate = bad[i];
+        v[i] = set(r, 1);
+    }
+    r[0] = rule(FW_IN, FW_ALLOW, FW_TCP, any, 0, 0, 65535);
+    r[0].rate = FW_RATE_MAX;
+    v[4] = set(r, 1);
+    SAY({ "PRADYOS_FW_R7 low=", v[0] }, { " high=", v[1] }, { " drop=", v[2] }, { " ping=", v[3] },
+        { " most=", v[4] });
+    set(old, had);
+}
+
 static void rules(void) {
     struct fw_rule old[4], r[3];
     long had = nsi(SYS_FIREWALL, FW_OP_GET, (long)old, 4);
@@ -251,6 +289,7 @@ static void rules(void) {
     phase('5');
     SAY({ "PRADYOS_FW_F5 wrote=", w }, { " out=", dropped(1) - was >= 1 });
     set(old, had);
+    rates(old, had);
     SAY({ "PRADYOS_FW_DONE r=", phase('e') });
 }
 

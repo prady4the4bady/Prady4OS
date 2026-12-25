@@ -173,8 +173,8 @@ int main(void) {
             printf("aetherd: a fw= line cannot be read: the firewall drops everything\n");
         long rc = nsi(SYS_FIREWALL, FW_OP_SET, (long)cfg.fw.r, fw_cfg_rules(&cfg.fw));
         long n = nsi(SYS_FIREWALL, FW_OP_GET, (long)cfg.fw.r, FW_RULES_MAX);
-        printf("PRADYOS_FW_CFG rc=%ld n=%ld bad=%d last=%d\n", rc, n, bad,
-               n > 0 ? cfg.fw.r[n - 1].port_lo : -1);
+        printf("PRADYOS_FW_CFG rc=%ld n=%ld bad=%d last=%d rate=%u\n", rc, n, bad,
+               n > 0 ? cfg.fw.r[n - 1].port_lo : -1, n > 1 ? cfg.fw.r[1].rate : 0);
         fflush(stdout);
     }
     /* DDR-734: install the configured egress allowlist BEFORE any agent exists
