@@ -56,23 +56,21 @@ C4.4 is "NVMe completion IRQ" and "HDA audio and mixer", exit gate "nvme-irq, au
 
 | Arm | What | Expected |
 |---|---|---|
-| N1 | 12 threads, each on its own sectors: write a pattern that is different each round, read it back, compare. 24 rounds, 32 KiB each | `ok=12 bad=0`, `peak` at least 2 and at most 8 |
+| N1 | 12 threads, each on its own sectors: write a pattern that is different each round, read it back, compare. 24 rounds, 32 KiB each | `ok=12 bad=0 many=1`: at least 2 and at most 8 slots were in use at once |
 | N2 | the size of a command follows the controller | `max=32` sectors |
-| N3 | who finished the requests of N1 | `irq` more than 0, `hand=0` |
+| N3 | who finished the requests of N1 | `irq=1152 hand=0`: 12 threads × 24 rounds × 2 (write, read) × 2 commands, every one by the interrupt |
 | N4 | the interrupt is masked for one read | `r=0 hand=1` |
 | N5 | without MSI-X, with the interrupt masked | `r=0`, at most 10 ticks |
 | N6 | a read beyond the end of the namespace, then a good one | `r=-1 next=0` |
 
-**Boot 2:** one CPU, the disk throttled by QEMU to one request per second after a burst that lets the boot tests through.
+**Boot 2:** one CPU, the disk throttled by QEMU to one request per second after a burst of 12 that lets the boot tests through. The probe first reads until one read is slow.
 
 | Arm | What | Expected |
 |---|---|---|
 | N7 | a read that takes long | at least 20 ticks waited, at most 5 of them on the CPU |
-| N8 | 8 readers at once: some must wait longer than 5 s | `tmo` more than 0 |
+| N8 | 8 readers at once: some must wait longer than 5 s | `some=1`: at least one timed out, not all |
 | N9 | a read of other sectors straight after the first timeout | its own data (`mine=1`) |
 | N10 | a while later | `late` equals `tmo`, all slots free, and the pages of the readers that gave up are untouched (`dirty=0`) |
-
-N8 to N10 need a disk that answers late but does answer. If QEMU's throttle cannot be set so that the boot tests pass and the readers time out, this record is corrected before the code is committed.
 
 **Vacuity, on the tree before P1:** N1 fails, because the threads share one submission entry [Likely, to be shown by a boot of the old driver with the new probe]. N2 fails, `mdts=2` refuses the large command. N3 fails, nothing is finished by the interrupt. N7 fails, the wait is spent on the CPU. N4, N5, N8, N9 and N10 test things that only exist with P1.
 
