@@ -3784,8 +3784,6 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] rgroup probe FAILED to load\r\n");
                     }
                 }
-                /* DDR-1225 P5b: C3.2, gate smoke-memlimit. On the FAT disk, where
-                 * the copy of this program is that it executes. */
                 /* DDR-1232 P3: canaries in programs, gate smoke-harden. */
                 if (probe_enabled("ssp")) {
                     struct tcb *sc = probe_spawn("ssptest", "SSPTEST");
@@ -3797,6 +3795,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ssp probe FAILED to load\r\n");
                     }
                 }
+                /* DDR-1225 P5b: C3.2, gate smoke-memlimit. On the FAT disk, where
+                 * the copy of this program is that it executes. */
                 if (probe_enabled("memlimit")) {
                     struct tcb *ml = probe_spawn("memlimittest", "MEMLIMTEST");
                     if (ml) {
