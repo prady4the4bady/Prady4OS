@@ -185,11 +185,11 @@ The peer measures on its own clock what arrives.
 | Arm | Rules | Required |
 |---|---|---|
 | R1 | none with a rate | 40 KB through the echo server take less than half the time that R2 allows as the shortest: `free=1` |
-| R2 | TCP 8007 from 10.88.0.1 with rate 16000, from 10.88.0.9 without | the same 40 KB come back unchanged; at no moment has more arrived than 1.25 × 16000 × the time since the start, plus the credit of 4.2 and one frame: `echo=40960 over=0`; it takes at most three times the ideal time: `slow=0` |
+| R2 | TCP 8007 from 10.88.0.1 with rate 16000, from 10.88.0.9 with 64000 | the same 40 KB come back unchanged; at no moment has more arrived than 1.25 × 16000 × the time since the start, plus the credit of 4.2 and one frame: `echo=40960 over=0`; it takes at most three times the ideal time: `slow=0` |
 | R3 | as R2 | no frame arrives before an earlier one: `gaps=0` |
-| R4 | as R2, while frames of 10.88.0.1 wait | an echo from 10.88.0.9 and a ping are answered within a second: `other=1 ping=1` |
-| R5 | as R2, with four connections at once from 10.88.0.1 | the queue overflows (the drop counter moves, `full=1`), and all four still get everything back: `four=4` |
-| R6 | as R2; while frames wait the list becomes "drop everything" | nothing more arrives: `late=0` |
+| R4 | as R2, but 8000 for 10.88.0.1 | 6 KB from 10.88.0.1 and 12 KB from 10.88.0.9 at the same time. Frames of both have to wait, and 10.88.0.9 is ready first; a ping in between is answered: `other=1 both=1 ping=1` |
+| R5 | as R4, with six connections of 8 KB at once from 10.88.0.1 | about 36 full frames for 16 places: the queue overflows (the drop counter moves, `full=1`), and all six still get everything back: `all=6` |
+| R6 | as R4; while frames of an 8 KB echo wait, the list becomes one that drops TCP 8007 | the beginning has arrived, the rest never does: `some=1 late=0` |
 | R7 | wrong rates | a rate of 7999, of 125,000,001, in a "drop" rule and for ping give `-EINVAL` |
 | F9 | one `fw=` line with a rate | read back with its rate; the host test covers the lines of 4.3 and wrong ones |
 
