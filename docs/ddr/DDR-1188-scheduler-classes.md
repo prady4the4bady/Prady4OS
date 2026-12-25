@@ -1043,7 +1043,7 @@ This closes I26 and all of I28.
 
 **I35. The first version of arm C5 missed a loss; the arm now counts them.** It looked only at its own threads. With FR1 it was red in the local runs (`live=0`), but green in CI, [run 51777613150](https://github.com/prady4the4bady/Prady4OS/actions/runs/51777613150): all seven threads of the arm came to their end. Yet there were only 402 thread starts in 20 s, where the repaired kernel has 1,000 in 10 s. The first run of FR1 with the count below shows why: again few thread starts, 393 in 20 s, and `live=1 lost=2`. Threads outside the arm were lost, as in I27, where it was mostly `reaper`. The arm had noticed a loss only if it hit one of its own threads or held them up long enough.
 
-So the arm asks the kernel. `SYS_SCHED_CPU` operation 9 walks all threads and counts those that are marked as being on a CPU while that CPU runs another thread. It answers only in the test boot, like operations 3 to 8. In the middle of a switch that is true for a few instructions, so the arm asks again every 10 ms until the answer is 0, for at most 10 s. A lost thread counts for ever, whichever thread it is. The gate requires `lost=0`.
+So the arm asks the kernel. `SYS_SCHED_CPU` operation 10 (I38) walks all threads and counts those that are marked as being on a CPU while that CPU runs another thread. Threads that have ended count too (I39). It answers only in the test boot, like operations 3 to 8. In the middle of a switch that is true for a few instructions, so the arm asks again every 10 ms until the answer is 0, for at most 10 s. A lost thread counts for ever, whichever thread it is. The gate requires `lost=0`.
 
 **I36. The arm found a second weakness, which is not repaired here.** One of the first local runs with I35 failed with `[kheap] large registry full in_use=1024` and `SCHED FAIL: C5 create`: the kernel refused a new thread. No thread was lost.
 
@@ -1060,3 +1060,13 @@ Any program can do this. It is older than this amendment, and it gets its own de
 **I37. FR2 passes arm C5.** All values were as wanted in its local run, only the 1,000 rounds took 12.5 s instead of 3.8 s. The kernel does say what is wrong: `reaper` waits for a grace period with interrupts off, and the kernel prints `RCU FAIL: synchronize_rcu with IF clear`. Until now only `smoke-rcu` looked at that line. `smoke-schedclass` now forbids it as well. A correct kernel never prints it.
 
 In CI, [run 51777792729](https://github.com/prady4the4bady/Prady4OS/actions/runs/51777792729), FR2 was red without that: `smoke-rcu` (`fails=4`), `smoke-msixap`, `smoke-numa-steal`, and `[smp] ap preempt FAIL` in `smoke-rqstress-liveness` and `smoke-schedclass`. That last line depends on timing: it was missing in the local run.
+
+**I38. The count was operation 9 first, and that number is taken.** Arm P of `smoke-thread` (DDR-1186) checks that `SYS_SCHED_CPU` refuses an operation that does not exist, and it uses 9 for that. With I35 it exists, so the arm printed `pinned_ok=1 einval=0`. `smoke-thread` was red for that reason in [run 51791108772](https://github.com/prady4the4bady/Prady4OS/actions/runs/51791108772) and in the run of FR1, [51789236867](https://github.com/prady4the4bady/Prady4OS/actions/runs/51789236867). The jobs of that shard end at the first red gate, so `smoke-schedclass` did not run in either.
+
+The count is now operation 10. Number 9 stays without a meaning, and the source says why. `smoke-thread` is not changed.
+
+**I39. A lost thread that had ended was not counted (CodeRabbit on #254).** A thread can also lose its mark in its last switch, when a new thread comes after it. `reaper`, or the parent in `wait4`, takes an ended thread off the ring of all threads and then waits until it has left its CPU. For a lost one that wait never ends. The walk did not see the thread any more, and the one that waits is not lost itself. Arm C5 would have noticed only when the table of I36 is full, so not for a loss in the second half of its rounds.
+
+Now `sched_ring_unlink` adds one to a counter before it takes a thread off, and `sched_free_tcb` subtracts it after the wait. The answer is the sum of both. For a thread that ends as it should, that is a few instructions, or at most until the waiting thread has its next turn. The arm asks again until the answer is 0.
+
+Not gated: no mutant can lose exactly an ended thread. It is checked once in a kernel that leaves the mark of one ended thread on purpose.
