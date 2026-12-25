@@ -67,8 +67,8 @@ int signal_interruptible(const struct tcb *t) {
 }
 
 int signal_fatal_pending(const struct tcb *t) {
-    /* DDR-1206 Amendment 1: signal_deliver acts on nothing while a handler is
-     * active, so such a signal cannot end the thread yet. A wait that ended
+    /* DDR-1206 Amendment 1: signal_deliver acts on nothing but SIGKILL while a
+     * handler is active, so such a signal cannot end the thread yet. A wait that ended
      * for it would return -EINTR to the handler with the signal still
      * pending, and a retry would spin. */
     if (t->sig_active)
@@ -186,10 +186,16 @@ void signal_deliver(struct regs *r) {
     if (t->is_user && aether_budget_time(t) < 0)
         sched_exit(137);                         /* never returns */
     rg_pay();                                    /* DDR-1225 §12.4; J5: not here */
-    if (!t->is_user || t->sig_active)
+    if (!t->is_user)
         return;
     uint64_t d = deliverable(t);
-    if (!d)
+    /* DDR-1227: before sig_active and before any lower number, or a handler
+     * that never ends keeps its process alive for good. */
+    if (d & (1ull << SIGKILL)) {
+        __atomic_fetch_and(&t->sig_pending, ~(1ull << SIGKILL), __ATOMIC_ACQ_REL);
+        sched_exit(-1);                          /* never returns */
+    }
+    if (!d || t->sig_active)                     /* the rest waits for the handler */
         return;
     for (int sig = 1; sig < NSIG; sig++) {
         uint64_t bit = 1ull << sig;
@@ -197,8 +203,6 @@ void signal_deliver(struct regs *r) {
             continue;
         __atomic_fetch_and(&t->sig_pending, ~bit, __ATOMIC_ACQ_REL);
 
-        if (sig == SIGKILL)
-            sched_exit(-1);                      /* never returns */
         uint64_t h = t->sig_handlers[sig];
         if (!h) {
             /* DDR-805: SIGPIPE joins SIGTERM in the default-terminate set. */
