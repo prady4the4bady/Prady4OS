@@ -275,6 +275,8 @@ USER_ARGON2_SRC := user/argon2test.c     # DDR-1234: BLAKE2b and Argon2id
 USER_ARGON2_ELF := build/argon2test.elf
 USER_PTR_SRC    := user/ptrtest.c        # DDR-1235 P3: what a program sees of the pointer
 USER_PTR_ELF    := build/ptrtest.elf
+USER_USBFAT_SRC := user/usbfattest.c     # DDR-1235 P6: files on a USB stick
+USER_USBFAT_ELF := build/usbfattest.elf
 USER_MAC_SRC    := user/mactest.c        # DDR-1225 P6a: access profiles
 USER_MAC_ELF    := build/mactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
@@ -297,7 +299,8 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   dnstest1=$(USER_DNS1_ELF) dnstest2=$(USER_DNS2_ELF) dnstest3=$(USER_DNS3_ELF) \
   acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) \
   shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) \
-  ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF) ptrtest=$(USER_PTR_ELF)
+  ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF) ptrtest=$(USER_PTR_ELF) \
+  usbfattest=$(USER_USBFAT_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -344,7 +347,7 @@ KERNEL_CS   := kernel/main.c kernel/console.c kernel/idt.c kernel/irq.c \
                kernel/drivers/blk/blk.c kernel/drivers/blk/virtio_blk.c kernel/drivers/blk/ramdisk.c kernel/drivers/blk/blk_part.c kernel/kimg.c kernel/install/install.c \
                kernel/drivers/net/virtio_net.c kernel/drivers/net/e1000e.c kernel/drivers/net/netbuf.c \
                kernel/drivers/gpu/virtio_gpu.c kernel/drivers/gpu/display.c \
-               kernel/drivers/nvme/nvme.c kernel/drivers/usb/xhci.c kernel/drivers/usb/usb_desc.c kernel/drivers/usb/usb_kbd.c kernel/drivers/usb/usb_mouse.c kernel/drivers/usb/usb_hub.c kernel/drivers/usb/usb_scsi.c kernel/drivers/usb/usb_disk.c kernel/drivers/usb/usb_disk_test.c kernel/drivers/ahci/ahci.c \
+               kernel/drivers/nvme/nvme.c kernel/drivers/usb/xhci.c kernel/drivers/usb/usb_desc.c kernel/drivers/usb/usb_kbd.c kernel/drivers/usb/usb_mouse.c kernel/drivers/usb/usb_hub.c kernel/drivers/usb/usb_scsi.c kernel/drivers/usb/usb_disk.c kernel/drivers/usb/usb_disk_test.c kernel/drivers/usb/usb_vol.c kernel/drivers/ahci/ahci.c \
                kernel/drivers/input/ps2kbd.c kernel/drivers/input/pointer.c kernel/drivers/input/virtio_input.c \
                kernel/drivers/rtc/rtc.c \
                kernel/drivers/fwcfg/fwcfg.c kernel/probe/probepack.c \
@@ -365,7 +368,7 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/cred.o build/mac.o build/harden.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/rgroup.o build/ipc.o build/shm.o \
                build/bcast.o build/syscall.o build/sys_io.o build/sys_file.o build/sys_cred.o build/sys_proc.o build/sys_mmap.o build/sys_exec.o build/sys_fork.o build/sys_thread.o build/sys_wait.o build/sys_io_uring.o build/acpi.o build/pcie.o \
                build/virtio_ring.o build/virtio.o build/virtio_pci.o build/blk.o \
-               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
+               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
                build/ext4.o build/elf.o build/user_image.o build/string.o build/fast_memcpy.o build/uaccess_copy.o build/fast_memset.o build/ipc_copy.o build/cpu_mitigations.o build/vdso_page.o build/metric_page.o \
                build/aether.o build/aether_queue.o build/aether_audit.o build/aether_auditlog.o build/aether_mem.o build/sys_aether.o build/sys_socket.o build/sys_fb.o build/sys_input.o build/ps2kbd.o build/pointer.o build/virtio_input.o build/sys_surface.o \
                build/lwip_port.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/lock_stat.o build/keccak.o
@@ -449,7 +452,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-fat32 smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-usbhub smoke-usbstorage smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
+.PHONY: smoke-fat32 smoke-usbfat smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-usbhub smoke-usbstorage smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -813,6 +816,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_ARGON2_ELF) build/argon2test.o build/argon2_user.o build/blake2b_user.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_PTR_SRC) -o build/ptrtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_PTR_ELF) build/ptrtest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_USBFAT_SRC) -o build/usbfattest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_USBFAT_ELF) build/usbfattest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_MAC_SRC) -o build/mactest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MAC_ELF) build/mactest.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
@@ -1047,6 +1052,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_scsi.c       -o build/usb_scsi.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_disk.c       -o build/usb_disk.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_disk_test.c  -o build/usb_disk_test.o
+	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_vol.c        -o build/usb_vol.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/ps2kbd.c       -o build/ps2kbd.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/pointer.c      -o build/pointer.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/virtio_input.c -o build/virtio_input.o
@@ -4555,6 +4561,37 @@ smoke-usbstorage: $(IMG) fat-image sfs-image
 	[ $$s = 0 ]
 	@echo "[usbstorage] PASS: C1 to C3, R1 to R3"
 
+# DDR-1235 P6: files on a USB stick (section 15.3). T1 and T2 run on the build host. In
+# the boots YA to YC the first four disks on the USB are /usb0 to /usb3. No image may
+# change.
+UFAT := build/usbfat
+smoke-usbfat: $(IMG) fat-image sfs-image
+	@s=0; cc -g -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -iquote kernel -iquote kernel/drivers/blk -iquote kernel/drivers/usb -iquote kernel/include -o build/usb_vol_test \
+	    tools/ci/usb_vol_test.c kernel/drivers/usb/usb_vol.c kernel/drivers/blk/blk_part.c && \
+	    ASAN_OPTIONS=detect_leaks=0 build/usb_vol_test || s=1; \
+	python3 tools/qemu_runner/usb_fat_image.py $(UFAT) $(USER_USBFAT_ELF) || exit 1; \
+	export QEMU_USB_HC=qemu-xhci,p2=8,p3=4 QEMU_NO_EXT4=1 QEMU_FAT_IMG=$(UFAT)/root.img USB_IMAGES=$(UFAT); \
+	r() { cp $(FAT_IMG) $(UFAT)/root.img; USB_DRIVES="$$(for d in $$2; do printf ' %s=$(UFAT)/%s.img' $$d $$d; done)"; export USB_DRIVES; \
+	    USB_ONCE="$$(printf "$$5")" bash tools/qemu_runner/usb_gate.sh "$$1" $(IMG) "$$3" "$$(printf "$$4\nPRADYOS_USBFAT_DONE root=0 .\n"; cat $(UFAT)/$$1.want)" \
+	    "$$(printf '[xhci] FAIL\nUSBFATTEST FAIL\nusbfat probe FAILED to load')" || s=1; \
+	    for d in $$2; do cmp $(UFAT)/$$d.img $(UFAT)/$$d.end || s=1; done; }; \
+	export QEMU_PROBES=usbfat TIMEOUT_S=150 USB_ORDER="PRADYOS_USBFAT_GO|[usb] /usb"; \
+	r YA "mbr gpt whole fat16" "usb-storage,drive=mbr usb-storage,drive=gpt usb-storage,drive=whole usb-storage,drive=fat16" \
+	    'PRADYOS_USBFAT_Y4 opened=4 same=1 .\nPRADYOS_USBFAT_Y2 wo=-30 rw=-30 trunc=-30 new=-30 newro=-30 rm=-30 mv=-30 out=-30 in=-30 ln=-30 dir=-30 mode=-30 own=-30 .\nPRADYOS_USBFAT_Y2S old=700 same=1 new=-2 here=0 sync=0 .\nPRADYOS_USBFAT_Y3 copy=7 cmap=1 cprot=0 map=-13 prot=-13 run=-13 .\nPRADYOS_USBFAT_Y1N open=-2 names=0 .\nPRADYOS_USBFAT_Y5V before=0 view=0 usb=-2 fat=0 .\nPRADYOS_USBFAT_Y5R view=0 usb=-2 fat=-2 up=-2 kid=0 kidrw=-30 new=-30 run=-13 .' \
+	    '[usb] /usb0: FAT32 start=100000 sectors=90000 from=mbr\n[usb] /usb1: FAT32 start=140000 sectors=600000 from=gpt\n[usb] /usb2: FAT32 start=0 sectors=150001 from=disk\n[usb] /usb3: no FAT32 volume\n[usb] /usb0:\n[usb] /usb1:\n[usb] /usb2:'; \
+	export QEMU_PROBES=usbfat2 USB_ORDER=; \
+	r YB "sum1 sum2 past larger" "usb-storage,drive=sum1 usb-storage,drive=sum2 usb-storage,drive=past usb-storage,drive=larger" \
+	    "$$(for i in 0 1 2 3; do printf 'PRADYOS_USBFAT_Y6 usb=%d r=-2 again=-2 names=0 .\\n' $$i; done)" \
+	    '[usb] /usb0: no FAT32 volume\n[usb] /usb1: no FAT32 volume\n[usb] /usb2: no FAT32 volume\n[usb] /usb3: no FAT32 volume'; \
+	export QEMU_PROBES=usbfat3 TIMEOUT_S=240 USB_WAIT=PRADYOS_USBFAT_PULL USB_DO="device_del stick"; \
+	r YC "pulled zeros" "usb-storage,id=stick,drive=pulled usb-storage,drive=zeros fake:disk-slow fake:disk-badfat" \
+	    'PRADYOS_USBFAT_Y6 usb=1 r=-2 again=-2 names=0 .\nPRADYOS_USBFAT_Y7 wr=4 sync=0 quick=1 waits=1 r=-5 .' \
+	    '[usb] /usb0: FAT32 start=0 sectors=70000 from=disk\n[usb] /usb1: no FAT32 volume\n[usb] /usb2: FAT32 start=0 sectors=8000 from=disk\n[usb] /usb3: FAT32 start=0 sectors=12000 from=disk'; \
+	if grep -a "disk: write" build/gatelogs/usb-YC.fake; then s=1; fi; \
+	[ $$s = 0 ]
+	@echo "[usbfat] PASS: T1, T2, Y1 to Y9"
+
 smoke-usbkbd: $(IMG) fat-image sfs-image
 	@echo "[usbkbd] USB HID keyboard gate (DDR-1165/1167): sendkey b -> qemu-xhci usb-kbd -> ps2kbd_feed -> SYS_INPUT_POLL..."
 	@mkdir -p build/gatelogs
@@ -4886,7 +4923,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=47\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=48\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

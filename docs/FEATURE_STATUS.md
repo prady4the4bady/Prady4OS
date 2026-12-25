@@ -110,8 +110,8 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | USB: up to 16 devices on the controller's own ports, set up by a kernel thread; a device that stalls, lies or stays silent stops only itself | gated | `smoke-usbdev` | DDR-1235 P2. The devices are scripted (`usb_fake.py`); no real device was tried |
 | USB mouse (boot protocol): moves the same pointer as the tablet, one pixel for each count | gated | `smoke-usbmouse` | DDR-1235 P3. QEMU's mouse and scripted ones; no real device was tried. The compositor was not run with it |
 | USB hubs: devices behind up to five of them; a hub that fails stops only its own tree | gated | `smoke-usbhub` | DDR-1235 P4. QEMU's full-speed hub and scripted ones. QEMU reads only the route: what the driver tells the controller about hubs and translators is checked on the build host, in `usb_hub_test.c` |
-| USB sticks and disks as block devices: up to four, with their own numbers, never an install target | gated | `smoke-usbstorage` | DDR-1235 P5. QEMU's sticks at three speeds and scripted ones with faults; no real device was tried. A program can list them, and that is all: no file system on them yet (P6) |
-| Files on a USB stick | designed | none | DDR-1235 P6 |
+| USB sticks and disks as block devices: up to four, with their own numbers, never an install target | gated | `smoke-usbstorage` | DDR-1235 P5. QEMU's sticks at three speeds and scripted ones with faults; no real device was tried. Files on them: next row |
+| Files on a USB stick: `/usb0` to `/usb3`, FAT32, read only, no programs; found through MBR, GPT or the whole disk | gated | `smoke-usbfat` | DDR-1235 P6. For sovereign programs, like `/fat`. QEMU's sticks and scripted ones; no real device was tried. No FAT16 (most sticks below 512 MB), no hot plug |
 | RNG (virtio-rng) | gated | `smoke-rng` | Key material |
 | ACPI poweroff / reboot | gated | `smoke-poweroff`, `smoke-reboot` | Shutdown |
 | Audio (HDA) | deferred | none | — |

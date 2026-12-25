@@ -82,7 +82,7 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
     /* DDR-744: create-if-absent. Try the plain open first; only on failure with
      * O_CREAT set do we create (needs CAP_FS_WRITE, which vfs_create enforces). */
     int r0 = vfs_open_desc(t->fs_cap, t->root_mnt, path, 0, want, 0, &o);
-    if (r0 == -EACCES || r0 == -ENOTDIR)
+    if (r0 == -EACCES || r0 == -ENOTDIR || r0 == -EROFS)
         return r0;                            /* DDR-1222 P1b: not "absent" */
     int existed = (r0 == 0);
     /* DDR-1171: a rollback task may only do what can be undone. O_TRUNC on an
@@ -104,7 +104,7 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
             return -ENOENT;
         int r1 = vfs_open_desc(t->fs_cap, t->root_mnt, path, 1, want, (uint32_t)mode, &o);
         if (r1 != 0)                          /* DDR-1222 P1b: -EACCES stays */
-            return r1 == -EACCES ? -EACCES : -ENOENT;
+            return r1 == -EACCES || r1 == -EROFS ? r1 : -ENOENT;
     }                       /* fd_alloc doesn't claim the slot
                                                * until e->kind is set below */
 
@@ -317,7 +317,7 @@ static long sys_unlink(long upath, long a2, long a3, long a4, long a5, long a6) 
     if (path_busy(t, path))
         return -EBUSY;                        /* DDR-1178 A4.2 */
     int r = vfs_unlink(t->fs_cap, t->root_mnt, path);
-    if (r == -EACCES || r == -EPERM)
+    if (r == -EACCES || r == -EPERM || r == -EROFS)
         return r;                             /* DDR-1222 A1 item 16: a refusal */
     return (r == 0) ? 0 : -ENOENT;            /* backend rc collapses to -ENOENT */
 }

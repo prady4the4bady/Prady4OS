@@ -1351,7 +1351,9 @@ static int fat32_mount(struct blk_device *bd, void **ctx_out) {
     c->back = (uint8_t *)(uintptr_t)pmm_alloc_page();
     c->aux  = (uint8_t *)(uintptr_t)pmm_alloc_page();
     c->fat  = (uint8_t *)(uintptr_t)pmm_alloc_page();
-    if (!c->data || !c->back || !c->aux || !c->fat || geometry(c) != 0 || count_free(c) != 0) {
+    /* DDR-1235 U9: only a driver that writes needs the free clusters. */
+    if (!c->data || !c->back || !c->aux || !c->fat || geometry(c) != 0 ||
+        (!bd->ro && count_free(c) != 0)) {                          /* UF10: 1 || */
         fat32_umount(c);                         /* A3.19: what it took */
         return -1;
     }

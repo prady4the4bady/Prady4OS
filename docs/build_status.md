@@ -10139,3 +10139,26 @@ QEMU (TCG) only, not verified on real hardware.
   gate had left in `build/` made the count 4 instead of 3.
 - Default kernel 1,766,040 B, 12,288 B more.
 - No file system on a stick yet. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1235 P6: files on a USB stick (`c41-files`)
+
+- `/usb0` to `/usb3` lead to the FAT32 volume on a USB stick, for sovereign
+  programs, like `/fat` and the other three names. Read only: every call that
+  would change something gets `-EROFS`. Nothing can be started from a stick or
+  mapped as executable.
+- A stick is looked at when a path first leads to it, not when the system starts.
+  The volume comes from the MBR, then the GPT (both checksums must be right), then
+  the whole disk.
+- A stick that does not answer holds up only the program that reads it: the thread
+  that writes back changed pages, and `sync`, pass over read-only mounts.
+- At a mount of a read-only volume the FAT32 driver does not count the free
+  clusters, so it does not read the whole FAT.
+- New gate `smoke-usbfat` (shard 1). T1 and T2 run the partition code on the build
+  host with a million random tables. Three boots with QEMU's sticks and scripted
+  ones compare every name, size and checksum with what the image script wrote. The
+  image files must be the same afterwards, byte for byte. Mutants UF1 to UF12.
+- The design of the test was corrected while it was written and after its first
+  boots (DDR-1235 15.3). The kernel code did not change for that.
+- Default kernel 1,790,712 B.
+- FAT32 only: small sticks are often FAT16 and have no name then. No hot plug. QEMU
+  (TCG) only, not verified on real hardware.

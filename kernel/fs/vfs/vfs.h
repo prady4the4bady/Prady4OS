@@ -16,9 +16,11 @@ struct blk_device;                     /* defined in kernel/drivers/blk/blk.h */
 
 #define FS_RES_ID      0x5346ull       /* 'FS' — resource id for FS capabilities */
 #define VFS_MAX_FS     4               /* registered filesystem drivers          */
-#define VFS_MAX_MOUNTS 6               /* concurrently mounted volumes (DDR-768:
+#define VFS_MAX_MOUNTS 10              /* concurrently mounted volumes (DDR-768:
                                         * 4->6 for the mkfs persist disk alongside
                                         * fat/sfs/ext4/root)                      */
+#define VFS_STICK_MNT  6               /* from here on: a place for each USB stick
+                                        * (DDR-1235 U6)                           */
 
 struct vfs_file {
     uint64_t size;
@@ -291,6 +293,9 @@ int  vfs_truncate(cap_t cap, struct vfs_file *f, uint64_t len);
  * bucket, for write-back whose bytes were prepaid at mmap or msync; it may run
  * in a thread other than the mapper's (wait4, the reaper). */
 int  vfs_ident(const struct vfs_file *f, uint64_t *out);
+/* DDR-1235 U4, U5: 1 if f is on a volume that nothing may change and from which no
+ * program may run. */
+int  vfs_on_stick(const struct vfs_file *f);
 int  vfs_shared_write(int mnt);
 int  vfs_write_prepay(uint64_t len);
 int  vfs_write_prepaid(struct vfs_file *f, uint64_t off, const void *buf, uint32_t len);

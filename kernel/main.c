@@ -3075,6 +3075,23 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] pointer probe FAILED to load\r\n");
                     }
                 }
+                /* DDR-1235 P6: files on a stick, gate smoke-usbfat, a probe name for each
+                 * boot. Sovereign for the names /usb0 to /usb3, and four of them for the
+                 * first boot: nothing that a program starts is sovereign (Y4). */
+                for (int b = 0; b < 3; b++) {
+                    static const char *const on[3] = { "usbfat", "usbfat2", "usbfat3" };
+                    for (int i = 0; probe_enabled(on[b]) && i < (b ? 1 : 4); i++) {
+                        const char blob[] = { 'U', 'S', 'B', 'F', 'A', 'T', 0, (char)('A' + b), 0, (char)('0' + i), 0 };
+                        struct exec_args ua = { blob, sizeof blob, 3, 0 };
+                        struct tcb *uf = probe_spawn_args("usbfattest", "USBFAT", &ua);
+                        if (uf) {
+                            uf->is_sovereign = 1;         /* authority BEFORE the first run */
+                            sched_unblock(uf);
+                        } else {
+                            kputs("[user] usbfat probe FAILED to load\r\n");
+                        }
+                    }
+                }
                 /* DDR-1234: BLAKE2b and Argon2id, gate smoke-argon2. */
                 if (probe_enabled("argon2")) {
                     struct tcb *a2 = probe_spawn("argon2test", "ARGON2");

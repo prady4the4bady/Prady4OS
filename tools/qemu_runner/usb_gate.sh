@@ -9,7 +9,8 @@
 # another line. USB_SAID is a line
 # that usb_fake.py must have written after the last reset of that device: what comes
 # before it is the firmware's. USB_ORDER is two texts with a | between them: the first
-# line with the one must come before the first line with the other. The driver
+# line with the one must come before the first line with the other. USB_ONCE holds
+# lines, each of which must be in the log exactly once. The driver
 # sets devices up before "[xhci] scan done" and at no other time. So the boot may
 # stop at that line, and a forbidden hid-armed that is not in the log then would
 # not have come later.
@@ -97,12 +98,17 @@ if [ -n "${USB_ORDER:-}" ]; then
         bad=1
     fi
 fi
+while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    n=$(grep -acF -- "$l" "$base.log")
+    [ "$n" = 1 ] || { echo "[usb] $arm: not once but $n times: $l"; bad=1; }
+done <<< "${USB_ONCE:-}"
 if [ "$bad" = 0 ]; then
     echo "[usb] $arm ok"
     exit 0
 fi
 echo "[usb] $arm FAIL"
 grep -a "FAIL" "$base.out" | head -5
-grep -as "\[xhci\]\|\[usbdisk\]" "$base.log"
+grep -as "\[xhci\]\|\[usbdisk\]\|\[usb\]\|\[usbfat\]\|USBFAT" "$base.log"
 [ -z "$fake" ] || sed 's/^/[usb_fake] /' "$base.fake"
 exit 1

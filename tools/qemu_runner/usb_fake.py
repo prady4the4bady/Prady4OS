@@ -95,6 +95,15 @@ def stick(name="empty", *more, kind=0, block=512, wait=(), **faults):
                                                 block=block, wait=list(wait), faulty=name == "faults"))
 
 
+def volume(name, fault):
+    """A stick with the image that usb_fat_image.py made; `fault` is what it does at the
+    sector in <name>.lba. A write shows up in the log."""
+    where = "%s/%s" % (os.environ["USB_IMAGES"], name)
+    d, disk = stick(name), open(where + ".img", "rb").read()
+    d["stick"].update(disk=disk, size=len(disk) // 512, at={int(open(where + ".lba").read()): fault})
+    return d
+
+
 def kbd():
     """A boot keyboard, like QEMU's own usb-kbd."""
     return device(KBD)
@@ -158,6 +167,9 @@ PROFILES = {
     "disk-kbd": lambda: stick("disk-kbd", KBD),
     "disk-faults": lambda: stick("faults"),
     "disk-silent": lambda: stick("silent"),
+    # section 15.3, boot YC
+    "disk-slow": lambda: volume("slow", 97),
+    "disk-badfat": lambda: volume("badfat", 16),
 }
 
 
@@ -170,7 +182,7 @@ class Stick:
 
     def __init__(self, how, say):
         self.how, self.say = how, say
-        self.disk = usb_image.fresh(how["name"], how["size"], how["orders"])
+        self.disk = bytearray(how["disk"]) if "disk" in how else usb_image.fresh(how["name"], how["size"], how["orders"])
         self.done, self.awake = set(), False
         self.sense, self.tag, self.wait = (0, 0), 0, how["wait"]
         self.reset()
@@ -254,6 +266,11 @@ class Stick:
             self.fault = 96
         elif self.how["faulty"] and self.lba in (16, 32, 36, 40, 44, 48, 52, 64, 72, 96, 128):
             self.fault = self.lba
+        for lba, fault in self.how.get("at", {}).items():
+            if self.lba <= lba < self.lba + self.count:
+                self.fault = fault
+        if self.op == 0x2A and "at" in self.how:
+            self.say("disk: write at sector %d" % self.lba)
         if self.fault == 16:
             return self.fail(3, 0x11)
         if self.fault == 64 and self.op == 0x2A and self.once(64):
@@ -263,7 +280,7 @@ class Stick:
         return bytes(self.disk[self.lba * 512:(self.lba + self.count) * 512]) if self.op == 0x28 else b""
 
     def move(self, data, room):
-        if self.fault == 96 and (self.how["name"] == "silent" or self.once(96)):
+        if self.fault == 97 or (self.fault == 96 and (self.how["name"] == "silent" or self.once(96))):
             self.say("disk: no answer at sector %d" % self.lba)
             return None
         if self.out:

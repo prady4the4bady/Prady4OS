@@ -268,10 +268,11 @@ static long shm_fd_map(struct tcb *t, int obj, uint64_t addr, uint64_t len, int 
 
 /* May pages of this file become executable? Only from a descriptor for reading
  * only (DDR-1189 L1), and in a profile only when the file was opened in it with
- * the right to run it (DDR-1225 §14.5). */
+ * the right to run it (DDR-1225 §14.5). Never from a USB stick (DDR-1235 U5). */
 static int fd_xok(const struct fd_entry *fe) {
     unsigned p = mac_prof(current_thread->cred);
-    return (fe->flags & OF_ACCMODE) == 0 && (!p || fe->ofd->xprof == p);
+    return (fe->flags & OF_ACCMODE) == 0 && (!p || fe->ofd->xprof == p) &&
+           !vfs_on_stick(fe->ofd->file);                                    /* UF12 */
 }
 static long file_shared_map(struct tcb *t, struct fd_entry *fe, uint64_t addr,
                             uint64_t len, int prot, long a_off) {
@@ -547,7 +548,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
                                                  * file, so an O_WRONLY fd may
                                                  * not be mapped (POSIX) */
         if ((prot & PROT_EXEC) && !fd_xok(fe)) {        /* K9: L1's half only */
-            if ((fe->flags & OF_ACCMODE) == 0)
+            if ((fe->flags & OF_ACCMODE) == 0 && !vfs_on_stick(fe->ofd->file))
                 mac_denied(mac_prof(t->cred), MAC_RUN);
             return -EACCES;                     /* L1: only a read-only fd */
         }

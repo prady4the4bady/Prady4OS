@@ -17,6 +17,7 @@
 #include "cred.h"       /* DDR-1222 P1b: discretionary checks */
 #include "mac.h"        /* DDR-1225 P6a: access profiles */
 #include "rgroup.h"     /* DDR-1225 P5a: who wrote this */
+#include "usb_vol.h"    /* DDR-1235 P6: the volume on a stick */
 
 static const struct vfs_fs_ops *g_fs[VFS_MAX_FS];
 static unsigned                 g_nfs;
@@ -131,6 +132,7 @@ static void mnt_unlock(struct vfs_mount *m) {
  * Returns 1 with the lock HELD, or 0 with the lock RELEASED. */
 static const struct vfs_fs_ops *mnt_fs(const struct vfs_mount *m);
 static struct vfs_mount *mnt_get(int id);   /* DDR-1222 P1b: vfs_open_desc */
+static int mnt_ro(int id);                  /* DDR-1235 U4 */
 static int mnt_lock_live(struct vfs_mount *m) {
     mnt_lock(m);
     if (!m->used || !m->ctx || !mnt_fs(m)) {   /* DDR-1220 A2: fs is published last */
@@ -919,7 +921,7 @@ static void pc_thread(void *arg) {
         spin_unlock_irqrestore(&g_pc_sleep_lk, fl);
         for (int mi = 0; mi < VFS_MAX_MOUNTS; mi++) {
             struct vfs_mount *m = &g_mounts[mi];
-            if (!m->used || !mnt_lock_live(m))
+            if (!m->used || mnt_ro(mi) || !mnt_lock_live(m))   /* DDR-1235 U7 */
                 continue;
             if (m->fs && m->fs->write && !m->txn) /* A3.14: under the lock */
                 (void)pc_writeback_mount(m, mi, 0);
@@ -971,16 +973,22 @@ int  vfs_default_mnt(void)        { return g_default_mnt; }
  * unbinds it. Ids are read and written atomically; a stale id fails the
  * mount-lock liveness check (DDR-954) and an unbound one gives -ENOENT. */
 struct vfs_mp { const char *name; const char *fs; int blk; int mnt; };
-static struct vfs_mp g_mp[4] = {          /* P4.5: fs is the only driver bound */
+#define MP_STICK 4                        /* DDR-1235 U1: from here on, the USB sticks */
+#define MP_N     (MP_STICK + (int)BLK_REMOVABLE_MAX)
+static struct vfs_mp g_mp[MP_N] = {       /* P4.5: fs is the only driver bound */
     { "fat", "fat32", -1, -1 }, { "sfs", "sfs", -1, -1 },
     { "ext4", "ext4", -1, -1 }, { "persist", "sfs", -1, -1 },
+    { "usb0", "fat32", -1, -1 }, { "usb1", "fat32", -1, -1 },
+    { "usb2", "fat32", -1, -1 }, { "usb3", "fat32", -1, -1 },
 };
+_Static_assert(VFS_STICK_MNT + BLK_REMOVABLE_MAX == VFS_MAX_MOUNTS, "a place for each stick");
+static int mp_mnt(int e);
 
 static int name_eq(const char *a, const char *b);
 
 void vfs_mount_point(const char *name, unsigned blk) {
     struct blk_device *bd = blk_get(blk);
-    for (int e = 0; e < 4; e++) {
+    for (int e = 0; e < MP_STICK; e++) {
         const char *a = g_mp[e].name, *b = name;
         while (*a && *a == *b) { a++; b++; }
         if (*a || *b)
@@ -998,14 +1006,14 @@ void vfs_mount_point(const char *name, unsigned blk) {
 }
 
 static void mp_bind(unsigned blk, int id) {
-    for (int e = 0; e < 4; e++)
+    for (int e = 0; e < MP_STICK; e++)
         if (__atomic_load_n(&g_mp[e].blk, __ATOMIC_ACQUIRE) == (int)blk &&
             name_eq(g_mounts[id].fs->name, g_mp[e].fs))
             __atomic_store_n(&g_mp[e].mnt, id, __ATOMIC_RELEASE);
 }
 
 static void mp_unbind(int id) {
-    for (int e = 0; e < 4; e++) {
+    for (int e = 0; e < MP_N; e++) {
         int want = id;                    /* the CAS rewrites it on failure */
         (void)__atomic_compare_exchange_n(&g_mp[e].mnt, &want, -1, 0,
                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
@@ -1014,7 +1022,7 @@ static void mp_unbind(int id) {
 
 /* The entry whose name is the n bytes at c, or -1. Case-sensitive. */
 static int mp_find(const char *c, int n) {
-    for (int e = 0; e < 4; e++) {
+    for (int e = 0; e < MP_N; e++) {
         const char *a = g_mp[e].name;
         int k = 0;
         while (k < n && a[k] && a[k] == c[k]) k++;
@@ -1074,14 +1082,14 @@ static int view_walk(const struct mntns *v, int rm, const char *p, char *b,
         while (c < n && b[c] != '/') c++;
         e = mp_find(b + 1, (int)c - 1);
         if (e >= 0) {
-            if (v && (v->hide >> e & 1))                   /* Z1: 0 && */
+            if (v && (e >= MP_STICK || (v->hide >> e & 1)))  /* Z1: 0 &&; UF9: hide only */
                 return -ENOENT;
             n -= c;
             memmove(b, b + c, n);
         }
     }
     *ent = e;
-    *mnt = e < 0 ? rm : __atomic_load_n(&g_mp[e].mnt, __ATOMIC_ACQUIRE);
+    *mnt = e < 0 ? rm : mp_mnt(e);
     if (*mnt < 0)
         return -ENOENT;
     if (!n)
@@ -1220,7 +1228,7 @@ static int is_view_root(const char *p) {
  * when the path had a dot component (the caller frees it), else 0. A path on
  * another root, or with no prefix, is passed through unchanged. `want` is the
  * right (DAC_*) a caller's access profile must give on the name. */
-static int vfs_route(int *mnt, const char **path, char **buf, int want) {
+static int route_find(int *mnt, const char **path, char **buf, int want) {
     *buf = 0;
     /* DDR-1225 P3, P6a: a process with a view or in a profile. Kernel code that
      * names another mount (the installer) is not translated. */
@@ -1252,7 +1260,7 @@ static int vfs_route(int *mnt, const char **path, char **buf, int want) {
         int e = mp_find(c, n);
         if (e < 0)
             break;
-        int child = __atomic_load_n(&g_mp[e].mnt, __ATOMIC_ACQUIRE);
+        int child = mp_mnt(e);
         if (child < 0)
             return -ENOENT;
         const char *rest = c + n;
@@ -1322,6 +1330,14 @@ static int vfs_route(int *mnt, const char **path, char **buf, int want) {
     }
     *path = w;
     return 0;
+}
+
+/* DDR-1235 U4, U5: and nothing on a USB stick is changed or started. */
+static int vfs_route(int *mnt, const char **path, char **buf, int want) {
+    int r = route_find(mnt, path, buf, want);
+    if (r == 0 && (want & (DAC_W | DAC_X)) && mnt_ro(*mnt))
+        r = want & DAC_W ? -EROFS : -EACCES;               /* UF4: 0; UF5: 0 */
+    return r;
 }
 
 static void route_free(char *b) { if (b) kfree(b); }
@@ -1484,33 +1500,42 @@ int vfs_mount_shared(unsigned blk_index) {
     return mounts_on(blk_get(blk_index), &id) ? id : vfs_mount(blk_index);
 }
 
+/* A free place for a mount that is not a stick's (DDR-1235 U6), or -1. */
+static int mnt_place(void) {
+    for (int i = 0; i < VFS_STICK_MNT; i++)
+        if (!g_mounts[i].used)
+            return i;
+    return -1;                          /* mount table full */
+}
+
+/* Fill a free place and let the others see it. */
+static void mnt_publish(int id, struct blk_device *bd, void *ctx, const struct vfs_fs_ops *fs) {
+    mnt_lock(&g_mounts[id]);            /* DDR-1220 A3: unmount sees all or none */
+    g_mounts[id].bd   = bd;
+    g_mounts[id].ctx  = ctx;
+    g_mounts[id].inodes = 0;            /* DDR-1213 P2b */
+    g_mounts[id].okey = 0;
+    nc_clear(id);                       /* DDR-1213 P3.1 */
+    g_nc_watch[id] = 0;
+    g_mounts[id].gen++;
+    tc_drop_mount(id);                  /* DDR-1189 A6.3: a reused slot */
+    g_mounts[id].used = 1;
+    /* DDR-1220 A2 item 1: the table last, so a reader that acquires it sees
+     * ctx; before mp_bind, which reads it. */
+    __atomic_store_n(&g_mounts[id].fs, fs, __ATOMIC_RELEASE);
+    mnt_unlock(&g_mounts[id]);
+}
+
 int vfs_mount(unsigned blk_index) {
     struct blk_device *bd = blk_get(blk_index);
-    if (!bd)
+    int id = mnt_place();
+    if (!bd || id < 0)
         return -1;
-    int id = -1;
-    for (int i = 0; i < VFS_MAX_MOUNTS; i++)
-        if (!g_mounts[i].used) { id = i; break; }
-    if (id < 0)
-        return -1;                     /* mount table full */
     for (unsigned i = 0; i < g_nfs; i++) {
         void *ctx = 0;
         if (g_fs[i]->mount(bd, &ctx) == 0) {
-            mnt_lock(&g_mounts[id]);   /* DDR-1220 A3: unmount sees all or none */
-            g_mounts[id].bd   = bd;
-            g_mounts[id].ctx  = ctx;
-            g_mounts[id].inodes = 0;   /* DDR-1213 P2b */
-            g_mounts[id].okey = 0;
-            nc_clear(id);              /* DDR-1213 P3.1 */
-            g_nc_watch[id] = 0;
-            g_mounts[id].gen++;
-            tc_drop_mount(id);            /* DDR-1189 A6.3: a reused slot */
-            g_mounts[id].used = 1;
-            /* DDR-1220 A2 item 1: the table last, so a reader that
-             * acquires it sees ctx; before mp_bind, which reads it. */
-            __atomic_store_n(&g_mounts[id].fs, g_fs[i], __ATOMIC_RELEASE);
-            mnt_unlock(&g_mounts[id]);
-            mp_bind(blk_index, id);    /* DDR-1213 P4.1 */
+            mnt_publish(id, bd, ctx, g_fs[i]);
+            mp_bind(blk_index, id);     /* DDR-1213 P4.1 */
             return id;
         }
     }
@@ -1525,6 +1550,13 @@ static int name_eq(const char *a, const char *b) {
     return *a == 0 && *b == 0;
 }
 
+static const struct vfs_fs_ops *fs_named(const char *name) {
+    for (unsigned i = 0; i < g_nfs; i++)
+        if (g_fs[i]->name && name_eq(g_fs[i]->name, name))
+            return g_fs[i];
+    return 0;
+}
+
 /* DDR-890 (item 40): mount a filesystem that has NO block device.
  *
  * vfs_mount() probes drivers against a disk; a virtual filesystem has nothing to
@@ -1533,31 +1565,70 @@ static int name_eq(const char *a, const char *b) {
  * the caller would silently get whichever registered first.
  */
 int vfs_mount_virtual(const char *fsname) {
-    int id = -1;
-    for (int i = 0; i < VFS_MAX_MOUNTS; i++)
-        if (!g_mounts[i].used) { id = i; break; }
-    if (id < 0)
-        return -1;                     /* mount table full */
-    for (unsigned i = 0; i < g_nfs; i++) {
-        if (!g_fs[i]->name || !name_eq(g_fs[i]->name, fsname))
-            continue;
-        void *ctx = 0;
-        if (g_fs[i]->mount(0, &ctx) != 0)
-            return -1;                 /* named driver refused: do NOT fall back */
-        mnt_lock(&g_mounts[id]);       /* DDR-1220 A3: unmount sees all or none */
-        g_mounts[id].bd   = 0;
-        g_mounts[id].ctx  = ctx;
-        g_mounts[id].inodes = 0;       /* DDR-1213 P2b */
-        g_mounts[id].okey = 0;
-        nc_clear(id);                  /* DDR-1213 P3.1 */
-        g_nc_watch[id] = 0;
-        g_mounts[id].gen++;
-        g_mounts[id].used = 1;
-        __atomic_store_n(&g_mounts[id].fs, g_fs[i], __ATOMIC_RELEASE);   /* DDR-1220 A2 item 1: last */
-        mnt_unlock(&g_mounts[id]);
-        return id;
+    int id = mnt_place();
+    const struct vfs_fs_ops *fs = fs_named(fsname);
+    void *ctx = 0;
+    if (id < 0 || !fs || fs->mount(0, &ctx) != 0)
+        return -1;                      /* a driver that refuses: do NOT fall back */
+    mnt_publish(id, 0, ctx, fs);
+    return id;
+}
+
+/* ---- DDR-1235 P6: the volumes on USB sticks ------------------------------- */
+
+/* U3: find the volume of stick k and mount it in its place. The mount, or -1. The
+ * caller has checked that there is a stick, and nobody else does the same. */
+static int stick_find(unsigned k) {
+    static uint8_t said[BLK_REMOVABLE_MAX];
+    _Static_assert(USB_VOLS * sizeof(struct usb_vol) <= PAGE_SIZE, "one page for the list");
+    const struct vfs_fs_ops *fs = fs_named("fat32");
+    uint64_t two = pmm_alloc_pages(1);
+    if (!two || !fs) {
+        if (two) pmm_free_pages(two, 1);
+        return -1;
     }
-    return -1;                          /* no driver by that name */
+    uint8_t *buf = (uint8_t *)(uintptr_t)two;
+    struct usb_vol *v = (struct usb_vol *)(uintptr_t)(two + PAGE_SIZE);
+    uint32_t i = 0, n = usb_vols(blk_get(BLK_REMOVABLE + k), buf, v);
+    struct blk_device *bd = 0;
+    void *ctx = 0;
+    while (i < n && (!(bd = blk_part_ro(k, v[i].lba, v[i].sectors)) || fs->mount(bd, &ctx) != 0))
+        i++;
+    int id = i < n ? VFS_STICK_MNT + (int)k : -1;
+    if (id >= 0)
+        mnt_publish(id, bd, ctx, fs);
+    if (id >= 0 || !said[k]) {                     /* U10 */
+        kline l; kline_init(&l);
+        kline_s(&l, "[usb] /usb"); kline_d(&l, k);
+        if (id >= 0) {
+            kline_s(&l, ": FAT32 start="); kline_d(&l, v[i].lba);
+            kline_s(&l, " sectors="); kline_d(&l, v[i].sectors);
+            kline_s(&l, " from="); kline_s(&l, v[i].from);
+        } else {
+            kline_s(&l, ": no FAT32 volume");
+        }
+        kline_s(&l, "\r\n"); kline_emit(&l);
+        said[k] = 1;
+    }
+    pmm_free_pages(two, 1);
+    return id;
+}
+
+/* The mount that entry e leads to, or -1. U2: a stick is looked at when a path first
+ * leads to it, by one thread. */
+static int mp_mnt(int e) {
+    static struct kmutex one[BLK_REMOVABLE_MAX];
+    int id = __atomic_load_n(&g_mp[e].mnt, __ATOMIC_ACQUIRE);
+    if (id >= 0 || e < MP_STICK || !blk_get(BLK_REMOVABLE + (unsigned)(e - MP_STICK)))
+        return id;
+    kmutex_lock(&one[e - MP_STICK]);                       /* UF8: drop */
+    id = __atomic_load_n(&g_mp[e].mnt, __ATOMIC_ACQUIRE);
+    if (id < 0) {
+        id = stick_find((unsigned)(e - MP_STICK));
+        __atomic_store_n(&g_mp[e].mnt, id, __ATOMIC_RELEASE);
+    }
+    kmutex_unlock(&one[e - MP_STICK]);                     /* UF8: drop */
+    return id;
 }
 
 static struct vfs_mount *mnt_get(int id) {
@@ -1565,6 +1636,15 @@ static struct vfs_mount *mnt_get(int id) {
         return 0;
     return &g_mounts[id];
 }
+
+/* A device is never freed, so its flag may be read without the lock. */
+static int mnt_ro(int id) {
+    const struct vfs_mount *m = mnt_get(id);
+    const struct blk_device *bd = m ? __atomic_load_n(&m->bd, __ATOMIC_ACQUIRE) : 0;
+    return bd && bd->ro;
+}
+
+int vfs_on_stick(const struct vfs_file *f) { return mnt_ro(f->mnt); }
 
 const char *vfs_fs_name(int mnt) {
     const struct vfs_fs_ops *fs = mnt_fs(mnt_get(mnt));   /* DDR-1220 */
@@ -2712,6 +2792,8 @@ int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
     struct vfs_mount *m = mnt_get(f->mnt);
     if (!m || !cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
+    if (mnt_ro(f->mnt))
+        return -EROFS;                      /* DDR-1235 U4 */
     struct cred cs;
     cred_snap(current_thread->cred, &cs);   /* DDR-1222 §3.2: the owner or root */
     if (!mnt_lock_live(m)) return -EIO;
@@ -2735,6 +2817,8 @@ int vfs_setown(cap_t cap, const struct vfs_file *f, uint32_t uid, uint32_t gid) 
     struct vfs_mount *m = mnt_get(f->mnt);
     if (!m || !cap_ok(cap, CAP_FS_WRITE))
         return -EPERM;
+    if (mnt_ro(f->mnt))
+        return -EROFS;                      /* DDR-1235 U4 */
     struct cred cs;
     cred_snap(current_thread->cred, &cs);
     if (!mnt_lock_live(m)) return -EIO;
@@ -2893,7 +2977,7 @@ int vfs_sync_all(void) {
     int rc = 0;
     for (int mi = 0; mi < VFS_MAX_MOUNTS; mi++) {
         struct vfs_mount *m = &g_mounts[mi];
-        if (!m->used || !mnt_lock_live(m))
+        if (!m->used || mnt_ro(mi) || !mnt_lock_live(m))       /* DDR-1235 U7 */
             continue;
         int r = g_pc ? pc_writeback_mount(m, mi, 1) : 0;
         int fr = pc_flush_dev(m);

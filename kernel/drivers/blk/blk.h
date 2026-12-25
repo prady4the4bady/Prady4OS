@@ -22,6 +22,7 @@ struct blk_device {
      * which blk_discard() reports as -ENOSYS. */
     long (*discard)(struct blk_device *bd, uint64_t lba, uint32_t count);  /* sectors sent | -errno (§3.7) */
     void *drv;                 /* driver-private */
+    uint8_t ro;                /* DDR-1235 U4: for reading only; the VFS refuses changes */
 };
 
 void               blk_register(struct blk_device *bd);
@@ -53,6 +54,10 @@ struct mbr_part {
  * Returns its registry index, -EINVAL if it would not fit inside the parent,
  * -ENODEV for a bad parent, -ENOSPC if no slot is left. */
 int  blk_part_create(unsigned parent, uint64_t start, uint64_t sectors);
+/* DDR-1235 U4: sectors [start, start + sectors) of removable disk `n`, for reading only and
+ * not registered. 0 if they do not lie on the disk. Each disk has one: the next call
+ * changes it. */
+struct blk_device *blk_part_ro(unsigned n, uint64_t start, uint64_t sectors);
 /* Usable MBR entries (0..4) into out[], or -EINVAL without the 0x55AA mark. */
 int  blk_mbr_parse(const uint8_t *sec0, uint64_t cap, struct mbr_part out[4]);
 void blk_mbr_set(uint8_t *sec0, unsigned index, uint8_t type, uint8_t boot,

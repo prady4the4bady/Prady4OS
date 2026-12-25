@@ -97,6 +97,30 @@ int blk_part_create(unsigned parent, uint64_t start, uint64_t sectors) {
     return (int)before;
 }
 
+static int ro_write(struct blk_device *bd, uint64_t lba, const void *buf, uint32_t count) {
+    (void)bd; (void)lba; (void)buf; (void)count;
+    return -EROFS;
+}
+
+static int ro_flush(struct blk_device *bd) {
+    (void)bd;
+    return 0;                           /* nothing was written */
+}
+
+struct blk_device *blk_part_ro(unsigned n, uint64_t start, uint64_t sectors) {
+    static struct blk_part part[BLK_REMOVABLE_MAX];
+    struct blk_device *pd = blk_get(BLK_REMOVABLE + n);
+    if (!pd || !sectors || !in_range(pd->capacity_sectors, start, sectors))
+        return 0;
+    struct blk_part *p = &part[n];
+    *p = (struct blk_part){
+        .parent = pd, .start = start,
+        .bd = { .name = "usbvol", .capacity_sectors = sectors, .read = part_read,
+                .write = ro_write, .flush = ro_flush, .drv = p, .ro = 1 },
+    };
+    return &p->bd;
+}
+
 /* Parse a classic MBR partition table out of sector 0.
  *
  * Returns the number of USABLE entries written to out[] (0..4), or -EINVAL if
