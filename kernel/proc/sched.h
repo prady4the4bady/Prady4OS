@@ -387,7 +387,7 @@ extern volatile uint32_t g_nohz;
 int  sched_iso_set(int cpu, int on);
 uint64_t sched_nohz_stat(int cpu, int which);   /* 1 stops, 2 refused, 3 found work */
 uint64_t sched_charged(int cpu);                /* A11 I24: cycles charged to its pinned threads */
-int  sched_lost(void);                          /* A12 I35: SYS_SCHED_CPU op 9 */
+int  sched_lost(void);                          /* A12 I35: SYS_SCHED_CPU op 10 */
 int  sched_setsched_self(uint32_t policy, uint32_t prio, uint64_t runtime_ns,
                          uint64_t period_ns);   /* A5 D5: -EBUSY on admission */
 /* S3: kernel-only grant of RES_SCHED with `rights`. -EPERM for an agent. */
@@ -448,7 +448,7 @@ void        sched_destroy(struct tcb *t);
 /* DDR-1238: sleep while too many ended threads wait to be freed. For a system call
  * that starts a thread or a process, before it takes a lock or memory. */
 void        sched_start_wait(void);
-long        sched_ended_op(int op, long v);  /* SYS_SCHED_CPU operations 10 to 12 */
+long        sched_ended_op(int op, long v);  /* SYS_SCHED_CPU operations 11 to 13 */
 int         sched_rq_walk_ok(void);   /* DDR-996 §5 arm B: runqueue links sane? */
 /* DDR-989 §4: vruntime + pick-count for the running thread and the queue head. */
 void        sched_vr_sample(uint32_t *cur_pid, uint64_t *cur_vr, uint32_t *cur_pk,

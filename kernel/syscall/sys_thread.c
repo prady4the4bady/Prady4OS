@@ -190,9 +190,10 @@ static long sys_sched_cpu(long a_op, long a_cpu, long a3, long a4, long a5, long
         __asm__ volatile("cli" ::: "memory");
         return (long)(d / 1000);
     }
-    case 9:                                     /* DDR-1188 A12 I35, arm C5: lost threads */
+    /* 9 stays unknown: arm P of smoke-thread uses it as an op that does not exist. */
+    case 10:                                    /* DDR-1188 A12 I35, arm C5: lost threads */
         return g_sched_probe ? sched_lost() : -ENOSYS;
-    case 10: case 11: case 12:                  /* DDR-1238, arm C6 */
+    case 11: case 12: case 13:                  /* DDR-1238, arm C6 */
         return g_sched_probe ? sched_ended_op((int)a_op, a_cpu) : -ENOSYS;
     }
     return -EINVAL;

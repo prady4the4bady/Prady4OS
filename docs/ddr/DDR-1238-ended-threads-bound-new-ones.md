@@ -53,7 +53,7 @@ A process that has ended and whose parent has not asked for it yet is not counte
 
 ## 3. Gate: arm C6 in `smoke-schedclass`
 
-After C5. Three operations of `SYS_SCHED_CPU` help it, only in the test boot, like operations 3 to 9: 10 stops `reaper` before its next pass or lets it go on, 11 says how often a start has slept, 12 says how many ended threads the kernel counts.
+After C5. Three operations of `SYS_SCHED_CPU` help it, only in the test boot, like operations 3 to 8 and 10: 11 stops `reaper` before its next pass or lets it go on, 12 says how often a start has slept, 13 says how many ended threads the kernel counts.
 
 1. All ended threads are freed first. Then `reaper` is stopped. A thread starts threads and waits for each one's end, without a pace.
 2. The arm waits until a start has slept, or was refused. `waited`: a start has slept, and at most 200 threads had been started by then.

@@ -9656,10 +9656,14 @@ QEMU (TCG) only, not verified on real hardware.
   on for a kernel thread. A user thread keeps them off until its first `iretq`.
 - New arm C5 in `smoke-schedclass`: 1,000 thread starts while four threads
   sleep for 1 ms at a time on the same CPU. Mutant FR1 is the kernel before the
-  fix, FR2 leaves interrupts off in kernel threads.
+  fix, FR2 leaves interrupts off in kernel threads. FR2 passes C5, so the
+  gate now also forbids the kernel's own line `RCU FAIL` (I37).
 - The first version of C5 looked only at its own threads, and FR1 passed it in
   CI. Now the kernel counts all lost threads for the arm (`SYS_SCHED_CPU`
-  operation 9, only in the test boot), and the gate requires `lost=0`.
+  operation 10, only in the test boot), and the gate requires `lost=0`.
+  The count was operation 9 first, which `smoke-thread` uses as the operation
+  that does not exist, so that gate was red in CI (I38). Ended threads that
+  wait to be freed count as well (I39).
 - C5 also found that a program can start threads faster than ended ones are
   freed, until the kernel refuses new ones (I36). That is older than this
   change and gets its own (DDR-1238). C5 sleeps 10 ms after every 4 thread
@@ -9667,6 +9671,24 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` stays at 1,868,368 B; no warnings.
 - Not gated: three smaller holes in the same instructions, which the same
   change closes (I28, I32). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1237: long names in directory listings
+
+- **The defect.** The kernel lists `/` and `/DOCS` of the boot disk at every
+  boot, with 16 bytes for each name. A longer name overwrote the kernel's stack.
+  With 200 characters the kernel jumped to `0x746361726168632D`, which is the
+  text `-charact` from the file name. PRADYOS writes no such names on FAT32; the
+  disk has to come from another system.
+- **Fix.** Every kernel caller of `vfs_readdir` passes `VFS_NAME_MAX + 1` (256)
+  bytes, and the compiler refuses a smaller array.
+- ext4 now lists names of every length. It left out those over 15 characters
+  because of the same buffer.
+- ext4 no longer believes the name length of a damaged directory record. The
+  listing could show up to 11 bytes of the memory page behind the block.
+- `smoke-fs` and `smoke-fs-ext4` have a long name on their own copy of the disk,
+  `smoke-fs-ext4` also a damaged record. Mutants LN1 to LN3.
+- `kernel.bin` stays at 1,868,368 B; no warnings. QEMU (TCG) only, not verified
+  on real hardware.
 
 ## 2026-12-25 — DDR-1238: a start waits while too many ended threads are not freed
 

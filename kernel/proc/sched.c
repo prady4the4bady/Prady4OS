@@ -1580,7 +1580,11 @@ uint64_t sched_nohz_stat(int cpu, int which) {
     return which == 1 ? g_nz_stop[cpu] : which == 2 ? g_nz_refuse[cpu] : g_nz_ready[cpu];
 }
 
-/* DDR-1188 A12 I35, probe-only (SYS_SCHED_CPU op 9): how many threads are marked as
+/* DDR-1188 A12 I39: ended threads that are off the ring and may not have left their
+ * CPU yet. Counted before the unlink, so that sched_lost() misses none. */
+static int g_unlinked;
+
+/* DDR-1188 A12 I35, probe-only (SYS_SCHED_CPU op 10): how many threads are marked as
  * being on a CPU that runs another one. In the middle of a switch that is so for a
  * few instructions. A thread for which it stays so is never run again. */
 int sched_lost(void) {
@@ -1594,7 +1598,7 @@ int sched_lost(void) {
         t = rcu_dereference(t->next);
     } while (t != &idle0);
     rcu_read_unlock(rf);
-    return n;
+    return n + __atomic_load_n(&g_unlinked, __ATOMIC_ACQUIRE);
 }
 
 int sched_iso_set(int cpu, int on) {
@@ -2172,6 +2176,7 @@ static void sched_ring_unlink(struct tcb *t) {
     struct tcb *p = t->next;
     while (p->next != t)
         p = p->next;
+    __atomic_add_fetch(&g_unlinked, 1, __ATOMIC_ACQ_REL);       /* until sched_free_tcb */
     /* DDR-1200 §5: t->next is left as it is, so a lockless sweep standing on t
      * walks back into the ring. t is freed only after a grace period (D5). */
     rcu_assign_pointer(p->next, t->next);
@@ -2225,7 +2230,7 @@ static void sched_tcb_free_mem(struct tcb *t) {
 #define ENDED_MAX   128u                 /* from here on a start sleeps             */
 #define ENDED_WAIT  100u                 /* ticks; then it goes on all the same     */
 static uint64_t   g_ended_n, g_start_sleeps;
-static int        g_reap_hold;           /* only the test sets it (operation 10)    */
+static int        g_reap_hold;           /* only the test sets it (operation 11)    */
 static spinlock_t g_start_lk = SPINLOCK_INIT;
 
 static void ended_count(struct tcb *t) {
@@ -2248,10 +2253,10 @@ void sched_start_wait(void) {
 }
 
 long sched_ended_op(int op, long v) {
-    if (op == 10)
+    if (op == 11)
         __atomic_store_n(&g_reap_hold, v != 0, __ATOMIC_RELEASE);
-    return op == 11 ? (long)__atomic_load_n(&g_start_sleeps, __ATOMIC_RELAXED)
-         : op == 12 ? (long)__atomic_load_n(&g_ended_n, __ATOMIC_RELAXED) : 0;
+    return op == 12 ? (long)__atomic_load_n(&g_start_sleeps, __ATOMIC_RELAXED)
+         : op == 13 ? (long)__atomic_load_n(&g_ended_n, __ATOMIC_RELAXED) : 0;
 }
 
 static void rcu_defer_free(struct tcb *t) {
@@ -2301,6 +2306,7 @@ static void sched_free_tcb(struct tcb *t) {
      * before freeing that stack — this is what replaces rq-1's
      * lock-held-across-the-exit-switch (DDR-SMP-exit-stack-race). */
     switch_wait_offcpu(t);
+    __atomic_sub_fetch(&g_unlinked, 1, __ATOMIC_ACQ_REL);       /* DDR-1188 A12 I39 */
     {   /* DDR-1188 A4: an RT thread leaves g_rt_threads when it is freed. */
         uint64_t pfl = spin_lock_irqsave(&g_prio_lk);
         uint32_t before = sched_eff_prio(t);

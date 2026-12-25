@@ -1000,10 +1000,10 @@ static void arm_c5(void) {
     uint64_t t1 = mono();
     __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
     live = live && await_eq(&s->done, 3 + C5_SLEEPERS, 10);
-    long lost = nsi(SYS_SCHED_CPU, 9, 0, 0);        /* a switch in progress counts too */
+    long lost = nsi(SYS_SCHED_CPU, 10, 0, 0);       /* a switch in progress counts too */
     for (int i = 0; lost && i < 1000; i++) {
         sleep_ms(10);
-        lost = nsi(SYS_SCHED_CPU, 9, 0, 0);
+        lost = nsi(SYS_SCHED_CPU, 10, 0, 0);
     }
     nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
     say("[sched] C5 rounds=%d shots=%d sleeps=%d ms=%d done=%d pinned=%d\n",
@@ -1055,10 +1055,10 @@ static long c6_more(struct c6_state *s, long than, long sec) {
 
 /* Wait until every ended thread is freed; the number that is left. */
 static long c6_left(void) {
-    long n = nsi(SYS_SCHED_CPU, 12, 0, 0);
+    long n = nsi(SYS_SCHED_CPU, 13, 0, 0);
     for (int i = 0; n && i < 1000; i++) {
         sleep_ms(10);
-        n = nsi(SYS_SCHED_CPU, 12, 0, 0);
+        n = nsi(SYS_SCHED_CPU, 13, 0, 0);
     }
     return n;
 }
@@ -1066,13 +1066,13 @@ static long c6_left(void) {
 static void arm_c6(void) {
     struct c6_state *s = page();
     long before = c6_left();
-    nsi(SYS_SCHED_CPU, 10, 1, 0);
+    nsi(SYS_SCHED_CPU, 11, 1, 0);
     sleep_ms(200);                              /* the pass that is under way ends */
-    long w0 = nsi(SYS_SCHED_CPU, 11, 0, 0), slept = 0;
+    long w0 = nsi(SYS_SCHED_CPU, 12, 0, 0), slept = 0;
     uint64_t end = mono() + 30 * NS_PER_SEC;
     spawn(c6_parent, (long)s);
     while (!slept && !s->refused && mono() < end) {
-        slept = nsi(SYS_SCHED_CPU, 11, 0, 0) - w0;
+        slept = nsi(SYS_SCHED_CPU, 12, 0, 0) - w0;
         sleep_ms(1);
     }
     long first = s->rounds, bound = slept > 0 && c6_more(s, first, 10), fork_ms = 0;
@@ -1090,14 +1090,14 @@ static void arm_c6(void) {
         if (kid > 0) nsi(SYS_WAIT4, kid, (long)&st, 0);
     }
     long r = s->rounds;
-    nsi(SYS_SCHED_CPU, 10, 0, 0);
+    nsi(SYS_SCHED_CPU, 11, 0, 0);
     __atomic_store_n(&s->pause, 0, __ATOMIC_RELEASE);
     long after = c6_more(s, r + C6_MORE - 1, 10);
     __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
     if (!await_eq(&s->done, 1, 10)) fail("C6 done");
     long left = c6_left();
     say("[sched] C6 before=%d first=%d sleeps=%d fork_ms=%d rounds=%d\n",
-        before, first, nsi(SYS_SCHED_CPU, 11, 0, 0) - w0, fork_ms, s->rounds);
+        before, first, nsi(SYS_SCHED_CPU, 12, 0, 0) - w0, fork_ms, s->rounds);
     say("PRADYOS_SCHED_C6 refused=%d waited=%d bound=%d fork=%d after=%d left=%d\n", s->refused,
         (long)(slept > 0 && first <= C6_FEW), bound, (long)(fork_ms >= C6_FORK), after, left);
 }
