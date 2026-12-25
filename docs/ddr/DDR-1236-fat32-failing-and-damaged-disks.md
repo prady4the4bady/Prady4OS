@@ -325,3 +325,13 @@ QEMU 8.2.2 (TCG) and the build host, not verified on real hardware. `kernel.bin`
 | R6: the place in a listing is forgotten after a new name, and after a delete | F11 |
 
 No key, trust root, boot loader, KASLR, workflow or merge setting. No gate or mutant is loosened: the arms that change (F11, F13) check more.
+
+## 8. Amendment 2 (P2): a listing line is one write (before the code)
+
+**How this was found.** Review of #255 (DDR-1237), which put a file name of 255 characters into two gates.
+
+1. **The line.** The boot listing prints an entry with five separate console writes. Another task can print between them. A split line no longer matches what `smoke-fs` and `smoke-fs-ext4` look for, so a correct kernel can turn them red. `fs_list` now builds the line in one buffer, large enough for the longest name, and writes it once. `kline` holds 256 bytes, which is too short.
+2. **The check for EVIL.** `smoke-fs-ext4` looks for a line that must *not* be there. That also succeeds with no log at all. It now first requires, in the same log, the line of the long name and a line that starts with `ext4 read works`. A file name cannot stand at the start of a line, because the listing puts four spaces before it.
+3. **Not gated:** the split itself needs another task to print within a few instructions. The mutants of DDR-1237 (LN1 to LN3) show that both gates still see the listing.
+
+No gate is loosened: one check gets two more conditions.
