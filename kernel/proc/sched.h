@@ -338,6 +338,8 @@ struct tcb {
      * count when this thread first joined it. Initialised in sched_create_state. */
     uint32_t   blk_wait_tkt;
     uint32_t   blk_wait_g0;
+    /* DDR-1238: counted in g_ended_n. Initialised in sched_create_state. */
+    uint32_t   ended;
 #if LOCKDEP
     /* DDR-1209 D3: the spinlocks this thread holds, checking build only. Last,
      * so no offset above it moves; initialised in sched_create_state. */
@@ -444,6 +446,10 @@ void        sched_fork_snap_take(struct tcb *t);
 /* Unlink a never-run / reaped thread from the ready ring and free its kstack,
  * cap table, open files, and TCB. Not for the currently running thread. */
 void        sched_destroy(struct tcb *t);
+/* DDR-1238: sleep while too many ended threads wait to be freed. For a system call
+ * that starts a thread or a process, before it takes a lock or memory. */
+void        sched_start_wait(void);
+long        sched_ended_op(int op, long v);  /* SYS_SCHED_CPU operations 11 to 13 */
 int         sched_rq_walk_ok(void);   /* DDR-996 §5 arm B: runqueue links sane? */
 /* DDR-989 §4: vruntime + pick-count for the running thread and the queue head. */
 void        sched_vr_sample(uint32_t *cur_pid, uint64_t *cur_vr, uint32_t *cur_pk,

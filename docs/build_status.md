@@ -9672,6 +9672,43 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: three smaller holes in the same instructions, which the same
   change closes (I28, I32). QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-25 — DDR-1237: long names in directory listings
+
+- **The defect.** The kernel lists `/` and `/DOCS` of the boot disk at every
+  boot, with 16 bytes for each name. A longer name overwrote the kernel's stack.
+  With 200 characters the kernel jumped to `0x746361726168632D`, which is the
+  text `-charact` from the file name. PRADYOS writes no such names on FAT32; the
+  disk has to come from another system.
+- **Fix.** Every kernel caller of `vfs_readdir` passes `VFS_NAME_MAX + 1` (256)
+  bytes, and the compiler refuses a smaller array.
+- ext4 now lists names of every length. It left out those over 15 characters
+  because of the same buffer.
+- ext4 no longer believes the name length of a damaged directory record. The
+  listing could show up to 11 bytes of the memory page behind the block.
+- `smoke-fs` and `smoke-fs-ext4` have a long name on their own copy of the disk,
+  `smoke-fs-ext4` also a damaged record. Mutants LN1 to LN3.
+- `kernel.bin` stays at 1,868,368 B; no warnings. QEMU (TCG) only, not verified
+  on real hardware.
+
+## 2026-12-25 — DDR-1238: a start waits while too many ended threads are not freed
+
+- **The defect.** An ended thread keeps its record and its kernel stack until
+  the kernel thread `reaper` has freed them, at 16 to 64 threads per tick. A
+  program that starts threads and waits for each one's end makes up to 45 per
+  tick (QEMU). About 460 ended threads fill the heap's table of large blocks,
+  and then every larger allocation of the system fails.
+- **Found** by arm C5 of `smoke-schedclass` (DDR-1188 A12 I36), older than that
+  change.
+- **Fix** (`kernel/proc/sched.c`, `sys_thread.c`, `sys_fork.c`): the kernel
+  counts the ended threads whose memory is not free yet. `SYS_THREAD_CREATE`
+  and `SYS_FORK` sleep while there are 128 or more, for at most 1 s.
+- New arm C6: with `reaper` stopped, a loop that starts threads has to sleep
+  after about 128, a fork has to sleep too, and nothing is refused. Once
+  `reaper` goes on, the loop does too, and at the end nothing is left over.
+  Mutants TS1 to TS5.
+- `kernel.bin` is 1,872,464 B; no warnings.
+- Limits: DDR-1238 section 4. QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-25 — DDR-1188 A13: `current_thread` in one load
 
 - **The gap** (I33, CodeRabbit on #254). The kernel's name for "the running
@@ -9687,5 +9724,5 @@ QEMU (TCG) only, not verified on real hardware.
   their own record while they are moved from CPU to CPU, 400 times
   (`SYS_SCHED_CPU` operation 14, only in the test boot). First boot: 403 moves
   in 2.1 s, no wrong read. Mutant CU1 has the two loads again.
-- `kernel.bin` stays at 1,868,368 B; no warnings. QEMU (TCG) only, not verified
+- `kernel.bin` stays at 1,872,464 B; no warnings. QEMU (TCG) only, not verified
   on real hardware.
