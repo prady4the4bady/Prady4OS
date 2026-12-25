@@ -9,7 +9,7 @@ C4.4 is "NVMe completion IRQ" and "HDA audio and mixer", exit gate "nvme-irq, au
 | Phase | What | Gate |
 |---|---|---|
 | P1 | an NVMe request waits for the interrupt instead of spinning, and several threads can use the disk at once | `smoke-nvme-irq` |
-| P2 | HDA audio output and mixer | section 5, written before its code |
+| P2 | HDA audio output and mixer | `smoke-audio` (section 5) |
 
 ## 1. What exists (on `32ec4025`)
 
@@ -97,4 +97,116 @@ C4.4 is "NVMe completion IRQ" and "HDA audio and mixer", exit gate "nvme-irq, au
 
 ## 5. P2: audio
 
-To be written before its code.
+### 5.1 Scope
+
+Sound output through an Intel HD Audio controller, and a mixer in the kernel, so that several programs can play at once. One format: 48,000 frames per second, two channels, signed 16-bit. A program with another format converts first.
+
+**Not in V1:** recording (no program can listen through this interface), sound over HDMI or USB, headphone detection, other formats.
+
+### 5.2 The codec
+
+A controller has up to 15 codecs. Each is a graph of widgets that the driver explores with verbs. The driver takes the first codec with an audio function group in which an output pin (speaker, line out, headphones) reaches a converter within 5 steps. It sets that path up: power on, the connection selected, each amplifier on the path at 0 dB and not muted, the pin's output enabled. Every such pin of that codec is set up. All converters get the same stream, so all outputs play the same.
+
+Pins that nothing is connected to and digital widgets are left out.
+
+The answers come from a device, so they are not trusted. The number of widgets, the length of connection lists and the depth of the search are bounded, and a list entry outside the function group is ignored. This part is in a file of its own (`hda_codec.c`) which gets the "send a verb" function as an argument, so a test on the host can run it against made-up codecs.
+
+Verbs go through the CORB and RIRB rings, one at a time, with bounded waits. `hda_init` runs in the boot thread's PCI scan and does not sleep.
+
+### 5.3 The stream
+
+One output stream with a ring of 32 periods. A period is 480 frames: 10 ms, 1,920 bytes. The ring lies in one block of 64 KiB.
+
+The 100 Hz tick looks after it. No interrupt is used: the tick already comes once per period, and it works the same on a controller without message interrupts. On each tick, while the stream runs:
+
+1. Read the position and count the periods that were played.
+2. Clear them, so that a late tick gives silence and not old sound.
+3. Mix new periods until 6 are ready after the one that is playing (60 ms).
+
+If the tick was so late that the hardware has caught up, mixing starts again 2 periods after the position. If it was away longer than 28 periods, the position cannot be told any more: the ring is cleared and the count starts again.
+
+The stream starts when a program has written something. It stops when it has played 10 periods of silence and no program has anything to play. Without a program that plays, the tick reads one variable.
+
+### 5.4 The mixer
+
+Up to 16 program streams, at most 4 per process. Each has a buffer of 32 KiB (8,192 frames, 170 ms), taken when it is opened and charged to the process's resource group like a window's buffer.
+
+For each channel: the sum of all samples, each times its stream's volume (0 to 256, 256 is unchanged), then times the master volume, then limited to 16 bits. The sum has 32 bits before the master volume and 64 bits after it, so it cannot overflow.
+
+A stream that has fewer than 480 frames left plays what it has, then silence.
+
+### 5.5 The system call
+
+`SYS_AUDIO` (157), `(op, a, b, c)`:
+
+| Op | Does | Returns |
+|---|---|---|
+| 1 OPEN | a new stream | a handle |
+| 2 WRITE | `(handle, ptr, bytes)`, whole frames; sleeps while the buffer is full | bytes taken |
+| 3 VOLUME | `(handle, left, right)` | 0 |
+| 4 DRAIN | sleeps until all of it has been played | 0 |
+| 5 CLOSE | drops what has not been mixed yet | 0 |
+| 6 MASTER | `(volume)` | the old volume |
+| 7 INFO | `(ptr)`: rate, channels, free streams, master volume, position in frames, periods missed | 0 |
+
+- No card: every op gives `-ENODEV`. No stream free: `-ENOSPC` for the system, `-EMFILE` for the process. A handle that is closed or belongs to another process: `-EBADF`.
+- A handle carries a generation number, so an old one never reaches the stream that took its place.
+- A write or drain that makes no progress for 2 s returns `-EIO`. A signal ends it like other waits: the bytes taken so far, or `-EINTR`.
+- One thread at a time per stream; a second one gets `-EBUSY`.
+- Streams are freed when the process ends. A child does not inherit them.
+
+### 5.6 Who may play
+
+OPEN needs what opening a window needs: `mac_may(MAC_WINDOW)`. No new right, and no process gets anything through this call except sound. MASTER changes the sound of every program, so only a sovereign process may set it (`-EPERM` for others); everyone can read it with INFO.
+
+### 5.7 The gate
+
+`smoke-audio` boots with `ich9-intel-hda` and `hda-output`. QEMU writes what the card plays to a WAV file. The probe `audiotest` prints the arms the kernel can answer; `tools/ci/wavcheck.py` checks the file.
+
+A slow host can make the sound stop for a moment. The checker therefore allows frames of silence between two expected frames, up to a limit in total, and nothing else: no expected frame may be missing, changed or repeated. The test sounds never contain a silent frame.
+
+| Arm | What | Expected |
+|---|---|---|
+| W1 | 48,000 frames of a pseudo-random pattern | in the WAV, exactly |
+| W2 | two processes at the same time, one with multiples of 256, the other with 1 to 100 | the sum splits into both patterns, each exact, with at least 4,800 frames where both play |
+| W3 | stream volume 128 left, 64 right | the pattern divided by 2 and by 4 |
+| W4 | master volume 128, then 256 again | the pattern divided by 2, then unchanged |
+| W5 | two streams of 30,000 / -30,000 | where both play 32,767 / -32,768 |
+| W6 | the tick leaves the stream alone for 15 periods | silence, then the rest; nothing repeated |
+| A1 | writing and draining 48,000 frames takes as long as the sound | at least 90 ticks, at most 10 of them on the CPU |
+| A2 | limits: the 5th stream of a process, the 17th of the system | `-EMFILE`, `-ENOSPC` |
+| A3 | a closed handle, an old handle whose slot is in use again, another process's handle | `-EBADF` three times |
+| A4 | bad arguments: an unmapped buffer, a length that is not whole frames, a volume of 257, op 99 | `-EFAULT`, `-EINVAL` three times |
+| A5 | a process ends with 3 open streams | the number of free streams is as before |
+| A6 | MASTER from a process that is not sovereign | `-EPERM`, and the volume is unchanged |
+| A7 | SIGKILL to a process that sleeps in a write | it ends, and its stream is free |
+| A8 | second boot, without a card | `-ENODEV` |
+
+W6 needs a way to hold the tick: op 90, which exists only when the probe `audio` is on.
+
+`tools/ci/hda_codec_test.c` runs `hda_codec.c` on the host with the address and undefined-behaviour checkers: QEMU's codec, one with a mixer and a selector on the path, digital and unconnected pins, a loop, a graph without a path, and random answers.
+
+### 5.8 Mutants
+
+| Mutant | Change | Red on |
+|---|---|---|
+| AU1 | the last stream replaces the sum | W2 |
+| AU2 | the stream volume is ignored | W3 |
+| AU3 | the master volume is ignored | W4 |
+| AU4 | the sum is cut to 16 bits instead of limited | W5 |
+| AU5 | played periods are not cleared | W6 |
+| AU6 | DRAIN returns at once | A1 |
+| AU7 | waiting spins | A1 |
+| AU8 | no limit per process | A2 |
+| AU9 | the generation number is not compared | A3 |
+| AU10 | the owner is not compared | A3 |
+| AU11 | streams stay after the process ends | A5 |
+| AU12 | everyone may set the master volume | A6 |
+| AU13 | a wait does not look for SIGKILL | A7 |
+| AU14 | one frame per period is left out | W1 |
+
+**Vacuity on the tree before P2:** the call does not exist, so every arm is missing, and the WAV holds no sound.
+
+**Not gated:** the 2 s limit when the card stops; a ring that was left alone longer than 28 periods; the charge to the resource group (the same function as for windows, gated there); a real controller and a real codec.
+
+**No change** to boot, keys, the disk format or what a process may do to anything but sound.
