@@ -279,3 +279,25 @@ First boot (local): every arm of `smoke-ipv6` as required, 28 s. `kernel.bin` gr
 - **The gate boots with a random source** (`QEMU_RNG`). Without one the kernel has no IPv6 address on the network, only `::1`, and prints a line that says so. An address made from the MAC address would be the easy way out, and is what rule 3 of section 3 excludes.
 - **Seen again in the code while writing:** with `IP_ANY_TYPE` the echo server would have taken IPv6 connections from the network as soon as IPv6 was on. V5 is the arm for that.
 - **V6** sends the same router message twice for a second network. With hop limit 64 it must change nothing, with 255 the kernel must ask for an address there. So a gate that sends something the kernel cannot read would be red too (`near=0`).
+
+## 13. P3 in detail (before the code is committed)
+
+What section 4 left open, or says differently.
+
+- **Numbers:** `SYS_SOCK_CONNECT6` 153, `SYS_NET_ALLOW6` 154, `SYS_DNS_RESOLVE6` 155. `ACTION_NET_ADDR6_HI` 19, `ACTION_NET_ADDR6_LO` 20.
+- **The two address records carry the result of the decision too.** A reader who looks only at refusals then still finds the address.
+- **The daemon** reads both kinds with the C library's `inet_pton` and installs every rule with `SYS_NET_ALLOW6`. An IPv4 rule is `::ffff:a.b.c.d` there. The reduced C library gets three more source files for this. Our own test image for `smoke-aether-sfsroot` has one IPv6 rule more, and that gate now requires two installed rules. The default configuration does not change.
+- **`SYS_SOCK_CONNECT` to `0.0.0.0`** is `-EINVAL` (section 4.3 needs that). `SYS_NET_ALLOW` is unchanged.
+- **The extra arm** for PM7 is P9: a program without `CAP_NET` and not sovereign, to a destination that is on the list: `r=-1`.
+
+**The test** is one program, started five times in turn with different authority: it installs the rules (P0), P1 to P5 and P8, P9, P6 and P7, and a last call that tells the peer that all is done.
+
+**The peer** has echo servers on ports 7777 and 7999 for both kinds of address, and a name server. An attempt on any other port is answered with a reset and counted. So a refusal that let a packet out is seen from outside:
+
+| Peer line | Shows |
+|---|---|
+| `WIRE_P1 six=1` | the allowed IPv6 connection was really IPv6 |
+| `WIRE_P3 four=1 mapped=0` | `::ffff:10.88.0.1` was connected over IPv4, and no IPv6 packet to such an address appeared |
+| `WIRE_P6 other=none done=1` | nothing arrived for the refused ports 7778, 7779, 7780 and 7781 |
+
+**Not gated:** a list, slot or rule table that is full works as before (the code is shared). Name servers are reached over IPv4 only.
