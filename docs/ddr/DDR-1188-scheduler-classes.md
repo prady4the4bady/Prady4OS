@@ -989,3 +989,51 @@ Two older gaps in the same accounting, not changed here. No failure is known fro
 - A thread that another CPU takes from the queue (`steal_pass`) keeps its old start stamp, so its next charge includes time it spent waiting. A pinned thread is never taken, so the counter above is not affected.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 12 (2026-12-25): a new thread starts with interrupts off
+
+Design, written before the kernel change. It repairs a defect that A11 (#251) made easy to hit: the scheduler could lose a thread for good. Blocker record: #45 8063787648.
+
+**I25. The failure.** A local `smoke-vfs` boot (one CPU) of an unpushed branch that contains #251 stopped for good. After a `fork`, one test program never ran again, and from t=1052 to the end (t=17500) every heartbeat line read `calls=250 bails=250`. `calls` counts the picks of a thread that is still marked as being on a CPU, `bails` those that gave up after 4,096 spins. So for 164 s no pick of that thread succeeded.
+
+**I26. The mechanism,** from the code:
+1. `sched_create_state` gives a new thread a first frame with interrupts on (RFLAGS `0x202`).
+2. `schedule_locked` stores the thread it leaves in `pc->prev` and calls `context_switch`, which restores the new thread's flags first. Only after that does `thread_trampoline` call `finish_task_switch`. That takes `pc->prev` and marks the thread as off the CPU (`on_cpu = -1`).
+3. A system call runs with interrupts off, and so does the switch. A one-shot whose deadline passes while a thread blocks is therefore taken exactly between those two steps, when the next thread is a new one.
+4. Since A11 that one-shot may switch at once (`sched_oneshot_preempt`). The second switch overwrites `pc->prev` with the new thread, and nobody marks the first one as off the CPU any more.
+5. Every later pick of the lost thread waits 4,096 spins and puts it back. The picker takes the smallest `dbg_vruntime`, so on one CPU it picks the same thread again each time, and other ordinary threads get next to nothing. If the lost thread is a zombie, whoever collects it waits without a limit (`switch_wait_offcpu`).
+
+Before A11 only the tick could switch there, and only while a real-time thread waited (A4): a new thread's slice is 2 ticks, so its first tick never ends it. A resumed thread is not affected, because it runs `finish_task_switch` with interrupts still off.
+
+**I27. Reproduced** on `dev/phase1` `5433ecbe`, local boots with four CPUs:
+- The arm of I31 hangs (`live=0`).
+- With a counter in `schedule_locked`, 12 to 30 of the arm's 1,500 thread starts lost the thread that ran before them (six runs).
+
+**I28. Three more holes in the same few instructions,** found by reading the code. No failure is known from any of them.
+- `finish_task_switch` reads this CPU's record and then `pc->prev` in it. If the thread is moved to another CPU between the two, it marks a thread as off the CPU that may still be on it.
+- `user_launch` writes this CPU's two kernel-stack pointers (`TSS.rsp0`, `kstack_top`). After a move they go to the CPU the thread came from. The thread running there would then enter the kernel on the new thread's stack.
+- `enter_user_mode` and `signal_sigreturn` end with `swapgs` and `iretq`. An interrupt between the two runs in ring 0 with the user's GS base: `isr_common` looks only at CS and does not swap. A system call gets there with interrupts off. A new thread did not.
+
+**I29. The change.**
+- The first frame has interrupts off (`0x002`).
+- `thread_trampoline` calls `finish_task_switch` and then turns interrupts on, but only for a kernel thread.
+- A user thread keeps them off until its first `iretq`, which takes the flags from its frame: `0x202`, or the parent's own flags after a `fork`.
+
+This closes I26 and all of I28.
+
+**I30. What it does not change.** Who runs, and for how long. A one-shot that is due at that moment is taken at the new thread's first instruction in ring 3, or at a kernel thread's `sti`. Its sleeper runs then, as in I15.
+
+**I31. Gate.** `smoke-schedclass`, arm C5, after C4. On CPU 2 a parent starts a thread and waits for its end, 1,000 times (a slow machine stops after 20 s). Four threads there sleep for 1 ms at a time. Threads spin on the other CPUs, because an idle one would take the new thread. `PRADYOS_SCHED_C5 live=1 ran_ok=1 pin_ok=1`:
+- `live`: the parent came to its end, and every thread of the arm is still there afterwards;
+- `ran_ok`: at least 300 thread starts, and at least 300 one-shots that woke a sleeper on that CPU. Without them the arm would test nothing.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| FR1 | the first frame has interrupts on (the kernel before I29) | C5 `live=0` |
+| FR2 | a new kernel thread keeps interrupts off | not known yet: a kernel thread that computes for long would then keep its CPU without a tick. The code commit names the arm that shows it |
+
+**I32. Not gated:** the holes of I28. The first two need a move to another CPU between two given instructions. The third cannot happen in QEMU: its translator does not end a block at `swapgs` (`target/i386/tcg/translate.c`, 8.2.2), so no interrupt is taken before the `iretq`. A kernel that turned interrupts on for every new thread right after `finish_task_switch` would therefore pass every gate.
+
+**I33. An older gap, not changed here.** `current_thread` is two loads: this CPU's record, then the thread in it. Kernel code that runs with interrupts on, so kernel threads, would read another CPU's thread if it were moved between the two. System calls run with interrupts off. No failure is known from it. It gets its own change.
+
+**I34. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order.
