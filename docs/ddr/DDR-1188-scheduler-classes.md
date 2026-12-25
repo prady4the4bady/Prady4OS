@@ -227,7 +227,7 @@ Design only. No P2 code exists yet. It fills in what §2 leaves open for P2: who
 - A timed wait ends in `sched_timed_sweep`, on a tick, when `g_ticks` reaches its deadline.
 - `nanosleep` (P1) blocks for `rem / 10 ms + 1` ticks. So a 2 ms sleep ends on the first tick at or after 2 ms: between 2 ms and 12 ms after it began.
 
-**T1. The only user in P2 is `nanosleep`.** No new syscall. A sleeper whose deadline is not on a tick gets a one-shot at its deadline. The tick timeout stays as the backstop, unchanged. If no one-shot can be armed (T4, T5), the sleep behaves as it does today.
+**T1. The only user in P2 is `nanosleep`.** No new syscall. A sleeper whose deadline is not on a tick gets a one-shot at its deadline. The tick timeout stays as the backstop, unchanged (A11 I22 later made it one tick longer when a one-shot is armed). If no one-shot can be armed (T4, T5), the sleep behaves as it does today.
 
 **T2. One timer, two jobs: leave periodic mode only while a one-shot is pending.** This is the safe option, and it is a deviation from §2 (below).
 - A CPU with no pending one-shot keeps today's periodic mode, untouched. The tick path that OPEN-2 timing lives on does not change for it.
@@ -676,7 +676,7 @@ Written as design before any P6 code, read from P5's head (`c15-p5` at `b8bead4`
   - On exit, a sleeper due within a tick gets P2's one-shot, as `hrt_irq`'s tick path does. Without that, a LAPIC interrupt slightly early by the TSC left the sleeper a whole tick late (L1 measured 10 ms, then 0.4 ms with the one-shot).
   - Mutant C12b now ignores the sleeper's deadline (the count always runs to the bound).
 - **L1 as first built did not see T2 (b); C12b survived.** On `d83db5b`, C12b's run was green (run [44676499866](https://github.com/prady4the4bady/Prady4OS/actions/runs/44676499866): `L1 late_us=4844 valid=50`, `wake_ok=1`). The line above, "the L1 sleeper waits for the bound", was wrong. The mechanism, read from the code and then measured:
-  - `nanosleep` keeps a tick backstop: each block is `rem / 10 ms + 1` ticks of `g_ticks` (`sched_block_timeout`), and `sched_timed_sweep` runs in every ticking CPU's `sched_tick`. The BSP never stops, so the backstop is always serviced.
+  - `nanosleep` keeps a tick backstop: each block is `rem / 10 ms + 1` ticks of `g_ticks` (`sched_block_timeout`; one more since A11 I22), and `sched_timed_sweep` runs in every ticking CPU's `sched_tick`. The BSP never stops, so the backstop is always serviced.
   - For a 20 ms sleep, `rem` is just under 20 ms, so the backstop is 2 ticks. It fires at or before the deadline, whatever the phase.
   - Its wake kicks CPU 3 out of any stop. The exit then finds the sleeper due within a tick and arms P2's one-shot, which ends the sleep on time. So the wake was precise whether or not the stop counted to the deadline.
   - Measured locally with a diagnostic print (not committed), across L1's 50 sleeps on CPU 3: correct code `stops=50 refused=99 irqs=100`, 50 of 50 under 1 ms late; C12b `stops=49 refused=101 irqs=100`, 44 of 50 under 1 ms late. Same counts, nearly the same timing: the stop's own count was not what ended the sleeps.
@@ -880,3 +880,221 @@ These indicate, they do not decide. Naming the mechanism still needs the phase a
 **I11. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No kernel change. This is instrumentation for a BLOCKED chunk's own next item, as A9 was.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 11 (2026-12-24): arm C's two mechanisms, why a short sleep ends late on a busy CPU
+
+Design, written before the kernel changes. It names the two mechanisms behind the `early_ok=0` failures (blocker record #45 7871541853), I13 and I21, and fixes both in the kernel. No existing assertion and no threshold changes.
+
+**I12. What A9's and A10's data say.** Every failing boot whose log has A10's line. 50 sleeps of 2 ms each; a 100 Hz tick gives `ms / 10` interrupts:
+
+| Run | `early` of 50 | `C2 ms` | `tirq` | one-shots (`tirq - ms/10`) |
+|---|---|---|---|---|
+| 51514421964 (R3) | 0 | 1016 | 150 | 48 |
+| 50748006681 (W53) | 0 | 1010 | 150 | 49 |
+| 50768272417 (A10) | 0 | 1006 | 150 | 49 |
+| 51376832409 (`dev/phase1`) | 3 | 951 | 144 | 49 |
+| 50745569202 (A9) | 6 | 885 | 138 | 50 |
+| 51629867019 (`dev/phase1`) | 9 | 859 | 134 | 48 |
+| 51643636685 (`dev/phase1`) | 9 | 833 | 130 | 47 |
+| 50683670903 (W59) | 10 | 731 | 118 | 45 |
+| 51304481758 (UD2) | 18 | 643 | 112 | 48 |
+| 51279300685 (DM1) | 22 | 545 | 100 | 46 |
+| 51514650656 (KH1) | 22 | 585 | 107 | 49 |
+| 51654217516 (CW3) | 24 | 547 | 102 | 47 |
+
+- There is about one one-shot for each sleep, in the worst boots too. So the one-shots fire. Both candidates of I8 (the timer stopped; the slot never armed) are excluded.
+- With `early=0`, 50 sleeps take 1,006 to 1,016 ms: 20 ms each, the length of a `SCHED_OTHER` slice (`QUANTUM`, 2 ticks).
+
+**I13. The mechanism,** from the code:
+1. The early one-shot wakes the sleeper: `hrt_irq`, `hr_expire`, `futex_kick`, `sched_unblock`. The sleeper goes into the run queue of its CPU.
+2. `isr_dispatch` then returns without asking for a switch (`if (!hrt_irq()) return;`).
+3. On an idle CPU the idle loop sees the queue and runs the sleeper, about 2.1 ms after the sleep began. When another thread is running there, the sleeper waits until that thread's slice ends on a tick, 10 to 20 ms later.
+
+Arm C pins itself to CPU 2, so no other CPU may take it. Arm B is not pinned: an idle CPU is kicked and takes it, which is why B never failed.
+
+What kept CPU 2 busy: the boot's own SFS self-tests, a kernel thread that uses its whole slice. All 14 failing boots whose logs I kept print 14 to 33 `[sfs]` lines during arm C. The five passing logs print 0, 0, 0, 0 and 6. [Likely] the self-test thread was on CPU 2 in the failing boots; the logs do not name the CPU.
+
+**I14. Reproduced.** Arm C3 (I17) runs arm C's sleeps with an ordinary thread spinning on the same CPU. On the unfixed kernel (local boot): `[sched] C3 early=0 of 50 slept=50 min_us=19785 max_us=20236 ms=1003 spins=189024278`.
+
+**I15. The change.**
+- `sched_unblock` answers 1 when it made the thread ready and the thread now waits for the calling CPU: it is on this CPU's queue and no idle CPU was asked to take it. `futex_kick` passes the answer on, and `hr_expire` collects it.
+- `hrt_irq` answers `HRT_WOKE` instead of `HRT_EARLY` when an early one-shot woke such a thread.
+- `isr_dispatch` then calls `sched_oneshot_preempt`, which runs the scheduler when the current thread is of the ordinary class. The thread it displaces keeps the rest of its slice.
+- The rule that picks a thread's queue (pinned CPU, isolated CPU) moves from `rq_push` into `rq_home`, because both functions now need it.
+
+**I16. What it does not change.**
+- A real-time, deadline or boosted current thread keeps the CPU. The tick decides about those (A4 S2, S4, S5; A5). Without this check the scheduler would put a running FIFO thread behind a waiting one of the same priority (A4 S2 and arm F say never).
+- The picker still decides who runs. A thread that has waited longer on the same CPU can go first, so a one-shot on a CPU with several busy threads can still be late.
+- A deadline that falls on the tick itself is woken by the tick, and the tick's rule applies: the sleeper waits for the slice.
+- Every other wake (futex, I/O, the tick's sweep) keeps its rule.
+- The cost is bounded by T4 and T5: at most 1,000 one-shots per thread per second, and 50 us between two on one CPU. Each can cost one switch.
+
+**I17. Gate.** `smoke-schedclass`, two arms after the real-time arms, when the boot's self-tests are over. This is their final form (I20 and I24 say what changed):
+- **C3:** an ordinary thread spins on CPU 2 while arm C's 50 sleeps run there. `PRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1 tick_ok=1 paid_ok=1`: at least 25 sleeps end within 4 ms (arm C's threshold), the spinner made progress, at most 5 of the 50 one-shots found their sleeper awake already (I23), and at least half of the time that passed was charged to a thread (I24).
+- **C4:** an ordinary thread and two FIFO threads of one priority are pinned to CPU 2. In each round the ordinary thread signals the first FIFO thread just before it sleeps for 2 ms. That one wakes the second, which then waits behind it, and spins for 15 ms, so the sleeper's one-shot fires in the spin. The arm goes on until five spins had such a wake, at most 60 rounds. `PRADYOS_SCHED_C4 ran=0 rot=0 shots=5 live_ok=1`: neither the ordinary thread (`ran`) nor the second FIFO thread (`rot`) ran inside a spin, and the second ran once after each. The 10 ms between two spins keep the FIFO threads below the real-time limit of 19 in 20 ticks (S4). Past it an ordinary thread would rightly run.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| OS1 | `isr_dispatch` ignores `HRT_WOKE` (the kernel before I15) | C3 `early_ok=0` |
+| OS2 | `sched_oneshot_preempt` does not look at the current thread's class | C4 `rot` above 0 |
+| OS3 | the tick timeout is `rem / 10 ms + 1` again (the kernel before I22) | C3 `tick_ok=0` |
+| OS4 | `sched_oneshot_preempt` does not charge the thread it displaces (the kernel before I24) | C3 `paid_ok=0` |
+
+C4 first had one FIFO thread, and OS2 passed it (local boot, `ran=0`): the picker takes the highest priority, so it chose the same thread again. The class check shows only when a second thread of that priority waits, because `schedule` puts the running thread at the end of its level.
+
+Not gated: the guard for a CPU inside a switch (the same guard as `sched_tick`'s; a test cannot place an interrupt there), that the displaced thread keeps the rest of its slice, and the rule that an idle CPU which was asked takes the thread instead (the result differs only in which CPU runs it).
+
+**I18. Arm C's record.** Arm C is unchanged and stays a merge condition. A red arm C after this change is a new failure. Its data line then also has I23's two counts: many one-shots that woke a waiting thread, with late sleeps, would mean more than one busy thread on CPU 2 (I16, second point).
+
+**I19. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order.
+
+**I20. I15 is only half of the fix.** Found on the same day, before anything was merged:
+- OS2 survived its CI run ([51639419627](https://github.com/prady4the4bady/Prady4OS/actions/runs/51639419627), all 20 jobs green). C4 then had five fixed spins of 40 ms, and `rot` was 0 in all of them. So no one-shot asked for a switch in any spin, and the arm had tested nothing.
+- With I15 alone, only 27 to 38 of C3's 50 sleeps were on time (six boots). Arm C needs 25.
+
+**I21. The second mechanism: the tick comes first.**
+1. `sys_nanosleep` backs the one-shot up with a tick timeout (T1) of `rem / 10 ms + 1` ticks. For a 2 ms sleep that is the boot CPU's next tick. It is 0 to 10 ms away, so it can come before the deadline.
+2. The tick's sweep then makes the sleeper ready. On an idle CPU that costs one needless switch: the sleeper runs, sees that time is left and blocks again. On a busy CPU it waits in the run queue.
+3. When the one-shot fires, the sleeper is not blocked any more. `sched_unblock` answers 0, and no switch is asked for. The sleeper waits for the running thread's slice, as in I13.
+
+Measured on local boots of C3, with counters in `hr_expire`:
+
+| Kernel | On time, of 50 | Longest sleep | One-shots that found the sleeper awake | Late sleeps |
+|---|---|---|---|---|
+| I15 alone | 32 | 18.5 ms | 18 | 18 |
+| I15 alone | 38 | 15.9 ms | 12 | 12 |
+| I15 and I22 | 50 | 2.3 ms | 0 | 0 |
+| I15 and I22 | 49 | 4.8 ms | 0 | 1 |
+
+How many sleeps are late depends on the boot. After a late sleep the next one starts on this CPU's own tick, so the offset between that tick and the boot CPU's decides when the tick comes first again. A small model of this gives 0 of 50 on time for an offset below 2 ms, 25 up to about 4 ms, and 34 to 43 above that. The six measured values fit it. [Likely] with I15 alone arm C would still have failed on a busy CPU in about one boot in five, and would have been at its limit in another fifth.
+
+**I22. The change.** When a one-shot is armed, the tick timeout is one tick longer, `rem / 10 ms + 2`. It then always lies after the deadline and is only a backstop.
+- A sleep without a one-shot (T4: budget spent, or table full) keeps `+ 1`, because there the tick ends the sleep.
+- The cost: if a one-shot is ever lost, the timeout behind it expires up to 20 ms after the deadline instead of up to 10. That is when the sleeper becomes ready. How long it then waits for the CPU is not part of either number.
+- Arm L1 (A7) uses the backstop to make C12b red. A later backstop only makes C12b's sleeps later.
+
+**I23. Two counters per CPU.** `woke`: one-shots after which a woken thread waited for this CPU. `queued`: due one-shots whose thread was awake already and waiting. Operation 7 of `SYS_SCHED_CPU` returns them as indexes 4 and 5; it answers only in the test boot, as before. C3 and C4 use them, and arm C prints them as data.
+
+**I24. The displaced thread pays for its time.** Found by CodeRabbit on #251, before the merge.
+1. The picker takes the ordinary thread with the smallest `dbg_vruntime`. `sched_charge_elapsed` adds the time since the thread was dispatched or last charged. The tick, `yield` and `sched_block` call it.
+2. I15's switch did not call it. The next dispatch of the displaced thread sets its start stamp again (`rq_pop`), so its time since the last charge was lost.
+3. Beside a thread that sleeps for 2 ms at a time, a busy thread is displaced about every 2 ms. Only the piece that a tick falls into was charged, and only up to the tick. Its `dbg_vruntime` then stays too small, and it gets more than its share against other ordinary threads.
+
+The change: `sched_oneshot_preempt` charges the current thread before it switches. The slice still counts ticks only, so the thread keeps the rest of it (I15).
+
+The gate: in the test boot the kernel adds up, for each CPU, the cycles charged to the threads pinned to it. Both of C3's threads are. Operation 7 returns the sum as index 6. C3 compares it with the time-stamp counter over its 50 sleeps, on the same CPU. Half is the threshold. Measured locally: 96 % on the fixed kernel, 28 % with OS4.
+
+Two older gaps in the same accounting, not changed here. No failure is known from either:
+- A thread that blocks through `sched_block_on` or `sched_block_timeout` is not charged for its time since the last charge.
+- A thread that another CPU takes from the queue (`steal_pass`) keeps its old start stamp, so its next charge includes time it spent waiting. A pinned thread is never taken, so the counter above is not affected.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 12 (2026-12-25): a new thread starts with interrupts off
+
+Design, written before the kernel change. It repairs a defect that A11 (#251) made easy to hit: the scheduler could lose a thread for good. Blocker record: #45 8063787648.
+
+**I25. The failure.** A local `smoke-vfs` boot (one CPU) of an unpushed branch that contains #251 stopped for good. After a `fork`, one test program never ran again, and from t=1052 to the end (t=17500) every heartbeat line read `calls=250 bails=250`. `calls` counts the picks of a thread that is still marked as being on a CPU, `bails` those that gave up after 4,096 spins. So for 164 s no pick of that thread succeeded.
+
+**I26. The mechanism,** from the code:
+1. `sched_create_state` gives a new thread a first frame with interrupts on (RFLAGS `0x202`).
+2. `schedule_locked` stores the thread it leaves in `pc->prev` and calls `context_switch`, which restores the new thread's flags first. Only after that does `thread_trampoline` call `finish_task_switch`. That takes `pc->prev` and marks the thread as off the CPU (`on_cpu = -1`).
+3. A system call runs with interrupts off, and so does the switch. A one-shot whose deadline passes while a thread blocks is therefore taken exactly between those two steps, when the next thread is a new one.
+4. Since A11 that one-shot may switch at once (`sched_oneshot_preempt`). The second switch overwrites `pc->prev` with the new thread, and nobody marks the first one as off the CPU any more. A11's guard for a CPU inside a switch (`g_in_switch`) covers only the wait for the next thread, not these first instructions.
+5. Every later pick of the lost thread waits 4,096 spins and puts it back. The picker takes the smallest `dbg_vruntime`, so on one CPU it picks the same thread again each time, and other ordinary threads get next to nothing. If the lost thread is a zombie, whoever collects it waits without a limit (`switch_wait_offcpu`).
+
+Before A11 only the tick could switch there, and only while a real-time thread waited (A4): a new thread's slice is 2 ticks, so its first tick never ends it. A resumed thread is not affected, because it runs `finish_task_switch` with interrupts still off.
+
+**I27. Reproduced** on `dev/phase1` `5433ecbe`, local boots with four CPUs:
+- The arm of I31 hangs: `live=0`, after 552 thread starts.
+- A test kernel that counts the lost threads and repairs them: 15 to 38 of 1,500 thread starts lost the thread that ran before them (eight runs). None was lost before the arm began.
+- In one of those runs it also recorded the names: 16 of 29 were `reaper`, the kernel thread that collects finished threads, and 13 were `SURFTEST.ELF`, a program that polls with `yield`. Both are nearly always ready, so they are the ones that run just before a new thread.
+
+**I28. Three more holes in the same few instructions,** found by reading the code. No failure is known from any of them.
+- `finish_task_switch` reads this CPU's record and then `pc->prev` in it. If the thread is moved to another CPU between the two, it marks a thread as off the CPU that may still be on it.
+- `user_launch` writes this CPU's two kernel-stack pointers (`TSS.rsp0`, `kstack_top`). After a move they go to the CPU the thread came from. The thread running there would then enter the kernel on the new thread's stack.
+- `enter_user_mode` and `signal_sigreturn` end with `swapgs` and `iretq`. An interrupt between the two runs in ring 0 with the user's GS base: `isr_common` looks only at CS and does not swap. A system call gets there with interrupts off. A new thread did not.
+
+**I29. The change.**
+- The first frame has interrupts off (`0x002`).
+- `thread_trampoline` calls `finish_task_switch` and then turns interrupts on, but only for a kernel thread.
+- A user thread keeps them off until its first `iretq`, which takes the flags from its frame: `0x202`, or the parent's own flags after a `fork`.
+
+This closes I26 and all of I28.
+
+**I30. What it does not change.** Who runs, and for how long. A one-shot that is due at that moment is taken at the new thread's first instruction in ring 3, or at a kernel thread's `sti`. Its sleeper runs then, as in I15.
+
+**I31. Gate.** `smoke-schedclass`, arm C5, after C4. On CPU 2 a parent starts a thread and waits for its end, 1,000 times (a slow machine stops after 20 s). After every 4 rounds the parent sleeps 10 ms (I36). Four threads there sleep for 1 ms at a time. Threads spin on the other CPUs, because an idle one would take the new thread. `PRADYOS_SCHED_C5 live=1 lost=0 refused=0 ran_ok=1 pin_ok=1`:
+- `live`: the parent came to its end, and every thread of the arm is still there afterwards;
+- `lost`: how many threads of the whole system are lost afterwards (I35);
+- `refused`: the kernel refused to start a thread (I36);
+- `ran_ok`: at least 300 thread starts, and at least 300 one-shots that woke a sleeper on that CPU. Without them the arm would test nothing.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| FR1 | the first frame has interrupts on (the kernel before I29) | C5 `lost` above 0, often `live=0` too |
+| FR2 | a new kernel thread keeps interrupts off | the line `RCU FAIL: synchronize_rcu with IF clear`, which the gate forbids (I37) |
+
+**I32. Not gated:** the holes of I28. The first two need a move to another CPU between two given instructions. The third cannot happen in QEMU: its translator does not end a block at `swapgs` (`target/i386/tcg/translate.c`, 8.2.2), so no interrupt is taken before the `iretq`. A kernel that turned interrupts on for every new thread right after `finish_task_switch` would therefore pass every gate.
+
+**I33. An older gap, not changed here.** `current_thread` is two loads: this CPU's record, then the thread in it. Kernel code that runs with interrupts on, so kernel threads, would read another CPU's thread if it were moved between the two. System calls run with interrupts off. No failure is known from it. It gets its own change.
+
+**I34. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order.
+
+**I35. The first version of arm C5 missed a loss; the arm now counts them.** It looked only at its own threads. With FR1 it was red in the local runs (`live=0`), but green in CI, [run 51777613150](https://github.com/prady4the4bady/Prady4OS/actions/runs/51777613150): all seven threads of the arm came to their end. Yet there were only 402 thread starts in 20 s, where the repaired kernel has 1,000 in 10 s. The first run of FR1 with the count below shows why: again few thread starts, 393 in 20 s, and `live=1 lost=2`. Threads outside the arm were lost, as in I27, where it was mostly `reaper`. The arm had noticed a loss only if it hit one of its own threads or held them up long enough.
+
+So the arm asks the kernel. `SYS_SCHED_CPU` operation 10 (I38) walks all threads and counts those that are marked as being on a CPU while that CPU runs another thread. Threads that have ended count too (I39). It answers only in the test boot, like operations 3 to 8. In the middle of a switch that is true for a few instructions, so the arm asks again every 10 ms until the answer is 0, for at most 10 s. A lost thread counts for ever, whichever thread it is. The gate requires `lost=0`.
+
+**I36. The arm found a second weakness, which is not repaired here.** One of the first local runs with I35 failed with `[kheap] large registry full in_use=1024` and `SCHED FAIL: C5 create`: the kernel refused a new thread. No thread was lost.
+
+- An ended thread keeps its record and its kernel stack until the thread `reaper` has freed them. Those are two of the 1,024 entries in the heap's table of large blocks (DDR-1207).
+- `reaper` takes at most 64 threads in a pass, a pass waits for a grace period of at least one tick, and like any other thread `reaper` waits for its turn. Measured with counters in the kernel: behind a spinning thread it had 12 or 13 turns and finished 6 or 7 passes in 25 ticks. That is about 16 threads per tick at most.
+- The arm's parent mostly shares CPU 2 with other busy threads and starts 1 or 2 threads per tick. With the CPU to itself it starts 36 to 45, and about 460 ended threads fill the table. A kernel that kept other threads off CPU 2 refused one in its first boot, after 699 threads in 156 ms.
+
+Any program can do this. It is older than this amendment, and it gets its own design record and its own change, DDR-1238. The arm is about the first instructions of a new thread, so it now stays clear of that limit:
+
+- The parent sleeps 10 ms after every 4 rounds, which makes at most 4 threads per tick.
+- The quick case had also ended too soon: 1,000 rounds in 280 ms, with 293 one-shots where the arm asks for 300. With the sleeps, 1,000 rounds take at least 2.5 s.
+- A refused thread ends the rounds and is reported as `refused=1`. So it is not mistaken for a lost thread, and a lost `reaper` shows up as `lost=1`. The gate requires `refused=0` as well.
+
+**I37. FR2 passes arm C5.** All values were as wanted in its local run, only the 1,000 rounds took 12.5 s instead of 3.8 s. The kernel does say what is wrong: `reaper` waits for a grace period with interrupts off, and the kernel prints `RCU FAIL: synchronize_rcu with IF clear`. Until now only `smoke-rcu` looked at that line. `smoke-schedclass` now forbids it as well. A correct kernel never prints it.
+
+In CI, [run 51777792729](https://github.com/prady4the4bady/Prady4OS/actions/runs/51777792729), FR2 was red without that: `smoke-rcu` (`fails=4`), `smoke-msixap`, `smoke-numa-steal`, and `[smp] ap preempt FAIL` in `smoke-rqstress-liveness` and `smoke-schedclass`. That last line depends on timing: it was missing in the local run.
+
+**I38. The count was operation 9 first, and that number is taken.** Arm P of `smoke-thread` (DDR-1186) checks that `SYS_SCHED_CPU` refuses an operation that does not exist, and it uses 9 for that. With I35 it exists, so the arm printed `pinned_ok=1 einval=0`. `smoke-thread` was red for that reason in [run 51791108772](https://github.com/prady4the4bady/Prady4OS/actions/runs/51791108772) and in the run of FR1, [51789236867](https://github.com/prady4the4bady/Prady4OS/actions/runs/51789236867). The jobs of that shard end at the first red gate, so `smoke-schedclass` did not run in either.
+
+The count is now operation 10. Number 9 stays without a meaning, and the source says why. `smoke-thread` is not changed.
+
+**I39. A lost thread that had ended was not counted (CodeRabbit on #254).** A thread can also lose its mark in its last switch, when a new thread comes after it. `reaper`, or the parent in `wait4`, takes an ended thread off the ring of all threads and then waits until it has left its CPU. For a lost one that wait never ends. The walk did not see the thread any more, and the one that waits is not lost itself. Arm C5 would have noticed only when the table of I36 is full, so not for a loss in the second half of its rounds.
+
+Now `sched_ring_unlink` adds one to a counter before it takes a thread off, and `sched_free_tcb` subtracts it after the wait. The answer is the sum of both. For a thread that ends as it should, that is a few instructions, or at most until the waiting thread has its next turn. The arm asks again until the answer is 0.
+
+Not gated: no mutant can lose exactly an ended thread. It was checked once, in a kernel that leaves the mark of one ended thread on purpose. None of the arm's 1,000 looks said 0, so the arm failed. The ring alone said 0 in 426 of them, from the first look to the last: without the counter the arm would have passed. In the other looks, programs that call `yield` in a loop were in the middle of a switch.
+
+## Amendment 13 (2026-12-25): `current_thread` in one load
+
+Design, written before the kernel change. It closes I33 and the first part of what I28 leaves open: CodeRabbit asked for both on #254.
+
+**I40. The gap.** `current_thread` stands for `this_cpu()->current`, which is two loads: the address of this CPU's record, then the thread in it. If the thread is interrupted between the two and goes on on another CPU, the second load still reads the old CPU's record. That names whichever thread runs there now.
+
+It can happen wherever the kernel runs with interrupts on: in kernel threads. System calls and interrupt handlers run with interrupts off. Among the places are `kmutex_lock` (the wrong thread would own the lock), `yield`, the checks in `vfs_write`, and `thread_trampoline`, which would call another thread's function. No failure is known from it. A test kernel counted 17.3 million such reads in one ordinary boot with four CPUs, and none was wrong.
+
+**I41. The change.** One instruction reads the thread through `%gs`: `mov %gs:8, %rax`. An interrupt comes before it or after it. Before or after, the record of the CPU that a thread runs on names that thread. So the answer is right, and unlike the number of a CPU it stays right after a move.
+
+`current_thread` becomes `(*(struct tcb *volatile __seg_gs *)8)`. The compiler makes one load or one store of it, also without optimisation. `percpu.c` already asserts that the field is at offset 8. No user of the name changes, `thread_trampoline` included.
+
+**I42. The other uses of `this_cpu()`.** I read all of them. Nearly all run with interrupts off, or in the idle loop, which never moves. The rest use the number of the CPU as a hint: which queue gets a new thread, which idle CPU gets a kick. A stale number does no harm there. `synchronize_rcu` leaves out the CPU it reads there, and that CPU was outside every read section at that moment, which is all the step needs.
+
+One use is wrong. `synchronize_rcu` first checks that it is not called inside a read section. It reads the number of its CPU and then that CPU's count, with interrupts on. After a move between the two it reads the count of a CPU that may be in a read section by right, and prints `RCU FAIL`. Since I37 that line makes `smoke-schedclass` red too. The check now reads the count with interrupts off.
+
+**I43. Gate.** `smoke-schedclass`, arm C7, after C5 (C6 belongs to DDR-1238). `SYS_SCHED_CPU` operation 14 starts four kernel threads that do nothing but compare `current_thread` with their own record. It answers only in the test boot, like the others. Operations 11 to 13 belong to DDR-1238.
+
+Each of the threads pins itself to the next CPU while it runs. So the end of its slice moves it there, and every preemption is a move. The operation ends after 400 moves, or after 20 s. `PRADYOS_SCHED_C7 wrong=0 moved_ok=1`: no read gave another thread, and there were 400 moves.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| CU1 | `current_thread` is `this_cpu()->current` again | C7 `wrong` above 0 |
+
+**I44. Not gated:** the check in `synchronize_rcu`. It needs a move between two given instructions while the other CPU is in a read section, which takes a few microseconds per tick.
+
+**I45. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order.

@@ -224,7 +224,9 @@ No further arm runs after either of these:
 - **An arm that could not start.** Its own line is missing, and `err=` is not 0.
 - **An arm with a reader that has not finished.** Its own line is printed, and the lines of the later arms are missing. `err=` counts that reader. A reader that was refused its real-time class is the exception: it shows as `9` in the arm's order instead.
 
-The probe needs a disk of its own (`QEMU_BLKSCRATCH=1`), as DDR-1156's does. On a disk in use it would drop other waiters from the list.
+The probe looks at the readers of an arm twice: when it prints the arm's line, and again at the end. A reader that finishes between the two is counted in `err=`, and the next arm does run.
+
+The probe needs a disk of its own (`QEMU_BLKSCRATCH=1`), as DDR-1156's does. That variable attaches the disk only if `build/blkslot.img` exists, so run the probe with `make smoke-blkslot`, which makes the image and sets the variables. On a disk in use it would drop other waiters from the list.
 
 A real-time reader returns to `SCHED_OTHER` before it reports that it is done. `slot_wake_one` records a grant only for the probe's disk.
 
