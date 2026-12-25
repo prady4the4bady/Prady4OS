@@ -20,6 +20,8 @@
 #define SYS_EXIT    4
 #define SYS_WRITE   6
 #define SYS_EXECVE 14
+#define SYS_FORK   15
+#define SYS_WAIT4  16
 #define SYS_SET_TLS 27
 
 static inline long nsi(long n, long a1, long a2, long a3) {
@@ -47,6 +49,15 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     const char *envp[2];
     argv[0] = a0; argv[1] = a1; argv[2] = a2; argv[3] = 0;
     envp[0] = e0; envp[1] = 0;
+
+    /* DDR-1229: ARGPAR first, to its end. It prints its own line. */
+    long kid = nsi(SYS_FORK, 0, 0, 0);
+    if (kid == 0) {
+        argv[1] = 0;
+        nsi(SYS_EXECVE, (long)"/ARGPAR.ELF", (long)argv, (long)envp);
+        nsi(SYS_EXIT, 1, 0, 0);
+    }
+    nsi(SYS_WAIT4, kid, 0, 0);
 
     /* DDR-1205: give this thread a thread pointer of its own (an address in
      * this image's text) so ARGTEST can check that execve did not keep it. */
