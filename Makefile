@@ -186,6 +186,9 @@ USER_ARGT_SRC  := user/argtest.asm       # DDR-1032: execve argv/envp receiver
 USER_ARGT_ELF  := build/argtest.elf
 USER_ARGV_SRC  := user/argvtest.c        # DDR-1032: execve argv/envp launcher
 USER_ARGV_ELF  := build/argvtest.elf
+USER_ARGP_SRC  := user/argpar.c          # DDR-1229: execve on several CPUs at once
+USER_ARGP_ELF  := build/argpar.elf
+USER_ARGPSO_ELF := build/argparso.elf
 USER_DYN_SRC   := user/dyntest.c         # DDR-1189 A1 (C1.6 P1): user ASLR probe
 USER_DYN_ELF   := build/dyntest.elf
 # DDR-1189 A2 (C1.6 P2): a static PIE and the two images P2 must refuse. On
@@ -833,6 +836,10 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(USER_PIE_CFLAGS) -DDYN_D0 -c $(USER_PIE_SRC) -o build/dynd0.o
 	$(LD) -pie --dynamic-linker=/LIB/LDTEST.SO -z text -z noexecstack --strip-all -o $(USER_D0_ELF) build/dynd0.o
 	$(LD) -pie --dynamic-linker=/DYNPINT.ELF -z text -z noexecstack --strip-all -o $(USER_PII_ELF) build/dynpint.o
+	# DDR-1229: the test is the interpreter; the program only names it.
+	$(CC) $(USER_PIE_CFLAGS) -c $(USER_ARGP_SRC) -o build/argpar.o
+	$(LD) -pie --no-dynamic-linker -z text -z noexecstack --strip-all -o $(USER_ARGPSO_ELF) build/argpar.o
+	$(LD) -pie --dynamic-linker=/LIB/ARGPAR.SO -z text -z noexecstack --strip-all -o $(USER_ARGP_ELF) build/dynpint.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_IPC_SRC) -o build/ipctest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_IPC_ELF) build/ipctest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_EXP_SRC) -o build/exptest.o
@@ -863,7 +870,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SFSROOT_ELF) build/sfsroottest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BIGWRITE_SRC) -o build/bigwritetest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_BIGWRITE_ELF) build/bigwritetest.o
-	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
+	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
 	@# DDR-1215 P1: the pack and the kernel's pins come from the same ELFs, here,
 	@# so they cannot drift. The PX/PX2 packs are the gate's deliberately broken
 	@# copies (one flipped byte; one table length a sector long). All three are
@@ -1138,6 +1145,8 @@ fat-image: $(KERNEL_BIN) $(P3B_ELFS)
 	mcopy -i $(FAT_IMG) $(USER_PRISM_ELF) ::/PRISM.ELF
 	# DDR-1032: the execve argv/envp receiver, on the volume execve resolves against.
 	mcopy -i $(FAT_IMG) $(USER_ARGT_ELF) ::/ARGTEST.ELF
+	# DDR-1229: runs itself again and again through execve, on every CPU.
+	mcopy -i $(FAT_IMG) $(USER_ARGP_ELF) ::/ARGPAR.ELF
 	# DDR-1189 A1: smoke-dynlink's probe execs its own image from here.
 	mcopy -i $(FAT_IMG) $(USER_DYN_ELF) ::/DYNTEST.ELF
 	# DDR-1189 A2: arm C's static PIE and the two images it must see refused.
@@ -1146,6 +1155,7 @@ fat-image: $(KERNEL_BIN) $(P3B_ELFS)
 	mcopy -i $(FAT_IMG) $(USER_PTXT_ELF) ::/DYNPTXT.ELF
 	mmd   -i $(FAT_IMG) ::/LIB
 	mcopy -i $(FAT_IMG) $(USER_LDT_ELF) ::/LIB/LDTEST.SO
+	mcopy -i $(FAT_IMG) $(USER_ARGPSO_ELF) ::/LIB/ARGPAR.SO
 	mcopy -i $(FAT_IMG) $(USER_D0_ELF) ::/DYND0.ELF
 	mcopy -i $(FAT_IMG) $(USER_PII_ELF) ::/DYNPII.ELF
 	# DDR-1189 A5 (C1.6 P3b): musl's ld.so/libc.so at the path PT_INTERP names
@@ -1310,8 +1320,14 @@ smoke-selftest:
 # margin under a 30s window, which flaked on a slower CI runner (run 30192189559).
 # smoke-user already runs the same 'compress/readback/tag OK' assertion at 60s.
 # This cannot mask a hang: boot_test.sh greps AFTER the window either way.
+# DDR-1237: /DOCS on this gate's copy of the disk also has a file whose name is
+# 200 characters long. The boot lists /DOCS, and the whole name must appear.
+FS_LONG_IMG  := build/fatlong.img
+FS_LONG_NAME := $(shell python3 -c 'print(("a-name-of-more-than-15-characters-" * 8)[:196] + ".txt")')
 smoke-fs: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'msix vec=56\nPRADYOS filesystem works!\nnested file ok\nlong name read works\n[rtc] 20\nkernel wrote this\ncreated+deleted /TMP.TXT OK\ncreate/lookup OK\nbyte-exact OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\n[sfs] orphan pass ok=1\n[sfs] orphan replay ok=1\n[sfs] orphan rename ok=1\n[sfs] oldmode ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
+	cp $(FAT_IMG) $(FS_LONG_IMG)
+	mcopy -i $(FS_LONG_IMG) build/note.txt '::/DOCS/$(FS_LONG_NAME)'
+	TIMEOUT_S=120 QEMU_FAT_IMG=$(FS_LONG_IMG) EXTRA_SENTINEL="$$(printf 'msix vec=56\nPRADYOS filesystem works!\nnested file ok\n    $(FS_LONG_NAME)  14 bytes\nlong name read works\n[rtc] 20\nkernel wrote this\ncreated+deleted /TMP.TXT OK\ncreate/lookup OK\nbyte-exact OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\n[sfs] orphan pass ok=1\n[sfs] orphan replay ok=1\n[sfs] orphan rename ok=1\n[sfs] oldmode ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-955: proves the bounded-wait path is present and that its deadline does
@@ -1367,9 +1383,20 @@ smoke-sfs-unlink: $(IMG) fat-image sfs-image
 
 # ext4 read-only gate: a host-built ext4 disk with /EXT4.TXT; the kernel mounts
 # it (4th disk) and reads the file back. Asserts the ext4 self-test line.
+# DDR-1237: on this gate's copy of the disk, the root also has a file whose name
+# has 255 characters, and ends with a damaged record called EVIL. The boot lists
+# the root before it reads the file: the long name must appear, EVIL must not.
+E4_LONG_IMG  := build/ext4long.img
+E4_LONG_NAME := $(shell python3 -c 'print(("the-longest-name-ext4-can-store-" * 8)[:251] + ".txt")')
 smoke-fs-ext4: $(IMG) fat-image sfs-image ext4-image
-	TIMEOUT_S=120 EXTRA_SENTINEL='ext4 read works' \
+	cp $(EXT4_IMG) $(E4_LONG_IMG)
+	debugfs -w -R 'write build/note.txt $(E4_LONG_NAME)' $(E4_LONG_IMG) 2>/dev/null
+	python3 -I tools/ci/ext4_badrec.py $(E4_LONG_IMG) $$(debugfs -R 'blocks /' $(E4_LONG_IMG) 2>/dev/null)
+	TIMEOUT_S=120 QEMU_EXT4_IMG=$(E4_LONG_IMG) SERIAL_LOG=build/ext4long.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '    $(E4_LONG_NAME)  0 bytes\next4 read works')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@if grep -a '^    EVIL' build/ext4long.log; then echo "[ext4] FAIL: the listing believes a damaged record"; exit 1; fi
+	@echo "[ext4] PASS: the long name is listed, the damaged record is not"
 
 # Per-process root-mount gate (DDR-739): with the ext4 disk attached, a ring-3
 # probe is spawned with its root_mnt set to ext4 (not the FAT default). It opens
@@ -5344,8 +5371,8 @@ smoke-poll: $(IMG) fat-image sfs-image
 
 smoke-execve-argv: $(IMG) fat-image sfs-image
 	@rm -f build/argv.log
-	@SERIAL_LOG=build/argv.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=argv \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_ARGV_ALIGN=ok\nPRADYOS_ARGC=3\nPRADYOS_ARGV=argtest\nPRADYOS_ARGV=alpha\nPRADYOS_ARGV=beta\nPRADYOS_ENVP=PRADYOSVAR=set\nPRADYOS_EXEC_FS reset=1\nPRADYOS_ARGV_OK')" \
+	@SERIAL_LOG=build/argv.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_SMP=4 QEMU_PROBES=argv \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_ARGV_PAR done=4 bad=0 .\nPRADYOS_ARGV_RC done=4 held=1 moved=0 busy=0 thr=-16 .\nPRADYOS_ARGV_ALIGN=ok\nPRADYOS_ARGC=3\nPRADYOS_ARGV=argtest\nPRADYOS_ARGV=alpha\nPRADYOS_ARGV=beta\nPRADYOS_ENVP=PRADYOSVAR=set\nPRADYOS_EXEC_FS reset=1\nPRADYOS_ARGV_OK')" \
 	FORBIDDEN_SENTINEL="ARGVTEST FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[execve-argv] PASS — $$(grep -a PRADYOS_ARGC build/argv.log | head -1)"
@@ -5535,8 +5562,8 @@ smoke-cowpages: $(IMG) fat-image sfs-image
 smoke-schedclass: $(IMG) fat-image sfs-image
 	@rm -f build/schedclass.log
 	@SERIAL_LOG=build/schedclass.log KEEP_SERIAL=1 TIMEOUT_S=240 QEMU_SMP=4 QEMU_PROBES=schedclass \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_SCHED_A back=0 xback=0 sys_ok=1 pin_ok=1 rt_ok=1\nPRADYOS_SCHED_B slept_ok=5 einval=3\nPRADYOS_SCHED_B2 eintr_ok=1 killed_ok=1\nPRADYOS_SCHED_B3 term_ok=1\nPRADYOS_SCHED_C early_ok=1 pin_ok=1\nPRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1 tick_ok=1 paid_ok=1\nPRADYOS_SCHED_C4 ran=0 rot=0 shots=5 live_ok=1\nPRADYOS_SCHED_C5 live=1 lost=0 refused=0 ran_ok=1 pin_ok=1\nPRADYOS_SCHED_M capped_ok=1\nPRADYOS_SCHED_H fork_eperm=1 agent_grant_eperm=1 own_ok=1\nPRADYOS_SCHED_HA eperm=1\nPRADYOS_SCHED_D preempt_ok=1\nPRADYOS_SCHED_N prio_ok=1\nPRADYOS_SCHED_E rr_ok=1\nPRADYOS_SCHED_F fifo_ok=1\nPRADYOS_SCHED_G throttle_ok=1\nPRADYOS_SCHED_P pi_ok=1 main_pin=1\nPRADYOS_SCHED_I adm_ok=1\nPRADYOS_SCHED_J edf_ok=1\nPRADYOS_SCHED_Q cbs_ok=1\nPRADYOS_SCHED_K some_ok=1\nPRADYOS_SCHED_K0 idle_ok=1\nPRADYOS_SCHED_O io_ok=1\nPRADYOS_SCHED_L nohz_ok=1\nPRADYOS_SCHED_L1 wake_ok=1\nPRADYOS_SCHED_L2 eqs_ok=1\nPRADYOS_SCHED_DONE')" \
-	FORBIDDEN_SENTINEL="$$(printf 'SCHED FAIL\nschedclass probe FAILED to load')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SCHED_A back=0 xback=0 sys_ok=1 pin_ok=1 rt_ok=1\nPRADYOS_SCHED_B slept_ok=5 einval=3\nPRADYOS_SCHED_B2 eintr_ok=1 killed_ok=1\nPRADYOS_SCHED_B3 term_ok=1\nPRADYOS_SCHED_C early_ok=1 pin_ok=1\nPRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1 tick_ok=1 paid_ok=1\nPRADYOS_SCHED_C4 ran=0 rot=0 shots=5 live_ok=1\nPRADYOS_SCHED_C5 live=1 lost=0 refused=0 ran_ok=1 pin_ok=1\nPRADYOS_SCHED_C6 refused=0 waited=1 bound=1 fork=1 after=1 left=0\nPRADYOS_SCHED_C7 wrong=0 moved_ok=1\nPRADYOS_SCHED_M capped_ok=1\nPRADYOS_SCHED_H fork_eperm=1 agent_grant_eperm=1 own_ok=1\nPRADYOS_SCHED_HA eperm=1\nPRADYOS_SCHED_D preempt_ok=1\nPRADYOS_SCHED_N prio_ok=1\nPRADYOS_SCHED_E rr_ok=1\nPRADYOS_SCHED_F fifo_ok=1\nPRADYOS_SCHED_G throttle_ok=1\nPRADYOS_SCHED_P pi_ok=1 main_pin=1\nPRADYOS_SCHED_I adm_ok=1\nPRADYOS_SCHED_J edf_ok=1\nPRADYOS_SCHED_Q cbs_ok=1\nPRADYOS_SCHED_K some_ok=1\nPRADYOS_SCHED_K0 idle_ok=1\nPRADYOS_SCHED_O io_ok=1\nPRADYOS_SCHED_L nohz_ok=1\nPRADYOS_SCHED_L1 wake_ok=1\nPRADYOS_SCHED_L2 eqs_ok=1\nPRADYOS_SCHED_DONE')" \
+	FORBIDDEN_SENTINEL="$$(printf 'SCHED FAIL\nRCU FAIL\nschedclass probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@grep -a "\[time\] tsc skew\|\[sched\]\|PRADYOS_SCHED\|SCHED FAIL" build/schedclass.log || true
 	@echo "[schedclass] PASS"

@@ -68,9 +68,12 @@ void rcu_note_switch(void) {
 }
 
 void synchronize_rcu(void) {
+    /* A13 I42: the count of the CPU it runs on, so without a move in between. */
     uint64_t fl;
-    __asm__ volatile("pushfq; pop %0" : "=r"(fl));
-    if (!(fl & 0x200u) || rcu_nesting() != 0)
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    uint32_t nest = rcu_nesting();
+    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    if (!(fl & 0x200u) || nest != 0)
         rcu_fail_once(4u, "synchronize_rcu with IF clear or inside a read section");
 
     /* §3 step 1: the caller's unlink is visible to every CPU before the
