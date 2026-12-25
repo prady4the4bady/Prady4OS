@@ -4047,6 +4047,17 @@ smoke-dhcpdns: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf '[net] lwIP up 10.77.0.40/24 gw=10.77.0.2 dns=10.77.0.3 via dhcp\nPRADYOS_DNS_L rc=-1 ip=0x00000000\nPRADYOS_DNS_U1 denied=1\nPRADYOS_DNS_A rc=0 ip=0x0A4D0063\nPRADYOS_DNS_U2 allowed=1\nPRADYOS_DNS_P mode=00 on=-1 onip=0x00000000 off=0 ip=0x0A4D0063')" \
 	    bash tools/ci/dhcpdns_gate.sh $(IMG)
 
+# DDR-1239 P1: a real Ethernet peer (tools/ci/wirepeer.py) instead of QEMU's
+# user-mode network. The peer judges the arms from the frames it gets: lease,
+# ARP, ping, a TCP echo it opens, the same with segments lost both ways (W5:
+# the kernel's side is only sent again if lwIP's timers run), wrong frames that
+# must get no answer, and a burst.
+smoke-wire: $(IMG) fat-image sfs-image
+	TIMEOUT_S=150 \
+	EXTRA_SENTINEL="[net] lwIP up 10.88.0.15/24 gw=10.88.0.1 dns=10.88.0.1 via dhcp" \
+	WIRE_REQUIRED="$$(printf 'WIRE_W1 lease=10.88.0.15\nWIRE_W2 arp=1 mac=1\nWIRE_W3 small=1 full=1\nWIRE_W4 echo=8192 fin=1\nWIRE_W5 echo=8192 resent=1\nWIRE_W6 answered=0 good=3\nWIRE_W7 alive=1\nWIRE_SUM bad=0')" \
+	    bash tools/ci/wire_gate.sh $(IMG) smoke-wire
+
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
 # here. Discriminating on SURVIVAL, not on exit status: the kernel sets
 # exit_status = -1 for every default-terminate signal and records no signal

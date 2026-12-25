@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""The other end of the wire (DDR-1239 P1): a small host for smoke-wire.
+
+QEMU's `-netdev dgram` hands every Ethernet frame of the guest to a unix socket
+and takes frames from another. No root and no TAP device are needed. Unlike
+QEMU's user-mode network this peer can send frames the guest did not ask for,
+wrong ones included, and it checks every checksum the guest sends.
+
+usage: wirepeer.py <directory> <log>
+
+The directory holds guest.sock (QEMU's end) and peer.sock (ours). A file `done`
+appears there when the last arm has run. Only our own code is on this end: this
+shows the kernel against the protocol as written here, not against another
+operating system.
+"""
+import os
+import select
+import socket
+import struct
+import sys
+import time
+
+MAC = bytes.fromhex("02505241444f")          # locally administered
+BCAST = b"\xff" * 6
+IP = bytes([10, 88, 0, 1])
+LEASE = bytes([10, 88, 0, 15])               # no other gate uses this network
+MASK = bytes([255, 255, 255, 0])
+SEG = 512                                    # bytes in one TCP segment we send
+WINDOW = 4096                                # bytes sent and not yet echoed
+
+
+def csum(data):
+    if len(data) & 1:
+        data += b"\0"
+    s = sum(struct.unpack("!%dH" % (len(data) // 2), data))
+    while s >> 16:
+        s = (s & 0xffff) + (s >> 16)
+    return ~s & 0xffff
+
+
+def l4sum(src, dst, proto, seg):
+    return csum(src + dst + struct.pack("!BBH", 0, proto, len(seg)) + seg)
+
+
+def ipv4(src, dst, proto, body, ident=0, badsum=False, extra=0):
+    """`extra` is added to the length field: a header that claims too much."""
+    h = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(body) + extra, ident, 0,
+                    64, proto, 0, src, dst)
+    c = csum(h) ^ (0x5555 if badsum else 0)
+    return h[:10] + struct.pack("!H", c) + h[12:] + body
+
+
+def icmp_echo(ident, seq, data):
+    h = struct.pack("!BBHHH", 8, 0, 0, ident, seq) + data
+    return h[:2] + struct.pack("!H", csum(h)) + h[4:]
+
+
+def tcp_seg(src, dst, sport, dport, seq, ack, flags, data=b"", opt=b"", badsum=False):
+    h = struct.pack("!HHIIBBHHH", sport, dport, seq & 0xffffffff, ack & 0xffffffff,
+                    (5 + len(opt) // 4) << 4, flags, 8192, 0, 0) + opt + data
+    c = l4sum(src, dst, 6, h) ^ (0x5555 if badsum else 0)
+    return h[:16] + struct.pack("!H", c) + h[18:]
+
+
+FIN, SYN, RST, PSH, ACK = 1, 2, 4, 8, 16
+
+
+class Wire:
+    def __init__(self, directory, log):
+        self.dir = directory
+        self.guest = os.path.join(directory, "guest.sock")
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.sock.bind(os.path.join(directory, "peer.sock"))
+        self.sock.settimeout(2)
+        self.log = open(log, "w", buffering=1)
+        self.gmac = None                     # the guest's address, once it spoke
+        self.leased = False
+        self.badsum = 0
+        self.rx = []                         # parsed packets nobody has taken yet
+
+    def say(self, line):
+        self.log.write(line + "\n")
+
+    # ---- frames ----------------------------------------------------------
+    def send(self, dst, etype, body):
+        frame = (dst + MAC + struct.pack("!H", etype) + body).ljust(60, b"\0")
+        try:
+            self.sock.sendto(frame, self.guest)
+            return True
+        except OSError:                      # QEMU is not up yet, or it is gone
+            return False
+
+    def send_ip(self, body):
+        return self.send(self.gmac or BCAST, 0x0800, body)
+
+    def poll(self, timeout):
+        """Take in what arrives within `timeout` seconds, or one batch of it."""
+        r, _, _ = select.select([self.sock], [], [], max(0, timeout))
+        while r:
+            self.frame(self.sock.recv(65536))
+            r, _, _ = select.select([self.sock], [], [], 0)
+
+    def wait(self, want, timeout):
+        """The first queued packet `want` accepts, waiting up to `timeout`."""
+        end = time.monotonic() + timeout
+        while True:
+            for i, p in enumerate(self.rx):
+                if want(p):
+                    return self.rx.pop(i)
+            left = end - time.monotonic()
+            if left <= 0:
+                return None
+            self.poll(left)
+
+    def frame(self, f):
+        if len(f) < 14:
+            return
+        self.gmac = f[6:12]
+        etype, body = struct.unpack("!H", f[12:14])[0], f[14:]
+        if etype == 0x0806:
+            self.arp(body)
+        elif etype == 0x0800:
+            self.ip4(body)
+
+    def arp(self, b):
+        if len(b) < 28:
+            return
+        op, sha, spa, tpa = struct.unpack("!H", b[6:8])[0], b[8:14], b[14:18], b[24:28]
+        if op == 1 and tpa == IP:
+            self.send(sha, 0x0806, struct.pack("!HHBBH", 1, 0x0800, 6, 4, 2)
+                      + MAC + IP + sha + spa)
+        elif op == 2:
+            self.rx.append(("arp", sha, spa))
+
+    def ip4(self, b):
+        if len(b) < 20 or b[0] != 0x45:
+            return
+        total = struct.unpack("!H", b[2:4])[0]
+        if total > len(b) or csum(b[:20]):
+            self.badsum += 1
+            return
+        proto, src, dst, p = b[9], b[12:16], b[16:20], b[20:total]
+        if proto == 1:
+            if csum(p):
+                self.badsum += 1
+            elif p[0] == 0:
+                ident, seq = struct.unpack("!HH", p[4:8])
+                self.rx.append(("pong", ident, seq, p[8:]))
+        elif proto == 6:
+            if l4sum(src, dst, 6, p):
+                self.badsum += 1
+                return
+            sp, dp, seq, ack, off, fl = struct.unpack("!HHIIBB", p[:14])
+            self.rx.append(("tcp", dp, sp, seq, ack, fl, p[(off >> 4) * 4:]))
+        elif proto == 17:
+            if p[6:8] != b"\0\0" and l4sum(src, dst, 17, p):
+                self.badsum += 1
+            elif struct.unpack("!H", p[2:4])[0] == 67:
+                self.dhcp(p[8:])
+
+    # ---- DHCP server: one lease, for whoever asks ------------------------
+    def dhcp(self, m):
+        if len(m) < 241 or m[0] != 1:
+            return
+        kind, i = 0, 240
+        while i + 1 < len(m) and m[i] != 255:
+            if m[i] == 0:
+                i += 1
+                continue
+            if m[i] == 53:
+                kind = m[i + 2]
+            i += 2 + m[i + 1]
+        if kind not in (1, 3):               # DISCOVER, REQUEST
+            return
+        opt = (b"\x63\x82\x53\x63" + bytes([53, 1, 2 if kind == 1 else 5])
+               + bytes([54, 4]) + IP + bytes([51, 4]) + struct.pack("!I", 86400)
+               + bytes([1, 4]) + MASK + bytes([3, 4]) + IP + bytes([6, 4]) + IP + b"\xff")
+        r = (bytes([2, 1, 6, 0]) + m[4:8] + b"\0" * 4 + b"\0" * 4 + LEASE + IP
+             + b"\0" * 4 + m[28:44] + b"\0" * 192 + opt).ljust(300, b"\0")
+        u = struct.pack("!HHHH", 67, 68, 8 + len(r), 0) + r
+        c = l4sum(IP, b"\xff" * 4, 17, u) or 0xffff
+        u = u[:6] + struct.pack("!H", c) + u[8:]
+        self.send(BCAST, 0x0800, ipv4(IP, b"\xff" * 4, 17, u))
+        if kind == 3:
+            self.leased = True
+
+    # ---- things to ask the guest -----------------------------------------
+    def ping(self, ident, seq, size, tries=5):
+        data = bytes((seq * 7 + i) & 0xff for i in range(size))
+        for _ in range(tries):
+            self.send_ip(ipv4(IP, LEASE, 1, icmp_echo(ident, seq, data)))
+            p = self.wait(lambda p: p[0] == "pong" and p[1:3] == (ident, seq), 2)
+            if p:
+                return int(p[3] == data)
+        return 0
+
+
+class Tcp:
+    """One connection opened by us. With `lossy` every fourth new data segment
+    is lost once, in each direction. A gap in what the guest sent is met with
+    silence: repeated acknowledgements would make it send again without its
+    timer, and the timer is what the test is about."""
+
+    def __init__(self, wire, sport, dport, lossy=False):
+        self.w, self.sport, self.dport, self.lossy = wire, sport, dport, lossy
+        self.iss = 0x10000000 + sport
+        self.nxt = 0                         # next sequence number we expect
+        self.una = 0                         # bytes of ours acknowledged
+        self.got = b""
+        self.in_new = 0
+        self.lost_in = set()
+        self.resent = 0
+        self.peer_fin = False
+
+    def out(self, off, flags, data=b"", opt=b""):
+        self.w.send_ip(ipv4(IP, LEASE, 6, tcp_seg(IP, LEASE, self.sport, self.dport,
+                       self.iss + off, self.nxt, flags, data, opt)))
+
+    def mine(self, p):
+        return p[0] == "tcp" and p[1] == self.sport and p[2] == self.dport
+
+    def open(self):
+        for _ in range(10):
+            self.w.send_ip(ipv4(IP, LEASE, 6, tcp_seg(IP, LEASE, self.sport, self.dport,
+                           self.iss, 0, SYN, b"", b"\x02\x04\x05\xb4")))
+            p = self.w.wait(self.mine, 2)
+            if p and p[5] & (SYN | ACK) == SYN | ACK and p[4] == self.iss + 1:
+                self.nxt = p[3] + 1
+                self.out(1, ACK)
+                return True
+        return False
+
+    def take(self, p):
+        """One segment from the guest. True when it must be acknowledged."""
+        _, _, _, seq, ack, fl, data = p
+        rel = (seq - self.nxt) & 0xffffffff
+        if rel >= 1 << 31:
+            rel -= 1 << 32
+        if data and self.lossy and rel == 0:
+            if seq in self.lost_in:
+                self.resent += 1
+                self.lost_in.discard(seq)
+            else:
+                self.in_new += 1
+                if self.in_new % 4 == 0:
+                    self.lost_in.add(seq)
+                    return False             # it never arrived
+        acked = (ack - self.iss - 1) & 0xffffffff
+        if fl & ACK and self.una < acked < 1 << 31:
+            self.una = acked
+        if rel > 0:
+            return False                     # a gap: silence
+        new = data[-rel:] if rel else data
+        self.got += new
+        self.nxt += len(new)
+        if fl & FIN and -rel <= len(data):
+            self.peer_fin = True
+            self.nxt += 1
+        return bool(data) or bool(fl & FIN)
+
+    def echo(self, data, timeout):
+        """Send `data`, take the same back. Everything is sent again from the
+        first unacknowledged byte after a second without progress."""
+        sent, lost, n = 0, set(), 0
+        end = time.monotonic() + timeout
+        mark = time.monotonic()
+        while len(self.got) < len(data) and time.monotonic() < end:
+            while sent < len(data) and sent - len(self.got) + SEG <= WINDOW:
+                n += 1
+                if not (self.lossy and n % 4 == 0):
+                    self.out(1 + sent, ACK | PSH, data[sent:sent + SEG])
+                sent += SEG
+            before = (self.una, len(self.got))
+            p = self.w.wait(self.mine, 0.25)
+            if p and p[5] & RST:
+                break
+            if p and self.take(p):
+                self.out(1 + sent, ACK)
+            if (self.una, len(self.got)) != before:
+                mark = time.monotonic()
+            elif time.monotonic() - mark > 1 and self.una < sent:
+                for o in range(self.una, sent, SEG):
+                    self.out(1 + o, ACK | PSH, data[o:o + SEG])
+                mark = time.monotonic()
+        return self.got == data
+
+    def close(self, sent):
+        for _ in range(5):
+            self.out(1 + sent, ACK | FIN)
+            p = self.w.wait(self.mine, 2)
+            while p:
+                self.take(p)
+                if self.peer_fin:
+                    self.out(2 + sent, ACK)
+                    return 1
+                p = self.w.wait(self.mine, 2)
+        return 0
+
+
+def echo_arm(w, sport, lossy, timeout):
+    data = bytes((i * 31 + (i >> 8)) & 0xff for i in range(8192))
+    c = Tcp(w, sport, 8007, lossy)
+    if not c.open():
+        return 0, 0, 0
+    ok = c.echo(data, timeout)
+    fin = c.close(len(data)) if ok else 0
+    return (8192 if ok else len(c.got)), fin, int(c.resent > 0)
+
+
+def wrong_frames(w, bad):
+    """An echo request with a bad IP checksum, a connection request with a bad
+    TCP checksum, an echo request whose header claims 40 bytes more than came.
+    With bad=False the same three, correct. How many were answered."""
+    base = 0x600 if bad else 0x700
+    sport = 41000 if bad else 41001
+    data = b"wrong or right" * 4
+    w.send_ip(ipv4(IP, LEASE, 1, icmp_echo(base, 1, data), badsum=bad))
+    w.send_ip(ipv4(IP, LEASE, 6, tcp_seg(IP, LEASE, sport, 8007, 77, 0, SYN, badsum=bad)))
+    w.send_ip(ipv4(IP, LEASE, 1, icmp_echo(base, 2, data), extra=40 if bad else 0))
+    n = 0
+    end = time.monotonic() + 3
+    while n < 3 and time.monotonic() < end:
+        p = w.wait(lambda p: (p[0] == "pong" and p[1] == base)
+                   or (p[0] == "tcp" and p[1] == sport), end - time.monotonic())
+        if p:
+            n += 1
+        if p and p[0] == "tcp":
+            w.send_ip(ipv4(IP, LEASE, 6, tcp_seg(IP, LEASE, sport, 8007, 78, 0, RST)))
+    return n
+
+
+def main():
+    w = Wire(sys.argv[1], sys.argv[2])
+    w.say("wire peer up")
+    end = time.monotonic() + 60
+    while not w.leased and time.monotonic() < end:
+        w.poll(0.5)
+    # The guest's own network tests run right after the lease; the ARP question
+    # is repeated until it can answer.
+    arp = None
+    for _ in range(30):
+        w.send(BCAST, 0x0806, struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1)
+               + MAC + IP + b"\0" * 6 + LEASE)
+        arp = w.wait(lambda p: p[0] == "arp" and p[2] == LEASE, 1)
+        if arp:
+            break
+    small = w.ping(0x100, 1, 56)
+    # An answer to a ping comes from the address we leased, or not at all.
+    w.say("WIRE_W1 lease=%s" % (".".join(map(str, LEASE)) if w.leased and small else "none"))
+    w.say("WIRE_W2 arp=%d mac=%d" % (bool(arp), bool(arp) and arp[1] == w.gmac))
+    w.say("WIRE_W3 small=%d full=%d" % (small, w.ping(0x100, 2, 1472)))
+    n, fin, _ = echo_arm(w, 40001, False, 20)
+    w.say("WIRE_W4 echo=%d fin=%d" % (n, fin))
+    n, _, resent = echo_arm(w, 40002, True, 60)
+    w.say("WIRE_W5 echo=%d resent=%d" % (n, resent))
+    bad = wrong_frames(w, True)
+    w.say("WIRE_W6 answered=%d good=%d" % (bad, wrong_frames(w, False)))
+    for i in range(64):
+        w.send_ip(ipv4(IP, LEASE, 1, icmp_echo(0x200, i, b"burst" * 40)))
+    alive = w.ping(0x300, 1, 56)
+    burst = sum(1 for p in w.rx if p[0] == "pong" and p[1] == 0x200)
+    w.say("WIRE_W7 alive=%d" % alive)
+    w.say("WIRE_SUM bad=%d" % w.badsum)
+    w.say("wire peer: %d of 64 pings of the burst answered" % burst)
+    open(os.path.join(w.dir, "done"), "w").close()
+    while True:                              # keep answering until we are stopped
+        w.poll(1)
+        w.rx.clear()
+
+
+if __name__ == "__main__":
+    main()

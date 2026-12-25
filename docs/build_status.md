@@ -10309,3 +10309,17 @@ QEMU (TCG) only, not verified on real hardware.
 - Default kernel 1,790,712 B.
 - FAT32 only: small sticks are often FAT16 and have no name then. No hot plug. QEMU
   (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1239 P1: the network against a real Ethernet peer (`c42-net`)
+
+- New gate `smoke-wire` (shard 2). QEMU's network card is joined to
+  `tools/ci/wirepeer.py` by a socket, not to QEMU's own small network. The peer
+  speaks ARP, DHCP, ICMP and TCP itself, and can lose, damage and flood.
+- Shown for the first time: the kernel sends lost data again (W5), refuses frames
+  with a wrong checksum or a wrong length (W6), and still answers after a burst
+  (W7). W1 to W4 are the lease, ARP, pings of two sizes, and an echo of 8 KiB.
+- Found: on an idle system a received packet can wait up to 100 ms, and more than
+  15 in that time are lost. The kernel is not changed here; the repair is
+  Amendment 1.
+- No kernel change. Mutants WM1 to WM4. QEMU (TCG) only, not verified on real
+  hardware.

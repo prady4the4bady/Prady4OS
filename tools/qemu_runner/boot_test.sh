@@ -666,6 +666,8 @@ report_qmpdump() {
 }
 
 all_required_present() {
+    # DDR-1239 P1: a boot with a peer on the wire also waits for the peer.
+    [ -z "${QEMU_NET_WIRE:-}" ] || [ -e "$QEMU_NET_WIRE/done" ] || return 1
     grep -q "$SENTINEL" "$SERIAL_LOG" 2>/dev/null || return 1
     while IFS= read -r pat; do
         [ -z "$pat" ] && continue
@@ -727,6 +729,12 @@ fi
 NET0="user,id=net0"
 if [ -n "${QEMU_NET_USER_OPTS:-}" ]; then
     NET0="user,id=net0,${QEMU_NET_USER_OPTS}"
+fi
+# DDR-1239 P1: raw Ethernet frames to and from tools/ci/wirepeer.py, over two
+# unix sockets in this directory, in place of the user-mode network.
+if [ -n "${QEMU_NET_WIRE:-}" ]; then
+    NET0="dgram,id=net0,local.type=unix,local.path=${QEMU_NET_WIRE}/guest.sock"
+    NET0+=",remote.type=unix,remote.path=${QEMU_NET_WIRE}/peer.sock"
 fi
 AHCIDEV=()
 if [ -n "${QEMU_AHCI_IMG:-}" ]; then
