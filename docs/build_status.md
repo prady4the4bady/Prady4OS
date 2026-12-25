@@ -9657,6 +9657,13 @@ QEMU (TCG) only, not verified on real hardware.
 - New arm C5 in `smoke-schedclass`: 1,000 thread starts while four threads
   sleep for 1 ms at a time on the same CPU. Mutant FR1 is the kernel before the
   fix, FR2 leaves interrupts off in kernel threads.
+- The first version of C5 looked only at its own threads, and FR1 passed it in
+  CI. Now the kernel counts all lost threads for the arm (`SYS_SCHED_CPU`
+  operation 9, only in the test boot), and the gate requires `lost=0`.
+- C5 also found that a program can start threads faster than ended ones are
+  freed, until the kernel refuses new ones (I36). That is older than this
+  change and gets its own (DDR-1238). C5 sleeps 10 ms after every 4 thread
+  starts to stay clear of it, and reports a refused thread as `refused=1`.
 - `kernel.bin` stays at 1,868,368 B; no warnings.
 - Not gated: three smaller holes in the same instructions, which the same
   change closes (I28, I32). QEMU (TCG) only, not verified on real hardware.

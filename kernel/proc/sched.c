@@ -1580,6 +1580,23 @@ uint64_t sched_nohz_stat(int cpu, int which) {
     return which == 1 ? g_nz_stop[cpu] : which == 2 ? g_nz_refuse[cpu] : g_nz_ready[cpu];
 }
 
+/* DDR-1188 A12 I35, probe-only (SYS_SCHED_CPU op 9): how many threads are marked as
+ * being on a CPU that runs another one. In the middle of a switch that is so for a
+ * few instructions. A thread for which it stays so is never run again. */
+int sched_lost(void) {
+    int n = 0;
+    uint64_t rf = rcu_read_lock();
+    struct tcb *t = &idle0;                  /* never leaves the ring (DDR-1201) */
+    do {
+        int cpu = __atomic_load_n(&t->on_cpu, __ATOMIC_ACQUIRE);
+        struct percpu *pc = cpu < 0 ? 0 : percpu_get((uint32_t)cpu);
+        n += pc && __atomic_load_n(&pc->current, __ATOMIC_ACQUIRE) != t;
+        t = rcu_dereference(t->next);
+    } while (t != &idle0);
+    rcu_read_unlock(rf);
+    return n;
+}
+
 int sched_iso_set(int cpu, int on) {
     if (cpu < 0 || cpu >= PERCPU_MAX)
         return -1;

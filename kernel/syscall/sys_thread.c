@@ -189,6 +189,8 @@ static long sys_sched_cpu(long a_op, long a_cpu, long a3, long a4, long a5, long
         __asm__ volatile("cli" ::: "memory");
         return (long)(d / 1000);
     }
+    case 9:                                     /* DDR-1188 A12 I35, arm C5: lost threads */
+        return g_sched_probe ? sched_lost() : -ENOSYS;
     }
     return -EINVAL;
 }
