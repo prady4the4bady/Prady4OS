@@ -230,6 +230,12 @@ static int e4_leaf_ok(struct ext4_ctx *c, uint32_t ino, const uint8_t *in, const
     return rd32(lf, (int)t) == crc32c(e4_iseed(c, ino, in), lf, t);   /* W55: return 1 */
 }
 
+/* DDR-1237: 1 if the directory record at off ends inside its block and its
+ * name inside the record. */
+static int e4_rec_fits(uint32_t off, uint32_t rec, uint32_t nl, uint32_t bs) {
+    return rec >= 8 + nl && off + rec <= bs;   /* LN3: return rec >= 8 */
+}
+
 /* 1 when the running transaction already holds block home. */
 static int e4_in_txn(struct ext4_ctx *c, uint64_t home) {
     for (int i = 0; i < c->j.n; i++)
@@ -396,7 +402,7 @@ static uint32_t e4_dir_lookup(struct ext4_ctx *c, uint32_t dino, const uint8_t *
             uint32_t ino = rd32(bb, off);
             uint16_t rec = rd16(bb, off + 4);
             uint8_t  nl  = bb[off + 6];
-            if (rec < 8) break;
+            if (!e4_rec_fits(off, rec, nl, c->block_size)) break;
             if (ino != 0 && nl == len) {
                 int match = 1;
                 for (int i = 0; i < len; i++)
@@ -2915,8 +2921,8 @@ static int ext4_readdir(void *ctx, const char *path, int index, char *name, uint
             uint32_t dino = rd32(bb, off);
             uint16_t rec = rd16(bb, off + 4);
             uint8_t  nl  = bb[off + 6];
-            if (rec < 8) break;
-            if (dino != 0 && nl > 0 && nl <= 15) {     /* skip ./.. handled by name */
+            if (!e4_rec_fits(off, rec, nl, c->block_size)) break;
+            if (dino != 0 && nl > 0) {                 /* LN2: && nl <= 15 */
                 if (count == index) {
                     for (int i = 0; i < nl; i++) name[i] = (char)bb[off + 8 + i];
                     name[nl] = 0;
