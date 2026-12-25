@@ -12,3 +12,4 @@
 void     netbuf_init(void);          /* allocate the pool (idempotent) */
 uint64_t netbuf_alloc(void);         /* a buffer's phys/virt address, or 0 */
 void     netbuf_free(uint64_t buf);  /* return a buffer to the pool */
+int      netbuf_check(void);         /* probe: buffers in the pool, -1 = one is there twice */

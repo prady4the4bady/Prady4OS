@@ -16,6 +16,7 @@
 #include "console.h"
 #include "irq.h"
 #include "string.h"
+#include "spinlock.h"
 #include "lapic.h"   /* DDR-714C2: lapic_id() — MSI-X destination */
 
 extern void irq_register(unsigned irq, void (*fn)(void));   /* kernel/idt.c */
@@ -38,6 +39,10 @@ _Static_assert(sizeof(struct virtio_net_hdr) == 12, "virtio_net_hdr (v1) must be
 
 static struct virtio_pci_dev g_dev;
 static struct virtq g_rx, g_tx;
+/* DDR-1239 A1: the send queue is filled by whichever CPU sends and emptied by the
+ * interrupt on the boot CPU. Nothing is called and nothing else is locked while
+ * this is held. g_rx needs none: only the interrupt uses it after start-up. */
+static spinlock_t g_txq_lock = SPINLOCK_INIT;
 static uint8_t  g_mac[6];
 static volatile int g_tx_done;
 static volatile int g_rx_seen;
@@ -62,9 +67,16 @@ static void put_hex2(kline *k, uint8_t b) {
 static void net_complete(void) {
     uint32_t len;
     int head;
-    while ((head = virtq_pop_used(&g_tx, &len)) >= 0) {
-        uint64_t buf = g_tx.desc[head].addr;
-        virtq_free_chain(&g_tx, head);
+    for (;;) {
+        uint64_t buf = 0, fl = spin_lock_irqsave(&g_txq_lock);
+        head = virtq_pop_used(&g_tx, &len);
+        if (head >= 0) {
+            buf = g_tx.desc[head].addr;
+            virtq_free_chain(&g_tx, head);
+        }
+        spin_unlock_irqrestore(&g_txq_lock, fl);
+        if (head < 0)
+            break;
         netbuf_free(buf);
         g_tx_done = 1;
     }
@@ -105,9 +117,12 @@ int virtio_net_tx(const void *frame, uint32_t len) {
     memset(hdr, 0, sizeof *hdr);                /* no checksum offload / GSO */
     memcpy((void *)(uintptr_t)(b + VNET_HDR_LEN), frame, len);
     struct virtq_buf tb = { b, VNET_HDR_LEN + len, 0 };   /* device reads */
+    uint64_t fl = spin_lock_irqsave(&g_txq_lock);
     int h = virtq_add(&g_tx, &tb, 1);
+    if (h >= 0)
+        virtq_publish(&g_tx, h);
+    spin_unlock_irqrestore(&g_txq_lock, fl);
     if (h < 0) { netbuf_free(b); return -1; }
-    virtq_publish(&g_tx, h);
     virtio_pci_notify(&g_dev, &g_tx, 1);
     return 0;
 }
@@ -115,6 +130,31 @@ int virtio_net_tx(const void *frame, uint32_t len) {
 void virtio_net_set_rx(void (*cb)(const uint8_t *frame, uint32_t len)) { g_rx_cb = cb; }
 void virtio_net_mac(uint8_t out[6]) { for (int i = 0; i < 6; i++) out[i] = g_mac[i]; }
 int  virtio_net_up(void) { return g_up; }
+
+/* DDR-1239 A1, probe only: has the device given back all that was published, and
+ * has the interrupt handler taken it back? */
+int virtio_net_tx_idle(void) {
+    virtio_mb();                               /* look at memory again, not at an old copy */
+    uint16_t want = g_tx.avail->idx;
+    return g_tx.used->idx == want && g_tx.last_used == want;
+}
+
+/* DDR-1239 A1, probe only, while nothing is under way: every descriptor of the
+ * send queue is on its free list exactly once. */
+int virtio_net_tx_check(void) {
+    static uint8_t seen[1024];
+    if (g_tx.size > sizeof seen || g_tx.num_free != g_tx.size)
+        return 0;
+    memset(seen, 0, sizeof seen);
+    uint16_t d = g_tx.free_head;
+    for (uint32_t i = 0; i < g_tx.size; i++) {
+        if (d >= g_tx.size || seen[d])
+            return 0;
+        seen[d] = 1;
+        d = g_tx.desc[d].next;
+    }
+    return 1;
+}
 
 static void net_arm_rx(void) {
     for (int i = 0; i < VNET_RX_BUFS; i++) {

@@ -10320,6 +10320,16 @@ QEMU (TCG) only, not verified on real hardware.
   (W7). W1 to W4 are the lease, ARP, pings of two sizes, and an echo of 8 KiB.
 - Found: on an idle system a received packet can wait up to 100 ms, and more than
   15 in that time are lost. The kernel is not changed here; the repair is
-  Amendment 1.
+  Amendment 2.
 - No kernel change. Mutants WM1 to WM4. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-25 — DDR-1239 A1: the network driver's lists have a lock (`c42-net`)
+
+- A sender on one CPU and the network interrupt on the boot CPU changed the free
+  lists of send descriptors and packet buffers at the same time, with no lock. Two
+  packets could share one buffer. The defect is older than this branch.
+- Shown first without the repair: after 20,000 frames sent from another CPU both
+  lists were damaged (`desc=bad bufs=bad`). With the two locks both are whole.
+- `smoke-wire` now boots four CPUs and has the arm R1 (`PRADYOS_NETRING`). Mutants
+  WM5 and WM6. QEMU (TCG) only, not verified on real hardware.
