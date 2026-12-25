@@ -3983,8 +3983,6 @@ static void sched_exit_common(int status, int group) {
             sig_raise(par, SIGCHLD, (int32_t)leader->pid, CLD_EXITED,
                       mm ? mm->group_status : status);
     }
-    if (current_thread->is_thread)
-        ended_count(current_thread);            /* DDR-1238: nobody waits for it but the reaper */
     __atomic_store_n(&current_thread->state, THREAD_ZOMBIE, __ATOMIC_RELEASE);   /* NOT pickable; on_cpu stays set */
     /* DDR-1181 §4.7 R11: the process is reapable only from here, under the lock
      * the waiters scan under: after every per-process cleanup above and after
