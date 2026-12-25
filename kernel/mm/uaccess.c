@@ -127,18 +127,26 @@ ssize_t copyin(void *kdst, const void __user *usrc, size_t n) {
     return rc ? rc : (ssize_t)n;
 }
 
+/* DDR-1228 D1: a fork by another thread between the check and the copy makes the
+ * page read-only again, so the pair is repeated. Each round needs another fork
+ * in between; the bound only keeps a broken page entry from looping. */
+#define COPYOUT_TRIES 64
+
 ssize_t copyout(void __user *udst, const void *ksrc, size_t n) {
     if (n == 0)
         return 0;
     COPY_SPIN_CHECK();
-    /* writable=1: the destination pages must be present, user, AND RW — a write
-     * to a read-only / text user page is rejected here (W^X upheld). */
-    if (uaccess_pin(udst, n, 1) < 0)    /* DDR-1190 A1.10 */
-        return -EFAULT;
-    uaccess_begin();                    /* DDR-1041 */
-    long rc = uaccess_copy((void *)udst, ksrc, n);         /* DDR-1181 §3.7 */
-    uaccess_end();
-    uaccess_unpin();
+    long rc = -EFAULT;
+    for (int i = 0; i < COPYOUT_TRIES && rc; i++) {
+        /* writable=1: the destination pages must be present, user, AND RW — a
+         * write to a read-only / text user page is rejected here (W^X upheld). */
+        if (uaccess_pin(udst, n, 1) < 0)    /* DDR-1190 A1.10 */
+            return -EFAULT;
+        uaccess_begin();                    /* DDR-1041 */
+        rc = uaccess_copy((void *)udst, ksrc, n);          /* DDR-1181 §3.7 */
+        uaccess_end();
+        uaccess_unpin();
+    }
     return rc ? rc : (ssize_t)n;
 }
 
