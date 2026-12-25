@@ -557,5 +557,7 @@ adds the code.
 **A5.4 Gates and mutants.** As A4.4: no new gate, no new mutant.
 `smoke-probepack` counts the pack exactly: 51 becomes 78. Each moved program is
 run by its own gate, whose sentinel is missing if the program does not start.
+`smoke-modkeys` starts QEMU itself instead of through `boot_test.sh`, so it now
+attaches the pack with its own `-fw_cfg` line.
 
 **A5.5 Not covered.** As A3.5. QEMU (TCG) only, not verified on real hardware.

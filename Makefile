@@ -4480,6 +4480,7 @@ smoke-modkeys: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
 	    -monitor unix:/tmp/pmodkeys.sock,server,nowait \
 	    -fw_cfg name=opt/org.pradyos/probes,string=modkeys \
+	    -fw_cfg name=opt/org.pradyos/probepack,file=build/probes.pack \
 	    -serial file:build/modkeys.log -display none -no-reboot || true
 	@grep -qa "MODKEYS FAIL" build/modkeys.log && { echo "[modkeys] FAIL:"; grep -a "MODKEYS FAIL" build/modkeys.log; exit 1; } || true
 	@grep -qa PRADYOS_MODKEYS_OK build/modkeys.log || { echo "[modkeys] FAIL — probe never reported OK"; tail -25 build/modkeys.log; exit 1; }
