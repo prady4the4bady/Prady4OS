@@ -9976,3 +9976,20 @@ QEMU (TCG) only, not verified on real hardware.
   driver and still forbids the keyboard driver.
 - Default kernel 1,749,656 B, 8 B more.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1235 P4: USB hubs (`c41-hub`)
+
+- Devices behind up to five hubs are set up, with the same rules and time limits
+  as devices at a root port. All root ports come first, then the hubs, those
+  nearest to a root port first. One scan tries at most 64 devices.
+- A device behind a hub is named by its path: `port=5.2.1`.
+- A hub that fails after its setup closes the tree behind its root port. What
+  works there goes on. A device that a hub cannot switch off keeps its slot and
+  its pages.
+- The words that tell the controller where a device is come from `usb_hub.c`,
+  which the build host tests. QEMU reads only one of them, the route.
+- New gate `smoke-usbhub` (shard 4). N1 to N3 run on the build host. T1 to T4
+  boot with QEMU's hubs and nine kinds of scripted hub. Mutants HU1 to HU14.
+- Default kernel 1,753,752 B, 4,096 B more.
+- No SuperSpeed hub, and nothing that is plugged in later. QEMU (TCG) only, not
+  verified on real hardware.

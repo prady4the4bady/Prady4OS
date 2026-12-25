@@ -15,12 +15,12 @@ import sys
 import threading
 import time
 
-HELLO, CONNECT, IFINFO, EPINFO, SETCFG, GETCFG, CFGSTAT = 0, 1, 4, 5, 6, 7, 8
+HELLO, CONNECT, RESET, IFINFO, EPINFO, SETCFG, GETCFG, CFGSTAT = 0, 1, 3, 4, 5, 6, 7, 8
 STARTINT, STOPINT, INTSTAT = 15, 16, 17
 CTRL, INT = 100, 103
 OK, STALL = 0, 4
 CAPS = 1 << 1 | 1 << 4 | 1 << 5 | 1 << 6    # connect version, endpoint size, 64-bit ids, 32-bit length
-FULL, HIGH = 1, 2                           # usbredir's numbers for the speeds
+LOW, FULL, HIGH = 0, 1, 2                   # usbredir's numbers for the speeds
 KBD, MOUSE, ODD = (3, 1, 1), (3, 1, 2), (255, 0, 0)     # class, subclass, protocol
 NONE, SHIFT, A, B = bytes(8), bytes([2] + [0] * 7), bytes([0, 0, 4] + [0] * 5), bytes([0, 0, 5] + [0] * 5)
 
@@ -48,8 +48,26 @@ def device(*interfaces, speed=HIGH, **how):
             cfg += bytes([9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0])
         cfg += bytes([7, 5, 0x81 + i, 3, packet(f), 0, 7])
     struct.pack_into("<H", cfg, 2, len(cfg))
-    dev = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0, 0, 0, 64, 0x1209, 1, 0x100, 0, 0, 0, 1)
-    return dict(dev=dev, cfg=cfg, speed=speed, interfaces=interfaces, **how)
+    size0 = 8 if speed == LOW else 64
+    dev = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0, 0, 0, size0, 0x1209, 1, 0x100, 0, 0, 0, 1)
+    return dict(dev=dev, cfg=cfg, size0=size0, speed=speed, interfaces=interfaces, **how)
+
+
+def hub(ports, claims={}, speed=HIGH, kind=0x29, cut=None, good=1, late=0):
+    """A hub that claims devices. QEMU knows none of them, so each fails when it gets
+    its address. `claims` says for a port what happens there:
+    ghost   a device, on once its port has power and enabled by a reset
+    stuck   its reset never ends         off    its reset ends, but the port stays off
+    mute    a ghost, and the request to switch its port off gets no answer
+    kind, cut   the type in the hub descriptor, and how much of it is sent
+    good, late  when the hub says that its power is good (in 2 ms), and after how
+                many seconds a device shows up"""
+    d = device((9, 0, 0), speed=speed)
+    mask = bytes(2 * (ports // 8 + 1))
+    d["hub"] = bytes([7 + len(mask), kind, ports, 0, 0, good, 0]) + mask
+    if cut is not None:
+        d["hub"] = d["hub"][:cut]
+    return dict(d, claims=claims, late=late)
 
 
 def kbd():
@@ -95,6 +113,17 @@ PROFILES = {
     "mouse-hold": lambda: device(MOUSE, start={0x81: [m(1)]}),
     "mouse-click": lambda: device(MOUSE, start={0x81: [m(1), m(0)]}),
     "kbd-mouse": lambda: device(KBD, MOUSE, start={0x82: [m(2), None]}, clear={0x82: [m(0, 7, 9)]}),
+    # section 13.3, T1 to T4
+    "kbd-low": lambda: device(KBD, speed=LOW),
+    "hub-deep": lambda: hub(4, speed=FULL),
+    "hub-none": lambda: hub(0),
+    "hub-type": lambda: hub(4, kind=0x2A),
+    "hub-short": lambda: hub(4, cut=6),
+    "hub-stall": lambda: hub(4, cut=0),
+    "hub-wide": lambda: hub(255, {15: "ghost", 16: "ghost"}, good=200, late=0.4),
+    "hub-odd": lambda: hub(4, {1: "stuck", 2: "off", 3: "ghost"}),
+    "hub-flood": lambda: hub(15, dict.fromkeys(range(1, 16), "ghost")),
+    "hub-mute": lambda: hub(4, {1: "mute"}, speed=FULL),
 }
 
 
@@ -104,6 +133,7 @@ class Device(threading.Thread):
         self.log, self.name, self.d = log, name, PROFILES[name]()
         self.config, self.ids64, self.sending = 0, False, threading.Lock()
         self.when = "start"
+        self.power, self.reset = {}, {}                 # a hub: since when, and what came of it
         if os.path.exists(path):
             os.unlink(path)
         self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -158,11 +188,29 @@ class Device(threading.Thread):
                   + b"".join(row(f[k] for f in ifs) for k in range(3)))
         kind, size, owner = bytearray([255] * 32), [0] * 32, bytearray(32)    # OUT 0 to 15, then IN
         kind[0] = kind[16] = 0
-        size[0] = size[16] = 64
+        size[0] = size[16] = self.d["size0"]
         for i in range(len(ifs)):                       # interrupt IN 1, 2, ...
             kind[17 + i], size[17 + i], owner[17 + i] = 3, packet(ifs[i]), i
         self.send(EPINFO, bytes(kind) + bytes([7] * 32) + bytes(owner) + struct.pack("<32H", *size))
         self.send(CONNECT, struct.pack("<BBBBHHH", self.d["speed"], 0, 0, 0, 0x1209, 1, 0x100))
+
+    def port(self, rtype, req, val, n):
+        """A request to a hub about one of its ports: the answer, or None for silence."""
+        claim = self.d["claims"].get(n)
+        if rtype == 0x23 and req == 3 and val == 8:
+            self.power.setdefault(n, time.monotonic())
+        elif rtype == 0x23 and req == 3 and val == 4:
+            self.reset[n] = {"stuck": 0x000010, "off": 0x100000}.get(claim, 0x100002)
+        elif rtype == 0x23 and req == 1 and val == 20:
+            self.reset[n] &= ~0x100000
+        elif rtype == 0x23 and req == 1 and val == 1:
+            if claim == "mute":
+                return None
+            self.reset[n] = 0
+        if rtype != 0xA3:
+            return b""
+        here = claim and time.monotonic() - self.power.get(n, 1e99) >= self.d["late"]
+        return struct.pack("<I", (n in self.power) << 8 | bool(here) | self.reset.get(n, 0))
 
     def answer(self):
         head = "<IIQ" if self.ids64 else "<III"
@@ -180,10 +228,18 @@ class Device(threading.Thread):
                 status = STALL
             elif rtype == 0x80 and req == 6 and val >> 8 in (1, 2):
                 data = bytes(self.d["dev" if val >> 8 == 1 else "cfg"][:ln])
+            elif "hub" in self.d and rtype == 0xA0 and req == 6:
+                data = self.d["hub"][:ln]
+                status = OK if data else STALL
+            elif "hub" in self.d and rtype in (0x23, 0xA3):
+                data = self.port(rtype, req, val, idx)
             elif rtype & 0x80:
                 status = STALL
-            self.say("control %02x %02x value=%04x asked=%d sent=%d%s"
-                     % (rtype, req, val, ln, len(data), " stall" if status else ""))
+            self.say("control %02x %02x value=%04x index=%d asked=%d sent=%d%s"
+                     % (rtype, req, val, idx, ln, len(data or b""), " stall" if status else ""))
+            if data is None:
+                self.say("no answer to that")
+                return
             sent = len(data) if rtype & 0x80 else ln
             self.send(CTRL, struct.pack("<BBBBHHH", ep, req, rtype, status, val, idx, sent) + data, ident)
             if rtype == 0x02 and req == 1:              # CLEAR_FEATURE for an endpoint
@@ -202,6 +258,9 @@ class Device(threading.Thread):
                     self.report(b[0], r)
                 if "every" in self.d:
                     threading.Thread(target=self.endless, args=(b[0],), daemon=True).start()
+        elif kind == RESET:
+            self.say("reset")
+            self.power, self.reset = {}, {}
         else:
             self.say("not answered: packet type %d" % kind)
 

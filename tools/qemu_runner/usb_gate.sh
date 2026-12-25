@@ -2,9 +2,12 @@
 # DDR-1235: one boot with the USB devices that a gate names.
 #   usb_gate.sh <arm> <image> "<device> ..." "<required lines>" ["<forbidden lines>"]
 # A device is one of QEMU's own (usb-mouse, or pci:<device> for one that is not on
-# the USB) or fake:<profile>, played by usb_fake.py. QEMU_USB_HC names another
+# the USB) or fake:<profile>[@<port>], played by usb_fake.py. QEMU_USB_HC names another
 # controller than qemu-xhci. USB_DO holds commands for QEMU's monitor, sent once the
-# log has the line USB_WAIT (default: the driver waits for reports). The driver
+# log has the line USB_WAIT (default: the driver waits for reports). USB_SAID is a line
+# that usb_fake.py must have written after the last reset of that device: what comes
+# before it is the firmware's. USB_ORDER is two texts with a | between them: the first
+# line with the one must come before the first line with the other. The driver
 # sets devices up before "[xhci] scan done" and at no other time. So the boot may
 # stop at that line, and a forbidden hid-armed that is not in the log then would
 # not have come later.
@@ -20,8 +23,10 @@ trap '[ "${#kids[@]}" = 0 ] || kill "${kids[@]}" 2>/dev/null' EXIT
 for d in $devs; do
     n=$((n + 1))
     if [ "${d#fake:}" != "$d" ]; then
-        fakes+=("${d#fake:}=build/usb$n.sock")
-        args+=" -chardev socket,id=usb$n,path=build/usb$n.sock -device usb-redir,chardev=usb$n,bus=xhci.0"
+        d=${d#fake:} at=""
+        [ "${d%@*}" = "$d" ] || at=",port=${d#*@}"
+        fakes+=("${d%@*}=build/usb$n.sock")
+        args+=" -chardev socket,id=usb$n,path=build/usb$n.sock -device usb-redir,chardev=usb$n,bus=xhci.0$at"
     elif [ "${d#pci:}" != "$d" ]; then
         args+=" -device ${d#pci:}"
     else
@@ -68,6 +73,20 @@ while IFS= read -r l; do
         bad=1
     fi
 done <<< "$never"
+if [ -n "${USB_SAID:-}" ]; then
+    case $(tac "$base.fake" | sed "/^${USB_SAID%%:*}: reset\$/q") in
+        *"$USB_SAID"*) ;;
+        *) echo "[usb] $arm: usb_fake.py did not see: $USB_SAID"; bad=1 ;;
+    esac
+fi
+if [ -n "${USB_ORDER:-}" ]; then
+    first() { grep -anm1 -F -- "$1" "$base.log" | cut -d: -f1; }
+    a=$(first "${USB_ORDER%%|*}") b=$(first "${USB_ORDER#*|}")
+    if [ -z "$a" ] || [ -z "$b" ] || [ "$a" -gt "$b" ]; then
+        echo "[usb] $arm: not in this order: $USB_ORDER (lines ${a:-none}, ${b:-none})"
+        bad=1
+    fi
+fi
 if [ "$bad" = 0 ]; then
     echo "[usb] $arm ok"
     exit 0

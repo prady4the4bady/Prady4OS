@@ -10,6 +10,7 @@
  */
 #include "xhci.h"
 #include "usb_desc.h"
+#include "usb_hub.h"
 #include "usb_kbd.h"
 #include "usb_mouse.h"
 #include "../input/pointer.h"
@@ -89,7 +90,7 @@ enum { CC_OK = 1, CC_STALL = 6, CC_SHORT = 13, CC_RING_STOPPED = 24 };
 #define EP_INTR_IN 7u
 #define EP_RUNNING 1u                           /* its state, bits 2:0 of dword 0 */
 
-/* Why a device is not used, after usb_desc.h's 1 to 10. */
+/* Why a device is not used, after usb_desc.h's 1 to 10. 27 is in usb_hub.h. */
 enum { BAD_SILENT = 20, BAD_STALL, BAD_XFER, BAD_PORT, BAD_COMMAND, BAD_ROOM, BAD_LATE };
 
 #define MS             1000000ull               /* in ns */
@@ -98,6 +99,7 @@ enum { BAD_SILENT = 20, BAD_STALL, BAD_XFER, BAD_PORT, BAD_COMMAND, BAD_ROOM, BA
 #define STOP_NS        (5000 * MS)              /* xHCI section 4.6.1.2 */
 #define NO_END         (~0ull)
 #define MAX_DEV        16u
+#define MAX_TRIES      64u                      /* W3 */
 #define MAX_HID        2u
 #define MAX_HALTS      8u                       /* V11 */
 
@@ -120,7 +122,10 @@ struct hid {                        /* a report endpoint: a keyboard's or a mous
 };
 
 struct usbdev {
-    uint32_t port;                  /* 0: this entry is free */
+    struct usb_place at;            /* at.root 0: this entry is free */
+    struct usbdev *up;              /* the hub that it is behind, or 0 */
+    struct usb_hub hub;             /* hub.ports 0: not a hub */
+    uint8_t is_hub, searched, shut; /* shut: W6, no request to this hub any more */
     uint32_t speed, slot;
     uint64_t end;                   /* V5: when its time is over */
     uint8_t *ctx; uint64_t ctx_p;   /* written by the controller */
@@ -143,6 +148,7 @@ static struct {
     uint8_t *in; uint64_t in_p;     /* the input context, for one command at a time */
     uint32_t csz, ports, slots;     /* csz: context size, 32 or 64 */
     uint32_t pages;                 /* what the devices hold */
+    uint32_t tried, unused, refused;   /* devices, in the scan */
     int up, poll, dead, work;       /* work: something halted */
     int mute;                       /* test switch `usbcmd`: one doorbell is left out */
     struct tcb *thread;
@@ -180,6 +186,7 @@ static void *zpage(uint64_t *phys) {          /* identity-mapped low memory */
 /* One line in one piece: "<name><value>" up to the first null name. */
 struct word { const char *name; uint64_t v; };
 #define HEX      (1ull << 63)                 /* print this value in hex */
+#define PATH     (1ull << 62)                 /* this one as a path: 5.2.1 (W8) */
 #define NO_VALUE (~0ull)
 static void line(const struct word *w) {
     kline k;
@@ -189,13 +196,23 @@ static void line(const struct word *w) {
         kline_c(&k, ' ');
         kline_s(&k, w->name);
         if (w->v == NO_VALUE) continue;
-        if (w->v & HEX) kline_x(&k, w->v & ~HEX);
-        else kline_d(&k, w->v);
+        if (w->v & HEX) {
+            kline_x(&k, w->v & ~HEX);
+            continue;
+        }
+        kline_d(&k, w->v & PATH ? w->v & 0xFF : w->v);
+        for (uint64_t r = w->v & PATH ? (w->v & ~PATH) >> 8 : 0; r; r >>= 4) {
+            kline_c(&k, '.');
+            kline_d(&k, r & 15);
+        }
     }
     kline_s(&k, "\r\n");
     kline_emit(&k);
 }
 #define LINE(...) line((const struct word[]){ __VA_ARGS__, { 0, 0 } })
+static uint64_t path(const struct usb_place *p) {
+    return PATH | (uint64_t)p->route << 8 | p->root;
+}
 
 /* ---- rings ---- */
 
@@ -289,7 +306,8 @@ static void on_transfer(const struct trb *ev) {
     uint32_t cc = ev->status >> 24, left = ev->status & 0xFFFFFF;
     uint8_t r[8];
     struct hid *h = 0;
-    uint32_t port = 0, len = 0;
+    uint64_t port = 0;
+    uint32_t len = 0;
     int good = 0, halted = 0;
 
     spin_lock(&g_lock);
@@ -300,7 +318,7 @@ static void on_transfer(const struct trb *ev) {
         if (!t->cur || t->cur != ev->param || d->slot != slot || t->dci != dci)
             continue;
         h = t;
-        port = d->port;
+        port = path(&d->at);
         if (cc == CC_OK || cc == CC_SHORT) {
             for (int b = 0; b < 8; b++) r[b] = h->buf[b];
             len = left <= h->mps ? h->mps - left : 0;
@@ -473,8 +491,7 @@ static void in_start(uint32_t add) {
     in_ctx(0)[1] = add;
 }
 static void in_slot(const struct usbdev *d, uint32_t last_dci) {
-    in_ctx(1)[0] = d->speed << 20 | last_dci << 27;
-    in_ctx(1)[1] = d->port << 16;             /* root hub port number */
+    usb_slot_words(&d->at, d->speed, &d->hub, last_dci, in_ctx(1));
 }
 static void in_ep(uint32_t dci, uint32_t type, uint32_t mps, uint32_t exp, uint32_t esit,
                   const struct ring *g) {
@@ -554,10 +571,50 @@ static void unpage(uint64_t phys) {
     X.pages--;
 }
 
-static int port_reset(struct usbdev *d) {
-    uint32_t reg = OP_PORTSC(d->port);
-    uint32_t was = rd32(X.op, reg);
+/* One request to a hub, about one of its ports; the port's status, if `status` is
+ * given. When one fails, no hub of this tree is asked again (W6). */
+#define PORT_SET(what, port)   SETUP(0x23, 3, what, port, 0)
+#define PORT_CLEAR(what, port) SETUP(0x23, 1, what, port, 0)
+#define PORT_STATUS(port)      SETUP(0xA3, 0, 0, port, 4)
+enum { PORT_ENABLE = 1, PORT_RESET = 4, PORT_POWER = 8, C_PORT_RESET = 20 };
+static int hub_ask(struct usbdev *h, uint64_t end, uint64_t setup, uint32_t *status) {
+    uint32_t len = 0;
+    if (h->shut)
+        return BAD_PORT;
+    h->end = end;
+    int r = control(h, setup, status ? 4 : 0, &len);
+    if (!r && status && len != 4)
+        r = BAD_XFER;
+    if (r) {
+        LINE({ "port=", path(&h->at) }, { "hub failed reason=", (uint32_t)r });
+        for (uint32_t i = 0; i < MAX_DEV; i++)
+            if (g_dev[i].at.root == h->at.root) g_dev[i].shut = 1;
+    } else if (status) {
+        const uint8_t *b = h->buf;
+        *status = b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+    }
+    return r;
+}
+
+/* Resets a port of a hub (W4). `was` and `now`: its status before and after. */
+static int hub_reset(struct usbdev *d, uint32_t *was, uint32_t *now) {
+    struct usbdev *h = d->up;
+    uint32_t p = usb_hub_port(&d->at);
     uint64_t end = ktime_mono_ns() + REQUEST_NS;
+    int r = hub_ask(h, d->end, PORT_STATUS(p), was);
+    if (!r) r = hub_ask(h, d->end, PORT_SET(PORT_RESET, p), 0);
+    for (*now = 0; !r && !(*now & HUB_WAS_RESET); r = hub_ask(h, d->end, PORT_STATUS(p), now)) {
+        if (ktime_mono_ns() >= end)
+            return BAD_PORT;
+        nap(10);
+    }
+    return r ? r : hub_ask(h, d->end, PORT_CLEAR(C_PORT_RESET, p), 0);
+}
+
+static int root_reset(struct usbdev *d, uint32_t *was, uint32_t *now) {
+    uint32_t reg = OP_PORTSC(d->at.root);
+    uint64_t end = ktime_mono_ns() + REQUEST_NS;
+    *was = rd32(X.op, reg);
     wr32(X.op, reg, PORTSC_PP | PORTSC_PR);
     while (!(rd32(X.op, reg) & PORTSC_PRC)) {
         if (ktime_mono_ns() >= end)
@@ -565,14 +622,27 @@ static int port_reset(struct usbdev *d) {
         nap(10);
     }
     wr32(X.op, reg, PORTSC_PP | PORTSC_PRC);
-    uint32_t now = rd32(X.op, reg);
-    LINE({ "port-reset port=", d->port }, { "ped0=", !!(was & PORTSC_PED) },
-         { "ped=", !!(now & PORTSC_PED) });
-    if (!(now & PORTSC_PED))
-        return BAD_PORT;
     nap(10);                                  /* USB 2.0 section 7.1.7.5 */
-    d->speed = PORTSC_SPEED(rd32(X.op, reg)); /* known only now */
+    *now = rd32(X.op, reg);
     return 0;
+}
+
+/* The speed is known only after the reset. */
+static int port_reset(struct usbdev *d) {
+    uint32_t was, now, on = d->up ? HUB_ENABLED : PORTSC_PED;
+    int r = d->up ? hub_reset(d, &was, &now) : root_reset(d, &was, &now);
+    if (r)
+        return r;
+    if (d->up) {
+        nap(10);
+        d->speed = usb_hub_speed(now, d->up->speed);
+        usb_translator(&d->at, d->speed, &d->up->at, d->up->speed, d->up->slot);
+    } else {
+        d->speed = PORTSC_SPEED(now);
+    }
+    LINE({ "port-reset port=", path(&d->at) }, { "ped0=", !!(was & on) }, { "ped=", !!(now & on) },
+         { "speed=", d->speed });
+    return (now & on) && d->speed ? 0 : BAD_PORT;
 }
 
 static int address(struct usbdev *d) {
@@ -592,7 +662,7 @@ static int address(struct usbdev *d) {
     in_slot(d, 1);
     in_ep(1, EP_CONTROL, d->speed >= USB_SUPER ? 512 : d->speed == USB_HIGH ? 64 : 8, 0, 0, &d->ep0);
     r = command(d->end, X.in_p, TRB_TYPE(TRB_ADDRESS_DEV) | TRB_SLOT(d->slot));
-    LINE({ "address port=", d->port }, { "slot=", d->slot }, { "cc=", Q.cc });
+    LINE({ "address port=", path(&d->at) }, { "slot=", d->slot }, { "cc=", Q.cc });
     if (!r)
         nap(2);                               /* USB 2.0 section 9.2.6.3 */
     return r;
@@ -614,7 +684,7 @@ static int size0(struct usbdev *d, uint32_t *size) {
         r = command(d->end, X.in_p, TRB_TYPE(TRB_EVAL_CTX) | TRB_SLOT(d->slot));
     }
     /* What the controller uses, not what it was told. */
-    LINE({ "port=", d->port }, { "ep0 size=", out_ep(d, 1)[1] >> 16 });
+    LINE({ "port=", path(&d->at) }, { "ep0 size=", out_ep(d, 1)[1] >> 16 });
     return r;
 }
 
@@ -635,7 +705,7 @@ static int describe(struct usbdev *d, struct usb_config *c) {
         return USB_BAD_MPS0;
     LINE({ "device-desc cc=", CC_OK }, { "len=", len }, { "type=", b[1] },
          { "usb=", HEX | b[2] | (uint64_t)b[3] << 8 }, { "mps0=", b[7] },
-         { "vid=", HEX | di.vid }, { "pid=", HEX | di.pid }, { "port=", d->port });
+         { "vid=", HEX | di.vid }, { "pid=", HEX | di.pid }, { "port=", path(&d->at) });
 
     /* The configuration: its header first, for the total length. The second
      * answer can say something else than the first: the parser goes by what came
@@ -659,7 +729,7 @@ static int describe(struct usbdev *d, struct usb_config *c) {
     const struct usb_ep *e = k->n_ep ? &k->ep[0] : &none.ep[0];
     LINE({ "config-desc cc=", CC_OK }, { "total=", len }, { "cfg=", c->value }, { "ifaces=", b[4] },
          { "class=", k->cls }, { "sub=", k->sub }, { "proto=", k->proto }, { "ep=", HEX | e->addr },
-         { "attr=", e->type }, { "mps=", e->mps }, { "ival=", e->interval }, { "port=", d->port });
+         { "attr=", e->type }, { "mps=", e->mps }, { "ival=", e->interval }, { "port=", path(&d->at) });
 
     r = control(d, SETUP(0x00, 9, c->value, 0, 0), 0, 0);
     if (r)
@@ -669,20 +739,25 @@ static int describe(struct usbdev *d, struct usb_config *c) {
     uint32_t got = !r && len == 1 ? b[0] : 255;
     if (r == BAD_STALL)
         r = unhalt(d, &d->ep0, 1);
-    LINE({ "set-config cfg=", c->value }, { "cc=", CC_OK }, { "got=", got }, { "port=", d->port });
+    LINE({ "set-config cfg=", c->value }, { "cc=", CC_OK }, { "got=", got }, { "port=", path(&d->at) });
     return r;
 }
 
-/* V10: every interface is offered to the drivers. There are two, for the boot
- * devices, class 3, subclass 1: protocol 1 is a keyboard, 2 a mouse. */
+/* V10: every interface is offered to the drivers. A hub is class 9 and gets no other
+ * driver (W1). The boot devices are class 3, subclass 1: protocol 1 is a keyboard, 2 a
+ * mouse. */
 static void offer(struct usbdev *d, const struct usb_iface *f) {
+    if (f->cls == 9 && !f->bad && !d->n_hid && usb_hub_allowed(&d->at, d->speed)) {
+        d->is_hub = 1;
+        return;
+    }
     const struct usb_ep *e = 0;
     for (uint32_t i = 0; i < f->n_ep && !e; i++)
         if (f->ep[i].type == USB_EP_INTR && (f->ep[i].addr & 0x80))
             e = &f->ep[i];
     if (f->bad || f->cls != 3 || f->sub != 1 || (f->proto != 1 && f->proto != 2) || !e ||
-        d->n_hid == MAX_HID) {
-        LINE({ "port=", d->port }, { "no-driver class=", f->cls }, { "sub=", f->sub },
+        d->n_hid == MAX_HID || d->is_hub) {
+        LINE({ "port=", path(&d->at) }, { "no-driver class=", f->cls }, { "sub=", f->sub },
              { "proto=", f->proto });
         return;
     }
@@ -695,7 +770,13 @@ static void offer(struct usbdev *d, const struct usb_iface *f) {
     h->exp = e->exp;
 }
 
-/* Starts the endpoints that the drivers took. */
+static int describe_hub(struct usbdev *d) {
+    uint32_t len = 0;
+    int r = control(d, SETUP(0xA0, 6, 0x2900, 0, USB_HUB_DESC), USB_HUB_DESC, &len);
+    return r ? r : -usb_parse_hub(d->buf, len, &d->hub);
+}
+
+/* Starts the endpoints that the drivers took, and tells the controller about a hub. */
 static int start(struct usbdev *d) {
     uint32_t add = 1, last = 1;
     int r;
@@ -716,14 +797,16 @@ static int start(struct usbdev *d) {
     r = command(d->end, X.in_p, TRB_TYPE(TRB_CONFIG_EP) | TRB_SLOT(d->slot));
     for (uint32_t i = 0; i < d->n_hid; i++)
         LINE({ "configure-ep ep=", HEX | d->hid[i].addr }, { "dci=", d->hid[i].dci },
-             { "cc=", Q.cc }, { "port=", d->port });
+             { "cc=", Q.cc }, { "port=", path(&d->at) });
     if (r)
         return r;
+    if (d->is_hub)
+        LINE({ "port=", path(&d->at) }, { "hub ports=", d->hub.ports });
     for (uint32_t i = 0; i < d->n_hid; i++) {
         r = control(d, SETUP(0x21, 0x0B, 0, d->hid[i].iface, 0), 0, 0);
         if (r)
             return r;
-        LINE({ "set-protocol cc=", CC_OK }, { "port=", d->port });
+        LINE({ "set-protocol cc=", CC_OK }, { "port=", path(&d->at) });
     }
     for (uint32_t i = 0; i < d->n_hid; i++) {
         struct hid *h = &d->hid[i];
@@ -731,13 +814,13 @@ static int start(struct usbdev *d) {
         uint64_t f = spin_lock_irqsave(&g_lock);
         ask(d, h);
         spin_unlock_irqrestore(&g_lock, f);
-        LINE({ "hid-armed port=", d->port });
-        LINE({ "port=", d->port }, { h->mouse ? "mouse ep=" : "keyboard ep=", HEX | h->addr });
+        LINE({ "hid-armed port=", path(&d->at) });
+        LINE({ "port=", path(&d->at) }, { h->mouse ? "mouse ep=" : "keyboard ep=", HEX | h->addr });
     }
     return 0;
 }
 
-/* Sets up what is on d->port. 0, or the reason why it is not used. */
+/* Sets up what is at d->at. 0, or the reason why it is not used. */
 static int setup(struct usbdev *d) {
     struct usb_config c;
     d->end = ktime_mono_ns() + DEVICE_NS;
@@ -748,7 +831,9 @@ static int setup(struct usbdev *d) {
         return r;
     for (uint32_t i = 0; i < c.n_iface; i++)
         offer(d, &c.iface[i]);
-    return d->n_hid ? start(d) : 0;
+    if (d->is_hub && (r = describe_hub(d)))
+        return r;
+    return d->is_hub || d->n_hid ? start(d) : 0;
 }
 
 /* V8: nothing of the device stays in use. Its pages go back only when the
@@ -766,11 +851,15 @@ static void give_up(struct usbdev *d) {
         for (uint32_t dci = 1; d->ctx && dci < 32; dci++)
             if ((out_ep(d, dci)[0] & 7u) == EP_RUNNING)
                 command(NO_END, 0, TRB_TYPE(TRB_STOP_EP) | TRB_EP(dci) | TRB_SLOT(d->slot));
-        done = !command(NO_END, 0, TRB_TYPE(TRB_DISABLE_SLOT) | TRB_SLOT(d->slot));
     }
-    /* It still answers to its address, and the next one may get the same. */
-    if (!X.dead)
-        wr32(X.op, OP_PORTSC(d->port), PORTSC_PP | PORTSC_PED);
+    /* It still answers to its address, and the next one may get the same. So its port
+     * goes off, and if a hub does not do that, it keeps its slot (W7). */
+    if (d->up)
+        done = !hub_ask(d->up, NO_END, PORT_CLEAR(PORT_ENABLE, usb_hub_port(&d->at)), 0);
+    if (d->slot && done)
+        done = !command(NO_END, 0, TRB_TYPE(TRB_DISABLE_SLOT) | TRB_SLOT(d->slot));
+    if (!d->up && !X.dead)
+        wr32(X.op, OP_PORTSC(d->at.root), PORTSC_PP | PORTSC_PED);
     if (done) {
         if (d->slot)
             X.dcbaa[d->slot] = 0;
@@ -783,7 +872,8 @@ static void give_up(struct usbdev *d) {
         }
     }
     f = spin_lock_irqsave(&g_lock);
-    d->port = d->slot = d->n_hid = 0;
+    d->at.root = d->hub.ports = 0;
+    d->slot = d->n_hid = 0;
     spin_unlock_irqrestore(&g_lock, f);
 }
 
@@ -793,24 +883,24 @@ static void repair(void) {
         struct usbdev *d = &g_dev[i / MAX_HID];
         struct hid *h = &d->hid[i % MAX_HID];
         uint64_t f = spin_lock_irqsave(&g_lock);
-        uint32_t cc = d->port ? h->halted : 0, gone = h->gone;
+        uint32_t cc = d->at.root ? h->halted : 0, gone = h->gone;
         spin_unlock_irqrestore(&g_lock, f);
         if (!cc)
             continue;
         int say = d->halts++ < MAX_HALTS;
         if (say)
-            LINE({ "port=", d->port }, { "halted cc=", cc }, { "released=", gone });
+            LINE({ "port=", path(&d->at) }, { "halted cc=", cc }, { "released=", gone });
         d->end = ktime_mono_ns() + DEVICE_NS;
         int r = ++h->row >= MAX_HALTS;
         if (!r) r = unhalt(d, &h->tr, h->dci);
         if (!r) r = control(d, SETUP(0x02, 1, 0, h->addr, 0), 0, 0);   /* CLEAR_FEATURE */
         if (r) {
-            LINE({ "port=", d->port }, { "lost", NO_VALUE });
+            LINE({ "port=", path(&d->at) }, { "lost", NO_VALUE });
             give_up(d);
             continue;
         }
         if (say)
-            LINE({ "port=", d->port }, { "recovered", NO_VALUE });
+            LINE({ "port=", path(&d->at) }, { "recovered", NO_VALUE });
         f = spin_lock_irqsave(&g_lock);
         h->halted = 0;
         ask(d, h);
@@ -820,35 +910,70 @@ static void repair(void) {
 
 /* ---- the thread ---- */
 
+/* One device: at a root port, or behind the hub `up`. */
+static void attach(struct usbdev *up, struct usb_place at) {
+    struct usbdev *d = 0;
+    int r = BAD_ROOM;
+    X.tried++;
+    for (uint32_t i = 0; i < MAX_DEV && !d; i++)
+        if (!g_dev[i].at.root) d = &g_dev[i];
+    if (d) {
+        *d = (struct usbdev){ .at = at, .up = up };
+        r = setup(d);
+    }
+    if (r) {
+        LINE({ "port=", path(&at) }, { "refused reason=", (uint32_t)r });
+        X.refused++;
+    } else if (!d->is_hub && !d->n_hid) {
+        X.unused++;
+        r = 1;
+    }
+    if (d && r)
+        give_up(d);
+    repair();
+}
+
+/* W3: the next hub to search, or 0. Those nearest to a root port come first. */
+static struct usbdev *next_hub(void) {
+    struct usbdev *h = 0;
+    for (struct usbdev *d = g_dev; d < g_dev + MAX_DEV; d++)
+        if (d->hub.ports && !d->searched && !d->shut && (!h || d->at.depth < h->at.depth))
+            h = d;
+    return h;
+}
+
+/* W4: power, time, and then one port after the other. */
+static void search(struct usbdev *h) {
+    uint64_t end = ktime_mono_ns() + DEVICE_NS;
+    uint32_t st;
+    h->searched = 1;
+    for (uint32_t p = 1; p <= h->hub.ports; p++)
+        if (hub_ask(h, end, PORT_SET(PORT_POWER, p), 0))
+            return;
+    nap(h->hub.power_ms + 100u);
+    for (uint32_t p = 1; p <= h->hub.ports && X.tried < MAX_TRIES; p++) {
+        if (hub_ask(h, ktime_mono_ns() + DEVICE_NS, PORT_STATUS(p), &st))
+            return;
+        if (st & HUB_CONNECTED)
+            attach(h, usb_behind(&h->at, p));
+    }
+}
+
 static void usb_thread(void *arg) {
     (void)arg;
     X.thread = current_thread;
     nap(100);                                 /* USB 2.0 section 7.1.7.3 */
-    uint32_t used = 0, unused = 0, refused = 0;
-    for (uint32_t p = 1; p <= X.ports && !X.dead; p++) {
-        if (!(rd32(X.op, OP_PORTSC(p)) & PORTSC_CCS))
-            continue;
-        struct usbdev *d = 0;
-        for (uint32_t i = 0; i < MAX_DEV && !d; i++)
-            if (!g_dev[i].port) d = &g_dev[i];
-        int r = BAD_ROOM;
-        if (d) {
-            *d = (struct usbdev){ .port = p };
-            r = setup(d);
-        }
-        if (r) {
-            LINE({ "port=", p }, { "refused reason=", (uint32_t)r });
-            refused++;
-        } else if (!d->n_hid) {
-            unused++;
-        }
-        if (d && (r || !d->n_hid))
-            give_up(d);
-        repair();
-    }
+    for (uint32_t p = 1; p <= X.ports && !X.dead && X.tried < MAX_TRIES; p++)
+        if (rd32(X.op, OP_PORTSC(p)) & PORTSC_CCS)
+            attach(0, (struct usb_place){ .root = (uint8_t)p });
+    for (struct usbdev *h; X.tried < MAX_TRIES && (h = next_hub()); )
+        search(h);
+    if (X.tried == MAX_TRIES)
+        LINE({ "scan stopped tried=", X.tried });
+    uint32_t used = 0;
     for (uint32_t i = 0; i < MAX_DEV; i++)
-        used += g_dev[i].port != 0;
-    LINE({ "scan done used=", used }, { "unused=", unused }, { "refused=", refused },
+        used += g_dev[i].at.root != 0;
+    LINE({ "scan done used=", used }, { "unused=", X.unused }, { "refused=", X.refused },
          { "pages=", X.pages });
     for (;;) {
         uint64_t f = spin_lock_irqsave(&g_lock);

@@ -344,7 +344,7 @@ KERNEL_CS   := kernel/main.c kernel/console.c kernel/idt.c kernel/irq.c \
                kernel/drivers/blk/blk.c kernel/drivers/blk/virtio_blk.c kernel/drivers/blk/ramdisk.c kernel/drivers/blk/blk_part.c kernel/kimg.c kernel/install/install.c \
                kernel/drivers/net/virtio_net.c kernel/drivers/net/e1000e.c kernel/drivers/net/netbuf.c \
                kernel/drivers/gpu/virtio_gpu.c kernel/drivers/gpu/display.c \
-               kernel/drivers/nvme/nvme.c kernel/drivers/usb/xhci.c kernel/drivers/usb/usb_desc.c kernel/drivers/usb/usb_kbd.c kernel/drivers/usb/usb_mouse.c kernel/drivers/ahci/ahci.c \
+               kernel/drivers/nvme/nvme.c kernel/drivers/usb/xhci.c kernel/drivers/usb/usb_desc.c kernel/drivers/usb/usb_kbd.c kernel/drivers/usb/usb_mouse.c kernel/drivers/usb/usb_hub.c kernel/drivers/ahci/ahci.c \
                kernel/drivers/input/ps2kbd.c kernel/drivers/input/pointer.c kernel/drivers/input/virtio_input.c \
                kernel/drivers/rtc/rtc.c \
                kernel/drivers/fwcfg/fwcfg.c kernel/probe/probepack.c \
@@ -365,7 +365,7 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/cred.o build/mac.o build/harden.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/rgroup.o build/ipc.o build/shm.o \
                build/bcast.o build/syscall.o build/sys_io.o build/sys_file.o build/sys_cred.o build/sys_proc.o build/sys_mmap.o build/sys_exec.o build/sys_fork.o build/sys_thread.o build/sys_wait.o build/sys_io_uring.o build/acpi.o build/pcie.o \
                build/virtio_ring.o build/virtio.o build/virtio_pci.o build/blk.o \
-               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
+               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
                build/ext4.o build/elf.o build/user_image.o build/string.o build/fast_memcpy.o build/uaccess_copy.o build/fast_memset.o build/ipc_copy.o build/cpu_mitigations.o build/vdso_page.o build/metric_page.o \
                build/aether.o build/aether_queue.o build/aether_audit.o build/aether_auditlog.o build/aether_mem.o build/sys_aether.o build/sys_socket.o build/sys_fb.o build/sys_input.o build/ps2kbd.o build/pointer.o build/virtio_input.o build/sys_surface.o \
                build/lwip_port.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/lock_stat.o build/keccak.o
@@ -449,7 +449,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
+.PHONY: smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-usbhub smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -1043,6 +1043,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_desc.c       -o build/usb_desc.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_kbd.c        -o build/usb_kbd.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_mouse.c      -o build/usb_mouse.o
+	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_hub.c        -o build/usb_hub.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/ps2kbd.c       -o build/ps2kbd.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/pointer.c      -o build/pointer.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/virtio_input.c -o build/virtio_input.o
@@ -4449,6 +4450,34 @@ smoke-usbmouse: $(IMG)
 	o O5 pci:virtio-mouse-pci '[xhci] connected=0\nPRADYOS_PTR x=812 y=434 seen=1 held=0 wheel=0 .'; \
 	[ $$s = 0 ]
 	@echo "[usbmouse] PASS: O1 to O5"
+
+# DDR-1235 P4, section 13.3. N1 to N3 on the build host. T1: a chain of five hubs, and
+# a sixth. T2: hubs that misbehave. T3: order and limit. T4: a hub that fails while
+# devices behind the same root port work.
+KBD_EP = keyboard ep=0x0000000000000081
+MOUSE_EP = mouse ep=0x0000000000000081
+smoke-usbhub: $(IMG)
+	@s=0; cc -O2 -Wall -Wextra -Werror -Ikernel/drivers/usb -o build/usb_hub_test \
+	    tools/ci/usb_hub_test.c kernel/drivers/usb/usb_hub.c && build/usb_hub_test || s=1; \
+	t() { bash tools/qemu_runner/usb_gate.sh "$$1" $(IMG) "$$2" "$$(printf "$$3")" "$$(printf "[xhci] FAIL\n$$4")" || s=1; }; \
+	( export USB_DO="sendkey a;sendkey b" USB_WAIT="[xhci] hid-armed port=5.2.3.4.1.2"; s=0; \
+	t T1 "usb-hub,port=1 usb-hub,port=1.2 usb-hub,port=1.2.3 usb-hub,port=1.2.3.4 usb-hub,port=1.2.3.4.1 usb-mouse,port=1.1 fake:kbd-low@1.3 usb-kbd,port=1.2.3.4.1.2 fake:hub-deep@1.2.3.4.1.1" \
+	    '[xhci] port=5 hub ports=8\n[xhci] port=5.1 $(MOUSE_EP)\n[xhci] port-reset port=5.3 ped0=0 ped=1 speed=2\n[xhci] port=5.3 $(KBD_EP)\n[xhci] port=5.2.3.4.1.1 no-driver class=9 sub=0 proto=0\n[xhci] port=5.2.3.4.1.2 $(KBD_EP)\n[xhci] hid-reports n=4 port=5.2.3.4.1.2\n[xhci] scan done used=8 unused=1 refused=0 pages=30'; \
+	exit $$s ) || s=1; \
+	( export QEMU_USB_HC=qemu-xhci,p2=9 USB_SAID="hub-wide: control 23 01 value=0001 index=15 "; s=0; \
+	t T2 "fake:hub-none fake:hub-type fake:hub-short fake:hub-stall fake:hub-wide fake:hub-odd usb-kbd" \
+	    '[xhci] port=5 refused reason=27\n[xhci] port=6 refused reason=27\n[xhci] port=7 refused reason=27\n[xhci] port=8 refused reason=21\n[xhci] port=9 hub ports=15\n[xhci] port=9.15 refused reason=24\n[xhci] port=10.1 refused reason=23\n[xhci] port=10.2 refused reason=23\n[xhci] port=10.3 refused reason=24\n[xhci] port=11 $(KBD_EP)\n[xhci] scan done used=3 unused=0 refused=8 pages=11' "port=9.16"; \
+	exit $$s ) || s=1; \
+	( export QEMU_USB_HC=qemu-xhci,p2=9 USB_ORDER="[xhci] hid-armed port=10|[xhci] port-reset port=5.1"; s=0; \
+	t T3 "fake:hub-flood fake:hub-flood fake:hub-flood fake:hub-flood fake:hub-flood usb-kbd" \
+	    '[xhci] scan stopped tried=64\n[xhci] scan done used=6 unused=0 refused=58 pages=20'; \
+	exit $$s ) || s=1; \
+	( export USB_DO="sendkey a;sendkey b" USB_WAIT="[xhci] port=5.2 hub failed"; s=0; \
+	t T4 "usb-hub,port=1 usb-kbd,port=1.1 fake:hub-mute@1.2 usb-hub,port=1.3 usb-mouse,port=1.3.1 usb-hub,port=2 usb-mouse,port=2.1" \
+	    '[xhci] port=5.2.1 refused reason=24\n[xhci] port=5.2 hub failed reason=20\n[xhci] port=6.1 $(MOUSE_EP)\n[xhci] hid-reports n=4 port=5.1\n[xhci] scan done used=6 unused=0 refused=1 pages=25' "port=5.3.1"; \
+	exit $$s ) || s=1; \
+	[ $$s = 0 ]
+	@echo "[usbhub] PASS: N1 to N3, T1 to T4"
 
 smoke-usbkbd: $(IMG) fat-image sfs-image
 	@echo "[usbkbd] USB HID keyboard gate (DDR-1165/1167): sendkey b -> qemu-xhci usb-kbd -> ps2kbd_feed -> SYS_INPUT_POLL..."
