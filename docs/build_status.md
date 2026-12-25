@@ -9612,3 +9612,31 @@ QEMU (TCG) only, not verified on real hardware.
 - A sleep that ends on the tick itself still waits for the slice, and so does
   one on a CPU with several busy threads. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-23 — DDR-1228: private pages still shared after `fork`
+
+- **Four bugs, all older than this change:**
+  - A system call that writes a result into a page still shared after `fork`
+    returned `-EFAULT`. Only a store by the program itself made the copy.
+  - `mprotect(PROT_READ)` on such a page did not last: the next store made the
+    page writable again.
+  - A thread on another CPU could go on reading the old page after the copy,
+    also when that page had already been freed.
+  - Two threads that stored to the same shared page at the same time: the
+    second one ended the process.
+- **Fix** (`kernel/mm/`): the check before a kernel write makes the copies
+  first, and `copyout` repeats check and copy when another thread's `fork`
+  comes between them; a new page-entry bit remembers what `mprotect` took away;
+  the copy is entered read-only, then every CPU drops the old entry, then the
+  page becomes writable; a store to a page that is already writable is tried
+  again.
+- New gate `smoke-cowpages` (shard 4), arms R, S, T, C, W, V, P, Q, X, G. On
+  the unfixed kernel every arm except the guard X fails: V reads 32 old values
+  in 32 tries, and 37,529 of 37,881 copies fail in G.
+- Mutants CW1 and CW3 to CW7, one for each part of the fix that a test can
+  reach.
+- `kernel.bin` stays at 1,864,272 B; no warnings.
+- Not gated: that `copyout` repeats (CW2 stays green, DDR-1228 §4), two
+  threads at a page while memory runs out, and the ledger's
+  copy under a lock, which does not repeat (DDR-1228 §5). QEMU (TCG) only, not
+  verified on real hardware.
