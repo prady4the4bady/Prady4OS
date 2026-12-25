@@ -231,3 +231,43 @@ First boot on `1954e78d` plus the P1 files (local): all eight lines as required,
 - **W5 works:** the kernel sent the lost data again. No earlier gate showed that.
 - **The first draft of WM3 would not have gone red.** It took the queue handling out of `net_unlock`. But the timer tick empties the queue on its own path, and after the boot that path does nearly all of it. WM3 now removes that one. What `net_unlock` does is therefore *not* shown by this gate.
 - **A finding.** Of the 64 pings of the burst, 14 were answered. The network interrupt only queues a frame, and the queue holds 15. On an idle system nobody takes the network lock, so the queue waits for the tick, every 100 ms. So a packet can wait up to 100 ms, and more than 15 in that time are lost. DDR-988 accepted lost frames when two CPUs compete, not on an idle machine. The repair is a change of its own (Amendment 1), with a stricter arm.
+
+## 10. Amendment 1: the network driver's lists need a lock (before the code)
+
+**What is wrong.** Found while reading the driver for Amendment 2; it is older than this DDR.
+
+`virtio_net_tx` takes a buffer from the pool (`netbuf_alloc`) and a descriptor from the send queue's free list (`virtq_add`). It runs on whichever CPU sends, under `g_net_lock`. The interrupt handler `net_complete` puts sent buffers and descriptors back (`netbuf_free`, `virtq_free_chain`). It runs on the boot CPU and takes no lock. So two CPUs change the same two lists at once. Possible results:
+
+- two packets share one buffer, so one of them goes out with the other's content;
+- one descriptor is handed out twice, or lost for ever; when all are lost, nothing can be sent.
+
+The receive side is safe: only the interrupt handler touches that queue after start-up. `e1000e` is polled and its buffers never go back to the pool.
+
+**Rules.**
+
+- **L1.** A spinlock in `virtio_net.c` covers every change to the send queue: taking a descriptor and publishing it, and taking finished ones back. Interrupts are off while it is held.
+- **L2.** The pool has its own lock in `netbuf.c`, because two drivers use it. The two locks are never held together, so they have no order.
+- **L3.** Nothing is called while one of them is held: no lwIP, no console. The device is notified after the lock is released.
+- **L4.** The handler takes the lock for one finished packet at a time.
+
+**Gate arm `smoke-wire` R1.** A probe-only operation (`SYS_SCHED_CPU` 15) sends 20,000 small frames of ethertype 0x88B5 (kept for experiments) from a thread pinned to a CPU that is not the boot CPU. Then it waits until nothing is under way and checks both lists: every descriptor is free exactly once, every buffer is in the pool exactly once. It prints `PRADYOS_NETRING desc=ok bufs=ok`. The peer ignores the frames.
+
+**Mutants.** WM5: L1 left out. WM6: L2 left out. Both must be red on R1. First the kernel without the repair is run: if R1 is green there, the arm proves nothing and is made stronger before anything is claimed.
+
+## 11. Amendment 2: received packets are handled at once (before the code)
+
+**What is wrong.** Section 9: on an idle system the queue of received frames waits for the timer tick, every 100 ms.
+
+**Rules.**
+
+- **D1.** After it has queued a frame, the interrupt handler *tries* to take `g_net_lock`. If it gets it, it empties the queue, as the tick does. It never waits for the lock, so the freeze that DDR-988 repaired cannot come back.
+- **D2.** If somebody else holds the lock, that holder must see the frame. It may already have emptied the queue but not yet released the lock (DDR-988 section 4.1 calls this the residual window). So after a release the queue is looked at again, and emptied again if the lock can be had. A full barrier stands between the release and the look, because the CPU may otherwise do them in the other order.
+- **D3.** Both loops are bounded. What is left after the last round waits for the next frame or the tick, as today.
+
+**What it costs.** lwIP now runs in the network interrupt, for up to 64 frames per interrupt. It already runs in the timer interrupt, with the same locks below it, so no new lock order appears.
+
+**Gate arms.** W7 becomes stricter: all 64 pings of the burst are answered (before: 14). New W8: of 20 single pings, at least 15 are answered within 30 ms. With the old code each has a chance of about 3 in 10.
+
+**Mutants.** WM7: D1 left out, red on W7 and W8. **Not gated:** D2. Its window is a few instructions wide and what it costs is one wait of up to 100 ms.
+
+No key, trust root, workflow or merge setting. No gate is loosened; W7 asks for more.
