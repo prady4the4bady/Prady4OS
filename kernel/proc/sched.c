@@ -2287,7 +2287,6 @@ static void sched_reap_deferred(void) {
     while (list) {
         struct tcb *n = list->rcu_next;
         sched_tcb_free_mem(list);
-        __atomic_sub_fetch(&g_ended_n, 1, __ATOMIC_RELAXED);     /* DDR-1238 */
 #if RCU_TORTURE
         __atomic_sub_fetch(&g_rcu_sw.deferred_live, 1, __ATOMIC_RELEASE);
 #endif
