@@ -57,7 +57,6 @@ static long sys_thread_create(long a_entry, long a_stack, long a_arg,
      * hold of the mm lock. */
     if ((stack & 15) || stack < 16)
         return -EINVAL;
-    sched_start_wait();                         /* DDR-1238 */
     mm_lock(t);
     int ok = swap_user_range_ok_locked(t->mm, t->cr3, stack - 16, 16, 1) &&
              swap_user_range_ok_locked(t->mm, t->cr3, entry, 1, 0) &&
