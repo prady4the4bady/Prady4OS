@@ -9826,3 +9826,8 @@ QEMU (TCG) only, not verified on real hardware.
 - Limits: the page cache, network buffers and fixed tables are not counted; no
   swapping within a group; no call reports the count. Not gated: listed in
   DDR-1225 §13.6. QEMU (TCG) only, not verified on real hardware.
+- Test fix, 2026-12-25: M2 asked for its mappings by address from the first GiB of
+  the mapping area on, where the kernel puts the start of the area at random. In
+  one of the first local runs of mutant B10 the two met (`map -22`), and the gate
+  was red without a cause in the kernel. M2 now starts in the second GiB, with 27
+  mappings. Mutants B1 to B20 are built again on this.

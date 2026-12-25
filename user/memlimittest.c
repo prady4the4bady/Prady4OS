@@ -27,7 +27,7 @@
 #define ARENA      0x8800000000L          /* where the kernel looks at a hint */
 #define LIMIT      300L                   /* pages, the group of most arms    */
 #define WIDE       700L                   /* the group of the huge page       */
-#define AREAS      28
+#define AREAS      27
 #define THREADS    20
 
 #define nsi pradyos_syscall
@@ -262,8 +262,9 @@ static void against(volatile long *w) {
     long r = room();
     for (int t = 0; t < 5 && !within(w, FA, RA); t++) {
         long at[AREAS], f = free_pages();
+        /* From the second GiB on: in the first, the kernel places the others. */
         for (long i = 0; i < AREAS; i++)
-            at[i] = must("area ", nsi6(SYS_MMAP, ARENA + (i + 1) * GIB - 512 * PG, PG,
+            at[i] = must("area ", nsi6(SYS_MMAP, ARENA + (i + 2) * GIB - 512 * PG, PG,
                                        PROT_RW, ANON_PRV, -1, 0));
         w[FA] = f - free_pages();
         w[RA] = r - room();
