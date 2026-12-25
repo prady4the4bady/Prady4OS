@@ -192,6 +192,9 @@ static long sys_sched_cpu(long a_op, long a_cpu, long a3, long a4, long a5, long
     /* 9 stays unknown: arm P of smoke-thread uses it as an op that does not exist. */
     case 10:                                    /* DDR-1188 A12 I35, arm C5: lost threads */
         return g_sched_probe ? sched_lost() : -ENOSYS;
+    /* 11 to 13: DDR-1238 */
+    case 14:                                    /* DDR-1188 A13 I43, arm C7: current_thread */
+        return g_sched_probe ? sched_cur_test() : -ENOSYS;
     }
     return -EINVAL;
 }

@@ -386,6 +386,7 @@ int  sched_iso_set(int cpu, int on);
 uint64_t sched_nohz_stat(int cpu, int which);   /* 1 stops, 2 refused, 3 found work */
 uint64_t sched_charged(int cpu);                /* A11 I24: cycles charged to its pinned threads */
 int  sched_lost(void);                          /* A12 I35: SYS_SCHED_CPU op 10 */
+long sched_cur_test(void);                      /* A13 I43: SYS_SCHED_CPU op 14 */
 int  sched_setsched_self(uint32_t policy, uint32_t prio, uint64_t runtime_ns,
                          uint64_t period_ns);   /* A5 D5: -EBUSY on admission */
 /* S3: kernel-only grant of RES_SCHED with `rights`. -EPERM for an agent. */
@@ -521,4 +522,7 @@ void        sched_set_init_pid(uint32_t pid);                   /* 5d: designate
  * from kmain top via percpu_init_early). Every existing site — reads and the
  * scheduler's writes — resolves per-CPU unchanged. */
 #include "percpu.h"
-#define current_thread (this_cpu()->current)
+/* DDR-1188 A13: in one instruction. With the address of the record first and the thread
+ * second, a kernel thread that is moved to another CPU in between reads the thread of the
+ * CPU it left. percpu.c asserts the 8. */
+#define current_thread (*(struct tcb *volatile __seg_gs *)8)

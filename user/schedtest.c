@@ -17,7 +17,7 @@
  * H (C8, C8b; with user/schedagt.c), N (C14), P (C16, DDR-1193 D1).
  * C1.5 P4 arms (DDR-1188 Amendment 5): I (C9), J (C10), Q (C17).
  * C1.5 P5 arms (DDR-1188 Amendment 6): K (C11), K0 (C11b), O (C15).
- * Amendment 11: C3, C4. Amendment 12: C5.
+ * Amendment 11: C3, C4. Amendment 12: C5. Amendment 13: C7.
  *
  * `[sched]` lines are data; the PRADYOS_SCHED_* lines are the sentinels, each
  * emitted by one write (DDR-1182 §3.1). QEMU (TCG) only; not verified on real
@@ -907,6 +907,7 @@ static void arm_c4(void) {
  * With fewer than C5_MIN rounds, or one-shots that woke a sleeper, the arm would
  * have tested nothing. The parent sleeps now and then: ended threads are freed at
  * a limited pace, and without the sleeps the kernel can run out of room (I36). */
+#define C7_MOVES       400
 #define C5_ROUNDS   1000
 #define C5_PACE     4                  /* rounds between two sleeps of the parent */
 #define C5_LIMIT    20                 /* s: a slow machine ends the rounds here */
@@ -1002,6 +1003,15 @@ static void arm_c5(void) {
 }
 
 /* ---- arm H: RES_SCHED (K1) ---- */
+/* C7 (A13): do kernel threads that are moved about read the right current_thread? */
+static void arm_c7(void) {
+    uint64_t t0 = mono();
+    long r = nsi(SYS_SCHED_CPU, 14, 0, 0), moves = r >> 32;
+    if (r < 0) fail("C7");
+    say("[sched] C7 moves=%d ms=%d\n", moves, (long)((mono() - t0) / MS));
+    say("PRADYOS_SCHED_C7 wrong=%d moved_ok=%d\n", r & 0xFFFFFFFFl, (long)(moves >= C7_MOVES));
+}
+
 static long find_pid(const char *name) {
     struct { uint32_t pid, ppid, state, flags; char name[16];
              uint64_t run_ticks, dispatches; } pi;
@@ -1534,6 +1544,7 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     arm_c3();     /* after the boot's own disk self-tests, which load CPUs */
     arm_c4();
     arm_c5();
+    arm_c7();
     arms_p4();
     arms_p5();
     arms_p6();

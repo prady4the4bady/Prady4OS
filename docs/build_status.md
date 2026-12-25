@@ -9671,3 +9671,21 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` stays at 1,868,368 B; no warnings.
 - Not gated: three smaller holes in the same instructions, which the same
   change closes (I28, I32). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1188 A13: `current_thread` in one load
+
+- **The gap** (I33, CodeRabbit on #254). The kernel's name for "the running
+  thread" was two loads: this CPU's record, then the thread in it. A kernel
+  thread that is moved to another CPU between the two reads the thread of the
+  CPU it left. No failure is known from it.
+- **Change** (`kernel/proc/sched.h`): one instruction, `mov %gs:8, %rax`. No
+  user of the name changes.
+- `synchronize_rcu` reads its CPU's read-section count with interrupts off
+  now. After a move it could have read another CPU's count and printed a false
+  `RCU FAIL`. Not gated.
+- New arm C7 in `smoke-schedclass`: four kernel threads compare the name with
+  their own record while they are moved from CPU to CPU, 400 times
+  (`SYS_SCHED_CPU` operation 14, only in the test boot). First boot: 403 moves
+  in 2.1 s, no wrong read. Mutant CU1 has the two loads again.
+- `kernel.bin` stays at 1,868,368 B; no warnings. QEMU (TCG) only, not verified
+  on real hardware.

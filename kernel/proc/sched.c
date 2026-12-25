@@ -1601,6 +1601,50 @@ int sched_lost(void) {
     return n + __atomic_load_n(&g_unlinked, __ATOMIC_ACQUIRE);
 }
 
+/* DDR-1188 A13 I43, probe-only (SYS_SCHED_CPU op 14): four threads compare current_thread
+ * with their own record. Each pins itself to the next CPU, so the end of its slice moves
+ * it there. */
+#define CUR_MOVES 400u
+static struct { spinlock_t lk; volatile int never; uint32_t left, moves, wrong; uint64_t end; } g_cur;
+
+static void cur_reader(void *arg) {
+    (void)arg;
+    uint64_t fl = local_irq_save();
+    struct tcb *me = current_thread;
+    local_irq_restore(fl);
+    while (__atomic_load_n(&g_cur.moves, __ATOMIC_RELAXED) < CUR_MOVES && g_ticks < g_cur.end) {
+        int cpu = __atomic_load_n(&me->on_cpu, __ATOMIC_RELAXED), to = cpu;
+        struct percpu *pc;
+        do {
+            to = (to + 1) % PERCPU_MAX;
+            pc = percpu_get((uint32_t)to);
+        } while (!pc->present);
+        me->pin_cpu = to;
+        while (__atomic_load_n(&me->on_cpu, __ATOMIC_RELAXED) == cpu && g_ticks < g_cur.end)
+            for (int i = 0; i < 32; i++)
+                if (current_thread != me)
+                    __atomic_add_fetch(&g_cur.wrong, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_cur.moves, 1, __ATOMIC_RELAXED);
+    }
+    __atomic_sub_fetch(&g_cur.left, 1, __ATOMIC_RELEASE);
+}
+
+/* The number of moves << 32 | the number of wrong reads. */
+long sched_cur_test(void) {
+    g_cur.moves = g_cur.wrong = 0;
+    g_cur.end = g_ticks + 2000;
+    for (int i = 0; i < 4; i++) {
+        __atomic_add_fetch(&g_cur.left, 1, __ATOMIC_RELAXED);
+        if (!sched_create(cur_reader, 0, "cur"))
+            __atomic_sub_fetch(&g_cur.left, 1, __ATOMIC_RELAXED);
+    }
+    uint64_t fl = spin_lock_irqsave(&g_cur.lk);
+    while (__atomic_load_n(&g_cur.left, __ATOMIC_ACQUIRE))
+        (void)sched_block_timeout(&g_cur.lk, &g_cur.never, 1);
+    spin_unlock_irqrestore(&g_cur.lk, fl);
+    return (long)((uint64_t)g_cur.moves << 32 | g_cur.wrong);
+}
+
 int sched_iso_set(int cpu, int on) {
     if (cpu < 0 || cpu >= PERCPU_MAX)
         return -1;
