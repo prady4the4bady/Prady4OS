@@ -38,7 +38,6 @@ static long sys_fork(long a1, long a2, long a3, long a4, long a5, long a6) {
      * would be an escape from rollback. Refused, not tracked. */
     if (parent->rb_log)
         return -EPERM;
-    sched_start_wait();              /* DDR-1238 */
 
     /* DDR-1181 §3.3: the copy walks and re-protects the parent's page tables,
      * which a sibling thread could be changing; it holds the mm lock. The
