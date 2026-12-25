@@ -580,18 +580,26 @@ static inline void rcu_t_max(uint64_t *p, uint64_t v) {
 }
 #endif
 
+/* The CPU whose queue gets t when it is pushed from `cpu`. DDR-1186: a pinned
+ * thread is queued only on its CPU. DDR-1188 A7 T6: an isolated CPU takes
+ * pinned threads only. */
+static int rq_home(const struct tcb *t, int cpu) {
+    if (t->pin_cpu >= 0)
+        return t->pin_cpu;
+    if (cpu >= 0 && cpu < PERCPU_MAX && g_iso[cpu])
+        return sched_bsp_idx();
+    return cpu;
+}
+
 static void rq_push(int cpu, struct tcb *t) {
     if (__atomic_exchange_n(&t->rq_on, 1, __ATOMIC_ACQ_REL)) {
         __atomic_add_fetch(&g_ub_rqon_skip, 1, __ATOMIC_RELAXED);   /* DDR-936 */
         return;                        /* already queued somewhere — one queue only */
     }
     sched_place(t);
-    /* DDR-1186: a pinned thread is queued only on its CPU. Every path that
-     * makes a thread runnable comes through here, so this is the one site. */
-    if (t->pin_cpu >= 0)
-        cpu = t->pin_cpu;
-    else if (cpu >= 0 && cpu < PERCPU_MAX && g_iso[cpu])
-        cpu = sched_bsp_idx();         /* DDR-1188 A7 T6: isolated, pinned threads only */
+    /* Every path that makes a thread runnable comes through here, so this is
+     * the one site that places it. */
+    cpu = rq_home(t, cpu);
     struct rq *q = &g_rq[cpu];
 #if RCU_TORTURE
     /* RE (f): a push made by the sweep's act step tries the lock first and
@@ -687,6 +695,16 @@ static inline uint64_t sched_rdtsc(void) {
     return ((uint64_t)hi << 32) | lo;
 }
 
+/* DDR-1188 A11 I24, for arm C3: cycles charged to the threads pinned to each
+ * CPU. Only in the test boot. */
+static uint64_t g_charged[PERCPU_MAX];
+
+uint64_t sched_charged(int cpu) {
+    if (cpu < 0 || cpu >= PERCPU_MAX)
+        return 0;
+    return __atomic_load_n(&g_charged[cpu], __ATOMIC_RELAXED);
+}
+
 static void sched_charge_elapsed(struct tcb *t) {
     if (!t || !t->vt_in)
         return;
@@ -745,6 +763,8 @@ static void sched_charge_elapsed(struct tcb *t) {
         g_vrjump_chargcp = pc ? pc->cpu_idx : 0xFFFFFFFFu;
     }
     t->vt_in = now;
+    if (g_sched_probe && t->pin_cpu >= 0)
+        __atomic_fetch_add(&g_charged[t->pin_cpu], d, __ATOMIC_RELAXED);
     uint32_t w = t->weight ? t->weight : 1024u;
     t->dbg_vruntime += ((d >> 10) * 1024u) / w;
     if (t->dbg_vruntime > g_dbg_floor)
@@ -1353,10 +1373,16 @@ static void schedule(void);        /* fwd decl: thread_trampoline schedules on e
 static void thread_trampoline(void) {
     /* rq-2: a brand-new thread has no resumed schedule() frame, so IT performs
      * the finish_task_switch — releasing the thread this CPU just switched away
-     * from (its stack is saved; context_switch has left it). The crafted initial
-     * RFLAGS already restored IF via context_switch's popfq. (Before rq-2 this
-     * released g_sched_lock, which the switch no longer holds.) */
+     * from (its stack is saved; context_switch has left it). (Before rq-2 this
+     * released g_sched_lock, which the switch no longer holds.)
+     *
+     * DDR-1188 A12: the crafted first frame has interrupts OFF. An interrupt
+     * taken before finish_task_switch may switch again; that overwrites
+     * pc->prev, and the thread named there is never released. A user thread
+     * keeps them off until its first iretq (I28, I29). */
     finish_task_switch();
+    if (!current_thread->is_user)
+        __asm__ volatile("sti" ::: "memory");
     current_thread->entry(current_thread->arg);
     /* cap-2b D3: cooperative exit. A returning kernel thread marks itself DONE
      * and schedules away — DONE is unpickable so it never runs again. The old
@@ -1555,6 +1581,71 @@ uint64_t sched_nohz_stat(int cpu, int which) {
     return which == 1 ? g_nz_stop[cpu] : which == 2 ? g_nz_refuse[cpu] : g_nz_ready[cpu];
 }
 
+/* DDR-1188 A12 I39: ended threads that are off the ring and may not have left their
+ * CPU yet. Counted before the unlink, so that sched_lost() misses none. */
+static int g_unlinked;
+
+/* DDR-1188 A12 I35, probe-only (SYS_SCHED_CPU op 10): how many threads are marked as
+ * being on a CPU that runs another one. In the middle of a switch that is so for a
+ * few instructions. A thread for which it stays so is never run again. */
+int sched_lost(void) {
+    int n = 0;
+    uint64_t rf = rcu_read_lock();
+    struct tcb *t = &idle0;                  /* never leaves the ring (DDR-1201) */
+    do {
+        int cpu = __atomic_load_n(&t->on_cpu, __ATOMIC_ACQUIRE);
+        struct percpu *pc = cpu < 0 ? 0 : percpu_get((uint32_t)cpu);
+        n += pc && __atomic_load_n(&pc->current, __ATOMIC_ACQUIRE) != t;
+        t = rcu_dereference(t->next);
+    } while (t != &idle0);
+    rcu_read_unlock(rf);
+    return n + __atomic_load_n(&g_unlinked, __ATOMIC_ACQUIRE);
+}
+
+/* DDR-1188 A13 I43, probe-only (SYS_SCHED_CPU op 14): four threads compare current_thread
+ * with their own record. Each pins itself to the next CPU, so the end of its slice moves
+ * it there. */
+#define CUR_MOVES 400u
+static struct { spinlock_t lk; volatile int never; uint32_t left, moves, wrong; uint64_t end; } g_cur;
+
+static void cur_reader(void *arg) {
+    (void)arg;
+    uint64_t fl = local_irq_save();
+    struct tcb *me = current_thread;
+    local_irq_restore(fl);
+    while (__atomic_load_n(&g_cur.moves, __ATOMIC_RELAXED) < CUR_MOVES && g_ticks < g_cur.end) {
+        int cpu = __atomic_load_n(&me->on_cpu, __ATOMIC_RELAXED), to = cpu;
+        struct percpu *pc;
+        do {
+            to = (to + 1) % PERCPU_MAX;
+            pc = percpu_get((uint32_t)to);
+        } while (!pc->present);
+        me->pin_cpu = to;
+        while (__atomic_load_n(&me->on_cpu, __ATOMIC_RELAXED) == cpu && g_ticks < g_cur.end)
+            for (int i = 0; i < 32; i++)
+                if (current_thread != me)
+                    __atomic_add_fetch(&g_cur.wrong, 1, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_cur.moves, 1, __ATOMIC_RELAXED);
+    }
+    __atomic_sub_fetch(&g_cur.left, 1, __ATOMIC_RELEASE);
+}
+
+/* The number of moves << 32 | the number of wrong reads. */
+long sched_cur_test(void) {
+    g_cur.moves = g_cur.wrong = 0;
+    g_cur.end = g_ticks + 2000;
+    for (int i = 0; i < 4; i++) {
+        __atomic_add_fetch(&g_cur.left, 1, __ATOMIC_RELAXED);
+        if (!sched_create(cur_reader, 0, "cur"))
+            __atomic_sub_fetch(&g_cur.left, 1, __ATOMIC_RELAXED);
+    }
+    uint64_t fl = spin_lock_irqsave(&g_cur.lk);
+    while (__atomic_load_n(&g_cur.left, __ATOMIC_ACQUIRE))
+        (void)sched_block_timeout(&g_cur.lk, &g_cur.never, 1);
+    spin_unlock_irqrestore(&g_cur.lk, fl);
+    return (long)((uint64_t)g_cur.moves << 32 | g_cur.wrong);
+}
+
 int sched_iso_set(int cpu, int on) {
     if (cpu < 0 || cpu >= PERCPU_MAX)
         return -1;
@@ -1711,6 +1802,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->hr_cpu          = 0;
     t->block_lk        = 0;   /* DDR-1200 §5.2: not in a timed wait; kmalloc does not zero */
     t->rcu_next        = 0;   /* DDR-1200 D5: not waiting for a grace period */
+    t->ended           = 0;   /* DDR-1238 */
     t->pin_cpu         = -1;  /* DDR-1186: unpinned; kmalloc does not zero */
     t->sched_policy    = SCHED_OTHER;  /* DDR-1188 A4: every new thread starts OTHER */
     t->rt_prio         = 0;
@@ -1823,7 +1915,8 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     memcpy(t->fpu_state, fpu_init_template, sizeof t->fpu_state);  /* 5d: clean FPU */
 
     /* Seed the stack with a context_switch frame whose RET enters the
-     * trampoline, with RFLAGS = IF set so the thread runs interruptible. */
+     * trampoline, with interrupts off: the trampoline has the switch to finish
+     * first and turns them on itself (DDR-1188 A12). */
     uint64_t *sp = (uint64_t *)(uintptr_t)(base + STACK_SIZE);
     *--sp = (uint64_t)(uintptr_t)thread_trampoline;  /* return address */
     *--sp = 0;            /* rbx */
@@ -1832,7 +1925,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     *--sp = 0;            /* r13 */
     *--sp = 0;            /* r14 */
     *--sp = 0;            /* r15 */
-    *--sp = 0x202;        /* rflags: IF | reserved bit 1 */
+    *--sp = 0x002;        /* rflags: IF clear, reserved bit 1 */
     t->rsp = (uint64_t)(uintptr_t)sp;
 
     /* Insert into the ring after the current thread — topology, under the
@@ -2130,7 +2223,7 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
         sched_destroy(t);            /* drops the shared caps ref; no mm ref held */
         return 0;
     }
-    mm_get(parent->mm);
+    mm_attach(parent->mm);
     __atomic_add_fetch(&parent->mm->live, 1, __ATOMIC_ACQ_REL);
     t->mm  = parent->mm;
     t->cr3 = parent->cr3;
@@ -2212,6 +2305,7 @@ static void sched_ring_unlink(struct tcb *t) {
     struct tcb *p = t->next;
     while (p->next != t)
         p = p->next;
+    __atomic_add_fetch(&g_unlinked, 1, __ATOMIC_ACQ_REL);       /* until sched_free_tcb */
     /* DDR-1200 §5: t->next is left as it is, so a lockless sweep standing on t
      * walks back into the ring. t is freed only after a grace period (D5). */
     rcu_assign_pointer(p->next, t->next);
@@ -2259,7 +2353,43 @@ static void sched_tcb_free_mem(struct tcb *t) {
     kfree(t);
 }
 
+/* DDR-1238: threads and processes that have ended and whose memory is not free yet. A
+ * thread counts from its end on, because the reaper has to find it. Anything else
+ * counts once it is collected. */
+#define ENDED_MAX   128u                 /* from here on a start sleeps             */
+#define ENDED_WAIT  100u                 /* ticks; then it goes on all the same     */
+static uint64_t   g_ended_n, g_start_sleeps;
+static int        g_reap_hold;           /* only the test sets it (operation 11)    */
+static spinlock_t g_start_lk = SPINLOCK_INIT;
+
+static void ended_count(struct tcb *t) {
+    if (t->ended)
+        return;
+    t->ended = 1;
+    __atomic_add_fetch(&g_ended_n, 1, __ATOMIC_RELAXED);
+}
+
+void sched_start_wait(void) {
+    volatile int never = 0;
+    uint64_t end = g_ticks + ENDED_WAIT;
+    while (__atomic_load_n(&g_ended_n, __ATOMIC_RELAXED) >= ENDED_MAX && g_ticks < end &&
+           !signal_kill_pending(current_thread)) {
+        __atomic_add_fetch(&g_start_sleeps, 1, __ATOMIC_RELAXED);
+        uint64_t fl = spin_lock_irqsave(&g_start_lk);
+        (void)sched_block_timeout(&g_start_lk, &never, 1);
+        spin_unlock_irqrestore(&g_start_lk, fl);
+    }
+}
+
+long sched_ended_op(int op, long v) {
+    if (op == 11)
+        __atomic_store_n(&g_reap_hold, v != 0, __ATOMIC_RELEASE);
+    return op == 12 ? (long)__atomic_load_n(&g_start_sleeps, __ATOMIC_RELAXED)
+         : op == 13 ? (long)__atomic_load_n(&g_ended_n, __ATOMIC_RELAXED) : 0;
+}
+
 static void rcu_defer_free(struct tcb *t) {
+    ended_count(t);
     uint64_t fl = spin_lock_irqsave(&g_rcu_defer_lock);
     t->rcu_next = g_rcu_defer_head;
     g_rcu_defer_head = t;
@@ -2286,6 +2416,7 @@ static void sched_reap_deferred(void) {
     while (list) {
         struct tcb *n = list->rcu_next;
         sched_tcb_free_mem(list);
+        __atomic_sub_fetch(&g_ended_n, 1, __ATOMIC_RELAXED);     /* DDR-1238 */
 #if RCU_TORTURE
         __atomic_sub_fetch(&g_rcu_sw.deferred_live, 1, __ATOMIC_RELEASE);
 #endif
@@ -2304,6 +2435,7 @@ static void sched_free_tcb(struct tcb *t) {
      * before freeing that stack — this is what replaces rq-1's
      * lock-held-across-the-exit-switch (DDR-SMP-exit-stack-race). */
     switch_wait_offcpu(t);
+    __atomic_sub_fetch(&g_unlinked, 1, __ATOMIC_ACQ_REL);       /* DDR-1188 A12 I39 */
     {   /* DDR-1188 A4: an RT thread leaves g_rt_threads when it is freed. */
         uint64_t pfl = spin_lock_irqsave(&g_prio_lk);
         uint32_t before = sched_eff_prio(t);
@@ -2804,7 +2936,7 @@ static void schedule_locked(uint64_t fl) {
      * one sentence: next->rsp did not point at the frame context_switch saved.
      * Two independent slots held values from elsewhere on that stack --
      * RFLAGS = 0x2702 (TF|IF|DF, IOPL 2), which NEITHER legitimate writer can
-     * produce (sched_create seeds the constant 0x202; pushfq captures a kernel
+     * produce (sched_create seeds the constant 0x002; pushfq captures a kernel
      * thread's live flags, which have no TF, no DF and IOPL 0), and R15 holding
      * a finish_task_switch return address where a real frame holds the address
      * after the kernel's only `call context_switch`.
@@ -2841,7 +2973,7 @@ static void schedule_locked(uint64_t fl) {
      * never set; kernel threads run at IOPL 0 and nothing writes RFLAGS.IOPL.
      * The arithmetic flags and IF are deliberately NOT masked -- pushfq captures
      * whatever the outgoing thread's last arithmetic left, and IF varies, so
-     * requiring 0x202 exactly would fire constantly.
+     * requiring one exact value would fire constantly.
      *
      * DDR-1115 ADDED TWO ARCHITECTURAL CLAUSES BESIDE THAT MASK, and the mask
      * is KEPT rather than replaced. The instrument fired for the first time on
@@ -2900,7 +3032,7 @@ static void schedule_locked(uint64_t fl) {
              *
              * (b) bit 1 is architecturally RESERVED-ONE on x86_64 and (c) bits
              *     22..63 are RESERVED-ZERO, so pushfq stores them set and clear
-             *     respectively, and sched_create's 0x202 seed satisfies both.
+             *     respectively, and sched_create's 0x002 seed satisfies both.
              *     These ask the strictly stronger question -- "could ANY pushfq
              *     on this ISA have produced this word" -- so they cannot fire on
              *     a legitimate slot, which is what makes them free to add on a
@@ -3471,6 +3603,21 @@ void sched_tick(void) {
     }
 }
 
+/* DDR-1188 A11: a one-shot woke a thread that waits for this CPU. Give it the
+ * CPU now, not when the current thread's slice ends. Interrupt context, no lock
+ * held, as in sched_tick. The idle loop looks at the queue itself. A real-time
+ * or boosted current thread keeps the CPU: the tick decides about those. Inside
+ * a switch (DDR-887) the scheduler must not be entered again. The displaced
+ * thread is charged first: its next dispatch sets vt_in again (I24). */
+void sched_oneshot_preempt(void) {
+    struct percpu *pc = this_cpu();
+    struct tcb *cur = current_thread;
+    if (!pc || !cur || cur->is_idle || sched_eff_prio(cur) || g_in_switch[pc->cpu_idx])
+        return;
+    sched_charge_elapsed(cur);
+    schedule();
+}
+
 /* DDR-981: how many yields arrived with interrupts already masked, i.e. how
  * many times the window below was actually needed. A gate observable, and the
  * denominator for the claim that this path is exercised at all (R17). */
@@ -3730,12 +3877,13 @@ int sched_block_timeout(spinlock_t *lk, volatile int *done,
     return __atomic_load_n(&self->wake_timed_out, __ATOMIC_RELAXED) ? -ETIMEDOUT : 0;
 }
 
-void sched_unblock(struct tcb *t) {
+int sched_unblock(struct tcb *t) {
     /* DDR-SMP-3c-locks-1: BLOCKED->READY is a pure state transition (no ring
      * topology), made an atomic CAS so an AP job may wake a BSP thread; the
      * BSP's locked walk observes READY this pass or the next tick (benign). */
     if (!t)
-        return;
+        return 0;
+    int here = 0;                      /* DDR-1188 A11: t now waits for this CPU */
     /* DDR-895: wake-time snapshot. This is the field that separates H1 from H2 —
      * a thread that wakes far below the floor leapfrogs everything regardless of
      * how much it has already run. */
@@ -3801,6 +3949,7 @@ void sched_unblock(struct tcb *t) {
         }
         t->dbg_ub_saw_idle = saw_idle;
         t->dbg_ub_kicked   = kicked;
+        here = !kicked && rq_home(t, self) == self;
     } else {
         /* DDR-936: the CAS did not fire, so NOTHING above ran — no enqueue.
          * Record it and the state we actually saw; `expected` holds the
@@ -3808,6 +3957,7 @@ void sched_unblock(struct tcb *t) {
         __atomic_add_fetch(&g_ub_cas_fail, 1, __ATOMIC_RELAXED);
         __atomic_store_n(&g_ub_last_state, expected, __ATOMIC_RELAXED);
     }
+    return here;
 }
 
 /* Terminate the current thread: save its exit status, become a ZOMBIE (so the
@@ -3991,6 +4141,8 @@ static void sched_exit_common(int status, int group) {
             sig_raise(par, SIGCHLD, (int32_t)ns_num(par, leader), CLD_EXITED,
                       mm ? mm->group_status : status);
     }
+    if (current_thread->is_thread)
+        ended_count(current_thread);            /* DDR-1238: nobody waits for it but the reaper */
     __atomic_store_n(&current_thread->state, THREAD_ZOMBIE, __ATOMIC_RELEASE);   /* NOT pickable; on_cpu stays set */
     /* DDR-1181 §4.7 R11: the process is reapable only from here, under the lock
      * the waiters scan under: after every per-process cleanup above and after
@@ -4217,6 +4369,8 @@ static int pid_alive(uint32_t pid) {
 static void reaper_thread(void *arg) {
     (void)arg;
     for (;;) {
+        while (__atomic_load_n(&g_reap_hold, __ATOMIC_ACQUIRE))
+            yield();                           /* DDR-1238, arm C6 */
         for (int n = 0; n < REAP_BATCH; n++) {
             uint64_t fl = irq_save();
             struct tcb *victim = 0;
@@ -4237,7 +4391,7 @@ static void reaper_thread(void *arg) {
             if (!victim)
                 break;
             sched_free_tcb(victim);            /* free outside the lock (cap-2a D2) */
-            mm_put(vmm);                       /* last ref destroys the page tables */
+            mm_detach(vmm);                    /* last ref destroys the page tables */
         }
         sched_reap_deferred();                 /* DDR-1200 D5: one grace period, then free */
         yield();

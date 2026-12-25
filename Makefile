@@ -186,6 +186,9 @@ USER_ARGT_SRC  := user/argtest.asm       # DDR-1032: execve argv/envp receiver
 USER_ARGT_ELF  := build/argtest.elf
 USER_ARGV_SRC  := user/argvtest.c        # DDR-1032: execve argv/envp launcher
 USER_ARGV_ELF  := build/argvtest.elf
+USER_ARGP_SRC  := user/argpar.c          # DDR-1229: execve on several CPUs at once
+USER_ARGP_ELF  := build/argpar.elf
+USER_ARGPSO_ELF := build/argparso.elf
 USER_DYN_SRC   := user/dyntest.c         # DDR-1189 A1 (C1.6 P1): user ASLR probe
 USER_DYN_ELF   := build/dyntest.elf
 # DDR-1189 A2 (C1.6 P2): a static PIE and the two images P2 must refuse. On
@@ -247,6 +250,8 @@ USER_SNAP1_ELF  := build/snaptest1.elf
 USER_SNAP2_ELF  := build/snaptest2.elf
 USER_DMNT_SRC   := user/dmnttest.c       # DDR-1223: one context per disk
 USER_DMNT_ELF   := build/dmnttest.elf
+USER_COWP_SRC   := user/cowpagetest.c    # DDR-1228: pages still shared after fork
+USER_COWP_ELF   := build/cowpagetest.elf
 USER_E4W5_ELF   := build/e4wtest5.elf    # DDR-1218 A12: boot 9's checksum faults
 USER_DAC_SRC    := user/dactest.c        # DDR-1222 P1: credentials and access checks
 USER_DAC_ELF    := build/dactest.elf
@@ -267,8 +272,8 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   trimtest1=$(USER_TRIM1_ELF) trimtest2=$(USER_TRIM2_ELF) \
   snaptest1=$(USER_SNAP1_ELF) snaptest2=$(USER_SNAP2_ELF) \
   audittest1=$(USER_AUD1_ELF) audittest2=$(USER_AUD2_ELF) \
-  dactest=$(USER_DAC_ELF) scftest=$(USER_SCF_ELF) nstest=$(USER_NS_ELF) hosttest=$(USER_HOST_ELF) \
-  dmnttest=$(USER_DMNT_ELF) \
+  dactest=$(USER_DAC_ELF) scftest=$(USER_SCF_ELF) nstest=$(USER_NS_ELF) \
+  hosttest=$(USER_HOST_ELF) dmnttest=$(USER_DMNT_ELF) cowpages=$(USER_COWP_ELF) \
   vfstest=$(USER_VFS_ELF) agstest=$(USER_AGS_ELF) privacynettest=$(USER_PRIVNET_ELF) \
   ftrunctest=$(USER_FTRUNC_ELF) auditchaintest=$(USER_ACH_ELF) \
   dnstest1=$(USER_DNS1_ELF) dnstest2=$(USER_DNS2_ELF) dnstest3=$(USER_DNS3_ELF)
@@ -418,7 +423,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-hostname smoke-pidns smoke-scfilter smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-snap smoke-auditlog smoke-dac
+.PHONY: smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -754,6 +759,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SNAP2_ELF) build/snaptest2.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_DMNT_SRC) -o build/dmnttest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_DMNT_ELF) build/dmnttest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_COWP_SRC) -o build/cowpagetest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_COWP_ELF) build/cowpagetest.o
 	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=5 -c $(USER_E4W_SRC) -o build/e4wtest5.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W5_ELF) build/e4wtest5.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_DAC_SRC) -o build/dactest.o
@@ -862,6 +869,10 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(USER_PIE_CFLAGS) -DDYN_D0 -c $(USER_PIE_SRC) -o build/dynd0.o
 	$(LD) -pie --dynamic-linker=/LIB/LDTEST.SO -z text -z noexecstack --strip-all -o $(USER_D0_ELF) build/dynd0.o
 	$(LD) -pie --dynamic-linker=/DYNPINT.ELF -z text -z noexecstack --strip-all -o $(USER_PII_ELF) build/dynpint.o
+	# DDR-1229: the test is the interpreter; the program only names it.
+	$(CC) $(USER_PIE_CFLAGS) -c $(USER_ARGP_SRC) -o build/argpar.o
+	$(LD) -pie --no-dynamic-linker -z text -z noexecstack --strip-all -o $(USER_ARGPSO_ELF) build/argpar.o
+	$(LD) -pie --dynamic-linker=/LIB/ARGPAR.SO -z text -z noexecstack --strip-all -o $(USER_ARGP_ELF) build/dynpint.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_IPC_SRC) -o build/ipctest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_IPC_ELF) build/ipctest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_EXP_SRC) -o build/exptest.o
@@ -892,7 +903,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SFSROOT_ELF) build/sfsroottest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BIGWRITE_SRC) -o build/bigwritetest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_BIGWRITE_ELF) build/bigwritetest.o
-	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
+	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
 	@# DDR-1215 P1: the pack and the kernel's pins come from the same ELFs, here,
 	@# so they cannot drift. The PX/PX2 packs are the gate's deliberately broken
 	@# copies (one flipped byte; one table length a sector long). All three are
@@ -1170,6 +1181,8 @@ fat-image: $(KERNEL_BIN) $(P3B_ELFS)
 	mcopy -i $(FAT_IMG) $(USER_PRISM_ELF) ::/PRISM.ELF
 	# DDR-1032: the execve argv/envp receiver, on the volume execve resolves against.
 	mcopy -i $(FAT_IMG) $(USER_ARGT_ELF) ::/ARGTEST.ELF
+	# DDR-1229: runs itself again and again through execve, on every CPU.
+	mcopy -i $(FAT_IMG) $(USER_ARGP_ELF) ::/ARGPAR.ELF
 	# DDR-1189 A1: smoke-dynlink's probe execs its own image from here.
 	mcopy -i $(FAT_IMG) $(USER_DYN_ELF) ::/DYNTEST.ELF
 	# DDR-1189 A2: arm C's static PIE and the two images it must see refused.
@@ -1178,6 +1191,7 @@ fat-image: $(KERNEL_BIN) $(P3B_ELFS)
 	mcopy -i $(FAT_IMG) $(USER_PTXT_ELF) ::/DYNPTXT.ELF
 	mmd   -i $(FAT_IMG) ::/LIB
 	mcopy -i $(FAT_IMG) $(USER_LDT_ELF) ::/LIB/LDTEST.SO
+	mcopy -i $(FAT_IMG) $(USER_ARGPSO_ELF) ::/LIB/ARGPAR.SO
 	mcopy -i $(FAT_IMG) $(USER_D0_ELF) ::/DYND0.ELF
 	mcopy -i $(FAT_IMG) $(USER_PII_ELF) ::/DYNPII.ELF
 	# DDR-1189 A5 (C1.6 P3b): musl's ld.so/libc.so at the path PT_INTERP names
@@ -1342,8 +1356,14 @@ smoke-selftest:
 # margin under a 30s window, which flaked on a slower CI runner (run 30192189559).
 # smoke-user already runs the same 'compress/readback/tag OK' assertion at 60s.
 # This cannot mask a hang: boot_test.sh greps AFTER the window either way.
+# DDR-1237: /DOCS on this gate's copy of the disk also has a file whose name is
+# 200 characters long. The boot lists /DOCS, and the whole name must appear.
+FS_LONG_IMG  := build/fatlong.img
+FS_LONG_NAME := $(shell python3 -c 'print(("a-name-of-more-than-15-characters-" * 8)[:196] + ".txt")')
 smoke-fs: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'msix vec=56\nPRADYOS filesystem works!\nnested file ok\nlong name read works\n[rtc] 20\nkernel wrote this\ncreated+deleted /TMP.TXT OK\ncreate/lookup OK\nbyte-exact OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\n[sfs] orphan pass ok=1\n[sfs] orphan replay ok=1\n[sfs] orphan rename ok=1\n[sfs] oldmode ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
+	cp $(FAT_IMG) $(FS_LONG_IMG)
+	mcopy -i $(FS_LONG_IMG) build/note.txt '::/DOCS/$(FS_LONG_NAME)'
+	TIMEOUT_S=120 QEMU_FAT_IMG=$(FS_LONG_IMG) EXTRA_SENTINEL="$$(printf 'msix vec=56\nPRADYOS filesystem works!\nnested file ok\n    $(FS_LONG_NAME)  14 bytes\nlong name read works\n[rtc] 20\nkernel wrote this\ncreated+deleted /TMP.TXT OK\ncreate/lookup OK\nbyte-exact OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\n[sfs] orphan pass ok=1\n[sfs] orphan replay ok=1\n[sfs] orphan rename ok=1\n[sfs] oldmode ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-955: proves the bounded-wait path is present and that its deadline does
@@ -1399,9 +1419,20 @@ smoke-sfs-unlink: $(IMG) fat-image sfs-image
 
 # ext4 read-only gate: a host-built ext4 disk with /EXT4.TXT; the kernel mounts
 # it (4th disk) and reads the file back. Asserts the ext4 self-test line.
+# DDR-1237: on this gate's copy of the disk, the root also has a file whose name
+# has 255 characters, and ends with a damaged record called EVIL. The boot lists
+# the root before it reads the file: the long name must appear, EVIL must not.
+E4_LONG_IMG  := build/ext4long.img
+E4_LONG_NAME := $(shell python3 -c 'print(("the-longest-name-ext4-can-store-" * 8)[:251] + ".txt")')
 smoke-fs-ext4: $(IMG) fat-image sfs-image ext4-image
-	TIMEOUT_S=120 EXTRA_SENTINEL='ext4 read works' \
+	cp $(EXT4_IMG) $(E4_LONG_IMG)
+	debugfs -w -R 'write build/note.txt $(E4_LONG_NAME)' $(E4_LONG_IMG) 2>/dev/null
+	python3 -I tools/ci/ext4_badrec.py $(E4_LONG_IMG) $$(debugfs -R 'blocks /' $(E4_LONG_IMG) 2>/dev/null)
+	TIMEOUT_S=120 QEMU_EXT4_IMG=$(E4_LONG_IMG) SERIAL_LOG=build/ext4long.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '    $(E4_LONG_NAME)  0 bytes\next4 read works')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@if grep -a '^    EVIL' build/ext4long.log; then echo "[ext4] FAIL: the listing believes a damaged record"; exit 1; fi
+	@echo "[ext4] PASS: the long name is listed, the damaged record is not"
 
 # Per-process root-mount gate (DDR-739): with the ext4 disk attached, a ring-3
 # probe is spawned with its root_mnt set to ext4 (not the FAT default). It opens
@@ -3242,8 +3273,8 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[dmount] PASS: B0 B1 B2 B3"
 
-# DDR-1224: boot must not touch disks it does not own. The ISO boots twice with
-# disks that are not test fixtures (no marker); their sha256 must not change.
+# DDR-1224: boot must not touch disks it does not own. The ISO boots three times
+# with disks that are not test fixtures (no marker, or one that says 0); their sha256 must not change.
 # Boot 1, four disks:
 #   d0  a pattern with a partition-table signature  (was: sector 4095 overwritten)
 #   d1  the FAT32 image smoke-fs mounts             (was: root, /KOUT.TXT written)
@@ -3252,7 +3283,9 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 #       driver's self-test)
 # Boot 2, one disk:
 #   d3  a whole-disk ext4: sector 0 is zero, so it looks blank (was: root)
-# User space must come up on the RAM root in both boots; without that the hashes
+# Boot 3, one disk, with the marker passed as 0, which must not count:
+#   d5  a pattern with a partition-table signature
+# User space must come up on the RAM root in every boot; without that the hashes
 # would match on a kernel that never reached the disk code. The generators
 # truncate their output, so every run starts from fresh images.
 # Each log is emptied before its boot: the wait loop would otherwise find the
@@ -3262,6 +3295,7 @@ own_drv = -drive if=none,format=raw,file=$(OWN_D)/$(1).img,id=$(1) -device virti
 OWN_DRV4 = $(call own_drv,d0) $(call own_drv,d1) $(call own_drv,d2) \
     -drive if=none,format=raw,file=$(OWN_D)/d4.img,id=d4 -device nvme,serial=OWNER,drive=d4
 OWN_DRV1 = $(call own_drv,d3)
+OWN_DRV0 = $(call own_drv,d5) -fw_cfg name=opt/org.pradyos/testdisks,string=0
 define OWN_BOOT
 : > $(OWN_D)/$(1).log; timeout 170 qemu-system-x86_64 -machine q35 -cdrom $(ISO_IMG) -boot d $(2) \
     -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
@@ -3278,16 +3312,18 @@ smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
 	@mkdir -p $(OWN_D)
 	@yes 'OWNER DATA, NOT A TEST FIXTURE' | head -c 4194304 > $(OWN_D)/d0.img
 	@printf '\125\252' | dd of=$(OWN_D)/d0.img bs=1 seek=510 conv=notrunc status=none
+	@cp $(OWN_D)/d0.img $(OWN_D)/d5.img
 	@cp $(FAT_IMG) $(OWN_D)/d1.img
 	@$(MKFS_SFS) $(OWN_D)/d2.img --blocks 4096
 	@cp $(EXT4W_IMG) $(OWN_D)/d3.img
 	@yes 'OWNER NVME DATA, NOT A TEST FIXTURE' | head -c 4194304 > $(OWN_D)/d4.img
 	@[ "$$(head -c 512 $(OWN_D)/d3.img | tr -d '\000' | wc -c)" = 0 ] || { echo "[ownerdisk] FAIL: d3's sector 0 is not zero, so U4 would test nothing"; exit 1; }
-	@cd $(OWN_D) && sha256sum d0.img d1.img d2.img d3.img d4.img > before.sha
+	@cd $(OWN_D) && sha256sum d0.img d1.img d2.img d3.img d4.img d5.img > before.sha
 	@$(call OWN_BOOT,boot1,$(OWN_DRV4))
 	@$(call OWN_BOOT,boot2,$(OWN_DRV1))
-	@# U1, U4: the disks' contents. Reported per disk, so a mutant names its own.
-	@bad=0; cd $(OWN_D) && for d in 0 1 2 3 4; do \
+	@$(call OWN_BOOT,boot3,$(OWN_DRV0))
+	@# U1, U4, U5: the disks' contents. Reported per disk, so a mutant names its own.
+	@bad=0; cd $(OWN_D) && for d in 0 1 2 3 4 5; do \
 	    if grep "d$$d.img" before.sha | sha256sum -c --status; then echo "[ownerdisk] disk $$d unchanged"; \
 	    else echo "[ownerdisk] FAIL: disk $$d was written"; bad=1; fi; done; exit $$bad
 	@# U2: the kernel saw the disks and chose a RAM root.
@@ -3297,10 +3333,11 @@ smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
 	@grep -aqF '[fs] mounted sfs on blk4' $(OWN_D)/boot1.log || { echo "[ownerdisk] FAIL U2: root is not blk4"; grep -a 'mounted' $(OWN_D)/boot1.log; exit 1; }
 	@grep -aqF '[ramdisk] blank disk blk0' $(OWN_D)/boot2.log || { echo "[ownerdisk] FAIL U4: disk not taken as blank"; tail -20 $(OWN_D)/boot2.log; exit 1; }
 	@grep -aqF '[fs] mounted sfs on blk1' $(OWN_D)/boot2.log || { echo "[ownerdisk] FAIL U4: root is not blk1"; grep -a 'mounted' $(OWN_D)/boot2.log; exit 1; }
-	@# U3, U4: the self-tests ran on the RAM scratch disk, and user space came up.
-	@for b in boot1 boot2; do for p in 'byte-exact OK' PRISM_READY 'aetherd:' PRADYOS_AGENT_DONE; do \
+	@grep -aqF '[root] RAM root, disks not ours: blk=1 scratch blk=2 .' $(OWN_D)/boot3.log || { echo "[ownerdisk] FAIL U5: no RAM root"; tail -20 $(OWN_D)/boot3.log; exit 1; }
+	@# U3, U4, U5: the self-tests ran on the RAM scratch disk, and user space came up.
+	@for b in boot1 boot2 boot3; do for p in 'byte-exact OK' PRISM_READY 'aetherd:' PRADYOS_AGENT_DONE; do \
 	    grep -aqF "$$p" $(OWN_D)/$$b.log || { echo "[ownerdisk] FAIL $$b: no '$$p'"; tail -30 $(OWN_D)/$$b.log; exit 1; }; done; done
-	@echo "[ownerdisk] PASS: U1 U2 U3 U4"
+	@echo "[ownerdisk] PASS: U1 U2 U3 U4 U5"
 
 # DDR-770: a host-provisioned SFS ROOT image carrying the real /etc/aether/config
 # (nested-dir provisioning, DDR-769). The kernel roots the AETHER daemon here
@@ -4367,14 +4404,15 @@ smoke-taskbudget: $(IMG) fat-image sfs-image
 	FORBIDDEN_SENTINEL="spawnfail" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
-# DDR-1171: rollback on rejection. R (rollback task) must have its unlink and
-# its write to an existing file refused, and its created file removed after
+# DDR-1171: rollback on rejection. R (rollback task) must have its unlink, its
+# write to an existing file and three changes of its ids (DDR-1222 A7) refused,
+# and its created file removed after
 # the rejection, audited undone=1 failed=0. C (same create, no flag) is the
 # control: rejection must neither roll it back nor delete its file.
 smoke-rollback: $(IMG) fat-image sfs-image
 	@echo "[rollback] rollback-on-rejection gate (DDR-1171)..."
 	TIMEOUT_S=150 QEMU_PROBES=rollback \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_RBTASK task=rb-work create=12 unlink=-1 wexist=-1\nPRADYOS_RBTASK task=rb-ctl create=12\nPRADYOS_ROLLBACK rj=0/0 R=1/0 rnew=gone C=none cnew=kept old=10 end')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_RBTASK task=rb-work create=12 unlink=-1 wexist=-1 ids=3\nPRADYOS_RBTASK task=rb-ctl create=12\nPRADYOS_ROLLBACK rj=0/0 R=1/0 rnew=gone C=none cnew=kept old=10 end')" \
 	FORBIDDEN_SENTINEL="spawnfail" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
@@ -4593,7 +4631,7 @@ smoke-blkslot: $(IMG) fat-image sfs-image
 	@dd if=/dev/zero of=build/blkslot.img bs=1M count=1 status=none
 	SERIAL_LOG=$(CURDIR)/build/gatelogs/blkslot.log KEEP_SERIAL=1 \
 	TIMEOUT_S=120 QEMU_PROBES=blkslotwait,iosched QEMU_BLKSCRATCH=1 QEMU_NO_EXT4=1 \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=1 notblocked=0\nPRADYOS_IOS_I1 order=0,1,2 .\nPRADYOS_IOS_I0 order=3,1,4,0,2 .\nPRADYOS_IOS_I2 order=1,2,3,4,0,5 .\nPRADYOS_IOS clean=1 tmo=0 .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=1 notblocked=0\nPRADYOS_IOS_I1 order=0,1,2 .\nPRADYOS_IOS_I0 order=3,1,4,0,2 .\nPRADYOS_IOS_I2 order=1,2,3,4,0,5 .\nPRADYOS_IOS clean=1 err=0 .')" \
 	FORBIDDEN_SENTINEL="$$(printf 'PRADYOS_BLKSLOT clean=0\nPRADYOS_IOS FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@l=$$(grep -ao 'PRADYOS_BLKSLOT clean=[0-9]* notblocked=[0-9]* t9=[0-9]*' build/gatelogs/blkslot.log | tail -1); \
@@ -4656,7 +4694,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=32\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=33\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"
@@ -5382,7 +5420,7 @@ smoke-pagecache: $(IMG) fat-image sfs-image
 # not a stale copy's 0); O4 a forked child's close leaves the parent's
 # description usable. Mutants V1 (fork copies), V2 (dup2 copies), V3 (the
 # first close frees) each turn their own arm red.
-VFS_SENT := PRADYOS_VFS_M1 ok=1 sfs=1 fat=1\nPRADYOS_VFS_M2 r=-18 kept=1\nPRADYOS_VFS_M3 ok=1 up=1 over=1\nPRADYOS_VFS_M3B up2=1\nPRADYOS_VFS_M3C dbl=1 hops=1\nPRADYOS_VFS_M5 r=-2\nPRADYOS_VFS_W5 r=-30\nPRADYOS_VFS_O1 off1=2 off2=2 len=2\nPRADYOS_VFS_O1D ab\nPRADYOS_VFS_O2 off=2 len=2 saw=1\nPRADYOS_VFS_O2D cp\nPRADYOS_VFS_O3 seek=0 got=100 same=1\nPRADYOS_VFS_O4 st=0 seek=0 rd=3 same=1\nPRADYOS_VFS_O4W wr=1 close=0\nPRADYOS_VFS_I1 unlink=0 got=8192 same=1\nPRADYOS_VFS_I2F unlink=0 old=1 new=1\nPRADYOS_VFS_I3 used=16 held=1 same=1\nPRADYOS_VFS_I4 grow=4096 got=4 same=1\nPRADYOS_VFS_I4B trunc=0 got=8 same=1\nPRADYOS_VFS_I7 size1=0 size2=0 rd=0\nPRADYOS_VFS_I11 got=8192 same=1 used=16\nPRADYOS_VFS_I13 rename=0 fd=1 b=1 a=1\nPRADYOS_VFS_I14 dirty0=1 dirty1=1 got=8192 same=1\nPRADYOS_VFS_D1 ok=1 bad=0\nPRADYOS_VFS_D2 miss=1 made=1 open=1\nPRADYOS_VFS_D3 rename=0 held=1 a=1\nPRADYOS_VFS_L4 r=-1 .\nPRADYOS_VFS_FL1F ex=-11 sh=-11 after=0\nPRADYOS_VFS_W4 r=-1 mode=0100644\nPRADYOS_VFS_DONE\nPRADYOS_VFS_I1B unlink=0 got=16384 same=1\nPRADYOS_VFS_I2S unlink=0 old=1 new=1\nPRADYOS_VFS_I5 size1=0 size2=0 rd=0\nPRADYOS_VFS_I6 ok=1 bad=0\nPRADYOS_VFS_D1S ok=1 bad=0\nPRADYOS_VFS_D2S miss=1 made=1 open=1\nPRADYOS_VFS_D3S rename=0 held=1 a=1\nPRADYOS_VFS_M4 r=-2\nPRADYOS_VFS_D4S r=-17 keep=1\nPRADYOS_VFS_L1 link=0 na=2 nb=2 same=1 .\nPRADYOS_VFS_L2 unlink=0 rd=1 n=1 .\nPRADYOS_VFS_L3 unlink=0 freed=1 .\nPRADYOS_VFS_L5 miss=1 link=0 open=1 .\nPRADYOS_VFS_L6 size=0 n=2 .\nPRADYOS_VFS_L7 got=1 .\nPRADYOS_VFS_L8 n=1 freed=1 .\nPRADYOS_VFS_L9 rename=0 a=1 b=1 n=2 .\nPRADYOS_VFS_FL1 ex=-11 sh=-11 after=0\nPRADYOS_VFS_FL2 sh1=0 sh2=0 ex=-11\nPRADYOS_VFS_FL3 un=0 other=0\nPRADYOS_VFS_FL4 other=0\nPRADYOS_VFS_FL5 woke=1\nPRADYOS_VFS_FL6 mid=-11 tail=0 gl=1\nPRADYOS_VFS_FL7 child=0\nPRADYOS_VFS_FL8 hole=0 left=-11 right=-11\nPRADYOS_VFS_FL9 dl=-35\nPRADYOS_VFS_FL10 after=0\nPRADYOS_VFS_FL11 r=-4\nPRADYOS_VFS_FL12 fl=0 px=0\nPRADYOS_VFS_FL13 child=-11 thr=0\nPRADYOS_VFS_FL14 got=0\nPRADYOS_VFS_FL15 held=-11 after=0\nPRADYOS_VFS_FL16 dl1=-35 dl2=-35 .\nPRADYOS_VFS_W1 mode=0100644 uid=0 gid=0\nPRADYOS_VFS_W2 r=0 mode=0100600\nPRADYOS_VFS_SFS_DONE
+VFS_SENT := PRADYOS_VFS_M1 ok=1 sfs=1 fat=1\nPRADYOS_VFS_M2 r=-18 kept=1\nPRADYOS_VFS_M3 ok=1 up=1 over=1\nPRADYOS_VFS_M3B up2=1\nPRADYOS_VFS_M3C dbl=1 hops=1\nPRADYOS_VFS_M5 r=-2\nPRADYOS_VFS_W5 r=-30\nPRADYOS_VFS_O1 off1=2 off2=2 len=2\nPRADYOS_VFS_O1D ab\nPRADYOS_VFS_O2 off=2 len=2 saw=1\nPRADYOS_VFS_O2D cp\nPRADYOS_VFS_O3 seek=0 got=100 same=1\nPRADYOS_VFS_O4 st=0 seek=0 rd=3 same=1\nPRADYOS_VFS_O4W wr=1 close=0\nPRADYOS_VFS_I1 unlink=0 got=8192 same=1\nPRADYOS_VFS_I2F unlink=0 old=1 new=1\nPRADYOS_VFS_I3 used=16 held=1 same=1\nPRADYOS_VFS_I4 grow=4096 got=4 same=1\nPRADYOS_VFS_I4B trunc=0 got=8 same=1\nPRADYOS_VFS_I7 size1=0 size2=0 rd=0\nPRADYOS_VFS_I11 got=8192 same=1 used=16\nPRADYOS_VFS_I13 rename=0 fd=1 b=1 a=1\nPRADYOS_VFS_I14 dirty0=1 dirty1=1 got=8192 same=1\nPRADYOS_VFS_D1 ok=1 bad=0\nPRADYOS_VFS_D2 miss=1 made=1 open=1\nPRADYOS_VFS_D3 rename=0 held=1 a=1\nPRADYOS_VFS_L4 r=-1 .\nPRADYOS_VFS_FL1F ex=-11 sh=-11 after=0\nPRADYOS_VFS_W4 r=-1 mode=0100644\nPRADYOS_VFS_DONE\nPRADYOS_VFS_I1B unlink=0 got=16384 same=1\nPRADYOS_VFS_I2S unlink=0 old=1 new=1\nPRADYOS_VFS_I5 size1=0 size2=0 rd=0\nPRADYOS_VFS_I6 ok=1 bad=0\nPRADYOS_VFS_D1S ok=1 bad=0\nPRADYOS_VFS_D2S miss=1 made=1 open=1\nPRADYOS_VFS_D3S rename=0 held=1 a=1\nPRADYOS_VFS_M4 r=-2\nPRADYOS_VFS_D4S r=-17 keep=1\nPRADYOS_VFS_D5S self=-22 deep=-22 keep=1 mv=1\nPRADYOS_VFS_L1 link=0 na=2 nb=2 same=1 .\nPRADYOS_VFS_L2 unlink=0 rd=1 n=1 .\nPRADYOS_VFS_L3 unlink=0 freed=1 .\nPRADYOS_VFS_L5 miss=1 link=0 open=1 .\nPRADYOS_VFS_L6 size=0 n=2 .\nPRADYOS_VFS_L7 got=1 .\nPRADYOS_VFS_L8 n=1 freed=1 .\nPRADYOS_VFS_L9 rename=0 a=1 b=1 n=2 .\nPRADYOS_VFS_FL1 ex=-11 sh=-11 after=0\nPRADYOS_VFS_FL2 sh1=0 sh2=0 ex=-11\nPRADYOS_VFS_FL3 un=0 other=0\nPRADYOS_VFS_FL4 other=0\nPRADYOS_VFS_FL5 woke=1\nPRADYOS_VFS_FL6 mid=-11 tail=0 gl=1\nPRADYOS_VFS_FL7 child=0\nPRADYOS_VFS_FL8 hole=0 left=-11 right=-11\nPRADYOS_VFS_FL9 dl=-35\nPRADYOS_VFS_FL10 after=0\nPRADYOS_VFS_FL11 r=-4\nPRADYOS_VFS_FL12 fl=0 px=0\nPRADYOS_VFS_FL13 child=-11 thr=0\nPRADYOS_VFS_FL14 got=0\nPRADYOS_VFS_FL15 held=-11 after=0\nPRADYOS_VFS_FL16 dl1=-35 dl2=-35 .\nPRADYOS_VFS_W1 mode=0100644 uid=0 gid=0\nPRADYOS_VFS_W2 r=0 mode=0100600\nPRADYOS_VFS_SFS_DONE
 smoke-vfs: $(IMG) fat-image sfs-image ext4-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/vfs.log KEEP_SERIAL=1 TIMEOUT_S=180 QEMU_PROBES=vfs \
@@ -5394,15 +5432,15 @@ smoke-vfs: $(IMG) fat-image sfs-image ext4-image
 
 # DDR-1222 §9.3: credentials and discretionary access checks (C3.1 P1). One
 # boot; the probe prepares /sfs/dac as uid 0, drops to 1000:1000 and tries
-# each case. D1-D16; mutants A1-A13, each on its own arm.
-DAC_SENT := PRADYOS_DAC_D1 r=1000,1000,1000 .\nPRADYOS_DAC_D1G g=1000,1000,1000 .\nPRADYOS_DAC_D2 r=-13 .\nPRADYOS_DAC_D3 rd=0 wr=-13 .\nPRADYOS_DAC_D4 wr=0 .\nPRADYOS_DAC_D5 uid=1000 gid=1000 .\nPRADYOS_DAC_D6 r=-1 .\nPRADYOS_DAC_D7 r=-1 .\nPRADYOS_DAC_D8 r=-1 .\nPRADYOS_DAC_D9 r=-13 .\nPRADYOS_DAC_D10 grp=0 oth=-13 .\nPRADYOS_DAC_D11 t=1000 .\nPRADYOS_DAC_D12 c=1000 .\nPRADYOS_DAC_D13 old=022 mode=0100600 .\nPRADYOS_DAC_D14 r=-1 .\nPRADYOS_DAC_D15 root=0 r=-1 .\nPRADYOS_DAC_D16 r=-1 .\nPRADYOS_DAC_D17 ok=1 .\n[aether] agent spawned by euid=1000 child euid=1000 .\nPRADYOS_DAC_D18 root=-1 agent=-1 own=0 st=7 .\nPRADYOS_DAC_D19 root=0 n=8 .\nPRADYOS_DAC_DONE .
+# each case. D1-D20; mutants A1-A18.
+DAC_SENT := PRADYOS_DAC_D1 r=1000,1000,1000 .\nPRADYOS_DAC_D1G g=1000,1000,1000 .\nPRADYOS_DAC_D2 r=-13 .\nPRADYOS_DAC_D3 rd=0 wr=-13 .\nPRADYOS_DAC_D4 wr=0 .\nPRADYOS_DAC_D5 uid=1000 gid=1000 .\nPRADYOS_DAC_D6 r=-1 .\nPRADYOS_DAC_D7 r=-1 .\nPRADYOS_DAC_D8 r=-1 .\nPRADYOS_DAC_D9 r=-13 .\nPRADYOS_DAC_D10 grp=0 oth=-13 .\nPRADYOS_DAC_D11 t=1000 .\nPRADYOS_DAC_D12 c=1000 .\nPRADYOS_DAC_D13 old=022 mode=0100600 .\nPRADYOS_DAC_D14 r=-1 .\nPRADYOS_DAC_D15 root=0 r=-1 .\nPRADYOS_DAC_D16 r=-1 .\nPRADYOS_DAC_D17 ok=1 .\n[aether] agent spawned by euid=1000 child euid=1000 .\nPRADYOS_DAC_D18 root=-1 agent=-1 own=0 st=7 .\nPRADYOS_DAC_D19 root=0 n=8 .\nPRADYOS_DAC_D20 priv=-13 up=-13 x=-13 r=1 .\nPRADYOS_DAC_DONE .
 smoke-dac: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	@SERIAL_LOG=$(CURDIR)/build/gatelogs/dac.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=dac \
 	EXTRA_SENTINEL="$$(printf '$(DAC_SENT)')" \
 	FORBIDDEN_SENTINEL="$$(printf 'DACTEST FAIL\ndac probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[dac] PASS: D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D13 D14 D15 D16 D17 D18 D19"
+	@echo "[dac] PASS: D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D13 D14 D15 D16 D17 D18 D19 D20"
 
 # DDR-1225 P1: the system call filter. The arms are in the DDR's section 2.5.
 SCF_SENT := PRADYOS_SCF_F0 r=0 ok=1 st=0 .\nPRADYOS_SCF_F1 r=-1 kept=1 .\nPRADYOS_SCF_F2 again=0 r=-1 .\nPRADYOS_SCF_F3 n=2 wr=-1 rd=4 pipe=0 .\nPRADYOS_SCF_F4 r=-1 .\nPRADYOS_SCF_F5 before=1 after=-1 st=0 .\nPRADYOS_SCF_F6 ctl=1 n=0 st=0 .\nPRADYOS_SCF_F7 st=7 .\nPRADYOS_SCF_DONE .
@@ -5457,8 +5495,8 @@ smoke-poll: $(IMG) fat-image sfs-image
 
 smoke-execve-argv: $(IMG) fat-image sfs-image
 	@rm -f build/argv.log
-	@SERIAL_LOG=build/argv.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=argv \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_ARGV_ALIGN=ok\nPRADYOS_ARGC=3\nPRADYOS_ARGV=argtest\nPRADYOS_ARGV=alpha\nPRADYOS_ARGV=beta\nPRADYOS_ENVP=PRADYOSVAR=set\nPRADYOS_EXEC_FS reset=1\nPRADYOS_ARGV_OK')" \
+	@SERIAL_LOG=build/argv.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_SMP=4 QEMU_PROBES=argv \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_ARGV_PAR done=4 bad=0 .\nPRADYOS_ARGV_RC done=4 held=1 moved=0 busy=0 thr=-16 .\nPRADYOS_ARGV_ALIGN=ok\nPRADYOS_ARGC=3\nPRADYOS_ARGV=argtest\nPRADYOS_ARGV=alpha\nPRADYOS_ARGV=beta\nPRADYOS_ENVP=PRADYOSVAR=set\nPRADYOS_EXEC_FS reset=1\nPRADYOS_ARGV_OK')" \
 	FORBIDDEN_SENTINEL="ARGVTEST FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[execve-argv] PASS — $$(grep -a PRADYOS_ARGC build/argv.log | head -1)"
@@ -5603,10 +5641,12 @@ smoke-killblock: $(IMG) fat-image sfs-image
 # kernel produced: mask (A), SIGKILL unmaskable (B), si_pid from the kernel's
 # send record (C), SIGCHLD status (D), EINTR == -4 exactly (E), SA_RESTART
 # restarting with the data (F). Mutants M1-M4 in DDR-1174 sec.3.
+# DDR-1227: SIGKILL ends a process inside its own handler (G), every other
+# signal still waits for that handler (H); mutants KH1, KH2 in its sec.4.
 smoke-sigsem: $(IMG) fat-image sfs-image
 	@rm -f build/sigsem.log
 	@SERIAL_LOG=build/sigsem.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=sigsem \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_SIGSEM_A pre=0 post=1\nPRADYOS_SIGSEM_B kill=0\nPRADYOS_SIGSEM_C sipid_ok=1 runs=1\nPRADYOS_SIGSEM_D chld_ok=1 status=42 code=1\nPRADYOS_SIGSEM_E rc=-4 runs=1\nPRADYOS_SIGSEM_F rc=2 data=1 runs=1\nPRADYOS_SIGSEM_DONE')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SIGSEM_A pre=0 post=1\nPRADYOS_SIGSEM_B kill=0\nPRADYOS_SIGSEM_C sipid_ok=1 runs=1\nPRADYOS_SIGSEM_D chld_ok=1 status=42 code=1\nPRADYOS_SIGSEM_E rc=-4 runs=1\nPRADYOS_SIGSEM_F rc=2 data=1 runs=1\nPRADYOS_SIGSEM_G spin=1 sleep=1\nPRADYOS_SIGSEM_H nest=0 after=1\nPRADYOS_SIGSEM_DONE')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[sigsem] PASS"
 
@@ -5626,6 +5666,19 @@ smoke-thread: $(IMG) fat-image sfs-image
 	@grep -a "\[thread\]\|PRADYOS_THREAD\|\[sync\]\|PRADYOS_SYNC\|\[pthr\]\|PRADYOS_PTHR\|PTHR FAIL\|PRADYOS_KHEAP_LARGE\|\[kheap\] large" build/thread.log || true
 	@echo "[thread] PASS"
 
+# DDR-1228: private pages that parent and child still share after fork. Arms in
+# user/cowpagetest.c and DDR-1228 sec. 5; mutants CW1-CW7 there. 4 CPUs: W, V and
+# G put their two threads on CPUs 1 and 2.
+smoke-cowpages: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=150 QEMU_SMP=4 QEMU_PROBES=cowpages \
+	SERIAL_LOG=$(CURDIR)/build/gatelogs/cowpages.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_COW_R kid=8 par=8 got=2 keep=2 st=0 .\nPRADYOS_COW_S ran=1 st=0 .\nPRADYOS_COW_T joined=1 st=0 .\nPRADYOS_COW_C made=1 st=0 .\nPRADYOS_COW_W both=64 st=0 .\nPRADYOS_COW_V stale=0 done=32 st=0 .\nPRADYOS_COW_P rc=0 kread=-14 store=-1 .\nPRADYOS_COW_Q store=-1 .\nPRADYOS_COW_X text=-14 st=0 .\nPRADYOS_COW_G bad=0 enough=1 st=0 .\nPRADYOS_COW_DONE .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'COWTEST FAIL')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@grep -a '\[cow\]' build/gatelogs/cowpages.log || true
+	@echo "[cowpages] PASS: R S T C W V P Q X G"
+
 # DDR-1188 (C1.5): scheduler classes. P1 arms: A (CLOCK_MONOTONIC never goes
 # back, on each of two pinned CPUs and across them; syscall/vDSO agreement;
 # CLOCK_REALTIME sanity) and B (nanosleep(25 ms) >= 25 ms; EINVAL cases).
@@ -5633,8 +5686,8 @@ smoke-thread: $(IMG) fat-image sfs-image
 smoke-schedclass: $(IMG) fat-image sfs-image
 	@rm -f build/schedclass.log
 	@SERIAL_LOG=build/schedclass.log KEEP_SERIAL=1 TIMEOUT_S=240 QEMU_SMP=4 QEMU_PROBES=schedclass \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_SCHED_A back=0 xback=0 sys_ok=1 pin_ok=1 rt_ok=1\nPRADYOS_SCHED_B slept_ok=5 einval=3\nPRADYOS_SCHED_B2 eintr_ok=1 killed_ok=1\nPRADYOS_SCHED_B3 term_ok=1\nPRADYOS_SCHED_C early_ok=1 pin_ok=1\nPRADYOS_SCHED_M capped_ok=1\nPRADYOS_SCHED_H fork_eperm=1 agent_grant_eperm=1 own_ok=1\nPRADYOS_SCHED_HA eperm=1\nPRADYOS_SCHED_D preempt_ok=1\nPRADYOS_SCHED_N prio_ok=1\nPRADYOS_SCHED_E rr_ok=1\nPRADYOS_SCHED_F fifo_ok=1\nPRADYOS_SCHED_G throttle_ok=1\nPRADYOS_SCHED_P pi_ok=1 main_pin=1\nPRADYOS_SCHED_I adm_ok=1\nPRADYOS_SCHED_J edf_ok=1\nPRADYOS_SCHED_Q cbs_ok=1\nPRADYOS_SCHED_K some_ok=1\nPRADYOS_SCHED_K0 idle_ok=1\nPRADYOS_SCHED_O io_ok=1\nPRADYOS_SCHED_L nohz_ok=1\nPRADYOS_SCHED_L1 wake_ok=1\nPRADYOS_SCHED_L2 eqs_ok=1\nPRADYOS_SCHED_DONE')" \
-	FORBIDDEN_SENTINEL="$$(printf 'SCHED FAIL\nschedclass probe FAILED to load')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SCHED_A back=0 xback=0 sys_ok=1 pin_ok=1 rt_ok=1\nPRADYOS_SCHED_B slept_ok=5 einval=3\nPRADYOS_SCHED_B2 eintr_ok=1 killed_ok=1\nPRADYOS_SCHED_B3 term_ok=1\nPRADYOS_SCHED_C early_ok=1 pin_ok=1\nPRADYOS_SCHED_C3 early_ok=1 pin_ok=1 spun=1 tick_ok=1 paid_ok=1\nPRADYOS_SCHED_C4 ran=0 rot=0 shots=5 live_ok=1\nPRADYOS_SCHED_C5 live=1 lost=0 refused=0 ran_ok=1 pin_ok=1\nPRADYOS_SCHED_C6 refused=0 waited=1 bound=1 fork=1 after=1 left=0\nPRADYOS_SCHED_C7 wrong=0 moved_ok=1\nPRADYOS_SCHED_M capped_ok=1\nPRADYOS_SCHED_H fork_eperm=1 agent_grant_eperm=1 own_ok=1\nPRADYOS_SCHED_HA eperm=1\nPRADYOS_SCHED_D preempt_ok=1\nPRADYOS_SCHED_N prio_ok=1\nPRADYOS_SCHED_E rr_ok=1\nPRADYOS_SCHED_F fifo_ok=1\nPRADYOS_SCHED_G throttle_ok=1\nPRADYOS_SCHED_P pi_ok=1 main_pin=1\nPRADYOS_SCHED_I adm_ok=1\nPRADYOS_SCHED_J edf_ok=1\nPRADYOS_SCHED_Q cbs_ok=1\nPRADYOS_SCHED_K some_ok=1\nPRADYOS_SCHED_K0 idle_ok=1\nPRADYOS_SCHED_O io_ok=1\nPRADYOS_SCHED_L nohz_ok=1\nPRADYOS_SCHED_L1 wake_ok=1\nPRADYOS_SCHED_L2 eqs_ok=1\nPRADYOS_SCHED_DONE')" \
+	FORBIDDEN_SENTINEL="$$(printf 'SCHED FAIL\nRCU FAIL\nschedclass probe FAILED to load')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@grep -a "\[time\] tsc skew\|\[sched\]\|PRADYOS_SCHED\|SCHED FAIL" build/schedclass.log || true
 	@echo "[schedclass] PASS"

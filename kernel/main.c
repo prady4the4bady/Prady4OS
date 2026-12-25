@@ -1423,7 +1423,7 @@ static void blk_test_thread(void *arg) {
 
 /* List up to 32 entries of a directory by path (cap-gated). */
 static void fs_list(cap_t cap, int mnt, const char *path) {
-    char name[16];
+    char name[VFS_NAME_MAX + 1];               /* DDR-1237 */
     uint32_t sz;
     kputs("[fs] dir ");
     kputs(path);
@@ -1978,6 +1978,7 @@ static void install_mark_print(cap_t cap, int mnt) {
  * little .text before the next 4 KiB step of the size gate. */
 static __attribute__((minsize)) void fs_test_thread(void *arg) {
     cap_t cap = (cap_t)(uintptr_t)arg;
+    char dn[VFS_NAME_MAX + 1];                 /* one name from a listing (DDR-1237) */
 #if ZANCHOR_TEST
     /* DDR-1201 §5 (#115), `make smoke-zanchor` only. Run first: the APs are
      * idle (so they steal the collector and this thread off a held CPU) and
@@ -2289,10 +2290,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     if (vfs_open(cap, smnt, nm, &f) == 0 && f.cookie == created[i])
                         verified++;
                 }
-                char rn[16];
                 uint32_t rs;
                 int dcount = 0;
-                for (int i = 0; i < 32 && vfs_readdir(cap, smnt, "/", i, rn, &rs) == 0; i++)
+                for (int i = 0; i < 32 && vfs_readdir(cap, smnt, "/", i, dn, &rs) == 0; i++)
                     dcount++;
 
                 kputs("[sfs] created ");
@@ -2358,12 +2358,12 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     if (vfs_open(cap, smnt, "/etc", &nf) == 0) ok = 0;
                     if (vfs_open(cap, smnt, "/etc/nope/x", &nf) == 0) ok = 0;
                     /* (4) enumerate each level. */
-                    char nm[256]; uint32_t sz;
+                    uint32_t sz;
                     int saw_aether = 0, saw_config = 0;
-                    for (int i = 0; vfs_readdir(cap, smnt, "/etc", i, nm, &sz) == 0; i++)
-                        if (nm[0]=='a'&&nm[1]=='e'&&nm[2]=='t'&&nm[3]=='h'&&nm[4]=='e'&&nm[5]=='r'&&!nm[6]) saw_aether = 1;
-                    for (int i = 0; vfs_readdir(cap, smnt, "/etc/aether", i, nm, &sz) == 0; i++)
-                        if (nm[0]=='c'&&nm[1]=='o'&&nm[2]=='n'&&nm[3]=='f'&&nm[4]=='i'&&nm[5]=='g'&&!nm[6]) saw_config = 1;
+                    for (int i = 0; vfs_readdir(cap, smnt, "/etc", i, dn, &sz) == 0; i++)
+                        if (dn[0]=='a'&&dn[1]=='e'&&dn[2]=='t'&&dn[3]=='h'&&dn[4]=='e'&&dn[5]=='r'&&!dn[6]) saw_aether = 1;
+                    for (int i = 0; vfs_readdir(cap, smnt, "/etc/aether", i, dn, &sz) == 0; i++)
+                        if (dn[0]=='c'&&dn[1]=='o'&&dn[2]=='n'&&dn[3]=='f'&&dn[4]=='i'&&dn[5]=='g'&&!dn[6]) saw_config = 1;
                     if (!saw_aether || !saw_config) ok = 0;
                     kputs(ok ? "[sfs] hier dirs OK\r\n" : "[sfs] hier dirs FAIL\r\n");
                 }
@@ -2404,9 +2404,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     SFS_UNLINK_STEP(8, vfs_unlink(cap, smnt, "/D/E/F"), rc == 0);
                     SFS_UNLINK_STEP(9, vfs_unlink(cap, smnt, "/D/E"), rc == 0);
                     SFS_UNLINK_STEP(10, vfs_unlink(cap, smnt, "/D"), rc == 0);
-                    char nm[256]; uint32_t sz; int saw_d = 0;
-                    for (int i = 0; vfs_readdir(cap, smnt, "/", i, nm, &sz) == 0; i++)
-                        if (nm[0]=='D'&&!nm[1]) saw_d = 1;
+                    uint32_t sz; int saw_d = 0;
+                    for (int i = 0; vfs_readdir(cap, smnt, "/", i, dn, &sz) == 0; i++)
+                        if (dn[0]=='D'&&!dn[1]) saw_d = 1;
                     SFS_UNLINK_STEP(11, saw_d, rc == 0);                  /* /D gone from readdir */
                     /* (4) absent name. */
                     SFS_UNLINK_STEP(12, vfs_unlink(cap, smnt, "/NOPE"), rc != 0);
@@ -3962,6 +3962,14 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
                     }
                 }
+                /* DDR-1228: private pages still shared after fork. */
+                if (probe_enabled("cowpages")) {
+                    struct tcb *cp = probe_spawn("cowpages", "COWPAGES");
+                    if (cp) {
+                        sched_unblock(cp);
+                        kputs("[user] ELF loaded (pack); copy-on-write probe spawned\r\n");
+                    }
+                }
                 /* DDR-1223: one context per disk. On the default root, and
                  * sovereign so /persist routes. */
                 if (probe_enabled("dmount")) {
@@ -4499,8 +4507,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                                               != (int)(sizeof MSG - 1)) ok = 0;
                                     if (ok && memcmp(rb, MSG, sizeof MSG - 1) != 0) ok = 0;
 
-                                    char nm[64]; uint32_t sz = 0;
-                                    int listed = (vfs_readdir(cap, pm, "/", 0, nm, &sz) == 0);
+                                    uint32_t sz = 0;
+                                    int listed = (vfs_readdir(cap, pm, "/", 0, dn, &sz) == 0);
 
                                     /* Capacity refusal: one write larger than the
                                      * whole volume must be REFUSED, not clipped. */
@@ -4565,6 +4573,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
      * DDR-739: reuses the single early ext4 mount (no second vfs_mount). */
     if (ext4_mnt >= 0) {
         int emnt = ext4_mnt;
+        fs_list(cap, emnt, "/");                 /* DDR-1237: every name, before the read */
         struct vfs_file ef;
         if (vfs_open(cap, emnt, "/EXT4.TXT", &ef) == 0) {
             uint64_t buf = pmm_alloc_page();

@@ -153,6 +153,8 @@ RELEASE)`; record `shoot_seen_gen`; `lapic_eoi()`.
 | `vmm.c:245`, `vmm_cow.c:173` | **no shootdown**: not-present -> present needs no flush (no negative caching on x86) |
 | `vmm_cow.c:131` | **no shootdown**: RO -> RW upgrade; a stale RO entry just faults again and the handler finds the PTE already fixed |
 
+Amended by DDR-1228: the last row holds only when the frame stays the same. When `vmm_cow_fault` moves the page to a new frame it shoots.
+
 ### 3.6 Range threshold
 
 `npages <= 32` -> per-page `invlpg`; above -> CR3 reload (full flush). 32 is a
