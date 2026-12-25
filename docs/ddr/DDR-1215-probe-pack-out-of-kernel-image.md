@@ -443,9 +443,13 @@ an unpinned image run. They are fixed here so the pack does not keep them.
 
 ## Amendment 3 (before code): batch 2, eight programs from shard 4
 
-**Why now.** [Certain] C3.1 with the C2.3 stack merged in builds a `LOCKDEP=1`
-kernel of 1,897,040 B, 3,504 B under the 1,900,544 B gate (`c31-accounts`
-`8a8b0723`, local build). The next kernel change does not fit.
+**Why now.** What comes next no longer fits. With DDR-1188 A12, DDR-1237,
+DDR-1238, DDR-1229, DDR-1230 and the snapshots (DDR-1219 P3), the `LOCKDEP=1`
+kernel has 3,504 B left under the 1,900,544 B gate. With the audit log
+(DDR-1221) as well, it is 1,901,136 B, 592 B over (local builds, 2026-12-25).
+Raising the gate would mean changing the boot loader, which is the operator's
+decision. The batch is not a checklist item, and the checklist's order does not
+change.
 
 **What moves** (stripped ELF sizes; 106,448 B in all): `vfstest`, `agstest`,
 `privacynettest`, `ftrunctest`, `dnstest1`, `dnstest2`, `dnstest3`,
@@ -469,7 +473,7 @@ audit-chain `elf_load FAILED rc=` lines go: no gate names them, and `LOADFAIL`
 carries the same code.
 
 **A3.4 Gates and mutants.** No new behaviour, so no new gate. `smoke-probepack`
-counts the pack exactly: 21 becomes 29. Each moved program is run by its own
+counts the pack exactly: 17 becomes 25. Each moved program is run by its own
 gate, whose sentinel is missing if the program does not start. K1 to K3 (§7)
 already cover the loader. One new mutant, for the new argument path:
 

@@ -843,8 +843,12 @@ void isr_dispatch(struct regs *r) {
             if (tp)
                 __atomic_fetch_add(&tp->tirq, 1, __ATOMIC_RELAXED);
         }
-        if (!hrt_irq())                        /* DDR-1188 A3: an early one-shot, */
-            return;                            /* not a tick: no tick work at all  */
+        int hr = hrt_irq();
+        if (hr != HRT_TICK) {                  /* DDR-1188 A3: an early one-shot is */
+            if (hr == HRT_WOKE)                /* not a tick: no tick work at all.  */
+                sched_oneshot_preempt();       /* A11: but its sleeper runs now     */
+            return;
+        }
         struct percpu *pc = this_cpu();
         if (pc && !pc->is_bsp) {
             sched_tick();                      /* AP: preemption only (no global tick) */
@@ -922,7 +926,9 @@ void isr_dispatch(struct regs *r) {
      * below can sleep on the mm lock; every resolver and the trap report use
      * this value. A sleep lets another fault on this CPU overwrite CR2. */
     uint64_t pf_cr2 = (r->vector == 14) ? read_cr2() : 0;
-    if (r->vector == 14 && (r->cs & 3) == 3 && (r->err_code & 0x7) == 0x7 &&
+    /* DDR-1228 D4: 0xF, not 0x7. A reserved bit in the entry (bit 3) is not a
+     * write to a read-only page, and trying that store again would loop. */
+    if (r->vector == 14 && (r->cs & 3) == 3 && (r->err_code & 0xF) == 0x7 &&
         current_thread) {
         uint64_t cr2 = pf_cr2;
         mm_lock(current_thread);
