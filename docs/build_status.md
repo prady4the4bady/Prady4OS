@@ -10009,5 +10009,7 @@ QEMU (TCG) only, not verified on real hardware.
   with five of QEMU's sticks and compares the image files afterwards. R2 and R3
   boot with scripted sticks that are no disks, are late, or fail. Mutants ST1 to
   ST15.
+- R1 counts the fixed disks, so its boots attach no ext4 image. One that an earlier
+  gate had left in `build/` made the count 4 instead of 3.
 - Default kernel 1,766,040 B, 12,288 B more.
 - No file system on a stick yet. QEMU (TCG) only, not verified on real hardware.

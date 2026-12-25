@@ -4487,6 +4487,8 @@ smoke-usbhub: $(IMG)
 # orders, and usb_image.py works out what the kernel must say about them. R1: QEMU's
 # sticks, and what is on them afterwards. R2: what is not a disk, or not yet one. R3:
 # a disk that fails in many ways, one that falls silent, one that is pulled out.
+# QEMU_NO_EXT4: R1 counts the fixed disks, and an ext4 image left by another gate
+# would be one more.
 STICKS = build/usbdisk
 smoke-usbstorage: $(IMG) fat-image sfs-image
 	@s=0; cc -O2 -Wall -Wextra -Werror -Ikernel/drivers/usb -o build/usb_scsi_test \
@@ -4494,7 +4496,7 @@ smoke-usbstorage: $(IMG) fat-image sfs-image
 	mkdir -p $(STICKS); python3 tools/qemu_runner/usb_image.py $(STICKS) || exit 1; \
 	r() { TIMEOUT_S=150 bash tools/qemu_runner/usb_gate.sh "$$1" $(IMG) "$$2" "$$(printf "$$3\n"; cat $(STICKS)/$$1.want)" \
 	    "$$(printf "[xhci] FAIL\n[usbdisk] FAIL\n$$4")" || s=1; }; \
-	export QEMU_USB_HC=qemu-xhci,p2=8,p3=4; \
+	export QEMU_USB_HC=qemu-xhci,p2=8,p3=4 QEMU_NO_EXT4=1; \
 	( export QEMU_PROBES=usbdisk,disk; s=0; \
 	USB_DRIVES="$$(for d in super high high2 full fifth; do printf ' %s=$(STICKS)/%s.img' $$d $$d; done)"; export USB_DRIVES; \
 	r R1 "usb-storage,drive=super,port=1 usb-storage,drive=high,port=5 usb-storage,drive=high2,port=6 usb-hub,port=7 usb-storage,drive=full,port=7.1 usb-storage,drive=fifth,port=7.2" \
