@@ -378,3 +378,28 @@ Written with the P5b code, before its mutants run. Each point changes or makes p
     - U8 (a per-sweep cap of 32): red on RE (b), `sat_acts_ok=0`.
     - U9 (walk anchored on `current_thread`): red on RF phase 2. `aborted=8` and `[apfreeze]`: the first held zombie wedged its CPU in the tick, as §5.3 predicted.
     - U5 (no same-wait re-checks) and U7 (deadline read before state, no acquire) **survived**. Both were stated possibly not gated before the code (§8). They are recorded as **not gated**.
+
+## Amendment 4 (2026-12-23): the waiters of RE (b), (d) and (f) exist before their deadline is set
+
+A change to the torture test only. The shipped kernel does not contain this code (`RCU_TORTURE=1` builds only).
+
+**What failed.** `flag-gates (smoke-rcu)` in run [51365252379](https://github.com/prady4the4bady/Prady4OS/actions/runs/51365252379) (job 158700799821), on a branch that changes only the virtio-blk scheduler:
+
+```
+PRADYOS_RCU_E ... rq_contended_ok=0 aborted=6
+[rcu] E2 f_armed=0 f_fin=64 f_live=0 spawn_fail=0 ring_base=14 settle_max=2
+```
+
+All 64 waiters of (f) finished and none was ever armed: each found its deadline already past when it first ran (`late_start`). The arm gave up in its setup. It says nothing about the sweep.
+
+**Why.** The arm sets one deadline, 60 ticks ahead, and then creates its 64 threads. Creating them, and giving each its first turn on one CPU that three other threads keep busy, has to fit into those 60 ticks. On a slow or stalled runner it does not. (b) does the same with 80 threads and 60 ticks, (d) with 33 threads and 40 ticks.
+
+**Decision.**
+
+1. A waiter of these three arms first reports that it is ready and then waits, yielding, for its deadline to be published.
+2. The controller creates all of them, waits until every one is ready (at most `RCU_T_SETTLE` ticks), and only then publishes one deadline for all: 60, 40 and 60 ticks ahead, as before.
+3. If one of them never becomes ready, the controller publishes a deadline that is already past. All of them end, and the arm aborts as before.
+
+Every asserted field and every bound stays as it is. A waiter that starts its wait after the deadline still fails the setup. The order in which (d) creates its threads stays (point 10 of Amendment 3).
+
+**Mutants.** U8 (a per-sweep cap of 32) is the one mutant that is red on a changed arm (RE (b) `sat_acts_ok=0`). It runs again in CI on this change. U4, U6 and U9 are red on RD and RF, which do not change. The old order itself was red in the run above.
