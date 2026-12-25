@@ -414,12 +414,8 @@ extern const unsigned char rootmounttest_elf[];      /* fs: per-process root-mou
 extern const unsigned char rootmounttest_elf_end[];
 extern const unsigned char benchtest_elf[];            /* perf: RDTSC benchmark (DDR-870) */
 extern const unsigned char benchtest_elf_end[];
-extern const unsigned char renametest_elf[];          /* fs: SFS rename probe (DDR-962) */
-extern const unsigned char renametest_elf_end[];
 extern const unsigned char fsrmtest_elf[];            /* fs: ring-3 file lifecycle probe (DDR-744) */
 extern const unsigned char fsrmtest_elf_end[];
-extern const unsigned char fat32mctest_elf[];         /* DDR-973: FAT32 multi-cluster read probe */
-extern const unsigned char fat32mctest_elf_end[];
 extern const unsigned char nethammer_elf[];           /* DDR-990: two-CPU connect/close hammer */
 extern const unsigned char nethammer_elf_end[];
 int ps2kbd_selftest(void);                           /* DDR-993 §3: paired-modifier kernel arm */
@@ -433,35 +429,15 @@ static void yieldstall_waiter_thread(void *arg) {
     kputs("PRADYOS_YIELDSTALL_WAITER_DONE\r\n");
     sched_exit(0);
 }
-extern const unsigned char modkeystest_elf[];         /* DDR-991: modifier / extended-key probe */
-extern const unsigned char modkeystest_elf_end[];
 extern const unsigned char egressaudittest_elf[];     /* DDR-801: per-destination egress audit */
 extern const unsigned char egressaudittest_elf_end[];
 extern const unsigned char sovegresstest_elf[];       /* DDR-800: sovereign-egress audit */
 extern const unsigned char sovegresstest_elf_end[];
-extern const unsigned char lockboxtest_elf[];         /* DDR-812: metric lockbox */
-extern const unsigned char lockboxtest_elf_end[];
-extern const unsigned char coderewritetest_elf[];     /* DDR-842: code-rewrite gate */
-extern const unsigned char coderewritetest_elf_end[];
 extern const unsigned char invarianttest_elf[];       /* DDR-844: S1-S8 attack gate */
 extern const unsigned char invarianttest_elf_end[];
-extern const unsigned char actiondagtest_elf[];       /* DDR-839: DAG action queue */
-extern const unsigned char actiondagtest_elf_end[];
-extern const unsigned char actionreadtest_elf[];      /* DDR-1015: 3C ACTION_READ_FILE */
-extern const unsigned char actionreadtest_elf_end[];
-extern const unsigned char actiondeltest_elf[];       /* DDR-1016: 3C ACTION_DELETE_FILE */
-extern const unsigned char actiondeltest_elf_end[];
-extern const unsigned char mprotecttest_elf[];        /* DDR-1031: SYS_MPROTECT */
-extern const unsigned char mprotecttest_elf_end[];
-extern const unsigned char killblocktest_elf[];       /* DDR-1090: SIGKILL vs wait */
-extern const unsigned char killblocktest_elf_end[];
-extern const unsigned char sigsemtest_elf[];          /* DDR-1174: signal semantics */
-extern const unsigned char sigsemtest_elf_end[];
 extern const unsigned char threadtest_elf[], threadtest_elf_end[];   /* DDR-1181 */
 extern const unsigned char schedtest_elf[], schedtest_elf_end[];     /* DDR-1188 P1 */
 extern const unsigned char schedagt_elf[], schedagt_elf_end[];       /* DDR-1188 A4 arm H */
-extern const unsigned char accmodetest_elf[], accmodetest_elf_end[]; /* DDR-1182 */
-extern const unsigned char disktest_elf[], disktest_elf_end[];   /* DDR-1143 sec.10.8 */
 extern const unsigned char domcaptest_elf[], domcaptest_elf_end[]; /* DDR-1149 */
 extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 */
 extern const unsigned char swaptest_elf[], swaptest_elf_end[];     /* DDR-1190 A1.11 */
@@ -469,41 +445,13 @@ extern const unsigned char memtest_elf[], memtest_elf_end[];       /* DDR-1190 A
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
-extern const unsigned char argvtest_elf[];            /* DDR-1032: execve argv/envp */
-extern const unsigned char argvtest_elf_end[];
-extern const unsigned char ipctest_elf[];             /* DDR-1033: ring-3 IPC door */
-extern const unsigned char ipctest_elf_end[];
 void exec_grant(struct tcb *t);                       /* DDR-1034: sys_experiment.c */
-extern const unsigned char polltest_elf[];            /* DDR-1037: POSIX poll() */
-extern const unsigned char polltest_elf_end[];
-extern const unsigned char exptest_elf[];             /* DDR-1034: bounded executor */
-extern const unsigned char exptest_elf_end[];
-extern const unsigned char actionspawntest_elf[];     /* DDR-1017: 3C ACTION_SPAWN_PROCESS */
-extern const unsigned char actionspawntest_elf_end[];
-extern const unsigned char actionquerytest_elf[];     /* DDR-1018: 3C ACTION_QUERY_MEMORY */
-extern const unsigned char actionquerytest_elf_end[];
-extern const unsigned char actionhypotest_elf[];      /* DDR-1020: 3C HYPO + GENOME */
-extern const unsigned char actionhypotest_elf_end[];
-extern const unsigned char actionexptest_elf[];       /* DDR-1083: 3C RUN_EXPERIMENT */
-extern const unsigned char actionexptest_elf_end[];
-extern const unsigned char actionipctest_elf[];       /* DDR-1084: 3C SEND_IPC */
-extern const unsigned char actionipctest_elf_end[];
 extern const unsigned char spawndepthtest_elf[];      /* DDR-838: spawn-depth cap */
 extern const unsigned char spawndepthtest_elf_end[];
-extern const unsigned char ckpttest_elf[];            /* DDR-837: checkpoint/resume */
-extern const unsigned char ckpttest_elf_end[];
-extern const unsigned char killagenttest_elf[];       /* DDR-1159: SYS_KILL_AGENT gate */
-extern const unsigned char killagenttest_elf_end[];
 extern const unsigned char agentmemtest_elf[];        /* DDR-836: agent memory */
 extern const unsigned char agentmemtest_elf_end[];
 extern const unsigned char vaulttest_elf[];           /* DDR-834: credential vault */
 extern const unsigned char vaulttest_elf_end[];
-extern const unsigned char sigpipetest_elf[];         /* DDR-805: SIGPIPE probe */
-extern const unsigned char sigpipetest_elf_end[];
-extern const unsigned char budgettest_elf[];          /* DDR-1170: per-task budgets */
-extern const unsigned char budgettest_elf_end[];
-extern const unsigned char rbtest_elf[];              /* DDR-1171: rollback on rejection */
-extern const unsigned char rbtest_elf_end[];
 extern const unsigned char rtcmonotest_elf[];         /* DDR-796: SYS_CLOCK monotonicity */
 extern const unsigned char rtcmonotest_elf_end[];
 extern const unsigned char metrictest_elf[];          /* F#68/DDR-795: metric-region probe */
@@ -2597,9 +2545,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     /* AFTER part_selftest, so the list holds every device class
                      * (virtio, ramdisk, part, trace). Waited on by pid, not by
                      * THREAD_ZOMBIE (DDR-967): the reaper may free the TCB. */
-                    struct tcb *dk = 0;
-                    uint64_t dklen = (uint64_t)((uintptr_t)disktest_elf_end - (uintptr_t)disktest_elf);
-                    if (elf_load((void *)(uintptr_t)disktest_elf, dklen, "DISK", &dk) == ELF_OK && dk) {
+                    struct tcb *dk = probe_spawn("disktest", "DISK");
+                    if (dk) {
                         uint32_t dkpid = dk->pid;
                         sched_unblock(dk);
                         kputs("[user] ELF loaded (embedded); disk-list probe spawned\r\n");
@@ -2700,9 +2647,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     } else {
                         kputs("PRADYOS_MODKEYS_PAIR_OK\r\n");
                     }
-                    uint64_t mklen = (uint64_t)((uintptr_t)modkeystest_elf_end - (uintptr_t)modkeystest_elf);
-                    if (elf_load((void *)(uintptr_t)modkeystest_elf, mklen,
-                                 "MODKEYS", &mk) == ELF_OK && mk) {
+                    mk = probe_spawn("modkeystest", "MODKEYS");
+                    if (mk) {
                         sched_unblock(mk);
                         kputs("[user] ELF loaded (embedded); modkeys probe spawned\r\n");
                     }
@@ -2809,10 +2755,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     }
                 }
                 if (probe_enabled("lockbox")) {
-                    struct tcb *lb = 0;
-                    uint64_t lblen = (uint64_t)((uintptr_t)lockboxtest_elf_end - (uintptr_t)lockboxtest_elf);
-                    if (elf_load((void *)(uintptr_t)lockboxtest_elf, lblen,
-                                 "LOCKBOX", &lb) == ELF_OK && lb) {
+                    struct tcb *lb = probe_spawn("lockboxtest", "LOCKBOX");
+                    if (lb) {
                         lb->is_sovereign = 1;
                         sched_unblock(lb);
                         kputs("[user] ELF loaded (embedded); lockbox probe spawned\r\n");
@@ -2840,19 +2784,22 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 /* DDR-842 item 6: FOUR roles. The capability split IS the
                  * feature, and no single privilege level can test it. */
                 if (probe_enabled("coderewrite")) {
-                    uint64_t l = (uint64_t)((uintptr_t)coderewritetest_elf_end - (uintptr_t)coderewritetest_elf);
                     struct tcb *ag = 0, *ap = 0, *so = 0, *rw = 0;
-                    if (elf_load((void *)(uintptr_t)coderewritetest_elf, l, "CRW_AG", &ag) == ELF_OK && ag) {
+                    ag = probe_spawn("coderewritetest", "CRW_AG");
+                    if (ag) {
                         ag->is_agent = 1; ag->is_memory = 1; sched_unblock(ag);
                     } else { kputs("[user] CRW agent elf_load FAILED\r\n"); }
-                    if (elf_load((void *)(uintptr_t)coderewritetest_elf, l, "CRW_AP", &ap) == ELF_OK && ap) {
+                    ap = probe_spawn("coderewritetest", "CRW_AP");
+                    if (ap) {
                         ap->is_sovereign = 1; ap->is_rewrite = 1; ap->is_memory = 1; sched_unblock(ap);
                     } else { kputs("[user] CRW approver elf_load FAILED\r\n"); }
-                    if (elf_load((void *)(uintptr_t)coderewritetest_elf, l, "CRW_SO", &so) == ELF_OK && so) {
+                    so = probe_spawn("coderewritetest", "CRW_SO");
+                    if (so) {
                         so->is_sovereign = 1; so->is_memory = 1;   /* NO is_rewrite */
                         sched_unblock(so);
                     } else { kputs("[user] CRW sovonly elf_load FAILED\r\n"); }
-                    if (elf_load((void *)(uintptr_t)coderewritetest_elf, l, "CRW_RW", &rw) == ELF_OK && rw) {
+                    rw = probe_spawn("coderewritetest", "CRW_RW");
+                    if (rw) {
                         rw->is_rewrite = 1;                        /* NO is_sovereign */
                         sched_unblock(rw);
                     } else { kputs("[user] CRW rwonly elf_load FAILED\r\n"); }
@@ -2875,10 +2822,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * drive this gate alone. Both hold CAP_MEMORY to rendezvous on
                  * the action ids. */
                 if (probe_enabled("actiondag")) {
-                    uint64_t dlen = (uint64_t)((uintptr_t)actiondagtest_elf_end - (uintptr_t)actiondagtest_elf);
                     struct tcb *d_ag = 0, *d_sov = 0;
-                    if (elf_load((void *)(uintptr_t)actiondagtest_elf, dlen,
-                                 "DAG_A", &d_ag) == ELF_OK && d_ag) {
+                    d_ag = probe_spawn("actiondagtest", "DAG_A");
+                    if (d_ag) {
                         d_ag->is_agent = 1;
                         d_ag->is_memory = 1;
                         sched_unblock(d_ag);
@@ -2886,8 +2832,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     } else {
                         kputs("[user] ACTIONDAG agent elf_load FAILED\r\n");
                     }
-                    if (elf_load((void *)(uintptr_t)actiondagtest_elf, dlen,
-                                 "DAG_S", &d_sov) == ELF_OK && d_sov) {
+                    d_sov = probe_spawn("actiondagtest", "DAG_S");
+                    if (d_sov) {
                         d_sov->is_sovereign = 1;
                         d_sov->is_memory = 1;
                         sched_unblock(d_sov);
@@ -2920,25 +2866,24 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * deliberately NOT an agent: agents are capped at 60 syscalls/s
                  * and its yield loop would be killed at 137 mid-gate. */
                 if (probe_enabled("ckpt")) {
-                    uint64_t clen = (uint64_t)((uintptr_t)ckpttest_elf_end - (uintptr_t)ckpttest_elf);
                     struct tcb *c_ctl = 0, *c_tgt = 0, *c_deny = 0;
-                    if (elf_load((void *)(uintptr_t)ckpttest_elf, clen,
-                                 "CKPT_T", &c_tgt) == ELF_OK && c_tgt) {
+                    c_tgt = probe_spawn("ckpttest", "CKPT_T");
+                    if (c_tgt) {
                         sched_unblock(c_tgt);
                         kputs("[user] checkpoint target spawned\r\n");
                     } else {
                         kputs("[user] CKPT target elf_load FAILED\r\n");
                     }
-                    if (elf_load((void *)(uintptr_t)ckpttest_elf, clen,
-                                 "CKPT_C", &c_ctl) == ELF_OK && c_ctl) {
+                    c_ctl = probe_spawn("ckpttest", "CKPT_C");
+                    if (c_ctl) {
                         c_ctl->is_sovereign = 1;
                         sched_unblock(c_ctl);
                         kputs("[user] checkpoint controller spawned\r\n");
                     } else {
                         kputs("[user] CKPT controller elf_load FAILED\r\n");
                     }
-                    if (elf_load((void *)(uintptr_t)ckpttest_elf, clen,
-                                 "CKPT_D", &c_deny) == ELF_OK && c_deny) {
+                    c_deny = probe_spawn("ckpttest", "CKPT_D");
+                    if (c_deny) {
                         c_deny->is_agent = 1;
                         sched_unblock(c_deny);
                         kputs("[user] checkpoint deny probe spawned\r\n");
@@ -2952,17 +2897,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * (agents are capped at 60 syscalls/s and its yield loop would be
                  * killed at 137 mid-gate) and NOT sovereign (it must be denied). */
                 if (probe_enabled("killagent")) {
-                    uint64_t kalen = (uint64_t)((uintptr_t)killagenttest_elf_end - (uintptr_t)killagenttest_elf);
                     struct tcb *ka_ctl = 0, *ka_tgt = 0;
-                    if (elf_load((void *)(uintptr_t)killagenttest_elf, kalen,
-                                 "KA_T", &ka_tgt) == ELF_OK && ka_tgt) {
+                    ka_tgt = probe_spawn("killagenttest", "KA_T");
+                    if (ka_tgt) {
                         sched_unblock(ka_tgt);
                         kputs("[user] killagent target spawned\r\n");
                     } else {
                         kputs("[user] KILLAGENT target elf_load FAILED\r\n");
                     }
-                    if (elf_load((void *)(uintptr_t)killagenttest_elf, kalen,
-                                 "KA_C", &ka_ctl) == ELF_OK && ka_ctl) {
+                    ka_ctl = probe_spawn("killagenttest", "KA_C");
+                    if (ka_ctl) {
                         ka_ctl->is_sovereign = 1;
                         sched_unblock(ka_ctl);
                         kputs("[user] killagent controller spawned\r\n");
@@ -3118,10 +3062,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     }
                 }
                 if (probe_enabled("sigpipe")) {
-                    struct tcb *sp = 0;
-                    uint64_t splen = (uint64_t)((uintptr_t)sigpipetest_elf_end - (uintptr_t)sigpipetest_elf);
-                    if (elf_load((void *)(uintptr_t)sigpipetest_elf, splen,
-                                 "SIGPIPE", &sp) == ELF_OK && sp) {
+                    struct tcb *sp = probe_spawn("sigpipetest", "SIGPIPE");
+                    if (sp) {
                         sched_unblock(sp);
                         kputs("[user] ELF loaded (embedded); SIGPIPE probe spawned\r\n");
                     }
@@ -3148,10 +3090,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     /* DDR-1170: a SOVEREIGN launcher, because SYS_SPAWN_TASK is
                      * sovereign-only. It spawns the four budgeted agent tasks and
                      * reads every verdict back out of the kernel audit log. */
-                    struct tcb *bp = 0;
-                    uint64_t blen = (uint64_t)((uintptr_t)budgettest_elf_end - (uintptr_t)budgettest_elf);
-                    if (elf_load((void *)(uintptr_t)budgettest_elf, blen,
-                                 "BUDGET", &bp) == ELF_OK && bp) {
+                    struct tcb *bp = probe_spawn("budgettest", "BUDGET");
+                    if (bp) {
                         bp->is_sovereign = 1;
                         sched_unblock(bp);
                         kputs("[user] ELF loaded (embedded); task-budget probe spawned\r\n");
@@ -3160,10 +3100,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 if (probe_enabled("rollback")) {
                     /* DDR-1171: sovereign, because SYS_SPAWN_TASK and
                      * SYS_REJECT_ACTION are sovereign-only. */
-                    struct tcb *rp = 0;
-                    uint64_t rlen = (uint64_t)((uintptr_t)rbtest_elf_end - (uintptr_t)rbtest_elf);
-                    if (elf_load((void *)(uintptr_t)rbtest_elf, rlen,
-                                 "RBTEST", &rp) == ELF_OK && rp) {
+                    struct tcb *rp = probe_spawn("rbtest", "RBTEST");
+                    if (rp) {
                         rp->is_sovereign = 1;
                         sched_unblock(rp);
                         kputs("[user] ELF loaded (embedded); rollback probe spawned\r\n");
@@ -3293,14 +3231,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * uses the raw elf_load path, so the assignment and the unblock
                  * are separate statements and the order is the whole point. */
                 if (probe_enabled("fat32mc")) {
-                    struct tcb *fm = 0;
                     /* DDR-970: cast to uintptr_t first -- two distinct linker
                      * symbols, so subtracting them as pointers is undefined
                      * (C11 6.5.6). */
-                    uint64_t fmlen = (uint64_t)(uintptr_t)fat32mctest_elf_end -
-                                     (uint64_t)(uintptr_t)fat32mctest_elf;
-                    if (elf_load((void *)(uintptr_t)fat32mctest_elf, fmlen,
-                                 "FAT32MC", &fm) == ELF_OK && fm) {
+                    struct tcb *fm = probe_spawn("fat32mctest", "FAT32MC");
+                    if (fm) {
                         fm->root_mnt = mnt;           /* FAT root before unblock */
                         sched_unblock(fm);
                         kputs("[user] ELF loaded (embedded); FAT-rooted multi-cluster probe spawned\r\n");
@@ -3322,11 +3257,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * force-pending types, whose gates must assert PENDING instead
                  * (DDR-1013 §2.1). */
                 if (probe_enabled("actionread")) {
-                    struct tcb *ar = 0;
-                    uint64_t arlen = (uint64_t)(uintptr_t)actionreadtest_elf_end -
-                                     (uint64_t)(uintptr_t)actionreadtest_elf;
-                    if (elf_load((void *)(uintptr_t)actionreadtest_elf, arlen,
-                                 "ACTIONREAD", &ar) == ELF_OK && ar) {
+                    struct tcb *ar = probe_spawn("actionreadtest", "ACTIONREAD");
+                    if (ar) {
                         ar->is_agent = 1;
                         ar->root_mnt = mnt;           /* FAT root before unblock */
                         sched_unblock(ar);
@@ -3351,11 +3283,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * PENDING even in sovereign mode (DDR-842 S4), so the gate
                  * asserts the verdict never arrives and the file survives. */
                 if (probe_enabled("actiondel")) {
-                    struct tcb *ad = 0;
-                    uint64_t adlen = (uint64_t)(uintptr_t)actiondeltest_elf_end -
-                                     (uint64_t)(uintptr_t)actiondeltest_elf;
-                    if (elf_load((void *)(uintptr_t)actiondeltest_elf, adlen,
-                                 "ACTIONDEL", &ad) == ELF_OK && ad) {
+                    struct tcb *ad = probe_spawn("actiondeltest", "ACTIONDEL");
+                    if (ad) {
                         ad->is_agent  = 1;
                         ad->root_mnt  = smnt;         /* SFS root before unblock */
                         smnt_pid[3]   = ad->pid;      /* DDR-967 */
@@ -3423,11 +3352,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     }
                 }
                 if (probe_enabled("mprotect")) {
-                    struct tcb *mp = 0;
-                    uint64_t mplen = (uint64_t)(uintptr_t)mprotecttest_elf_end -
-                                     (uint64_t)(uintptr_t)mprotecttest_elf;
-                    if (elf_load((void *)(uintptr_t)mprotecttest_elf, mplen,
-                                 "MPROTECT", &mp) == ELF_OK && mp) {
+                    struct tcb *mp = probe_spawn("mprotecttest", "MPROTECT");
+                    if (mp) {
                         sched_unblock(mp);
                         kputs("[user] SYS_MPROTECT probe spawned\r\n");
                     } else {
@@ -3440,11 +3366,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * would be irrelevant (the probe spends no syscalls in its
                  * spins) but the surface under test is plain POSIX. */
                 if (probe_enabled("killblock")) {
-                    struct tcb *kb = 0;
-                    uint64_t kblen = (uint64_t)(uintptr_t)killblocktest_elf_end -
-                                     (uint64_t)(uintptr_t)killblocktest_elf;
-                    if (elf_load((void *)(uintptr_t)killblocktest_elf, kblen,
-                                 "KILLBLOCK", &kb) == ELF_OK && kb) {
+                    struct tcb *kb = probe_spawn("killblocktest", "KILLBLOCK");
+                    if (kb) {
                         sched_unblock(kb);
                         kputs("[user] KILLBLOCK probe spawned\r\n");
                     } else {
@@ -3454,11 +3377,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 /* DDR-1174 (C1.1): POSIX signal semantics. FAT-rooted, pipes
                  * only, not an agent. */
                 if (probe_enabled("sigsem")) {
-                    struct tcb *ss = 0;
-                    uint64_t sslen = (uint64_t)(uintptr_t)sigsemtest_elf_end -
-                                     (uint64_t)(uintptr_t)sigsemtest_elf;
-                    if (elf_load((void *)(uintptr_t)sigsemtest_elf, sslen,
-                                 "SIGSEM", &ss) == ELF_OK && ss) {
+                    struct tcb *ss = probe_spawn("sigsemtest", "SIGSEM");
+                    if (ss) {
                         sched_unblock(ss);
                         kputs("[user] SIGSEM probe spawned\r\n");
                     } else {
@@ -3495,11 +3415,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     }
                 }
                 if (probe_enabled("argv")) {
-                    struct tcb *av = 0;
-                    uint64_t avlen = (uint64_t)(uintptr_t)argvtest_elf_end -
-                                     (uint64_t)(uintptr_t)argvtest_elf;
-                    if (elf_load((void *)(uintptr_t)argvtest_elf, avlen,
-                                 "ARGVTEST", &av) == ELF_OK && av) {
+                    struct tcb *av = probe_spawn("argvtest", "ARGVTEST");
+                    if (av) {
                         sched_unblock(av);
                         kputs("[user] execve argv/envp probe spawned\r\n");
                     } else {
@@ -3512,18 +3429,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * the gate could be hardcoded open and still pass. The second
                  * spawn is deliberately NOT granted. */
                 if (probe_enabled("ipc")) {
-                    uint64_t iplen = (uint64_t)(uintptr_t)ipctest_elf_end -
-                                     (uint64_t)(uintptr_t)ipctest_elf;
                     struct tcb *ig = 0, *ing = 0;
-                    if (elf_load((void *)(uintptr_t)ipctest_elf, iplen,
-                                 "IPCGRANT", &ig) == ELF_OK && ig) {
+                    ig = probe_spawn("ipctest", "IPCGRANT");
+                    if (ig) {
                         ipc_grant(ig);                 /* the door, kernel-side only */
                         sched_unblock(ig);
                     } else {
                         kputs("[user] IPC granted probe FAILED to load\r\n");
                     }
-                    if (elf_load((void *)(uintptr_t)ipctest_elf, iplen,
-                                 "IPCDENY", &ing) == ELF_OK && ing) {
+                    ing = probe_spawn("ipctest", "IPCDENY");
+                    if (ing) {
                         /* THE DENY PROCESS HOLDS THE CAPABILITY AND NOT THE
                          * FLAG, and that is the whole point of this arm.
                          *
@@ -3550,11 +3465,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                      * it. Same probe key, so the arms land on smoke-sendipc and
                      * no new gate is created (DDR-1039's reasoning). It uses
                      * endpoint slots 4 and 5; ipctest uses slot 2. */
-                    struct tcb *ia = 0;
-                    uint64_t ialen = (uint64_t)(uintptr_t)actionipctest_elf_end -
-                                     (uint64_t)(uintptr_t)actionipctest_elf;
-                    if (elf_load((void *)(uintptr_t)actionipctest_elf, ialen,
-                                 "ACTIONIPC", &ia) == ELF_OK && ia) {
+                    struct tcb *ia = probe_spawn("actionipctest", "ACTIONIPC");
+                    if (ia) {
                         ia->is_agent = 1;              /* authority to PROPOSE */
                         ipc_grant(ia);                 /* authority to SEND */
                         sched_unblock(ia);
@@ -3567,18 +3479,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * the same reason and with the same fixture shape. is_exec is
                  * PER-PROCESS, so one process cannot exercise both paths. */
                 if (probe_enabled("exp")) {
-                    uint64_t xplen = (uint64_t)(uintptr_t)exptest_elf_end -
-                                     (uint64_t)(uintptr_t)exptest_elf;
                     struct tcb *xg = 0, *xng = 0;
-                    if (elf_load((void *)(uintptr_t)exptest_elf, xplen,
-                                 "EXPGRANT", &xg) == ELF_OK && xg) {
+                    xg = probe_spawn("exptest", "EXPGRANT");
+                    if (xg) {
                         exec_grant(xg);                /* the door, kernel-side only */
                         sched_unblock(xg);
                     } else {
                         kputs("[user] EXP granted probe FAILED to load\r\n");
                     }
-                    if (elf_load((void *)(uintptr_t)exptest_elf, xplen,
-                                 "EXPDENY", &xng) == ELF_OK && xng) {
+                    xng = probe_spawn("exptest", "EXPDENY");
+                    if (xng) {
                         /* HOLDS THE CAPABILITY, LACKS ONLY THE DOOR -- built
                          * this way from the start because DDR-1033 measured the
                          * alternative: with neither, cap_authorize refuses the
@@ -3599,11 +3509,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                      * door, so neither could carry this. It is spawned under the
                      * same probe key so its arms land on smoke-runexp and no new
                      * gate is created (DDR-1039's reasoning). */
-                    struct tcb *xa = 0;
-                    uint64_t xalen = (uint64_t)(uintptr_t)actionexptest_elf_end -
-                                     (uint64_t)(uintptr_t)actionexptest_elf;
-                    if (elf_load((void *)(uintptr_t)actionexptest_elf, xalen,
-                                 "ACTIONEXP", &xa) == ELF_OK && xa) {
+                    struct tcb *xa = probe_spawn("actionexptest", "ACTIONEXP");
+                    if (xa) {
                         xa->is_agent = 1;              /* authority to PROPOSE */
                         exec_grant(xa);                /* authority to RUN */
                         sched_unblock(xa);
@@ -3958,11 +3865,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * there is no per-process door here, so a second un-granted
                  * spawn would exercise nothing. */
                 if (probe_enabled("poll")) {
-                    uint64_t plen = (uint64_t)(uintptr_t)polltest_elf_end -
-                                    (uint64_t)(uintptr_t)polltest_elf;
-                    struct tcb *pp = 0;
-                    if (elf_load((void *)(uintptr_t)polltest_elf, plen,
-                                 "POLLTEST", &pp) == ELF_OK && pp) {
+                    struct tcb *pp = probe_spawn("polltest", "POLLTEST");
+                    if (pp) {
                         sched_unblock(pp);
                         kputs("[user] poll probe spawned\r\n");
                     } else {
@@ -3981,11 +3885,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * evidence rather than a tautology. The child exits immediately,
                  * so nothing outlives the probe. */
                 if (probe_enabled("actionspawn")) {
-                    struct tcb *as = 0;
-                    uint64_t aslen = (uint64_t)(uintptr_t)actionspawntest_elf_end -
-                                     (uint64_t)(uintptr_t)actionspawntest_elf;
-                    if (elf_load((void *)(uintptr_t)actionspawntest_elf, aslen,
-                                 "ACTIONSPAWN", &as) == ELF_OK && as) {
+                    struct tcb *as = probe_spawn("actionspawntest", "ACTIONSPAWN");
+                    if (as) {
                         as->is_agent = 1;
                         as->root_mnt = mnt;           /* FAT root before unblock */
                         sched_unblock(as);
@@ -4004,11 +3905,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * check, and then the gate would say nothing about an ordinary
                  * agent's authority, which is the whole subject. */
                 if (probe_enabled("actionquery")) {
-                    struct tcb *aq = 0;
-                    uint64_t aqlen = (uint64_t)(uintptr_t)actionquerytest_elf_end -
-                                     (uint64_t)(uintptr_t)actionquerytest_elf;
-                    if (elf_load((void *)(uintptr_t)actionquerytest_elf, aqlen,
-                                 "ACTIONQUERY", &aq) == ELF_OK && aq) {
+                    struct tcb *aq = probe_spawn("actionquerytest", "ACTIONQUERY");
+                    if (aq) {
                         aq->is_agent  = 1;
                         aq->is_memory = 1;            /* CAP_MEMORY, DDR-836 */
                         aq->root_mnt  = mnt;
@@ -4024,11 +3922,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * (DDR-967) rather than pulling the root out mid-write and
                  * making a teardown race read as a policy failure. */
                 if (probe_enabled("actionhypo")) {
-                    struct tcb *ah = 0;
-                    uint64_t ahlen = (uint64_t)(uintptr_t)actionhypotest_elf_end -
-                                     (uint64_t)(uintptr_t)actionhypotest_elf;
-                    if (elf_load((void *)(uintptr_t)actionhypotest_elf, ahlen,
-                                 "ACTIONHYPO", &ah) == ELF_OK && ah) {
+                    struct tcb *ah = probe_spawn("actionhypotest", "ACTIONHYPO");
+                    if (ah) {
                         ah->is_agent = 1;
                         ah->root_mnt = smnt;          /* SFS root before unblock */
                         smnt_pid[4]  = ah->pid;       /* DDR-967 */
@@ -4184,10 +4079,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * reasons as the ftruncate probe above: it creates files on the
                  * writable root, so the umount below must wait for it. */
                 if (probe_enabled("accmode")) {
-                    struct tcb *am = 0;
-                    uint64_t alen = (uint64_t)((uintptr_t)accmodetest_elf_end - (uintptr_t)accmodetest_elf);
-                    if (elf_load((void *)(uintptr_t)accmodetest_elf, alen,
-                                 "ACCMODETEST", &am) == ELF_OK && am) {
+                    struct tcb *am = probe_spawn("accmodetest", "ACCMODETEST");
+                    if (am) {
                         am->root_mnt = smnt;          /* SFS root before unblock */
                         smnt_pid[5] = am->pid;        /* DDR-967 */
                         sched_unblock(am);
@@ -4204,16 +4097,13 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * files on the shared SFS root, so running it every boot would
                  * leave its droppings in every other gate's log. */
                 if (probe_enabled("rename-sfs")) {
-                    struct tcb *rn = 0;
                     /* DDR-970: cast to uintptr_t first. These are two distinct
                      * linker symbols, so subtracting them as pointers is
                      * undefined (C11 6.5.6). 29 pre-existing sites in this file
                      * share the idiom and are left alone -- see DDR-970 §4 --
                      * but this PR should not add a 30th. */
-                    uint64_t rnlen = (uint64_t)(uintptr_t)renametest_elf_end -
-                                     (uint64_t)(uintptr_t)renametest_elf;
-                    if (elf_load((void *)(uintptr_t)renametest_elf, rnlen,
-                                 "RENAMETEST", &rn) == ELF_OK && rn) {
+                    struct tcb *rn = probe_spawn("renametest", "RENAMETEST");
+                    if (rn) {
                         rn->root_mnt = smnt;          /* SFS root before unblock */
                         smnt_pid[2] = rn->pid;        /* DDR-967 */
                         sched_unblock(rn);

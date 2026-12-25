@@ -10401,3 +10401,9 @@ QEMU (TCG) only, not verified on real hardware.
 - **Local result** (QEMU only, not verified on real hardware): both boots green. 12 threads, 1152 commands, all finished by the interrupt, 8 slots in use at once. On a disk slowed to one request a second a reader waited 98 ticks and used 0 ticks of the CPU; three of eight readers gave up after 5 s, all three late answers were caught, no page was touched.
 - **Limits:** no priorities as in virtio-blk; no controller reset, so an answer that never comes costs its slot until the next boot; large reads now take more commands, speed not measured.
 - **Size:** default `kernel.bin` 1,861,656 B, 0 warnings. Mutants NV1 to NV10: not run yet.
+
+## 2026-12-25 — DDR-1215 Amendment 5: probe pack batch 4
+
+- **What:** 27 more test programs load from the probe pack instead of the kernel image. The pack now holds 78 programs. Only the loading call changes at each launch site.
+- **Size:** default `kernel.bin` 1,656,856 B, 204,800 B less, 0 warnings. QEMU only, not verified on real hardware.
+- **Gates:** each program's own gate, and `smoke-probepack` with the new count.
