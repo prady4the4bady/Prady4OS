@@ -266,6 +266,7 @@
 8	smoke-usbstorage	240	strict
 4	smoke-netns	120	strict
 0	smoke-dmount	60	strict
+4	smoke-cowpages	60	strict
 0	smoke-harden	120	strict
 1	smoke-ownerdisk	240	strict
 5	smoke-userns	120	strict

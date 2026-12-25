@@ -210,8 +210,12 @@ int main(int argc, char **argv) {
     /* DDR-1171: rollback tasks, reached only through sovereign SYS_SPAWN_TASK.
      * Both create /RBN<pid>.TXT and park a force-pending DELETE_FILE for the
      * probe to reject. rb-work also tries the two effects a rollback task must
-     * be refused (unlink, a write to an existing file); rb-ctl does not, since
-     * as an ordinary task those would really destroy the probe's fixture. */
+     * be refused (unlink, a write to an existing file), to change its ids, with
+     * which the undo could no longer remove the file (DDR-1222 A7), and to change
+     * its view or take an id range, in which the undo could find another file or
+     * not remove this one (DDR-1225 §9.3, §11.2); rb-ctl does not, since as an
+     * ordinary task those would really destroy the probe's
+     * fixture. */
     if (strcmp(task, "rb-work") == 0 || strcmp(task, "rb-ctl") == 0) {
         int work = (task[3] == 'w');
         long pid = nsi(2 /* SYS_GETPID */, 0, 0, 0);
@@ -223,15 +227,21 @@ int main(int argc, char **argv) {
         long fd = nsi(SYS_OPEN, (long)p, 0x40 /* O_CREAT */ | 1, 0);
         long cw = (fd >= 0) ? nsi(SYS_WRITE, fd, (long)"rollback-new", 12) : fd;
         if (fd >= 0) nsi(SYS_CLOSE, fd, 0, 0);
-        long u = 0, ww = 0;
+        long u = 0, ww = 0, ids = 0, view = 0, range = 0;
         if (work) {
             u = nsi(68 /* SYS_UNLINK */, (long)"/RBOLD.TXT", 0, 0);
             long o = nsi(SYS_OPEN, (long)"/RBOLD.TXT", 1, 0);
             ww = (o >= 0) ? nsi(SYS_WRITE, o, (long)"x", 1) : o;
             if (o >= 0) nsi(SYS_CLOSE, o, 0, 0);
+            ids += nsi(143 /* SYS_SETGROUPS */, 0, 0, 0) == -1;
+            ids += nsi(141 /* SYS_SETRESGID */, 1000, 1000, 1000) == -1;
+            ids += nsi(140 /* SYS_SETRESUID */, 1000, 1000, 1000) == -1;
+            view = nsi(149 /* SYS_MOUNTNS */, (long)"/DOCS", 0, 0);
+            range = nsi(150 /* SYS_USERMAP */, 100000, 1000, 0);
         }
         if (work)
-            printf("PRADYOS_RBTASK task=rb-work create=%ld unlink=%ld wexist=%ld\n", cw, u, ww);
+            printf("PRADYOS_RBTASK task=rb-work create=%ld unlink=%ld wexist=%ld ids=%ld view=%ld range=%ld\n",
+                   cw, u, ww, ids, view, range);
         else
             printf("PRADYOS_RBTASK task=rb-ctl create=%ld\n", cw);
         fflush(stdout);

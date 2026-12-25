@@ -928,7 +928,9 @@ void isr_dispatch(struct regs *r) {
      * below can sleep on the mm lock; every resolver and the trap report use
      * this value. A sleep lets another fault on this CPU overwrite CR2. */
     uint64_t pf_cr2 = (r->vector == 14) ? read_cr2() : 0;
-    if (r->vector == 14 && (r->cs & 3) == 3 && (r->err_code & 0x7) == 0x7 &&
+    /* DDR-1228 D4: 0xF, not 0x7. A reserved bit in the entry (bit 3) is not a
+     * write to a read-only page, and trying that store again would loop. */
+    if (r->vector == 14 && (r->cs & 3) == 3 && (r->err_code & 0xF) == 0x7 &&
         current_thread) {
         uint64_t cr2 = pf_cr2;
         mm_lock(current_thread);

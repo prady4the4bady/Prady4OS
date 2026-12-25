@@ -9714,6 +9714,120 @@ QEMU (TCG) only, not verified on real hardware.
   one on a CPU with several busy threads. QEMU (TCG) only, not verified on real
   hardware.
 
+## 2026-12-23 — DDR-1228: private pages still shared after `fork`
+
+- **Four bugs, all older than this change:**
+  - A system call that writes a result into a page still shared after `fork`
+    returned `-EFAULT`. Only a store by the program itself made the copy.
+  - `mprotect(PROT_READ)` on such a page did not last: the next store made the
+    page writable again.
+  - A thread on another CPU could go on reading the old page after the copy,
+    also when that page had already been freed.
+  - Two threads that stored to the same shared page at the same time: the
+    second one ended the process.
+- **Fix** (`kernel/mm/`): the check before a kernel write makes the copies
+  first, and `copyout` repeats check and copy when another thread's `fork`
+  comes between them; a new page-entry bit remembers what `mprotect` took away;
+  the copy is entered read-only, then every CPU drops the old entry, then the
+  page becomes writable; a store to a page that is already writable is tried
+  again.
+- New gate `smoke-cowpages` (shard 4), arms R, S, T, C, W, V, P, Q, X, G. On
+  the unfixed kernel every arm except the guard X fails: V reads 32 old values
+  in 32 tries, and 37,529 of 37,881 copies fail in G.
+- Mutants CW1 and CW3 to CW7, one for each part of the fix that a test can
+  reach.
+- `kernel.bin` stays at 1,864,272 B; no warnings.
+- Not gated: that `copyout` repeats (CW2 stays green, DDR-1228 §4), two
+  threads at a page while memory runs out, and the ledger's
+  copy under a lock, which does not repeat (DDR-1228 §5). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-25 — DDR-1188 A12: a new thread starts with interrupts off
+
+- **The defect.** A thread that ran for the first time had interrupts on before
+  it had finished the switch it came from. Since A11 (#251) a one-shot timer
+  interrupt there could switch again at once. The thread that had run before
+  was then never marked as off its CPU, and the scheduler could never run it
+  again. In a test it was mostly the kernel's `reaper`. On that CPU next to
+  nothing else ran after that.
+- **Found** through a red `smoke-vfs` on an unpushed branch, and reproduced on
+  `dev/phase1` `5433ecbe`: 15 to 38 of 1,500 thread starts lost a thread.
+- **Fix** (`kernel/proc/sched.c`): the first frame of a new thread has
+  interrupts off. `thread_trampoline` finishes the switch and then turns them
+  on for a kernel thread. A user thread keeps them off until its first `iretq`.
+- New arm C5 in `smoke-schedclass`: 1,000 thread starts while four threads
+  sleep for 1 ms at a time on the same CPU. Mutant FR1 is the kernel before the
+  fix, FR2 leaves interrupts off in kernel threads. FR2 passes C5, so the
+  gate now also forbids the kernel's own line `RCU FAIL` (I37).
+- The first version of C5 looked only at its own threads, and FR1 passed it in
+  CI. Now the kernel counts all lost threads for the arm (`SYS_SCHED_CPU`
+  operation 10, only in the test boot), and the gate requires `lost=0`.
+  The count was operation 9 first, which `smoke-thread` uses as the operation
+  that does not exist, so that gate was red in CI (I38). Ended threads that
+  wait to be freed count as well (I39).
+- C5 also found that a program can start threads faster than ended ones are
+  freed, until the kernel refuses new ones (I36). That is older than this
+  change and gets its own (DDR-1238). C5 sleeps 10 ms after every 4 thread
+  starts to stay clear of it, and reports a refused thread as `refused=1`.
+- `kernel.bin` stays at 1,868,368 B; no warnings.
+- Not gated: three smaller holes in the same instructions, which the same
+  change closes (I28, I32). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1237: long names in directory listings
+
+- **The defect.** The kernel lists `/` and `/DOCS` of the boot disk at every
+  boot, with 16 bytes for each name. A longer name overwrote the kernel's stack.
+  With 200 characters the kernel jumped to `0x746361726168632D`, which is the
+  text `-charact` from the file name. PRADYOS writes no such names on FAT32; the
+  disk has to come from another system.
+- **Fix.** Every kernel caller of `vfs_readdir` passes `VFS_NAME_MAX + 1` (256)
+  bytes, and the compiler refuses a smaller array.
+- ext4 now lists names of every length. It left out those over 15 characters
+  because of the same buffer.
+- ext4 no longer believes the name length of a damaged directory record. The
+  listing could show up to 11 bytes of the memory page behind the block.
+- `smoke-fs` and `smoke-fs-ext4` have a long name on their own copy of the disk,
+  `smoke-fs-ext4` also a damaged record. Mutants LN1 to LN3.
+- `kernel.bin` stays at 1,868,368 B; no warnings. QEMU (TCG) only, not verified
+  on real hardware.
+
+## 2026-12-25 — DDR-1238: a start waits while too many ended threads are not freed
+
+- **The defect.** An ended thread keeps its record and its kernel stack until
+  the kernel thread `reaper` has freed them, at 16 to 64 threads per tick. A
+  program that starts threads and waits for each one's end makes up to 45 per
+  tick (QEMU). About 460 ended threads fill the heap's table of large blocks,
+  and then every larger allocation of the system fails.
+- **Found** by arm C5 of `smoke-schedclass` (DDR-1188 A12 I36), older than that
+  change.
+- **Fix** (`kernel/proc/sched.c`, `sys_thread.c`, `sys_fork.c`): the kernel
+  counts the ended threads whose memory is not free yet. `SYS_THREAD_CREATE`
+  and `SYS_FORK` sleep while there are 128 or more, for at most 1 s.
+- New arm C6: with `reaper` stopped, a loop that starts threads has to sleep
+  after about 128, a fork has to sleep too, and nothing is refused. Once
+  `reaper` goes on, the loop does too, and at the end nothing is left over.
+  Mutants TS1 to TS5.
+- `kernel.bin` is 1,872,464 B; no warnings.
+- Limits: DDR-1238 section 4. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1188 A13: `current_thread` in one load
+
+- **The gap** (I33, CodeRabbit on #254). The kernel's name for "the running
+  thread" was two loads: this CPU's record, then the thread in it. A kernel
+  thread that is moved to another CPU between the two reads the thread of the
+  CPU it left. No failure is known from it.
+- **Change** (`kernel/proc/sched.h`): one instruction, `mov %gs:8, %rax`. No
+  user of the name changes.
+- `synchronize_rcu` reads its CPU's read-section count with interrupts off
+  now. After a move it could have read another CPU's count and printed a false
+  `RCU FAIL`. Not gated.
+- New arm C7 in `smoke-schedclass`: four kernel threads compare the name with
+  their own record while they are moved from CPU to CPU, 400 times
+  (`SYS_SCHED_CPU` operation 14, only in the test boot). First boot: 403 moves
+  in 2.1 s, no wrong read. Mutant CU1 has the two loads again.
+- `kernel.bin` stays at 1,872,464 B; no warnings. QEMU (TCG) only, not verified
+  on real hardware.
+
 ## 2026-12-25 — DDR-1236 P1: FAT32 on a disk that fails or is damaged
 
 - The driver of the boot volume believed every read and every number on the
@@ -9789,17 +9903,51 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
 
-## 2026-12-23 — DDR-1215 Amendment 3: probe pack batch 2
+## 2026-12-25 — DDR-1215 Amendment 3: probe pack batch 2
 
 - Eight test programs leave `kernel.bin` for `build/probes.pack`: `vfstest`,
   `agstest`, `privacynettest`, `ftrunctest`, `dnstest1` to `dnstest3`,
   `auditchaintest`. All were already started only on request.
-- `kernel.bin`: 1,876,560 B to 1,770,064 B (local build). LOCKDEP=1:
-  1,897,040 B to 1,790,544 B.
+- `kernel.bin`: 1,876,560 B to 1,770,064 B (local build). LOCKDEP=1: 1,897,040 B to
+  1,790,544 B. The audit log (DDR-1221) needs this first: without it the LOCKDEP=1
+  kernel is 1,901,136 B then, 592 B over the gate.
 - `probe_spawn_args` passes an `argv` to a pack program (`VFSTEST3`,
   `VFSTEST4`). Mutant K4 drops it; red on `smoke-vfs`.
-- `smoke-probepack`'s exact count is `n=29`. No new gate: each program is run
+- `smoke-probepack`'s exact count is `n=25`. No new gate: each program is run
   by its own. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-23 — DDR-1222 Amendment 5: an owner check and its change are one step
+
+- `fchmod` and `fchown` checked the owner, let go of the mount lock and took it
+  again for the change, so a file could change hands in between. Both now
+  happen under one hold of the lock, and `fchown`'s "-1 keeps" is resolved
+  there too.
+- An attribute read that failed counted as "0644, owned by root". The check
+  after an open on ext4 and FAT32, `fchmod` and `fchown` now refuse with `-EIO`.
+- Not gated: the window is a few instructions on another CPU, and the read
+  error needs a disk that fails once. The arms for the rules are unchanged.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1222 Amendment 6: listing a directory needs its read bit
+
+- `SYS_GETDENTS` checked only the capability, so a user who could neither read
+  nor search a directory still got every name in it. It now needs read on the
+  directory and search on every directory above it, and returns `-EACCES`
+  instead of "no more entries" when that is refused. Root is not checked.
+- Limit: FAT32 stores no owners, and ext4's directories are not checked.
+- `smoke-dac` arm D20; mutants A17 (no check) and A18 (search instead of
+  read). Never on `dev/phase1`. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-24 — DDR-1222 Amendment 7: a task with an undo log keeps its ids
+
+- The undo of a rejected task (DDR-1171) removes the files it created with the
+  ids the task has at the end. A task that had changed them could no longer
+  remove its files: on the kernel before this, `undone=0 failed=1` and the
+  rejected file stayed. `SYS_SETRESUID`, `SYS_SETRESGID` and `SYS_SETGROUPS`
+  now answer `-EPERM` for such a task.
+- `smoke-rollback`: the undo task's line ends with `ids=3`. Mutant A19 (no
+  check). Never on `dev/phase1`, which has no user ids. QEMU (TCG) only, not
+  verified on real hardware.
 
 ## 2026-12-23 — DDR-1225 P1: system call filter (C3.2)
 
@@ -9811,7 +9959,7 @@ QEMU (TCG) only, not verified on real hardware.
 - The list is three words in `struct cred`, checked in `syscall_dispatch` and
   again for each `io_uring` entry, which does not go through the dispatcher.
 - New gate `smoke-scfilter` (shard 9), arms F0 to F7, one pack program;
-  `smoke-probepack`'s exact count is `n=30`. Mutants S1 to S5.
+  `smoke-probepack`'s exact count is `n=31`. Mutants S1 to S5.
 - Cost: 46 more instructions for each allowed system call (DDR-1225 §2.6).
 - Not gated: a fork that races a filter change in another thread. QEMU (TCG)
   only, not verified on real hardware.
@@ -9829,7 +9977,7 @@ QEMU (TCG) only, not verified on real hardware.
 - Orphans go to number 1. When number 1 exits, every member gets `SIGKILL` and
   nobody can join. The audit log and the kernel log are refused inside.
 - New gate `smoke-pidns` (shard 4), arms N0 to N10, one pack program;
-  `smoke-probepack`'s exact count is `n=31`. Mutants X1 to X10.
+  `smoke-probepack`'s exact count is `n=32`. Mutants X1 to X10.
 - Not gated: listed in DDR-1225 §7.3. QEMU (TCG) only, not verified on real
   hardware.
 
@@ -9842,7 +9990,7 @@ QEMU (TCG) only, not verified on real hardware.
   its own copy at once, and its children share it.
 - One leaf lock guards every name, count and pointer (DDR-1225 §8.1).
 - New gate `smoke-hostname` (shard 5), arms H0 to H6, one pack program;
-  `smoke-probepack`'s exact count is `n=32`. Mutants Y1 to Y7.
+  `smoke-probepack`'s exact count is `n=33`. Mutants Y1 to Y7.
 - Not connected: musl's `uname()` and `gethostname()`, and the shell. Not gated:
   listed in DDR-1225 §8.3. QEMU (TCG) only, not verified on real hardware.
 
@@ -9851,11 +9999,13 @@ QEMU (TCG) only, not verified on real hardware.
 - `SYS_MOUNTNS` (149) gives the calling process its own view of the file tree: a
   directory becomes its `/`, and any of the mount points `/fat`, `/sfs`, `/ext4`
   and `/persist` can be removed. A view only ever shrinks. uid 0 only; it covers
-  every thread at once and is inherited by new processes.
+  every thread at once and is inherited by new processes. A task with an undo
+  log may not call it, because its undo goes by names (`smoke-rollback`:
+  `view=-1`; mutant Z12).
 - One place translates paths: `vfs_route` (`kernel/fs/vfs/vfs.c`). `..` stops at
   the view's root, and a removed name is `-ENOENT`.
 - New gate `smoke-mountns` (shard 8), arms V0 to V11, one pack program;
-  `smoke-probepack`'s exact count is `n=33`. Mutants Z1 to Z11.
+  `smoke-probepack`'s exact count is `n=34`. Mutants Z1 to Z11.
 - Limits: descriptors opened before the call keep working; the root is a name,
   not a directory object; uid 0 inside keeps its other powers (DDR-1225 §9.4).
   Not gated: listed in §9.5. QEMU (TCG) only, not verified on real hardware.
@@ -9898,9 +10048,11 @@ QEMU (TCG) only, not verified on real hardware.
   as 65534 coming out.
 - uid 0 inside is uid 0 only over files and processes whose ids are in the range
   (`cred_root_over`). Calls that need the real uid 0 refuse it.
-- Only uid 0 may call it, and not a sovereign process.
+- Only uid 0 may call it, and not a sovereign process, nor a task with an undo
+  log, whose undo needs the ids it created its files with (`smoke-rollback`:
+  `range=-1`; mutant T14).
 - New gate `smoke-userns` (shard 5), arms U0 to U8, one pack program on the SFS
-  disk; `smoke-probepack`'s exact count is `n=35`. Mutants T1 to T13.
+  disk; `smoke-probepack`'s exact count is `n=36`. Mutants T1 to T13.
 - Limits: one range, never nested; an id outside the range cannot be named from
   inside. Not gated: listed in DDR-1225 §11.6. QEMU (TCG) only, not verified on
   real hardware.
@@ -9920,13 +10072,14 @@ QEMU (TCG) only, not verified on real hardware.
   not hold up anybody else inside the kernel.
 - Only uid 0 of the machine may call it, once, with a single thread.
 - New gate `smoke-rgroup` (shard 2), arms G0 to G8, one pack program on the FAT
-  disk; `smoke-probepack`'s exact count is `n=36`. Mutants J1 to J16.
+  disk; `smoke-probepack`'s exact count is `n=37`. Mutants J1 to J16.
 - Cost for a process in no group: 42 more instructions for a system call, 71 for
   a switch between threads, 88 for a timer tick, 48 for a disk read (counted in
   the default build's machine code).
 - Limits: the kernel's own work for a group (write-back) is not counted; one
   level, no leaving and no changing a limit. Not gated: listed in DDR-1225 §12.6.
   QEMU (TCG) only, not verified on real hardware.
+
 
 ## 2026-12-24 — DDR-1225 P5b (C3.2): resource groups, a limit on memory
 
@@ -9945,13 +10098,18 @@ QEMU (TCG) only, not verified on real hardware.
 - Fixed on the way: an `mmap` that failed after an AETHER agent was charged for
   it never gave the charge back.
 - New gate `smoke-memlimit` (shard 1), arms M0 to M6, one pack program on the FAT
-  disk; `smoke-probepack`'s exact count is `n=37`. Mutants B1 to B20.
+  disk; `smoke-probepack`'s exact count is `n=38`. Mutants B1 to B20.
 - First local run: the machine's free memory fell by 83 pages where the group was
   charged 140 (28 scattered mappings), by 161 where it was charged 200 (20
   threads) and by 40 where it was charged 43 (a child).
 - Limits: the page cache, network buffers and fixed tables are not counted; no
   swapping within a group; no call reports the count. Not gated: listed in
   DDR-1225 §13.6. QEMU (TCG) only, not verified on real hardware.
+- Test fix, 2026-12-25: M2 asked for its mappings by address from the first GiB of
+  the mapping area on, where the kernel puts the start of the area at random. In
+  one of the first local runs of mutant B10 the two met (`map -22`), and the gate
+  was red without a cause in the kernel. M2 now starts in the second GiB, with 27
+  mappings. Mutants B1 to B20 are built again on this.
 
 ## 2026-12-24 — DDR-1225 P6a (C3.2): mandatory access control hooks
 
@@ -9972,7 +10130,7 @@ QEMU (TCG) only, not verified on real hardware.
 - The first refusal of each class in each profile is in the audit log
   (`AR_MAC_DENIED`, 31), later ones are not, so a refused program cannot flood it.
 - New gate `smoke-mac` (shard 3), arms P0 to P13, one pack program started three
-  times on the SFS disk; `smoke-probepack`'s exact count is `n=38`. Mutants K1 to
+  times on the SFS disk; `smoke-probepack`'s exact count is `n=39`. Mutants K1 to
   K31.
 - Limits: no policy ships with PRADYOS and nothing enters a profile by itself
   (P6b); a policy cannot be changed until the next boot; what a process had open
@@ -10139,6 +10297,7 @@ QEMU (TCG) only, not verified on real hardware.
   gate had left in `build/` made the count 4 instead of 3.
 - Default kernel 1,766,040 B, 12,288 B more.
 - No file system on a stick yet. QEMU (TCG) only, not verified on real hardware.
+
 
 ## 2026-12-25 — DDR-1235 P6: files on a USB stick (`c41-files`)
 

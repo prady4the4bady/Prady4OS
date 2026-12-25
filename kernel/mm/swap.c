@@ -23,6 +23,7 @@
  */
 #include "swap.h"
 #include "vmm.h"
+#include "vmm_cow.h"       /* DDR-1228 D1 */
 #include "mm.h"
 #include "pmm.h"
 #include "kheap.h"
@@ -755,6 +756,22 @@ int swap_prefault_locked(struct mm *mm, uint64_t va, uint64_t len, int writable)
         return r;
     }
     return 0;
+}
+
+int swap_user_range_ok_locked(struct mm *mm, uint64_t cr3, uint64_t va,
+                              uint64_t len, int writable) {
+    if (swap_prefault_locked(mm, va, len, writable) != 0)
+        return 0;
+    if (vmm_user_range_ok(cr3, va, len, writable))
+        return 1;
+    if (!writable || !mm)
+        return 0;
+    /* DDR-1228 D1. A copy may reclaim memory; rc_hold keeps this mm's own
+     * pages, the rest of the range included, out of it. */
+    __atomic_add_fetch(&mm->rc_hold, 1, __ATOMIC_ACQ_REL);
+    vmm_cow_break_range(cr3, va, len);
+    __atomic_sub_fetch(&mm->rc_hold, 1, __ATOMIC_ACQ_REL);
+    return vmm_user_range_ok(cr3, va, len, 1);
 }
 
 /* DDR-1190 A5.3: mlock's prefault. swap_prefault_locked's walk, clamped to
