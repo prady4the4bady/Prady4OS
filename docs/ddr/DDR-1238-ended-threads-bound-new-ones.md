@@ -55,10 +55,10 @@ A process that has ended and whose parent has not asked for it yet is not counte
 
 After C5. Three operations of `SYS_SCHED_CPU` help it, only in the test boot, like operations 3 to 9: 10 stops `reaper` before its next pass or lets it go on, 11 says how often a start has slept, 12 says how many ended threads the kernel counts.
 
-1. `reaper` is stopped. A thread starts threads and waits for each one's end, without a pace.
+1. All ended threads are freed first. Then `reaper` is stopped. A thread starts threads and waits for each one's end, without a pace.
 2. The arm waits until a start has slept, or was refused. `waited`: a start has slept, and at most 200 threads had been started by then.
 3. `bound`: within 10 s another thread is started although `reaper` is still stopped (D3). Then the starting thread ends.
-4. `fork`: now a `SYS_FORK` sleeps too. Nothing else starts anything at that moment, so the sleep is its own.
+4. `fork`: now a `SYS_FORK` takes at least 0.5 s. It sleeps for the whole second of D3; without the sleep it takes milliseconds.
 5. `reaper` goes on, and so does the loop. `after`: at least 50 more threads are started within 10 s. With the bound of 1 s alone it would be 10.
 6. `left`: the count comes back to 0 within 10 s after the last thread.
 
@@ -79,6 +79,8 @@ Nothing in it depends on how fast the machine is. Without D2 the table fills whi
 ## 4. Limits
 
 - Living threads and processes, and ended children that their parent never asks for, still fill the table at about 460, less what ended threads hold. The limits per group of C3.2 (DDR-1225 P5a) cover that for groups that have one.
+- A process whose parent has ended goes to `init`. It is counted once `init` has collected it. So a chain of forks in which nobody waits is held back only by how fast `init` collects.
+- `SYS_SPAWN_AGENT` and `SYS_SPAWN_TASK` do not wait. They need a capability or the sovereign shell, and each of them loads a program first.
 - Threads that end can be freed no faster than 64 per pass. Measured here that is 16 to 64 per tick, 1,600 to 6,400 in a second.
 - QEMU (TCG, 4 CPUs) only, not verified on real hardware.
 

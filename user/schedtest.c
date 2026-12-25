@@ -949,21 +949,33 @@ __attribute__((noreturn, force_align_arg_pointer)) static void c5_new(long arg) 
 
 static void sleep_ms(long ms);
 
-__attribute__((noreturn, force_align_arg_pointer)) static void c5_parent(long arg) {
-    struct c5_state *s = (struct c5_state *)arg;
+static long c5_stack(void) {
     long stk = nsi6(SYS_MMAP, 0, STK, PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (stk < 0) fail("C5 mmap");
+    return stk + STK;
+}
+
+/* One round: start a thread and wait for its end. 0 if the kernel refused it. */
+static long c5_round(volatile int *tid, long stk) {
+    *tid = 1;
+    if (nsi6(SYS_THREAD_CREATE, (long)c5_new, stk, 0, 0, (long)tid, 0) < 0)
+        return 0;
+    while (__atomic_load_n(tid, __ATOMIC_ACQUIRE))
+        nsi6(SYS_FUTEX, (long)tid, FX_WAIT, 1, 0, 0, 0);
+    return 1;
+}
+
+__attribute__((noreturn, force_align_arg_pointer)) static void c5_parent(long arg) {
+    struct c5_state *s = (struct c5_state *)arg;
+    long stk = c5_stack();
     __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
     uint64_t t0 = mono();
     for (long i = 0; i < C5_ROUNDS && mono() - t0 < C5_LIMIT * 1000 * MS; i++) {
-        s->tid = 1;
-        if (nsi6(SYS_THREAD_CREATE, (long)c5_new, stk + STK, 0, 0, (long)&s->tid, 0) < 0) {
+        if (!c5_round(&s->tid, stk)) {
             s->refused = 1;
             break;
         }
-        while (__atomic_load_n(&s->tid, __ATOMIC_ACQUIRE))
-            nsi6(SYS_FUTEX, (long)&s->tid, FX_WAIT, 1, 0, 0, 0);
         s->rounds = i + 1;
         if (s->rounds % C5_PACE == 0)
             sleep_ms(10);
@@ -999,6 +1011,95 @@ static void arm_c5(void) {
     say("PRADYOS_SCHED_C5 live=%d lost=%d refused=%d ran_ok=%d pin_ok=%d\n", live, lost, s->refused,
         (long)(s->rounds >= C5_MIN && w1 - w0 >= C5_MIN),
         (long)(s->pinned == 3 + C5_SLEEPERS && mp));
+}
+
+/* ---- arm C6 (DDR-1238): a start sleeps while too many ended threads are not freed ----
+ * `reaper`, the kernel thread that frees them, stands still. One thread runs C5's rounds
+ * without a pace. After about 128 of them the kernel has to make it sleep. If it does
+ * not, the kernel's table of large blocks is full after about 460, and a start fails. */
+#define C6_FEW   200                   /* rounds before the first sleep, at most */
+#define C6_MORE  50                    /* rounds in 10 s once `reaper` goes on   */
+#define C6_FORK  500                   /* ms: a fork that slept took about 1,000 */
+
+struct c6_state {
+    volatile long rounds, refused, pause, paused, stop, done;
+    volatile int  tid;
+};
+
+__attribute__((noreturn, force_align_arg_pointer)) static void c6_parent(long arg) {
+    struct c6_state *s = (struct c6_state *)arg;
+    long stk = c5_stack();
+    while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE) && !s->refused) {
+        long p = __atomic_load_n(&s->pause, __ATOMIC_ACQUIRE);
+        __atomic_store_n(&s->paused, p, __ATOMIC_RELEASE);
+        if (p)
+            sleep_ms(1);
+        else if (c5_round(&s->tid, stk))
+            __atomic_add_fetch(&s->rounds, 1, __ATOMIC_ACQ_REL);
+        else
+            __atomic_store_n(&s->refused, 1, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&s->done, 1, __ATOMIC_RELEASE);
+    texit();
+}
+
+/* Wait until more than `than` rounds are done. */
+static long c6_more(struct c6_state *s, long than, long sec) {
+    uint64_t end = mono() + (uint64_t)sec * NS_PER_SEC;
+    while (__atomic_load_n(&s->rounds, __ATOMIC_ACQUIRE) <= than) {
+        if (mono() > end || s->refused) return 0;
+        sleep_ms(1);
+    }
+    return 1;
+}
+
+/* Wait until every ended thread is freed; the number that is left. */
+static long c6_left(void) {
+    long n = nsi(SYS_SCHED_CPU, 12, 0, 0);
+    for (int i = 0; n && i < 1000; i++) {
+        sleep_ms(10);
+        n = nsi(SYS_SCHED_CPU, 12, 0, 0);
+    }
+    return n;
+}
+
+static void arm_c6(void) {
+    struct c6_state *s = page();
+    long before = c6_left();
+    nsi(SYS_SCHED_CPU, 10, 1, 0);
+    sleep_ms(200);                              /* the pass that is under way ends */
+    long w0 = nsi(SYS_SCHED_CPU, 11, 0, 0), slept = 0;
+    uint64_t end = mono() + 30 * NS_PER_SEC;
+    spawn(c6_parent, (long)s);
+    while (!slept && !s->refused && mono() < end) {
+        slept = nsi(SYS_SCHED_CPU, 11, 0, 0) - w0;
+        sleep_ms(1);
+    }
+    long first = s->rounds, bound = slept > 0 && c6_more(s, first, 10), fork_ms = 0;
+    if (bound) {
+        __atomic_store_n(&s->pause, 1, __ATOMIC_RELEASE);
+        if (!await_eq(&s->paused, 1, 10)) fail("C6 pause");
+        uint64_t t0 = mono();
+        long kid = nsi(SYS_FORK, 0, 0, 0);
+        if (kid == 0) {
+            nsi(SYS_EXIT, 0, 0, 0);
+            for (;;) { }
+        }
+        fork_ms = kid < 0 ? kid : (long)((mono() - t0) / MS);
+        int st = 0;
+        if (kid > 0) nsi(SYS_WAIT4, kid, (long)&st, 0);
+    }
+    long r = s->rounds;
+    nsi(SYS_SCHED_CPU, 10, 0, 0);
+    __atomic_store_n(&s->pause, 0, __ATOMIC_RELEASE);
+    long after = c6_more(s, r + C6_MORE - 1, 10);
+    __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
+    if (!await_eq(&s->done, 1, 10)) fail("C6 done");
+    long left = c6_left();
+    say("[sched] C6 before=%d first=%d sleeps=%d fork_ms=%d rounds=%d\n",
+        before, first, nsi(SYS_SCHED_CPU, 11, 0, 0) - w0, fork_ms, s->rounds);
+    say("PRADYOS_SCHED_C6 refused=%d waited=%d bound=%d fork=%d after=%d left=%d\n", s->refused,
+        (long)(slept > 0 && first <= C6_FEW), bound, (long)(fork_ms >= C6_FORK), after, left);
 }
 
 /* ---- arm H: RES_SCHED (K1) ---- */
@@ -1534,6 +1635,7 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     arm_c3();     /* after the boot's own disk self-tests, which load CPUs */
     arm_c4();
     arm_c5();
+    arm_c6();
     arms_p4();
     arms_p5();
     arms_p6();
