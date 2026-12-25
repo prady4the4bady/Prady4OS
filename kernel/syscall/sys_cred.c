@@ -72,13 +72,23 @@ static long sys_getresid(long uout, long a2, long a3, long a4, long a5, long a6)
     return 0;
 }
 
+/* DDR-1222 A7: an undo removes files with the ids its task has at the end, so
+ * they must stay the ones it created the files with. */
+static int ids_fixed(void) {
+    return current_thread->rb_log != 0;              /* A19: 0 */
+}
+
 static long sys_setresuid(long r, long e, long s, long a4, long a5, long a6) {
     (void)a4; (void)a5; (void)a6;
+    if (ids_fixed())
+        return -EPERM;
     return cred_setresuid(current_thread->cred, (uint32_t)r, (uint32_t)e, (uint32_t)s);
 }
 
 static long sys_setresgid(long r, long e, long s, long a4, long a5, long a6) {
     (void)a4; (void)a5; (void)a6;
+    if (ids_fixed())
+        return -EPERM;
     return cred_setresgid(current_thread->cred, (uint32_t)r, (uint32_t)e, (uint32_t)s);
 }
 
@@ -98,6 +108,8 @@ static long sys_getgroups(long n, long uout, long a3, long a4, long a5, long a6)
 
 static long sys_setgroups(long n, long uin, long a3, long a4, long a5, long a6) {
     (void)a3; (void)a4; (void)a5; (void)a6;
+    if (ids_fixed())
+        return -EPERM;
     if (n < 0 || n > CRED_NGROUPS)
         return -EINVAL;
     uint32_t g[CRED_NGROUPS];
