@@ -10320,9 +10320,30 @@ QEMU (TCG) only, not verified on real hardware.
   (W7). W1 to W4 are the lease, ARP, pings of two sizes, and an echo of 8 KiB.
 - Found: on an idle system a received packet can wait up to 100 ms, and more than
   15 in that time are lost. The kernel is not changed here; the repair is
-  Amendment 1.
+  Amendment 2.
 - No kernel change. Mutants WM1 to WM4. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-25 — DDR-1239 A1: the network driver's lists have a lock (`c42-net`)
+
+- A sender on one CPU and the network interrupt on the boot CPU changed the free
+  lists of send descriptors and packet buffers at the same time, with no lock. Two
+  packets could share one buffer. The defect is older than this branch.
+- Shown first without the repair: after 20,000 frames sent from another CPU both
+  lists were damaged (`desc=bad bufs=bad`). With the two locks both are whole.
+- `smoke-wire` now boots four CPUs and has the arm R1 (`PRADYOS_NETRING`). Mutants
+  WM5 and WM6. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1239 A2: received packets are handled at once (`c42-net`)
+
+- On an idle system a received packet waited for the timer tick, up to 100 ms, and
+  more than 15 packets in that time were lost. Now the network interrupt hands them
+  to the network stack itself if nobody else is in it, and whoever is in it looks
+  again when leaving. It never waits for the lock, so the freeze that DDR-988
+  repaired cannot come back.
+- `smoke-wire`: all 64 pings of a burst are answered (before: 14), W7 now requires
+  that. New W8: 15 of 20 single pings within 30 ms; seen: 20, the slowest 3 ms.
+  Mutant WM7. QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-25 — DDR-1239 P2: IPv6 in the kernel (`c42-ipv6`)
 

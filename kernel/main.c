@@ -2629,6 +2629,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     extern void vblk_slotwait_selftest(void);
                     vblk_slotwait_selftest();
                 }
+                if (probe_enabled("netring")) {      /* DDR-1239 A1 */
+                    extern void net_ring_selftest(void);
+                    net_ring_selftest();
+                }
                 if (probe_enabled("iosched")) {      /* DDR-1219 A1 §7.3 */
                     extern void vblk_iosched_selftest(void);
                     vblk_iosched_selftest();
