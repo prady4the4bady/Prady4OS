@@ -258,13 +258,13 @@ static long sys_getdents(long upath, long index, long ubuf, long a4, long a5, lo
     char path[PATH_MAX];
     if (copyinstr(path, (const void __user *)(uintptr_t)upath, sizeof path, 0) < 0)
         return -EFAULT;
-    char name[256];
+    char name[VFS_NAME_MAX + 1];
     uint32_t sz = 0;
     int r = vfs_readdir(t->fs_cap, t->root_mnt, path, (int)index, name, &sz);
     if (r != 0)
         return r == -EIO ? -EIO : 0;           /* no entry at this index = end of dir */
     int len = 0;
-    while (len < 255 && name[len]) len++;
+    while (len < VFS_NAME_MAX && name[len]) len++;
     if (copyout((void __user *)(uintptr_t)ubuf, name, (size_t)len + 1) < 0)
         return -EFAULT;
     return len;

@@ -87,11 +87,11 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
         return -ENOENT;                        /* no filesystem to exec from */
     /* DDR-1181 §3.5: exec replaces the address space every live thread runs
      * in. POSIX kills the other threads first; P1 refuses instead (P4), which
-     * also keeps t->cr3 constant while the mm is shared. refs, not live
+     * also keeps t->cr3 constant while the mm is shared. tcbs, not live
      * (§4.8 R14): an exited sibling stays on its CPU, in this address space,
-     * until it switches away, and only its reap (after it is off-CPU) drops
-     * its reference. */
-    if (t->mm && __atomic_load_n(&t->mm->refs, __ATOMIC_ACQUIRE) > 1)
+     * until it switches away, and only its reap (after it is off-CPU) detaches
+     * it. Not refs (DDR-1230): reclaim holds one while it works on this mm. */
+    if (t->mm && __atomic_load_n(&t->mm->tcbs, __ATOMIC_ACQUIRE) > 1)
         return -EBUSY;
 
     char kpath[PATH_MAX];
@@ -117,16 +117,20 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     }
 
     /* DDR-1032: marshal argv/envp while the caller's address space is still the
-     * live one. A failure here is recoverable -- nothing has been committed. */
-    static char argblob[EXEC_ARG_MAX_BYTES];   /* not on the kernel stack */
+     * live one. A failure here is recoverable -- nothing has been committed.
+     * DDR-1229: the buffer is this call's own. elf_build_image reads it last,
+     * after it may have waited for the disk (the interpreter), and by then
+     * another process can be here. */
+    char *argblob = (char *)kmalloc(EXEC_ARG_MAX_BYTES);   /* not on the kernel stack */
+    if (!argblob) { kfree(buf); return -ENOMEM; }
     struct exec_args eargs = { argblob, 0, 0, 0 };
     uint32_t off = 0;
-    long na = marshal_vec(uargv, argblob, sizeof argblob, &off,
+    long na = marshal_vec(uargv, argblob, EXEC_ARG_MAX_BYTES, &off,
                           EXEC_ARG_MAX_ENTRIES);
-    if (na < 0) { kfree(buf); return na; }
-    long ne = marshal_vec(uenvp, argblob, sizeof argblob, &off,
+    if (na < 0) { kfree(argblob); kfree(buf); return na; }
+    long ne = marshal_vec(uenvp, argblob, EXEC_ARG_MAX_BYTES, &off,
                           (unsigned)(EXEC_ARG_MAX_ENTRIES - na));
-    if (ne < 0) { kfree(buf); return ne; }
+    if (ne < 0) { kfree(argblob); kfree(buf); return ne; }
     eargs.blob_len = off;
     eargs.argc     = (uint16_t)na;
     eargs.envc     = (uint16_t)ne;
@@ -138,6 +142,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     struct elf_fs efs = { t->fs_cap, t->root_mnt };   /* DDR-1189 A3 P3a-3 */
     int rc = elf_build_image(buf, isize, kpath, na > 0 ? &eargs : 0, &efs,
                              &new_as, &entry, &new_rsp, &lay);
+    kfree(argblob);
     kfree(buf);
     if (rc != ELF_OK)
         return -ENOEXEC;
@@ -145,13 +150,17 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     /* DDR-1178 A4.4: write back the old image's shared file mappings while
      * its address space is still t->cr3 (mm->cr3 moves to new_as below) and
      * the filesystem may still block. Only this thread runs in the mm (the
-     * refs check above), so nothing dirties a page after this. */
+     * tcbs check above), so nothing dirties a page after this. */
     shm_writeback_vmas(t->mm);
 
     /* ---- point of no return: commit the new image (IF is clear here) ---- */
     for (int fd = 3; fd < FD_MAX; fd++)
         fd_free(t, fd);                        /* keep stdio (0/1/2) across exec */
 
+    /* DDR-1230: under the mm lock, as every change of an address space. Reclaim
+     * walks the page tables, and sleeps on the swap disk, with only this lock
+     * held; without it the free below pulls them from under it. */
+    mm_lock(t);
     uint64_t old_as = t->cr3;
     t->cr3        = new_as;
     t->mm->cr3    = new_as;   /* DDR-1181: cached copy and owner written together */
@@ -172,6 +181,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     __asm__ volatile("mov %0, %%cr3" :: "r"(new_as) : "memory");
     if (old_as)
         vmm_destroy_address_space(old_as);
+    mm_unlock(t);
 
     enter_user_mode(entry, new_rsp, t->user_arg);   /* -> ring 3; never returns */
     return 0;                                  /* unreachable (C3-4) */
