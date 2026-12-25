@@ -35,7 +35,7 @@ C3.4 is "general stateful firewall and traffic shaping (beyond egress allowlist)
 | `proto` | 0 any, 1 ping, 6 TCP, 17 UDP |
 | `prefix`, `addr` | the other side, as 16 bytes and 0 to 128 bits. IPv4 is `::ffff:a.b.c.d`, so `10.0.0.0/8` has 104 bits. 0 bits is everybody, on both |
 | `port_lo`, `port_hi` | the port of the **service**: ours for `dir` 1, theirs for `dir` 2. Not used for ping. A rule for "any" with a port range that is not 0 to 65535 therefore fits only TCP and UDP |
-| `rate` | P2, must be 0 until then |
+| `rate` | section 4 (P2); 0 is no limit |
 | `hits` | filled in by the kernel |
 
 Up to 32 rules in order, the first that fits decides. If none fits: a connection to us is dropped, one we open is allowed.
@@ -139,9 +139,75 @@ lwIP's name lookup compares the sender itself, so a wrong answer that gets past 
 
 `net_fuzz_test` still hands its random frames straight to lwIP, so its strength is unchanged. It now hands the same bytes to the filter first, as IPv4 and as IPv6, because the filter is the first code that reads what a stranger sent.
 
-## 4. P2: traffic shaping (outline, detailed before its code)
+## 4. P2: traffic shaping
 
-`rate` in an "allow" rule limits what goes out through it, in bytes per second. What is over the limit waits in a queue of bounded length and goes out with the timer. Decided with the numbers from P1.
+### 4.1 The rate of a rule
+
+`rate` in an "allow" rule limits what **goes out** through it, in bytes per second, counted as whole Ethernet frames. 0 is no limit, as before. For a `dir` 1 rule that is what we answer, for a `dir` 2 rule what we send.
+
+Shaping means waiting, not losing: a frame over the limit is kept and goes out later. TCP then slows down by itself, because it sends no more until the other side has acknowledged.
+
+| Value | Why |
+|---|---|
+| at least 8000 | a connection has at most 8 KB on the way (`TCP_SND_BUF`). At 8000 that leaves within about a second, before the stack believes it lost and sends it again |
+| at most 125,000,000 | one gigabit per second; above it a number is more likely a mistake than a limit |
+| not in a "drop" rule, not for ping | `-EINVAL`: a pong is not judged on its way out (2.3), so a rate there would do nothing |
+
+A rule for "any" limits its TCP and UDP together. Two rules never share a budget.
+
+### 4.2 How
+
+Each rule has a credit in bytes. It grows with the time by `rate` and stops at **a tenth of a second's worth plus one full frame** (1514). The tenth is the time between two network ticks: with less, a quiet machine would not reach the rate; with more, an idle rule could save up a burst.
+
+A frame that the filter lets out through a rule with a rate:
+
+1. goes at once, if nothing of this rule is waiting and the credit covers its length;
+2. else is copied into a queue of 48 places for the whole machine, at most 16 of them for one rule;
+3. else is dropped and counted under "dropped going out". That is what a full queue does in any router.
+
+Waiting frames are looked at in the order they came, whenever the network lock is about to be released and with every network tick. A rule without credit is skipped, the others go on: **one slow rule never holds up another**, and within a rule nothing overtakes.
+
+**A new list empties the queue.** What waited was allowed by the old rules and may be forbidden by the new ones. TCP sends it again and is then judged again.
+
+All of this runs under the network lock that the send path holds anyway, in fixed memory (48 × 1536 bytes, not part of the image). Nothing is allocated, and a look at the queue is at most 48 steps.
+
+### 4.3 The configuration file
+
+`rate` and a number at the end of an `fw=` line, after the port if there is one:
+
+    fw=in allow tcp any 8007 rate 50000
+    fw=out allow tcp any rate 200000
+
+### 4.4 Gate: new arms in `smoke-firewall`
+
+The peer measures on its own clock what arrives.
+
+| Arm | Rules | Required |
+|---|---|---|
+| R1 | none with a rate | 40 KB through the echo server take less than half the time that R2 allows as the shortest: `free=1` |
+| R2 | TCP 8007 from 10.88.0.1 with rate 16000, from 10.88.0.9 without | the same 40 KB come back unchanged; at no moment has more arrived than 1.25 × 16000 × the time since the start, plus the credit of 4.2 and one frame: `echo=40960 over=0`; it takes at most three times the ideal time: `slow=0` |
+| R3 | as R2 | no frame arrives before an earlier one: `gaps=0` |
+| R4 | as R2, while frames of 10.88.0.1 wait | an echo from 10.88.0.9 and a ping are answered within a second: `other=1 ping=1` |
+| R5 | as R2, with four connections at once from 10.88.0.1 | the queue overflows (the drop counter moves, `full=1`), and all four still get everything back: `four=4` |
+| R6 | as R2; while frames wait the list becomes "drop everything" | nothing more arrives: `late=0` |
+| R7 | wrong rates | a rate of 7999, of 125,000,001, in a "drop" rule and for ping give `-EINVAL` |
+| F9 | one `fw=` line with a rate | read back with its rate; the host test covers the lines of 4.3 and wrong ones |
+
+R2's factor 1.25 is for two clocks that do not run alike in an emulator, not for the shaper.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| SH1 | the rate is ignored | R2 (`over`) |
+| SH2 | the credit has no upper end | R2 (`over`), after the idle time before it |
+| SH3 | the newest waiting frame goes first | R3 |
+| SH4 | a rule without credit ends the look at the queue | R4 |
+| SH5 | a frame that finds the queue full is sent | R5 (`full`) |
+| SH6 | a new list leaves the queue alone | R6 |
+| SH7 | a rate under 8000 is accepted | R7 |
+
+### 4.5 What it does not do
+
+Nothing slows down what others send to us: the wire has carried it by the time we see it. No priorities, no shares between connections of one rule, no limit per program. Later pieces of a fragmented packet are not judged (2.4) and so not shaped; TCP never sends any.
 
 ## 5. Limits
 
