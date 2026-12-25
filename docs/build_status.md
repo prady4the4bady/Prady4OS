@@ -9530,6 +9530,137 @@ QEMU (TCG) only, not verified on real hardware.
   disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
   hardware.
 
+## 2026-12-23 — DDR-1226: SFS refuses to move a directory into itself
+
+- Before: `rename("/d", "/d/x")` on SFS returned 0 and `/d` was gone with
+  everything in it: one commit wrote the new name inside the directory and
+  removed its only link to the root. PRISM's `mv docs docs/old` did this on any
+  SFS root. FAT32 and ext4 were not affected (both refuse directory renames).
+- `sfs_rename` now returns `-EINVAL` when the new path goes through the old one,
+  before anything is written.
+- Arm D5S in `smoke-vfs` (SFS volume). On the unfixed code it printed
+  `self=0 deep=-2 keep=0 mv=0`; expected `self=-22 deep=-22 keep=1 mv=1`.
+  Mutants R1 to R3.
+- A volume already damaged this way is not repaired. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-24 — DDR-1200 A4: the RCU test sets a deadline only when its waiters exist
+
+- **Bug in the test, not in the kernel:** `smoke-rcu` arms RE (b), (d) and (f)
+  set one deadline and then created their 80, 33 or 64 threads. On a slow
+  runner all 64 of (f) started after it, and the arm gave up in its setup
+  (`aborted=6`, run 51365252379).
+- **Fix:** the threads are created first and report that they run; then all of
+  them get one deadline, as far ahead as before. If one never runs, the arm
+  aborts as before. No asserted field or bound changes.
+- The shipped kernel is the same file, byte for byte: `kernel.bin` 1,860,176 B,
+  sha256 `2743eb5dff72…` before and after. The test exists only in the
+  `RCU_TORTURE=1` build.
+- Local: `smoke-rcu` passes. U8 (a per-sweep cap of 32) runs again in CI,
+  because its arm is one of the three.
+
+## 2026-12-23 — DDR-1227: `SIGKILL` ends a process inside its own signal handler
+
+- **Bug:** `signal_deliver` (`kernel/proc/signal.c`) returned before it looked
+  at pending signals while a handler of the thread ran. A handler that spun, or
+  slept in a loop, made its process unkillable: by `SYS_KILL`, by the
+  sovereign's kill switch for agents, by a rollback, and when another thread
+  ended the process.
+- **Fix:** `SIGKILL` is looked for first, before the running-handler check and
+  before any lower signal number. Every other signal still waits for the
+  handler.
+- `smoke-sigsem` gets two arms:
+  - G: a child inside its handler ends after `SIGKILL`, once spinning in ring 3
+    and once sleeping in a loop. Unfixed kernel: `spin=0 sleep=0`; fixed:
+    `spin=1 sleep=1`.
+  - H: `SIGUSR2` raised inside `SIGUSR1`'s handler runs only after it
+    (`nest=0 after=1`).
+- Mutants KH1 (the running-handler check first again) and KH2 (that check
+  removed).
+- Local: `smoke-sigsem`, `smoke-shell`, `smoke-rollback` and `smoke-thread`
+  pass; no warnings; `kernel.bin` 1,864,272 B (was 1,860,176 B: the code
+  crossed a 4 KiB page).
+- Not gated: each sender of `SIGKILL` by itself, and `SIGKILL` pending together
+  with a lower-numbered signal that has a handler. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-24 — DDR-1188 A11: a short sleep on a busy CPU ends on time
+
+- Before: a sleep that ends before the next tick is ended by a one-shot timer,
+  and its thread was only put into the run queue. When another thread was
+  running on that CPU, the sleeper waited for that thread's slice, 10 to 20 ms.
+  This is the mechanism behind arm C's `early_ok=0` failures of
+  `smoke-schedclass` (blocker record #45 7871541853).
+- Now the one-shot's interrupt runs the scheduler when the thread it woke waits
+  for this CPU and the running thread is of the ordinary class. A real-time,
+  deadline or boosted thread keeps the CPU, as before.
+- A second cause, found when mutant OS2 survived in CI: the tick timeout that
+  backs the one-shot up could fire before the deadline. The sleeper was then
+  awake and queued, and the one-shot asked for no switch. That timeout is now
+  one tick longer. Locally 49 and 50 of 50 sleeps beside a busy thread are on
+  time, 32 and 38 without it.
+- The displaced thread is charged for its time before the switch (found by
+  CodeRabbit on #251). Without that, a busy thread beside a short sleeper was
+  charged only for what a tick found it doing, and got more than its share.
+- New arms in `smoke-schedclass`: C3 (2 ms sleeps beside a spinning thread; on
+  the unfixed kernel 0 of 50 were on time; at least half of the time must be
+  charged) and C4 (a spinning FIFO thread is
+  interrupted neither for an ordinary thread nor for another FIFO thread of its
+  own priority; it runs until five spins had a one-shot wake). Three counters per
+  CPU, readable only in the test boot, support them. Mutants OS1 to OS4.
+- Arm C itself, its threshold and every other arm are unchanged.
+- A sleep that ends on the tick itself still waits for the slice, and so does
+  one on a CPU with several busy threads. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-23 — DDR-1228: private pages still shared after `fork`
+
+- **Four bugs, all older than this change:**
+  - A system call that writes a result into a page still shared after `fork`
+    returned `-EFAULT`. Only a store by the program itself made the copy.
+  - `mprotect(PROT_READ)` on such a page did not last: the next store made the
+    page writable again.
+  - A thread on another CPU could go on reading the old page after the copy,
+    also when that page had already been freed.
+  - Two threads that stored to the same shared page at the same time: the
+    second one ended the process.
+- **Fix** (`kernel/mm/`): the check before a kernel write makes the copies
+  first, and `copyout` repeats check and copy when another thread's `fork`
+  comes between them; a new page-entry bit remembers what `mprotect` took away;
+  the copy is entered read-only, then every CPU drops the old entry, then the
+  page becomes writable; a store to a page that is already writable is tried
+  again.
+- New gate `smoke-cowpages` (shard 4), arms R, S, T, C, W, V, P, Q, X, G. On
+  the unfixed kernel every arm except the guard X fails: V reads 32 old values
+  in 32 tries, and 37,529 of 37,881 copies fail in G.
+- Mutants CW1 and CW3 to CW7, one for each part of the fix that a test can
+  reach.
+- `kernel.bin` stays at 1,864,272 B; no warnings.
+- Not gated: that `copyout` repeats (CW2 stays green, DDR-1228 §4), two
+  threads at a page while memory runs out, and the ledger's
+  copy under a lock, which does not repeat (DDR-1228 §5). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-25 — DDR-1188 A12: a new thread starts with interrupts off
+
+- **The defect.** A thread that ran for the first time had interrupts on before
+  it had finished the switch it came from. Since A11 (#251) a one-shot timer
+  interrupt there could switch again at once. The thread that had run before
+  was then never marked as off its CPU, and the scheduler could never run it
+  again. In a test it was mostly the kernel's `reaper`. On that CPU next to
+  nothing else ran after that.
+- **Found** through a red `smoke-vfs` on an unpushed branch, and reproduced on
+  `dev/phase1` `5433ecbe`: 15 to 38 of 1,500 thread starts lost a thread.
+- **Fix** (`kernel/proc/sched.c`): the first frame of a new thread has
+  interrupts off. `thread_trampoline` finishes the switch and then turns them
+  on for a kernel thread. A user thread keeps them off until its first `iretq`.
+- New arm C5 in `smoke-schedclass`: 1,000 thread starts while four threads
+  sleep for 1 ms at a time on the same CPU. Mutant FR1 is the kernel before the
+  fix, FR2 leaves interrupts off in kernel threads.
+- `kernel.bin` stays at 1,868,368 B; no warnings.
+- Not gated: three smaller holes in the same instructions, which the same
+  change closes (I28, I32). QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-24 — DDR-1229: each `execve` has its own argument buffer
 
 - `sys_execve` kept the arguments and the environment in one static buffer for
