@@ -2137,35 +2137,44 @@ smoke-fat32-multicluster: $(IMG) fat-image sfs-image
 # DDR-1236: the FAT32 driver on failing disks and damaged volumes.
 #
 # First on the build host, against a disk in memory (tools/ci/fat32_test.c, arms F1
-# to F16), with fsck.fat over the three volumes that arm F13 leaves. Then on the
-# kernel: a copy of the test image with damaged files in /BAD, and QEMU's blkdebug
-# failing every read of one sector (arms K1 to K4 of user/fat32mctest.c). A red
-# host arm does not stop the boot, so that one run shows both.
+# to F22), with fsck.fat over the volumes that arms F13 and F18 leave, and mdir over
+# F18's names. Then on the kernel: a copy of the test image with damaged files in
+# /BAD, and QEMU's blkdebug failing every read of one sector (arms K1 to K6 of
+# user/fat32mctest.c); mdir looks at K5's names afterwards. A red host arm does not
+# stop the boot, so that one run shows both.
 FAT32_BAD := build/fat32bad.img
 FAT32_INC := $(foreach d,kernel kernel/mm kernel/proc kernel/drivers/rtc kernel/drivers/blk \
              kernel/fs/vfs kernel/fs/fat32 kernel/include kernel/ipc,-iquote $(d))
-FAT32_SENT := PRADYOS_FAT32_K1 open=-2 list=-5\nPRADYOS_FAT32_K2 read=-5\nPRADYOS_FAT32_K3 before=4096 at=-5 after=4096\nPRADYOS_FAT32_K4 old=0 right=13 fsync=0
+FAT32_SENT := PRADYOS_FAT32_K1 open=-2 list=-5\nPRADYOS_FAT32_K2 read=-5\nPRADYOS_FAT32_K3 before=4096 at=-5 after=4096\nPRADYOS_FAT32_K4 old=0 right=13 fsync=0\nPRADYOS_FAT32_K5 listed=2 opened=4 old=-2\nPRADYOS_FAT32_K6 open=-2 delete=-2 still=1
+FAT32_LONG := Notes of the year 2026, all of them, in the order in which they were written, with a list at the end.txt
 smoke-fat32: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
-	cc -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined $(FAT32_INC) \
+	cc -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all $(FAT32_INC) \
 	    -o build/fat32_test tools/ci/fat32_test.c kernel/fs/fat32/fat32.c
 	cp $(FAT_IMG) $(FAT32_BAD)
-	mmd -i $(FAT32_BAD) ::/BAD ::/BAD/LOOP
+	mmd -i $(FAT32_BAD) ::/BAD ::/BAD/LOOP ::/BAD/NAMES
 	printf 'far away' > build/far.txt
 	mcopy -i $(FAT32_BAD) build/far.txt ::/BAD/FAR.BIN
 	mcopy -i $(FAT32_BAD) build/bigpat.bin ::/BAD/SECTOR.BIN
 	python3 tools/ci/fat32_bad.py $(FAT32_BAD) build/fat32bad.rules
 	@s=0; ASAN_OPTIONS=detect_leaks=0 timeout 300 build/fat32_test build || s=1; \
-	for k in 1 2 8; do \
+	for k in 1 2 8 names; do \
 	    fsck.fat -n build/fat32-$$k.img > build/gatelogs/fsck-$$k.log 2>&1 || { \
-	        echo "[fat32] FAIL fsck.fat, $$k sectors per cluster:"; cat build/gatelogs/fsck-$$k.log; s=1; }; \
+	        echo "[fat32] FAIL fsck.fat, volume $$k:"; cat build/gatelogs/fsck-$$k.log; s=1; }; \
 	done; \
+	mdir -b -i build/fat32-names.img ::/ 2>&1 | LC_ALL=C sort > build/gatelogs/mdir-names.txt; \
+	LC_ALL=C sort build/fat32-names.txt | cmp - build/gatelogs/mdir-names.txt || { \
+	    echo "[fat32] FAIL mdir lists other names than F18 has written"; s=1; }; \
 	SERIAL_LOG=$(CURDIR)/build/gatelogs/fat32.log KEEP_SERIAL=1 TIMEOUT_S=90 QEMU_PROBES=fat32mc \
 	QEMU_FAT_IMG=$(FAT32_BAD) QEMU_FAT_RULES=build/fat32bad.rules \
 	EXTRA_SENTINEL="$$(printf '$(FAT32_SENT)')" \
 	FORBIDDEN_SENTINEL="FAT32MC FAIL" \
-	    bash tools/qemu_runner/boot_test.sh $(IMG) && [ $$s = 0 ]
-	@echo "[fat32] PASS: F1 to F16 on the host, K1 to K4 on the kernel"
+	    bash tools/qemu_runner/boot_test.sh $(IMG) || s=1; \
+	printf '::/BAD/NAMES/%s\n' 'Notes of 2025.txt' '$(FAT32_LONG)' > build/k5.txt; \
+	mdir -b -i $(FAT32_BAD) ::/BAD/NAMES 2>&1 | cmp - build/k5.txt || { \
+	    echo "[fat32] FAIL mdir shows other names than K5 has written:"; mdir -i $(FAT32_BAD) ::/BAD/NAMES; s=1; }; \
+	[ $$s = 0 ]
+	@echo "[fat32] PASS: F1 to F22 on the host, K1 to K6 on the kernel"
 
 # DDR-958: fat32_rename, driven through PRISM's `mv` builtin.
 #

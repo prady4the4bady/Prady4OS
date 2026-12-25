@@ -33,7 +33,7 @@
  * a single large read is exercised.
  *
  * DDR-1236: on the volume of smoke-fat32, which has damaged files in /BAD (made
- * by tools/ci/fat32_bad.py), the arms are K1 to K4 instead; see damaged().
+ * by tools/ci/fat32_bad.py), the arms are K1 to K6 instead; see damaged().
  */
 
 #include "uline.h"          /* DDR-1056: one write per measured line */
@@ -46,6 +46,8 @@
 #define SYS_LSEEK   10
 #define SYS_EXECVE  14
 #define SYS_GETDENTS 66
+#define SYS_UNLINK   68
+#define SYS_RENAME   95
 #define SYS_FSYNC   126
 
 #define O_RDONLY     0x0
@@ -153,6 +155,29 @@ static long page_of(long fd, char *buf, long n) {
     return r < 0 ? r : ok;
 }
 
+/* A new file with `text` in it. */
+static void put(const char *path, const char *text) {
+    long fd = nsi(SYS_OPEN, (long)path, O_RDWR | O_CREAT, 0);
+    nsi(SYS_WRITE, fd, (long)text, slen(text));
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
+static int same(const char *a, const char *b) {
+    while (*a && *a == *b) a++, b++;
+    return *a == *b;
+}
+/* 1 if `path` opens and has just `text` in it. */
+static int has(const char *path, const char *text, char *buf) {
+    long fd = nsi(SYS_OPEN, (long)path, O_RDONLY, 0), n = nsi(SYS_READ, fd, (long)buf, CHUNK - 1);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    buf[n > 0 ? n : 0] = 0;
+    return n > 0 && same(buf, text);
+}
+
+/* The directory of K5, and the long name there. The gate looks for the names with
+ * mdir afterwards. */
+#define DIR   "/BAD/NAMES/"
+#define LONG  "Notes of the year 2026, all of them, in the order in which they were written, with a list at the end.txt"
+
 /* DDR-1236, smoke-fat32. */
 __attribute__((noreturn)) static void damaged(char *buf) {
     /* K1: /BAD/LOOP is a directory whose only cluster follows itself, and no
@@ -188,6 +213,25 @@ __attribute__((noreturn)) static void damaged(char *buf) {
         }
     nsi(SYS_CLOSE, fd, 0, 0);
     say("K4", " old=", old, " right=", right, " fsync=", f);
+
+    /* K5: names that begin alike are two files. One of them moves to a name that
+     * needs a larger directory. Both are listed, and open by that name in any case
+     * and by their 8.3 name. */
+    put(DIR "Notes of 2025.txt", "five");
+    put(DIR "Notes of 2026.txt", "six");
+    nsi(SYS_RENAME, (long)(DIR "Notes of 2026.txt"), (long)(DIR LONG), 0);
+    long listed = 0;
+    for (long i = 0; nsi(SYS_GETDENTS, (long)"/BAD/NAMES", i, (long)buf) > 0; i++)
+        listed += same(buf, "Notes of 2025.txt") + same(buf, LONG);
+    say("K5", " listed=", listed,
+        " opened=", has("/bad/names/NOTES OF 2025.TXT", "five", buf) + has(DIR "noteso~1.txt", "five", buf) +
+                    has(DIR LONG, "six", buf) + has(DIR "NOTESO~3.TXT", "six", buf),
+        " old=", nsi(SYS_OPEN, (long)(DIR "Notes of 2026.txt"), O_RDONLY, 0));
+
+    /* K6: a file's name with something behind it is not that file. */
+    o = nsi(SYS_OPEN, (long)"/BAD/SECTOR.BINARY", O_RDONLY, 0);
+    long u = nsi(SYS_UNLINK, (long)"/BAD/SECTOR.BINARY", 0, 0);
+    say("K6", " open=", o, " delete=", u, " still=", nsi(SYS_OPEN, (long)"/BAD/SECTOR.BIN", O_RDONLY, 0) >= 0);
     nsi(SYS_EXIT, 0, 0, 0);
     for (;;) { }
 }

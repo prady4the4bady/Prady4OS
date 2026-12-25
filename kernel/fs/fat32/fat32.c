@@ -1,12 +1,13 @@
 /* kernel/fs/fat32/fat32.c — FAT32 driver.
  *
- * Nested absolute paths; VFAT long names are read, 8.3 names are written. Each
- * mounted volume owns a fat32_ctx, so several can be mounted at once. The VFS
- * holds the mount's lock around every op that uses the context.
+ * Nested absolute paths; long names (VFAT) are read and written. Each mounted
+ * volume owns a fat32_ctx, so several can be mounted at once. The VFS holds the
+ * mount's lock around every op that uses the context.
  *
  * DDR-1236: every disk access is checked and no number on the disk is believed.
  * A failed access and a damaged volume are both -EIO. Section 3 of that record
- * has the order of the writes and what happens when one of them fails.
+ * has the order of the writes and what happens when one of them fails, section 7
+ * the rules for names (N1 to N10).
  */
 #include "fat32.h"
 #include "vfs.h"
@@ -27,6 +28,10 @@
 #define RUN            8u              /* sectors in a page: the longest access */
 #define DIR_MAX        65536u          /* entries in a directory (2 MiB)        */
 #define NPOS           4u
+#define FRAGS          20u             /* entries of a long name, 13 characters each */
+#define NAME_BUF       256             /* a name of 255 bytes, and its end      */
+#define LOW_BASE       0x08            /* byte 12 of an entry: the 8.3 name is  */
+#define LOW_EXT        0x10            /* in lower case before, behind the dot  */
 
 /* Cluster number `idx` (0 is the first) of the list that starts at `first`. */
 struct fat_pos { uint32_t first, idx, clus; };
@@ -60,6 +65,8 @@ struct fat32_ctx {
     uint32_t free_clus;            /* DDR-1190 A3.17: free clusters, counted at
                                     * mount; never more than there are (W8)     */
     uint32_t resv_clus;            /* A3.17: promised to buffered appends       */
+    uint16_t lfn[FRAGS * 13 + 1];  /* the long name that dir_next found         */
+    char     name[NAME_BUF];       /* a name from the disk as it is shown       */
 };
 
 static uint16_t rd16(const uint8_t *p, int o) { return p[o] | ((uint16_t)p[o + 1] << 8); }
@@ -331,62 +338,6 @@ static int chain_link(struct fat32_ctx *c, uint32_t last, uint32_t head) {
 
 /* ------------------------------------------------------------- directories -- */
 
-/* What a lookup found. */
-struct found {
-    uint32_t    dir;               /* first cluster of the directory            */
-    const char *leaf;              /* the last name of the path, `len` bytes    */
-    int         len;
-    uint32_t    first, size;       /* the file: first cluster and size          */
-    uint32_t    ent_clus;          /* its directory entry: cluster, and         */
-    uint16_t    ent_off;           /* byte offset in it                         */
-    uint8_t     attr;
-    uint32_t    room;              /* not found: number of the first free entry */
-};
-
-/* R9: characters of a name from the disk that no path can hold, or that would
- * steer a terminal. */
-static char shown(uint32_t ch) {
-    return ch < 0x20 || ch == '/' || ch >= 0x7F ? '?' : (char)ch;
-}
-
-/* "HELLO   TXT" (11 bytes) -> "HELLO.TXT"; returns the length. */
-static int fmt_83(const uint8_t *de, char *out) {
-    int n = 0;
-    for (int i = 0; i < 8 && de[i] != ' '; i++)
-        out[n++] = shown(de[i]);
-    if (n == 0)
-        out[n++] = '?';
-    if (de[8] != ' ') {
-        out[n++] = '.';
-        for (int i = 8; i < 11 && de[i] != ' '; i++)
-            out[n++] = shown(de[i]);
-    }
-    out[n] = 0;
-    return n;
-}
-
-static char upper(char ch) { return ch >= 'a' && ch <= 'z' ? (char)(ch - 32) : ch; }
-
-/* One path component (length `len`, no slashes) -> "NAME    EXT" (11 bytes,
- * space-padded, upper-cased). */
-static void comp_key(const char *comp, int len, uint8_t *key) {
-    int n = 0;
-    memset(key, ' ', 11);
-    for (int i = 0; n < len && comp[n] != '.'; n++)
-        if (i < 8)
-            key[i++] = (uint8_t)upper(comp[n]);
-    n++;
-    for (int j = 8; n < len && j < 11; n++)
-        key[j++] = (uint8_t)upper(comp[n]);
-}
-
-static int ci_eq(const char *a, const char *b, int len) {
-    for (int i = 0; i < len; i++)
-        if (upper(a[i]) != upper(b[i]))
-            return 0;
-    return 1;
-}
-
 /* Read sector `sec` of directory `dir` and up to seven that follow it on the
  * disk. As chain_at; a directory without an end is damage (R3). */
 static int dir_read(struct fat32_ctx *c, uint32_t dir, uint32_t sec, uint32_t *lba, uint32_t *n) {
@@ -401,95 +352,192 @@ static int dir_read(struct fat32_ctx *c, uint32_t dir, uint32_t sec, uint32_t *l
     return dread(c, *lba, c->data, 1);
 }
 
-/* Look through directory `f->dir`. With `want` (`wlen` bytes): the entry of that
- * name, compared without case with the VFAT long name, or with the 8.3 name.
- * Without: entry number `index`, its name in name_out (`.` and `..` count).
- * 0: found. 1: not there, f->room is set. -EIO (DDR-1213 P3.4: never "absent"). */
+/* A walk through directory `dir`: dir_next brings one entry after the other. */
+struct walk {
+    uint32_t dir, next;            /* its first cluster; the entry to look at   */
+    uint32_t sec, n, lba;          /* the data page has `n` sectors from `sec`
+                                    * on; the first is at `lba`                 */
+    uint32_t from, ent;            /* the entry, and the first of its name      */
+    const uint8_t *de;             /* its 32 bytes                              */
+    int      has_lfn;              /* its long name is in c->lfn                */
+};
+
+/* The checksum of an 8.3 name that its long name has in every fragment. */
+static uint8_t sfn_sum(const uint8_t *sfn) {
+    uint8_t sum = 0;
+    for (int i = 0; i < 11; i++)
+        sum = (uint8_t)((sum << 7) + (sum >> 1) + sfn[i]);
+    return sum;
+}
+
+/* Where the 13 characters of a fragment are. */
+static const uint8_t LIDX[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+
+/* The next entry in use, with its long name if that is whole (N1). A volume label
+ * counts: it is no file, but its place is taken. 1: there is no other; w->next is
+ * where the directory ends. */
+static int dir_next(struct fat32_ctx *c, struct walk *w) {
+    uint32_t from = 0, left = 0;             /* fragments that still have to come */
+    int whole = 0;
+    uint8_t sum = 0;
+    for (;; w->next++) {
+        uint32_t sec = w->next / 16;
+        if (sec - w->sec >= w->n) {
+            w->sec = sec;
+            int r = dir_read(c, w->dir, sec, &w->lba, &w->n);
+            if (r) {
+                w->n = 0;
+                return r;
+            }
+        }
+        const uint8_t *de = c->data + (sec - w->sec) * 512 + w->next % 16 * 32;
+        if (de[0] == 0x00)
+            return 1;
+        if (de[0] != 0xE5 && (de[11] & 0x3F) != ATTR_LFN) {
+            w->de = de;
+            w->ent = w->next++;
+            w->has_lfn = whole && sum == sfn_sum(de);
+            w->from = w->has_lfn ? from : w->ent;
+            return 0;
+        }
+        uint32_t ord = de[0];
+        if (de[0] != 0xE5 && (ord & 0x40)) { /* a name begins with its last part */
+            ord &= 0xBF;
+            left = ord <= FRAGS ? ord : 0;
+            from = w->next;
+            sum = de[13];
+            memset(c->lfn, 0, sizeof(c->lfn));
+        }
+        whole = 0;
+        if (de[0] == 0xE5 || !left || ord != left || de[13] != sum) {
+            left = 0;
+            continue;
+        }
+        left--;
+        whole = left == 0;
+        for (int k = 0; k < 13; k++)
+            c->lfn[left * 13 + (uint32_t)k] = rd16(de, LIDX[k]);
+    }
+}
+
+/* c->lfn in UTF-8; its length, or 0 if no path can hold it (N2). */
+static int fmt_long(const struct fat32_ctx *c, char *out) {
+    int n = 0;
+    for (const uint16_t *p = c->lfn; *p; ) {
+        uint32_t ch = *p++;
+        if (ch >= 0xD800 && ch < 0xE000) {   /* two halves are one character */
+            if (ch >= 0xDC00 || *p < 0xDC00 || *p >= 0xE000)
+                return 0;
+            ch = 0x10000 + ((ch - 0xD800) << 10) + (*p++ - 0xDC00u);
+        }
+        if (ch < 0x20 || ch == '/' || (ch >= 0x7F && ch < 0xA0) || ch == 0xFFFF)
+            return 0;
+        int more = ch < 0x80 ? 0 : ch < 0x800 ? 1 : ch < 0x10000 ? 2 : 3;
+        if (n + more >= NAME_BUF - 1)
+            return 0;
+        out[n++] = (char)(more ? (0xF80u >> more) | (ch >> (6 * more)) : ch);
+        while (more--)
+            out[n++] = (char)(0x80 | ((ch >> (6 * more)) & 0x3F));
+    }
+    out[n] = 0;
+    return strcmp(out, ".") == 0 || strcmp(out, "..") == 0 ? 0 : n;
+}
+
+/* "HELLO   TXT" (11 bytes) -> "HELLO.TXT", with the flags for lower case in `low`
+ * (N2); returns the length. */
+static int fmt_83(const uint8_t *sfn, uint8_t low, char *out) {
+    int n = 0;
+    if (memcmp(sfn, "..         ", 11) == 0 || memcmp(sfn, ".          ", 11) == 0) {
+        while (sfn[n] == '.')
+            out[n++] = '.';
+        out[n] = 0;
+        return n;
+    }
+    for (int part = 0; part < 2; part++) {
+        int at = part ? 8 : 0, end = part ? 11 : 8;
+        while (end > at && sfn[end - 1] == ' ')
+            end--;
+        if (part ? end > at : end == at)     /* no name at all shows as "?" */
+            out[n++] = part ? '.' : '?';
+        for (; at < end; at++) {
+            uint8_t ch = sfn[at];
+            if (ch < 0x20 || ch >= 0x7F || ch == '/' || ch == '.')
+                ch = '?';
+            else if (ch >= 'A' && ch <= 'Z' && (low & (part ? LOW_EXT : LOW_BASE)))
+                ch += 32;
+            out[n++] = (char)ch;
+        }
+    }
+    out[n] = 0;
+    return n;
+}
+
+static char upper(char ch) { return ch >= 'a' && ch <= 'z' ? (char)(ch - 32) : ch; }
+
+static int ci_eq(const char *a, const char *b, int len) {
+    for (int i = 0; i < len; i++)
+        if (upper(a[i]) != upper(b[i]))
+            return 0;
+    return 1;
+}
+
+/* What a lookup found. */
+struct found {
+    uint32_t    dir;               /* first cluster of the directory            */
+    const char *leaf;              /* the last name of the path, `len` bytes    */
+    int         len;
+    uint32_t    first, size;       /* the file: first cluster and size          */
+    uint32_t    from, ent;         /* its entries: first of the name, and own   */
+    uint32_t    ent_clus;          /* its own entry: cluster, and               */
+    uint16_t    ent_off;           /* byte offset in it                         */
+    uint8_t     attr;
+};
+
+/* Entry number `ent` is in sector `lba`: its cluster and its offset there. */
+static void place(const struct fat32_ctx *c, uint32_t lba, uint32_t ent, uint32_t *clus, uint16_t *off) {
+    *clus = (lba - c->data_start) / c->spc + 2;
+    *off = (uint16_t)((lba - c->data_start) % c->spc * 512 + ent % 16 * 32);
+}
+
+/* Look through directory `f->dir`. With `want` (`wlen` bytes): the file of that
+ * name (N3). Without: entry number `index`, its name in name_out (`.` and `..`
+ * count). 0: found. 1: not there. -EIO (DDR-1213 P3.4: never "absent"). */
 static int dir_scan(struct fat32_ctx *c, struct found *f, const char *want, int wlen,
                     int index, char *name_out) {
-    static const uint8_t LIDX[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
-    char lfn[256], sfn[13];
-    uint8_t key[11], lfn_sum = 0;            /* DDR-1190 A3.20: its VFAT checksum */
-    int have_lfn = 0, have_room = 0, count = 0;
-    uint32_t ent = 0, sec0 = 0, lba = 0, n = 0;
-    if (want)
-        comp_key(want, wlen, key);
-    else if (c->rd_dir == f->dir && index >= c->rd_index) {
-        ent = c->rd_from;                    /* R6 */
+    struct walk w = { .dir = f->dir };
+    int count = 0, r, no83 = 0;
+    for (int i = 0; i < wlen; i++)           /* `?` in one stands for something else */
+        no83 |= want[i] == '?' || want[0] == '.';
+    if (!want && c->rd_dir == f->dir && index >= c->rd_index) {
+        w.next = c->rd_from;                 /* R6 */
         count = c->rd_index;
     }
-    for (;; ent++) {
-        if (ent / 16 >= sec0 + n) {
-            sec0 = ent / 16;
-            int r = dir_read(c, f->dir, sec0, &lba, &n);
-            if (r < 0)
-                return r;
-            if (r) {                         /* full: it has to grow */
-                if (!have_room)
-                    f->room = ent;
-                return 1;
-            }
-        }
-        const uint8_t *de = c->data + (ent / 16 - sec0) * 512 + ent % 16 * 32;
-        uint8_t attr = de[11];
-        if (de[0] == 0x00 || de[0] == 0xE5) {
-            if (!have_room)
-                f->room = ent;
-            have_room = 1;
-            have_lfn = 0;
-            if (de[0] == 0x00)
-                return 1;                    /* the end of the directory */
+    while ((r = dir_next(c, &w)) == 0) {
+        if (w.de[11] & ATTR_VOLUME_ID)
             continue;
+        int len = w.has_lfn ? fmt_long(c, c->name) : 0;
+        int hit = want ? len == wlen && ci_eq(want, c->name, len) : count++ == index;
+        if (want ? !hit && !no83 : hit && len == 0) {
+            len = fmt_83(w.de, w.de[12], c->name);
+            hit = !want || (len == wlen && ci_eq(want, c->name, len));
         }
-        if ((attr & ATTR_LFN) == ATTR_LFN) { /* VFAT long-name fragment */
-            int ord = de[0] & 0x1F;
-            if (ord < 1 || ord > 19)
-                continue;
-            /* A3.20: another checksum starts another name. */
-            if (!have_lfn || de[13] != lfn_sum) {
-                memset(lfn, 0, sizeof(lfn));
-                lfn_sum = de[13];
-            }
-            for (int k = 0; k < 13; k++) {
-                uint16_t ch = rd16(de, LIDX[k]);
-                lfn[(ord - 1) * 13 + k] = ch == 0 || ch == 0xFFFF ? 0 : shown(ch);
-            }
-            have_lfn = 1;
-            continue;
-        }
-        if (attr & ATTR_VOLUME_ID) {
-            have_lfn = 0;
-            continue;
-        }
-        /* An 8.3 entry. The long name before it is its own only if the checksum
-         * is this name's (A3.20), and only if it is a name at all (R9). */
-        uint8_t sum = 0;
-        for (int i = 0; i < 11; i++)
-            sum = (uint8_t)((sum << 7) + (sum >> 1) + de[i]);
-        if (have_lfn && (sum != lfn_sum || !lfn[0] ||
-                         (lfn[0] == '.' && (!lfn[1] || (lfn[1] == '.' && !lfn[2])))))
-            have_lfn = 0;
-        const char *name = have_lfn ? lfn : sfn;
-        int len = have_lfn ? (int)strlen(lfn) : fmt_83(de, sfn);
-        int hit = want ? (have_lfn && len == wlen && ci_eq(want, name, len)) || memcmp(de, key, 11) == 0
-                       : count++ == index;
-        have_lfn = 0;
         if (!hit)
             continue;
         if (!want) {
-            memcpy(name_out, name, (size_t)len + 1);
+            memcpy(name_out, c->name, (size_t)len + 1);
             c->rd_dir = f->dir;
-            c->rd_from = ent + 1;
+            c->rd_from = w.next;
             c->rd_index = index + 1;
         }
-        uint32_t s = lba + (ent / 16 - sec0) - c->data_start;
-        f->first = first_of(de);
-        f->size = rd32(de, 28);
-        f->attr = attr;
-        f->ent_clus = s / c->spc + 2;
-        f->ent_off = (uint16_t)(s % c->spc * 512 + ent % 16 * 32);
+        f->first = first_of(w.de);
+        f->size = rd32(w.de, 28);
+        f->attr = w.de[11];
+        f->from = w.from;
+        f->ent = w.ent;
+        place(c, w.lba + (w.ent / 16 - w.sec), w.ent, &f->ent_clus, &f->ent_off);
         return 0;
     }
+    return r;
 }
 
 /* Look `path` up from the root. 0: found. 1: everything but the last name is
@@ -584,54 +632,238 @@ static int dir_grow(struct fat32_ctx *c, uint32_t last) {
     return r;
 }
 
-/* Put `rec` into entry number `room` of directory `dir`, a free one. Its place
- * comes back in *clus and *off. */
-static int name_put(struct fat32_ctx *c, uint32_t dir, uint32_t room, const uint8_t *rec,
-                    uint32_t *clus, uint16_t *off) {
-    uint32_t last, have, lba, n;
-    uint8_t *de;
-    c->rd_dir = 0;
-    if (room >= DIR_MAX)
-        return -ENOSPC;
-    int r = chain_at(c, dir, room / 16 / c->spc, &last, &have);
-    if (r == 1)
-        r = dir_grow(c, last);
-    if (r == 0)
-        r = run_at(c, dir, room / 16, 1, &lba, &n);
-    if (r)
-        return r < 0 ? r : -EIO;
-    *clus = (lba - c->data_start) / c->spc + 2;
-    *off = (uint16_t)((lba - c->data_start) % c->spc * 512 + room % 16 * 32);
-    r = ent_get(c, *clus, *off, &de);
-    if (r)
-        return r;
-    /* W9: if this was the end of the directory, the end is now one further. */
-    if (de[0] == 0x00 && room % 16 != 15)
-        de[32] = 0;
-    else if (de[0] == 0x00 && room + 1 < DIR_MAX) {
-        r = run_at(c, dir, room / 16 + 1, 1, &lba, &n);
+/* --------------------------------------------------------- names, on the disk -- */
+
+/* The entries of one name are in at most three sectors that follow each other in
+ * the directory: `n` of them, as the disk has them in the back page and as they
+ * shall be in the data page. */
+struct secs { uint32_t lba[3], n; };
+
+/* Bring sectors `first` to `last` of directory `dir`. */
+static int secs_get(struct fat32_ctx *c, struct secs *s, uint32_t dir, uint32_t first, uint32_t last) {
+    uint32_t one;
+    s->n = 0;
+    for (; first <= last; first++, s->n++) {
+        if (s->n == 3)
+            return -EIO;
+        int r = run_at(c, dir, first, 1, &s->lba[s->n], &one);
         if (r == 0)
-            r = dread(c, lba, c->data, 1);
-        if (r == 0 && c->data[0]) {
-            c->data[0] = 0;
-            r = dwrite(c, lba, c->data, 1);
+            r = dread(c, s->lba[s->n], c->back + s->n * 512, 1);
+        if (r)
+            return -EIO;
+    }
+    memcpy(c->data, c->back, s->n * 512);
+    return 0;
+}
+
+/* Write sector `k` of them, if it has changed. 0: done. 1: that failed, and what
+ * was there before has been written again. -EIO: that failed too, so nobody knows. */
+static int secs_put(struct fat32_ctx *c, const struct secs *s, uint32_t k) {
+    if (memcmp(c->data + k * 512, c->back + k * 512, 512) == 0 ||
+        dwrite(c, s->lba[k], c->data + k * 512, 1) == 0)
+        return 0;
+    return dwrite(c, s->lba[k], c->back + k * 512, 1) == 0 ? 1 : -EIO;
+}
+
+/* Take away the name in entries `from` to `ent` of directory `dir` (N9). As
+ * secs_put; 1 also if they could not be read, because nothing has changed then. */
+static int name_drop(struct fat32_ctx *c, uint32_t dir, uint32_t from, uint32_t ent) {
+    struct secs s;
+    c->rd_dir = 0;
+    if (secs_get(c, &s, dir, from / 16, ent / 16) != 0)
+        return 1;
+    for (uint32_t e = from; e <= ent; e++)
+        c->data[(e - from / 16 * 16) * 32] = 0xE5;
+    int r = secs_put(c, &s, --s.n);          /* the file's own entry is in the last */
+    while (r == 0 && s.n)
+        (void)secs_put(c, &s, --s.n);
+    return r;
+}
+
+/* A name that is to be written. */
+struct newname {
+    const char *name;              /* `len` characters                          */
+    int      len;
+    uint8_t  sfn[11], low;         /* its 8.3 name, and the flags for lower case */
+    int      numbered;             /* the 8.3 name needs a number               */
+    int      base;                 /* characters in it before the extension     */
+    uint32_t n;                    /* entries it takes                          */
+    uint32_t room, end;            /* the first of them, and the end mark       */
+};
+
+/* N4 to N6: may `name` be written, and how? */
+static int name_plan(struct newname *nn, const char *name, int len) {
+    int dot = len, mixed = 0;
+    if (len > 255)
+        return -ENAMETOOLONG;
+    for (int i = 0; i < len; i++)
+        for (const char *bad = "\"*/:<>?\\|"; *bad; bad++)
+            if (name[i] < 0x20 || name[i] > 0x7E || name[i] == *bad)
+                return -EINVAL;
+    if (name[len - 1] == '.' || name[len - 1] == ' ')
+        return -EINVAL;
+    /* The extension is behind the last dot, if there is a name before that dot. */
+    for (int i = 0, some = 0; i < len; i++) {
+        if (name[i] == '.' && some)
+            dot = i;
+        some |= name[i] != '.' && name[i] != ' ';
+    }
+    memset(nn, 0, sizeof(*nn));
+    nn->name = name;
+    nn->len = len;
+    memset(nn->sfn, ' ', 11);
+    for (int part = 0; part < 2; part++) {
+        int k = part ? 8 : 0, end = part ? 11 : 8, up = 0, low = 0;
+        for (int i = part ? dot + 1 : 0; i < (part ? len : dot); i++) {
+            char ch = name[i];
+            if (ch == '.' || ch == ' ' || k == end) {
+                nn->numbered = 1;
+                continue;
+            }
+            for (const char *sub = "+,;=[]"; *sub; sub++)
+                if (ch == *sub) {
+                    ch = '_';
+                    nn->numbered = 1;
+                }
+            up |= ch >= 'A' && ch <= 'Z';
+            low |= ch >= 'a' && ch <= 'z';
+            nn->sfn[k++] = (uint8_t)upper(ch);
+        }
+        if (!part)
+            nn->base = k;
+        mixed |= up && low;
+        if (low)
+            nn->low |= part ? LOW_EXT : LOW_BASE;
+    }
+    nn->n = 1;
+    if (nn->numbered || mixed) {
+        nn->low = 0;
+        nn->n += ((uint32_t)len + 12) / 13;
+    }
+    return 0;
+}
+
+/* N6: choice number `k` for an 8.3 name with a number. */
+static void name_choice(const struct newname *nn, uint32_t sum, uint32_t k, uint8_t *sfn) {
+    int n = (int)least((uint32_t)nn->base, k < 9 ? 6 : 2);
+    memcpy(sfn, nn->sfn, 11);
+    for (int i = 12; k >= 9 && i >= 0; i -= 4)
+        sfn[n++] = (uint8_t)"0123456789ABCDEF"[((sum + k) >> i) & 15];
+    sfn[n++] = '~';
+    sfn[n++] = (uint8_t)(k < 9 ? '1' + k : '1');
+    while (n < 8)
+        sfn[n++] = ' ';
+}
+
+/* N6 and N7: a free 8.3 name, if it needs a number, and room in directory `dir`. */
+static int name_room(struct fat32_ctx *c, uint32_t dir, struct newname *nn) {
+    uint32_t sum = 0;
+    for (int i = 0; i < nn->len; i++)
+        sum = sum * 31 + (uint8_t)nn->name[i];
+    for (uint32_t first = 0; first < 256; first += 32) {  /* a disk may be made to
+                                              * have all of them (R3)           */
+        struct walk w = { .dir = dir };
+        uint32_t taken = 0, used = 0;        /* `used`: entries before this are seen */
+        int have = 0, r;
+        uint8_t *sfn = c->back;              /* 32 choices, 11 bytes each */
+        for (uint32_t k = 0; k < 32; k++)
+            name_choice(nn, sum, first + k, sfn + k * 11);
+        while ((r = dir_next(c, &w)) == 0) {
+            if (!have && w.from - used >= nn->n) {
+                nn->room = used;
+                have = 1;
+            }
+            used = w.ent + 1;
+            if (!nn->numbered || (w.de[11] & ATTR_VOLUME_ID))
+                continue;
+            int len = w.has_lfn ? fmt_long(c, c->name) : 0;
+            for (uint32_t k = 0; k < 32; k++) {
+                char s[13];
+                if (memcmp(w.de, sfn + k * 11, 11) == 0 ||
+                    (len && len < 13 && fmt_83(sfn + k * 11, 0, s) == len && ci_eq(s, c->name, len)))
+                    taken |= 1u << k;
+            }
         }
         if (r < 0)
             return r;
+        if (!have)
+            nn->room = used;
+        nn->end = w.next;
+        if (!nn->numbered)
+            return 0;
+        for (uint32_t k = 0; k < 32; k++)
+            if (!(taken >> k & 1)) {
+                memcpy(nn->sfn, sfn + k * 11, 11);
+                return 0;
+            }
     }
-    return ent_change(c, de, rec) ? -EIO : 0;
+    return -ENOSPC;
 }
 
-/* Take the name at (clus, off) away. As ent_change; 1 also if it could not be
- * read, because nothing has changed then. */
-static int name_drop(struct fat32_ctx *c, uint32_t clus, uint16_t off) {
-    uint8_t *de, rec[32];
-    if (ent_get(c, clus, off, &de) != 0)
-        return 1;
+/* N8: write the entries of `nn` into directory `dir`, the file's own with what
+ * `rec` says about the file. Its place comes back in *clus and *off. */
+static int name_put(struct fat32_ctx *c, uint32_t dir, const struct newname *nn, const uint8_t *rec,
+                    uint32_t *clus, uint16_t *off) {
+    struct secs s;
+    uint8_t order[3];
+    uint32_t first = nn->room / 16, stop = nn->room + nn->n, last = (stop - 1) / 16;
+    uint32_t cl, have, m, done = 0;
+    int r;
     c->rd_dir = 0;
-    memcpy(rec, de, 32);
-    rec[0] = 0xE5;
-    return ent_change(c, de, rec);
+    if (stop > DIR_MAX)
+        return -ENOSPC;
+    while ((r = chain_at(c, dir, last / c->spc, &cl, &have)) == 1) {
+        r = dir_grow(c, cl);
+        if (r)
+            return r;
+    }
+    if (r)
+        return r;
+    /* W9: if the old end mark goes, the new one is behind this name. The sector
+     * with the old one is written last, otherwise that with the file's own entry. */
+    m = last;
+    if (nn->end < stop) {
+        m = nn->end / 16;
+        if (stop % 16 == 0 && stop < DIR_MAX) {
+            r = chain_at(c, dir, stop / 16 / c->spc, &cl, &have);
+            if (r < 0)
+                return r;
+            last += r == 0;
+        }
+    }
+    r = secs_get(c, &s, dir, first, last);
+    if (r)
+        return r;
+    if (nn->end < stop && stop / 16 <= last)
+        c->data[(stop - first * 16) * 32] = 0;
+    for (uint32_t k = nn->n; k-- > 0; ) {    /* the file's own is number 0 */
+        uint8_t *de = c->data + (stop - 1 - k - first * 16) * 32;
+        if (k == 0) {
+            memcpy(de, rec, 32);
+            memcpy(de, nn->sfn, 11);
+            de[12] = nn->low;
+            continue;
+        }
+        memset(de, 0, 32);
+        de[0] = (uint8_t)(k | (k == nn->n - 1 ? 0x40 : 0));
+        de[11] = ATTR_LFN;
+        de[13] = sfn_sum(nn->sfn);
+        for (int i = 0; i < 13; i++) {
+            int at = (int)(k - 1) * 13 + i;
+            wr16(de, LIDX[i], at < nn->len ? (uint8_t)nn->name[at] : at == nn->len ? 0 : 0xFFFF);
+        }
+    }
+    uint32_t cnt = 0;
+    for (uint32_t k = last - first; k > m - first; k--)
+        order[cnt++] = (uint8_t)k;
+    for (uint32_t k = 0; k <= m - first; k++)
+        order[cnt++] = (uint8_t)k;
+    while (done < cnt && (r = secs_put(c, &s, order[done])) == 0)
+        done++;
+    while (r == 1 && done-- > 0)             /* that one is back: the others too */
+        (void)dwrite(c, s.lba[order[done]], c->back + order[done] * 512, 1);
+    place(c, s.lba[(stop - 1) / 16 - first], stop - 1, clus, off);
+    return r ? -EIO : 0;
 }
 
 /* ----------------------------------------------------------- names (vfs ops) */
@@ -666,22 +898,33 @@ static int fat32_open(void *ctx, const char *path, struct vfs_file *out) {
     return 0;
 }
 
+/* Make the name that `f` did not find, for the file in `rec`. */
+static int name_make(struct fat32_ctx *c, const struct found *f, const uint8_t *rec,
+                     struct newname *nn, uint32_t *clus, uint16_t *off) {
+    int r = name_plan(nn, f->leaf, f->len);
+    if (r == 0)
+        r = name_room(c, f->dir, nn);
+    if (r == 0)
+        r = name_put(c, f->dir, nn, rec, clus, off);
+    fsinfo_put(c);
+    return r;
+}
+
 /* An empty regular file at `path`. */
 static int fat32_create(void *ctx, const char *path, struct vfs_file *out) {
     struct fat32_ctx *c = (struct fat32_ctx *)ctx;
     struct found f;
+    struct newname nn;
     uint8_t rec[32];
     int r = find(c, path, &f);
     if (r != 1)
         return r ? r : -EEXIST;
     memset(rec, 0, 32);
-    comp_key(f.leaf, f.len, rec);
     rec[11] = ATTR_ARCHIVE;
     rec_file(rec, 0, 0);
     memcpy(rec + 14, rec + 22, 4);               /* made when it was changed */
     memcpy(rec + 18, rec + 24, 2);               /* and last looked at       */
-    r = name_put(c, f.dir, f.room, rec, &out->dirent_clus, &out->dirent_off);
-    fsinfo_put(c);
+    r = name_make(c, &f, rec, &nn, &out->dirent_clus, &out->dirent_off);
     if (r)
         return r;
     out->cookie = 0;
@@ -698,7 +941,7 @@ static int fat32_unlink(void *ctx, const char *path, int name_only) {
     int r = find_file(c, path, &f);
     if (r)
         return r == 1 ? -ENOENT : r;
-    if (name_drop(c, f.ent_clus, f.ent_off) != 0)
+    if (name_drop(c, f.dir, f.from, f.ent) != 0)
         return -EIO;
     if (!name_only)
         chain_drop(c, f.first);
@@ -716,6 +959,7 @@ static int fat32_rename(void *ctx, const char *old_path, const char *new_path,
     (void)dst_held;
     struct fat32_ctx *c = (struct fat32_ctx *)ctx;
     struct found o, n;
+    struct newname nn;
     uint8_t *de, rec[32], was[32];
     uint32_t clus;
     uint16_t off;
@@ -732,15 +976,12 @@ static int fat32_rename(void *ctx, const char *old_path, const char *new_path,
         return r;
     memcpy(rec, de, 32);
     if (absent) {
-        comp_key(n.leaf, n.len, rec);
-        rec[12] = 0;                             /* the old name's upper case flags */
-        r = name_put(c, n.dir, n.room, rec, &clus, &off);
-        fsinfo_put(c);
+        r = name_make(c, &n, rec, &nn, &clus, &off);
         if (r)
             return r;
-        r = name_drop(c, o.ent_clus, o.ent_off);
-        if (r == 1)
-            (void)name_drop(c, clus, off);       /* the old name is back */
+        r = name_drop(c, o.dir, o.from, o.ent);
+        if (r == 1)                              /* the old name is back */
+            (void)name_drop(c, n.dir, nn.room, nn.room + nn.n - 1);
         return r ? -EIO : 0;
     }
     r = ent_get(c, n.ent_clus, n.ent_off, &de);
@@ -751,7 +992,7 @@ static int fat32_rename(void *ctx, const char *old_path, const char *new_path,
     rec[12] = was[12];
     if (ent_change(c, de, rec) != 0)
         return -EIO;
-    r = name_drop(c, o.ent_clus, o.ent_off);
+    r = name_drop(c, o.dir, o.from, o.ent);
     if (r == 1 && ent_get(c, n.ent_clus, n.ent_off, &de) == 0)
         (void)ent_change(c, de, was);            /* both files are back */
     if (r)

@@ -9635,3 +9635,23 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` stays at 1,868,368 B; no warnings.
 - Not changed yet: a long name that does not exist can open the file whose 8.3
   name it is cut to (P2). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1236 P2: FAT32 names
+
+- A name that does not exist could open another file: `/document-old.txt` was cut
+  to 8 + 3 characters and opened `DOCUMENT.TXT`, and deleting it deleted that
+  file. Now a name in a path has to be equal to the whole long or the whole 8.3
+  name.
+- Names of up to 255 characters are written as they are, with an 8.3 name for
+  old programs that no other file of the directory has (`REPORT~1.TXT`). Before,
+  the driver cut them without a message.
+- A long name counts only if all its parts are there, in order, and belong to the
+  file. It appears with one sector write. Deleting or moving a file takes its
+  parts along; parts that belong to no file are free room.
+- Names beyond ASCII are shown in UTF-8 and can be opened, replaced and deleted.
+  They cannot be created (section 7.3).
+- `smoke-fat32`: six more arms on the build host (F17 to F22), long names in the
+  arms with failing disks, and two more in the boot (K5, K6). `mdir` and
+  `fsck.fat` read what the driver wrote. Mutants FN0 to FN3.
+- `kernel.bin` 1,880,656 B, 12,288 B more than P1; no warnings. QEMU (TCG) only,
+  not verified on real hardware.

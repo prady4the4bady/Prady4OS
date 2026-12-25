@@ -1,6 +1,6 @@
 # DDR-1236: the FAT32 driver, failing disks and damaged volumes
 
-Status: P1 built (section 5). P2, the names: design in section 7. Ref: DDR-958 (rename), DDR-973 (reads over many clusters), DDR-1190 A3 (page cache), DDR-1213 P2b and P3 (open files, name cache), DDR-1235 (files on a USB stick need this first).
+Status: P1 built (section 5), P2, the names, built (section 7). Ref: DDR-958 (rename), DDR-973 (reads over many clusters), DDR-1190 A3 (page cache), DDR-1213 P2b and P3 (open files, name cache), DDR-1235 (files on a USB stick need this first).
 
 ## 1. The defects
 
@@ -33,7 +33,7 @@ Status: P1 built (section 5). P2, the names: design in section 7. Ref: DDR-958 (
 
 **Who is affected.** Every system that mounts a FAT32 volume.
 
-This record has two parts. P1 is everything but the names. P2 is mechanism 6 and long names, as an amendment before its code. Until then the last row of the table stays true.
+This record has two parts. P1 is everything but the names. P2 is mechanism 6 and long names, as an amendment before its code. Until P2 the last row of the table stays true.
 
 ## 2. P1: reading
 
@@ -217,7 +217,7 @@ QEMU (TCG) only, not verified on real hardware.
 
 - **N4.** A new name has 1 to 255 characters of printable ASCII, without `"*/:<>?\|`, and does not end with a dot or a space. Anything else is `-EINVAL`, or `-ENAMETOOLONG`. These are FAT's own rules, except that names beyond ASCII can be read, opened, replaced and deleted, but not created: comparing them without case needs a table that this driver does not have, and without it a volume could get two names that Windows takes for one.
 - **N5.** A name that fits 8.3, with the letters before the dot in one case and those behind it in one case, takes one entry with the two flags. Any other name takes fragments and an 8.3 name of its own.
-- **N6.** That 8.3 name is the name itself in upper case if only the case differs. Otherwise dots and spaces are dropped, `+,;=[]` become `_`, and the first six characters get `~1` to `~9`. If all nine are taken: two characters, four hexadecimal digits that start at a checksum of the name, and `~1`. No other file of the directory may have it, neither as its 8.3 name nor as its long name.
+- **N6.** That 8.3 name is the name itself in upper case if only the case differs. Otherwise dots and spaces are dropped, `+,;=[]` become `_`, and the first six characters get `~1` to `~9`. If all nine are taken: two characters, four hexadecimal digits that start at a checksum of the name, and `~1`. After 256 choices the answer is `-ENOSPC`: a directory can be made in which they are all taken, and a search through all of it for each of 65,536 choices would hold the volume's lock for hours. No other file of the directory may have it, neither as its 8.3 name nor as its long name.
 - **N7.** The entries of one name stand next to each other. The first place with enough free entries is taken, and fragments that belong to no file count as free. If there is none, the directory grows.
 - **N8.** The name appears with one sector write, whatever the number of sectors (at most three):
   - If the entries do not reach the end of the directory: in ascending order, so the file's own entry comes last.
@@ -233,12 +233,12 @@ QEMU (TCG) only, not verified on real hardware.
 | Arm | Shows |
 |---|---|
 | F2, F3, F4, F14 | create, move, replace and delete with long names too: in the middle of a directory, over its end mark with old entries behind it, and in a full directory. The name is whole or not there, and old entries stay dead |
-| F11 | names from the disk: N2 |
+| F11 | names from the disk: N2; a new name in front of the place that `readdir` remembers (R6) |
 | F13 | the random operations use 8.3 names, names in lower case and long names. After each one: no fragments without a file, no two files with one name, and `fsck.fat -n` finds nothing |
 | F17 | N3: names that nearly match find nothing, and deleting them deletes nothing |
 | F18 | a name of every length from 1 to 255, created, listed, opened, and deleted without a trace |
 | F19 | N1: fragments that are out of order, incomplete, interrupted, of another file, or too many; new names use their room, and never the room of a whole name |
-| F20 | 1,000 names that begin alike: all different 8.3 names, and a bounded number of disk accesses; also when every first choice is taken |
+| F20 | 1,000 names that begin alike: all different 8.3 names, and a bounded number of disk accesses; also when every first choice is taken, and when all 256 are |
 | F21 | names beyond ASCII: shown in UTF-8, and found that way |
 | F22 | N4: every character that is not allowed, and nothing changes on the disk |
 
@@ -251,7 +251,16 @@ QEMU (TCG) only, not verified on real hardware.
 | K5 | the program creates two files whose names begin alike, moves one to a long name, lists them, and opens them by their long and their 8.3 names; after the boot `mdir` on the build host shows the same names |
 | K6 | a name that is a file's name plus some characters does not open, and deleting it leaves the file |
 
-**Mutants:** each on its own arm, listed here with the code. The other rules are removed one at a time on the build host, as in section 5.
+**Mutants:**
+
+| Mutant | Change | Red on the host | Red in the boot |
+|---|---|---|---|
+| FN0 | the driver of P1 | F2, F3, F4, F11, F13, F14, F17 to F22 | K5, K6 |
+| FN1 | names are cut to eight characters before they are compared (N3) | F17, F18 | K6 |
+| FN2 | the 8.3 names of other files are not looked at (N6) | F13, F18, F20 | K5 |
+| FN3 | what lies behind the old end mark is written last (N8) | F4, F14 | |
+
+The other rules are removed one at a time on the build host, as in section 5.
 
 ### 7.5 Limits
 
@@ -260,5 +269,59 @@ QEMU (TCG) only, not verified on real hardware.
 - A file whose 8.3 name has characters beyond ASCII, and that has no long name, can be listed but not opened. Only DOS wrote such files.
 - To change only the case of a name, move the file away and back.
 - A disk with a write cache can lose power between two of the sectors of N8, as in section 6.
+
+### 7.6 Results
+
+QEMU 8.2.2 (TCG) and the build host, not verified on real hardware. `kernel.bin` 1,880,656 B, 12,288 B more than P1; no warnings.
+
+**Host arms, before and after:**
+
+| Arm | P1's driver | With names |
+|---|---|---|
+| F2, F3, F4, F14 | red in the cases with long names | 680 cases each, no finding |
+| F6 | at most 496 accesses for one operation | at most 391 |
+| F11 | 10 of 16 names wrong | 0 |
+| F13 | stops at its ninth operation | 4,200 operations right, no fragment without a file, no two files with one name, `fsck.fat -n` clean |
+| F17 | 12 of 40 cases wrong; 6 changed the disk | 0 |
+| F18 | no name shown as it was written | all 255 lengths; `mdir` lists the same 255 names |
+| F19 | red | 26 damaged sets, none wrong |
+| F20 | red | 1,000 names without a clash, `REPORT~1` to `~9` first; at most 71 accesses for one, and with all 256 choices taken `-ENOSPC` after at most 300 |
+| F21, F22 | red | no finding |
+
+**Boot:** `smoke-fat32` is green, K1 to K6: `K5 listed=2 opened=4 old=-2`, `K6 open=-2 delete=-2 still=1`, and `mdir` shows the two names of K5 after the boot. The first run was red on the build host only: `mdir` refused the volume of F18, because its boot sector gave no number of heads and of sectors per track. The test program writes both now.
+
+**The rules, removed one at a time.** Each makes at least one host arm red, or stops the test program:
+
+| Rule that was removed | Red on |
+|---|---|
+| N1: the order of the fragments, one checksum for all, the entry's own checksum, a deleted fragment ends the name, the entry follows directly | F19 |
+| N1: all fragments are there | F19, F20, F21 |
+| N1: at most 20 fragments, no number 0 | the program stops: an access outside an array |
+| N2: no control characters, no `/`, no 0xFFFF, `.` and `..` are no long names; a flag for each part, the characters of an 8.3 name, no dot in it | F11 |
+| N2: no 0x7F to 0x9F | F11, F21 |
+| N2: no half of a character, four bytes for one beyond 0xFFFF | F21 |
+| N2: spaces inside an 8.3 name; the flags for lower case | F11, F17; F11, F13, F18 |
+| N2: 255 bytes | the program stops: an access outside an array |
+| N3: nothing is cut, no name is longer than the other, all characters are compared, `?` matches nothing, `.` and `..` match nothing | F17, two of them also F18 |
+| N3: upper and lower case are the same; the 8.3 name counts too | F17, F19, F20 |
+| N3: the long name counts | F2, F3, F4, F13, F14, F17 to F22 |
+| N4: the characters that are not allowed, control characters, characters beyond ASCII, a dot or a space at the end, 255 characters | F22 |
+| N5: two cases in one part need a long name; the flags are written | F13, F18, F22; also F21 |
+| N5: no flags beside a long name | F2, F3, F4, F13, F14, F18, F20, F22 |
+| N6: a number; its characters; no other file's 8.3 name | F18, F20, two of them also F13 |
+| N6: a number when characters were replaced, no other file's long name, more than 32 choices, at most 256, four digits from the name | F20 |
+| N6: dots and spaces go; a dot at the start | F2, F3, F4, F13, F14, F18, F22; F22 |
+| N7: old fragments are free, a label's place is not | F19 |
+| N7: fragments of a file are not free; enough entries in a row | F13, F19; the first also F21 |
+| N7: the directory grows as often as it has to | F18 |
+| N8: a new end mark, also in the next sector | F2, F3, F4, F11, F14 |
+| N8: what is behind the old mark first, the sector of the old mark last, the file's own entry last of all | F4, F14 |
+| N8: after a failure the other sectors, and the failed one, get their old bytes | F2, F3; F3, F14 |
+| N8: not after a second failure | F14 |
+| N8: the checksum, the mark of the last part, the end of the name | F2, F3, F4, F13, F14, F18, F19, F20, F22 |
+| N9: the fragments go too; the file's own entry goes first; a failure behind it is none | F2, F3 and up to five more; F2, F3, F4, F14; F2, F3 |
+| N10: a replaced file keeps its 8.3 name; and its flags | F2, F3, F4, F13, F14, F22; F13, F22 |
+| N10: the new name goes when the old one stays | F2, F3 |
+| R6: the place in a listing is forgotten after a new name, and after a delete | F11 |
 
 No key, trust root, boot loader, KASLR, workflow or merge setting. No gate or mutant is loosened: the arms that change (F11, F13) check more.
