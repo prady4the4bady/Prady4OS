@@ -66,7 +66,7 @@ W6 can pass for a wrong reason, a guest that answers nothing at all. The peer th
 |---|---|---|
 | WM1 | the timer flag is never served (`net_drain_locked` skips `sys_check_timeouts`) | W5 |
 | WM2 | incoming IP and TCP checksums are not checked | W6 |
-| WM3 | the queue does not drain when the lock is released | W2 or later: the peer gets no answer |
+| WM3 | the timer tick does not empty the queue of received frames | W1: the lease is taken during the boot, the ping after it gets no answer |
 | WM4 | the frame sent is cut to 1,024 bytes | W3 (`full=0`) |
 
 ## 3. P2: IPv6 in the kernel
@@ -223,3 +223,11 @@ Until this is answered no TLS code is written, and nothing in the system claims 
 - **Scope and order:** the checklist's line. "TAP" is met by a real peer without a TAP device (§2.2); that reading is recorded here and on #45.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 9. Results of P1
+
+First boot on `1954e78d` plus the P1 files (local): all eight lines as required, 31 s.
+
+- **W5 works:** the kernel sent the lost data again. No earlier gate showed that.
+- **The first draft of WM3 would not have gone red.** It took the queue handling out of `net_unlock`. But the timer tick empties the queue on its own path, and after the boot that path does nearly all of it. WM3 now removes that one. What `net_unlock` does is therefore *not* shown by this gate.
+- **A finding.** Of the 64 pings of the burst, 14 were answered. The network interrupt only queues a frame, and the queue holds 15. On an idle system nobody takes the network lock, so the queue waits for the tick, every 100 ms. So a packet can wait up to 100 ms, and more than 15 in that time are lost. DDR-988 accepted lost frames when two CPUs compete, not on an idle machine. The repair is a change of its own (Amendment 1), with a stricter arm.
