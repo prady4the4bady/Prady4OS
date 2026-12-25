@@ -1,0 +1,225 @@
+# DDR-1239 — Network stack: IPv6, a real peer on the wire, TLS (C4.2)
+
+Status: design (before code). P1, P2 and P3 may be built; P4 (TLS) waits for the operator (§6).
+QEMU (TCG) only, not verified on real hardware.
+
+## 0. Scope
+
+C4.2's checklist line is "IPv6, TLS, TAP, completion of deferred net work", with "ipv6, tls, tap gates (names TBD)" as its exit gate. DDR-1104 looked at the three missing gates and built none of them.
+
+| Phase | What | Gate | May be built now |
+|---|---|---|---|
+| P1 | a real Ethernet peer for the tests (the "TAP" item) | `smoke-wire` | yes |
+| P2 | IPv6 in the kernel: addresses, neighbours, ping, loopback TCP | `smoke-ipv6` | yes |
+| P3 | IPv6 for programs: connect, allowlist, name lookup, audit | more arms in `smoke-ipv6` | yes |
+| P4 | TLS 1.3 client | `smoke-tls` | no: §6, then stop |
+
+P1 comes first because P2 cannot be tested without it (§2.1).
+
+## 1. What exists (on `07b331e4`)
+
+[Certain] from the code:
+
+- lwIP 2.2.1, `NO_SYS`, IPv4 only: `LWIP_IPV6 0` with the note "deferred (ADR-025 §D5)". Its IPv6 sources are in the tree and are not compiled.
+- One lock (`g_net_lock`). Interrupt handlers never wait for it: they queue the frame, and whoever releases the lock handles the queue (DDR-988). A full queue drops the frame and counts it.
+- Every gate uses QEMU's user-mode network. It answers on behalf of a network that is not there. Nothing in the tree sends the guest a frame it did not cause, except the forwarded connection in `smoke-net`.
+- Programs reach the network through `SYS_SOCK_CONNECT(host, port)`, `SYS_NET_ALLOW(host, port)` and `SYS_DNS_RESOLVE(name, out, resolver)`. The host is 32 bits wide in each, in the allowlist (`struct netlist`), in the slot (`host_be`) and in the audit record (`AETHER_DEST_ID`).
+- A connect passes four decisions in order: privacy mode, the caller's network namespace and access profile, `CAP_NET`, the allowlist. Every decision is recorded.
+- For TLS the tree has SHA-256, HKDF, X25519, ChaCha20-Poly1305 and Ed25519. It has no AES, no RSA and no P-256.
+
+**Size.** lwIP compiled alone with today's flags, `.text` of all objects: 54,352 B with IPv6 off, 86,756 B with it on, so 32,404 B more. The `LOCKDEP=1` kernel has 81,160 B left on this base.
+
+## 2. P1: a real peer on the wire
+
+### 2.1 Why QEMU's user-mode network is not enough
+
+- It takes its IPv6 answers from the host. The build container has no IPv6 at all (`/proc/sys/net/ipv6` does not exist), so a gate built on it would test the host.
+- It never sends a wrong or unasked frame, so it cannot show what the kernel refuses.
+
+### 2.2 What is built instead of a TAP device
+
+DDR-1104 §3 recorded that a TAP device needs root on the host. QEMU has another way to hand raw Ethernet frames to a program: `-netdev dgram` over two unix sockets, since QEMU 7.2 (the runner has 8.2.2). It needs no root, no new package and no workflow change.
+
+`tools/ci/wirepeer.py` is the other end. It is a small host with its own MAC address that speaks ARP, DHCP (server), ICMP and TCP (one connection at a time, enough to echo). It checks every checksum it receives, writes down what it saw, and ends when the gate ends.
+
+`boot_test.sh` gets `QEMU_NET_WIRE=<directory>`: set, the first network card uses the two sockets in it instead of `user`. Unset, nothing changes for any other gate.
+
+**What this is not.** The peer is our own code, not another operating system's network stack. A bug that both sides share would not show. Talking to Linux over a real TAP device stays open and is recorded as a limit.
+
+### 2.3 Gate `smoke-wire`, one boot
+
+| Arm | Shows | Required line in the peer's log |
+|---|---|---|
+| W1 | the lease comes from the peer: an address no other gate uses | `WIRE_W1 lease=10.88.0.15` |
+| W2 | the guest answers an ARP request it did not cause | `WIRE_W2 arp=1 mac=1` |
+| W3 | ping with 56 and with 1,472 bytes comes back unchanged | `WIRE_W3 small=1 full=1` |
+| W4 | TCP opened by the peer to port 8007: 8,192 bytes come back unchanged, and it closes cleanly | `WIRE_W4 echo=8192 fin=1` |
+| W5 | the same with every fourth data segment lost once in each direction | `WIRE_W5 echo=8192 resent=1` |
+| W6 | wrong frames get no answer: a bad IP checksum, a bad TCP checksum, a length longer than the frame | `WIRE_W6 answered=0` |
+| W7 | after a burst of 64 frames sent at once, a ping is answered | `WIRE_W7 alive=1` |
+
+W5 is the point of the "deferred net work" item: the sender in the kernel only sends again if lwIP's timers run (DDR-988). No gate loses a segment today, so nothing shows that they do.
+
+W6 can pass for a wrong reason, a guest that answers nothing at all. The peer therefore sends the same three frames with correct values right after them, and prints `answered=0 good=3`.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| WM1 | the timer flag is never served (`net_drain_locked` skips `sys_check_timeouts`) | W5 |
+| WM2 | incoming IP and TCP checksums are not checked | W6 |
+| WM3 | the queue does not drain when the lock is released | W2 or later: the peer gets no answer |
+| WM4 | the frame sent is cut to 1,024 bytes | W3 (`full=0`) |
+
+## 3. P2: IPv6 in the kernel
+
+1. **`LWIP_IPV6 1`**, and the nine IPv6 sources are compiled. The port layer's IPv4 code uses `ip4_addr_t` or `ip_addr_t` where lwIP then needs the exact type.
+2. **Addresses.** The link-local address and the one made from a router's prefix share their last 64 bits. lwIP builds those from the MAC address, which would show the same number to every server from every network. The kernel sets 64 random bits at each boot instead, with the "universal" bit cleared, and lwIP checks that nobody else has the address before using it.
+3. **Who may configure the machine.** lwIP already refuses router and neighbour messages whose hop limit is not 255, which nobody outside the local network can fake. On the local network they are not authenticated, as with DHCP and ARP. That is a limit, not a new one.
+4. **Off:** forwarding and DHCPv6. Name servers from router messages are not used; the DHCP one stays.
+   - **Redirects.** lwIP takes a redirect from any link-local sender for a destination that is in use. RFC 4861 §8.1 says only the current router may send one, and lwIP's source marks that check as not done. So a machine on the local network can move a connection's traffic to itself, as it can with a false neighbour message. lwIP has no switch for it and its source stays unpatched, so this is a limit (§7).
+5. **Listening.** The echo server used by the tests listens on `::1` in addition to today's IPv4. It does not listen on the network over IPv6, so no new port is reachable from outside.
+6. **Traffic nobody asked for.** The kernel now sends router solicitations and address checks at boot. Privacy mode does not stop them, as it does not stop DHCP and ARP: it governs programs (DDR-802).
+
+### 3.1 Gate `smoke-ipv6`, one boot with the peer
+
+The peer also speaks neighbour discovery, router advertisement, ICMPv6 and TCP over IPv6.
+
+| Arm | Shows | Required line |
+|---|---|---|
+| V1 | the address comes from the advertised prefix, and the address check went out first | peer: `WIRE_V1 prefix=1 dad=1` |
+| V2 | the last 64 bits are not made from the MAC address | peer: `WIRE_V2 eui64=0` |
+| V3 | ping over IPv6, 56 and 1,452 bytes | peer: `WIRE_V3 small=1 full=1` |
+| V4 | TCP to `::1` port 8007 inside the kernel | kernel: `PRADYOS_NET_TCP6_LO_OK` |
+| V5 | port 8007 is closed from outside over IPv6 | peer: `WIRE_V5 rst=1` |
+| V6 | a router message with hop limit 64 changes nothing; the same one with 255 does | peer: `WIRE_V6 far=0 near=1` |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| VM1 | no address from the prefix | V1 |
+| VM2 | the interface part comes from the MAC address | V2 |
+| VM3 | the echo server listens on every IPv6 address | V5 |
+| VM4 | the hop limit is not checked | V6 (`far=1`) |
+
+## 4. P3: IPv6 for programs
+
+### 4.1 One address type
+
+`struct netaddr { uint8_t b[16]; }`, in network order. An IPv4 address is kept as `::ffff:a.b.c.d`. The allowlists, the namespace lists and the slots hold this type, so there is one comparison and not two.
+
+**The rule that matters:** `::ffff:a.b.c.d` given to an IPv6 call *is* the IPv4 address. It is connected over IPv4 and checked against the IPv4 rule. Otherwise it would be a second name for a host that the list refuses.
+
+Refused with `-EINVAL` before any decision:
+
+| Address | Why |
+|---|---|
+| `::` | on some systems it means "this machine"; here it means nothing |
+| `ff00::/8` | multicast has no connection |
+| `fe80::/10` | needs an interface name, which the call has no room for |
+| `::a.b.c.d` (other than `::1`) | withdrawn form of an IPv4 address: another second name |
+
+`64:ff9b::/96` and `2002::/16` also carry an IPv4 address, but they go to a gateway and not to that host. They are ordinary IPv6 destinations and need their own rule.
+
+### 4.2 Calls (numbers taken at code time)
+
+| Call | Arguments | Same rules as |
+|---|---|---|
+| `SYS_SOCK_CONNECT6` | `(const uint8_t addr[16], port)` | `SYS_SOCK_CONNECT`: the same function after the address is read |
+| `SYS_NET_ALLOW6` | `(const uint8_t addr[16], port)` | `SYS_NET_ALLOW`: sovereign, or uid 0 in its own namespace |
+| `SYS_DNS_RESOLVE6` | `(name, uint8_t out[16], resolver)` | `SYS_DNS_RESOLVE`; asks for the IPv6 address |
+
+The address is copied in once, before the first decision, so a program cannot change it between the check and the connect. The daemon's `net=` line accepts `[address]:port`.
+
+### 4.3 The audit record
+
+A record has one 64-bit field for the destination, and an IPv6 address with a port needs 144 bits. The record also has 32 unused bits, but the hash chain does not cover them, so an address there could be changed without notice. The layout is copied in three test programs and on disk (DDR-1221), so it does not change.
+
+One IPv6 decision writes three records, under one hold of the audit lock so nothing gets in between:
+
+| Record | `action_id` |
+|---|---|
+| `ACTION_NET_ADDR6_HI` (new, appended) | the first 8 bytes |
+| `ACTION_NET_ADDR6_LO` (new, appended) | the last 8 bytes |
+| the decision, as today (`NET_CONNECT`, `NET_EGRESS`, `NET_DNS`) | `AETHER_DEST_ID(0, port)` |
+
+An address of 0 with a port therefore means "see the two records before". No IPv4 decision writes host 0 with a port other than for `0.0.0.0`, which P3 refuses with `-EINVAL` as well.
+
+An IPv4 destination writes one record exactly as before.
+
+### 4.4 More arms in `smoke-ipv6`
+
+| Arm | Shows | Required |
+|---|---|---|
+| P1 | an agent whose list has the peer's address and port connects and reads its echo | `ok=1` |
+| P2 | another port, and another address with the same last 32 bits, are refused | `port=-1 addr=-1` |
+| P3 | `::ffff:` + an IPv4 address that is not on the list is refused, and one that is on it connects over IPv4 | `off=-1 on=1`, peer: no IPv6 frame for it |
+| P4 | the four refused forms | `-22` for each |
+| P5 | the audit has the three records in order with the address of the attempt | `hi=1 lo=1 port=1` |
+| P6 | privacy mode refuses connect, write and lookup | `-1` for each, peer saw nothing |
+| P7 | in a network namespace with an empty list a sovereign caller is refused | `r=-1` |
+| P8 | the lookup returns the peer's IPv6 answer | the address |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| PM1 | the list compares only the last 32 bits | P2 |
+| PM2 | `::ffff:` is not turned into IPv4 | P3 |
+| PM3 | the refused forms are not refused | P4 |
+| PM4 | only the decision record is written | P5 |
+| PM5 | the IPv6 connect skips the privacy check | P6 |
+| PM6 | it skips the namespace check | P7 |
+| PM7 | it skips `CAP_NET` | an extra arm: a program without it gets `-1` |
+
+Each check is one function for both address kinds, so PM5 to PM7 change what the new call passes to it.
+
+## 5. Completion of deferred net work
+
+`docs/build_status.md` and ADR-025 list what was put off:
+
+| Item | State |
+|---|---|
+| DHCP, DNS, ring-3 sockets | done (DDR-1141, ADR-027) |
+| timer work never lost | done (DDR-988), shown by W5 for the first time |
+| a real peer | P1 |
+| IPv6 | P2, P3 |
+| TLS | P4 |
+| UDP sockets and `poll` for programs | not in C4.2's line. Not built, listed as open |
+| taking an allowlist rule back | not in the line. A rule still lasts until the next boot |
+
+## 6. P4: TLS — waits for the operator
+
+A TLS client has three parts: the handshake and record protection, which the crypto in the tree is enough for; reading certificates; and deciding whom to trust. The third one is a trust root, and 6993979920 and 7600369636 say to stop there.
+
+### 6.1 The uncomfortable part
+
+With today's crypto the client could talk only to servers whose certificates are signed with Ed25519. Public web servers use RSA or P-256, and their authorities too. Without at least one of them this is TLS to one's own servers and not to the internet. Both need new, careful code that does not leak keys through timing.
+
+### 6.2 Questions
+
+1. **Whom does the system trust?**
+   - (a) nobody by default; the operator puts certificates in a file on the system disk;
+   - (b) a list of public authorities in the image, which somebody must keep current;
+   - (c) single servers by the fingerprint of their key.
+
+   Recommendation: (c) and (a), both empty in the image. An empty list is an honest state; a list that nobody updates is not.
+2. **P-256 and RSA checking for V1?** Recommendation: P-256 and RSA signature *checking* only, as a phase of its own. Without it, say "own servers only" in the documentation.
+3. **Keys for one connection.** Each TLS connection makes a random X25519 key and forgets it at the end. Does the rule on creating keys cover those too? Recommendation: no, as they are never stored.
+4. **Test certificate.** The gate needs a server with a certificate, so somebody must make a test key. Recommendation: the peer makes one at the start of each run and never stores it, as the test's own trust list needs it only then.
+
+Until this is answered no TLS code is written, and nothing in the system claims to speak TLS.
+
+## 7. Limits
+
+- The peer is our own code (§2.2).
+- One network card. `e1000e` stays unconnected to lwIP.
+- No firewall and no traffic shaping: that is C3.4, which starts after this.
+- Eight connections for all programs together, as before.
+- IPv6 privacy addresses that change over time are not built: the random part changes at each boot.
+- A machine on the local network can still fake router, neighbour, redirect (§3 item 4), ARP and DHCP messages. What protects a connection from that is TLS (§6).
+
+## 8. Stop-list check
+
+- **Keys, secrets, trust roots:** none in P1 to P3. P4 stops at §6.
+- **Capability model:** a program can do with an IPv6 address what it could already do with an IPv4 one, under the same four decisions, and only for a destination somebody put on the list. C4.2's line asks for IPv6.
+- **Gates:** two are added, none is loosened. `boot_test.sh` changes only when the new variable is set.
+- **Workflow, branch protection, merge settings, boot loaders, KASLR:** no change. No package is added to the runner.
+- **Scope and order:** the checklist's line. "TAP" is met by a real peer without a TAP device (§2.2); that reading is recorded here and on #45.
+
+QEMU (TCG) only, not verified on real hardware.
