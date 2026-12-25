@@ -1854,7 +1854,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     *--sp = 0;            /* r13 */
     *--sp = 0;            /* r14 */
     *--sp = 0;            /* r15 */
-    *--sp = 0x002;        /* rflags: IF clear, reserved bit 1 */
+    *--sp = 0x202;        /* rflags: IF | reserved bit 1 */
     t->rsp = (uint64_t)(uintptr_t)sp;
 
     /* Insert into the ring after the current thread — topology, under the
