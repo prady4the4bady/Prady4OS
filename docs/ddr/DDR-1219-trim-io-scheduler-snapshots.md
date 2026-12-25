@@ -133,7 +133,7 @@ On today's tree `SYS_FSTRIM` is not registered: T1 prints `r=-38` and fails (`ok
 
 **Recorded after review on #238 and #240 (not fixed here):**
 - **A limit nothing reaches today.** If an unmount system call is ever added, this double failure must be closed first: the discard fails, the commit after it fails, and the volume is mounted again in the same boot, which reads the old list.
-- **An open defect: one SFS disk can be mounted more than once, and the mounts do not share allocator state.** [Certain] from the code at `0abfac1`: `vfs_mount` does not check whether the device is already mounted, and boot (`kernel/main.c`) mounts up to three times by disk number.
+- **Fixed by DDR-1223 (#241, `007affc`): one SFS disk could be mounted more than once, and the mounts did not share allocator state.** The rest of this item describes the code before that fix. [Certain] from the code at `0abfac1`: `vfs_mount` does not check whether the device is already mounted, and boot (`kernel/main.c`) mounts up to three times by disk number.
   - The default root is the first disk that mounts; `ext4_mnt` is the fourth disk; `/persist` is the last disk, if it starts with the SFS magic.
   - If the last disk holds SFS and is also the first disk that mounts, user programs write through `/` while a sovereign caller can write or trim through `/persist`. Each context has its own free list, so either one can allocate over the other's data, and a trim on `/persist` can discard blocks that `/` has just written.
   - If the fourth disk is also the last one, `ext4_mnt` is another context on it. Nothing writes through that one.
@@ -202,9 +202,43 @@ In the table, `O` is a normal-class waiter and `Rn` is real-time at priority n, 
 | I1 | O, O, O | `PRADYOS_IOS_I1 order=0,1,2 .` | FIFO within a class |
 | I0 | O, R10, O, R20, R10 | `PRADYOS_IOS_I0 order=3,1,4,0,2 .` | R20 before both R10, both R10 before both O |
 | I2 | O, R10, R10, R10, R10, R10 | `PRADYOS_IOS_I2 order=1,2,3,4,0,5 .` | aging: after 4 grants pass it, the normal waiter goes before the fifth real-time one |
-| — | — | `PRADYOS_IOS clean=1 tmo=0 .` | the list is empty after every arm, and no waiter timed out |
+| — | — | `PRADYOS_IOS clean=1 err=0 .` | the list is empty after every arm, and every waiter's read finished and returned 0 |
 
 The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. Each is built with `kline` and printed in one `kline_emit` (DDR-1055), so another thread, on this CPU or another, cannot split a required line. [Certain] The P2 code up to `6f7edae` used several `kputs` calls; found by re-reading the diff before the PR opened, with no failing artefact. `PRADYOS_IOS FAIL` is forbidden. The gate's existing arms (`clean`, `notblocked`, `t9`, arm B) are unchanged.
+
+**Read results (PR #244 review, before the fix).** The last line was `tmo=`, and it counted only `-EIO`, the slot-wait and completion timeouts. [Certain] `submit()` also returns `-1` when `virtq_add` fails and when the device reports an error. Both paths free the slot and wake the next waiter, so the grant order stays right and the gate would pass with every read failed. The line is now `err=`, the number of waiters whose read returned anything but 0 or did not finish. This is a stricter check. No failing run showed it; it was found by review.
+
+**Cleanup after a failed read (second PR #244 review, before the fix).** [Certain] from the code, on `46216cb`:
+
+1. When a read times out, `submit()` keeps its slot (`used` and `orphan` stay 1), because the device still owns the slot's header, status byte and bounce buffer (DDR-1208 D2). The probe's cleanup cleared `used` on all 8 slots without looking at `orphan`. The next arm's first reader would then reuse memory the device can still write, and the late completion would free that slot under it.
+2. A reader that had not finished by the arm's deadline kept its entry in the probe's table, which the next arm fills again.
+3. A real-time reader kept its class. A kernel thread that returns is never reaped, so each one stays counted in `g_rt_threads`, and every later timer tick takes the real-time path.
+4. The trace recorded grants on every disk, not only on the probe's.
+
+The gate is already red in cases 1 and 2 (`err=` is not 0), so they do not hide a failure; they damage the rest of that boot. Case 4 could make a good run red.
+
+The probe now takes the 8 slots only if none is in use or orphaned, and otherwise the arm does not run. During an arm only slot 0 carries real requests, so the cleanup frees slots 1 to 7 and leaves slot 0 to its last reader, or to the late completion. A reader that was woken before the cleanup but has not run yet can still take one of the freed slots, as any request can.
+
+No further arm runs after either of these:
+
+- **An arm that could not start.** Its own line is missing, and `err=` is not 0.
+- **An arm with a reader that has not finished.** Its own line is printed, and the lines of the later arms are missing. `err=` counts that reader. A reader that was refused its real-time class is the exception: it shows as `9` in the arm's order instead.
+
+The probe looks at the readers of an arm twice: when it prints the arm's line, and again at the end. A reader that finishes between the two is counted in `err=`, and the next arm does run.
+
+The probe needs a disk of its own (`QEMU_BLKSCRATCH=1`), as DDR-1156's does. That variable attaches the disk only if `build/blkslot.img` exists, so run the probe with `make smoke-blkslot`, which makes the image and sets the variables. On a disk in use it would drop other waiters from the list.
+
+A real-time reader returns to `SCHED_OTHER` before it reports that it is done. `slot_wake_one` records a grant only for the probe's disk.
+
+Measured in local boots with the first read of arm I1 held back by hand until it timed out (the change that does this is not in the tree, and CI does not run it):
+
+| | probe at `46216cb` | probe with this fix |
+|---|---|---|
+| a slot the device still owned was claimed | yes, once | no |
+| arm I0 | `order=3,1,4,4,0,2` (reader 4 granted twice) | not run |
+| last line | `err=3` | `err=4` |
+
+Real-time threads left after the probe: 8 at `46216cb`; 0 with the fix, in a boot without the stall where all three arms ran.
 
 ### 7.4 Mutants (P2), each on its own arm
 
@@ -213,10 +247,12 @@ The lines go in `EXTRA_SENTINEL` in the order I1, I0, I2, then `clean`. Each is 
 | IO1 | the pick ignores priority (rule b removed) | I0 (`order=0,1,2,3,4`) |
 | IO2 | ties go to the newest ticket (rule c reversed) | I1 (`order=2,1,0`) |
 | IO3 | aging removed (rule a) | I2 (`order=1,2,3,4,5,0`) |
+| IO4 | the probe's waiters read a sector past the end of the disk, so the device fails each read | last line (`err=14`) |
 
 - IO1 leaves I1 green, because all three waiters there are normal class.
-- IO2 also reddens I0, where the two R10 waiters swap. I1 is listed first, so I1 is its first red arm.
+- IO2 also reddens I0, where the two R10 waiters swap, and I2 (`order=5,4,3,2,1,0` in CI). I1 is listed first, so I1 is its first red arm.
 - IO3 leaves I1 and I0 green: no waiter is aged while a higher-priority one remains.
+- IO4 leaves I1, I0 and I2 green, because a failed read still frees its slot in order. It changes the probe, not the scheduler: it shows that the result check can fail. With the old `tmo=` line it would pass.
 
 ### 7.5 Vacuity, written before the code
 
@@ -233,6 +269,7 @@ On today's tree (strict FIFO), with the probe and its trace added but `slot_wake
   - `SCHED_DEADLINE` and kmutex-inherited priority. Both reach the pick only through `sched_eff_prio`, which DDR-1188's gates cover.
   - A waiter whose priority changes while it waits: the pick reads the key when it picks.
   - NVMe and AHCI, which have no slot wait list.
+  - The probe's cleanup after a timed-out or unfinished read, and its trace ignoring other disks. Each needs a device that stalls, or a second busy disk; the gate's own disks do neither.
 - `IOS_AGE` is 4. It is a fixed constant, not a tunable.
 
 ### 7.7 Stop-list check

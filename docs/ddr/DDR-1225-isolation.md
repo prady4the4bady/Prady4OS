@@ -321,12 +321,12 @@ A root under a mount point is stored as the **entry**, not as the mount's number
 - `path` becomes the caller's `/`. It is resolved in the caller's present view, so the new root is always at or below the old one.
 - `hide` is a set of names to remove: `fat` 1, `sfs` 2, `ext4` 4, `persist` 8. It is added to what is already removed.
 - When the root moves, all four mount points go, because they live in the old `/`.
-- Errors, in this order: an unknown bit or flag `-EINVAL`; a bad pointer `-EFAULT`; not euid 0 `-EPERM`, before anything is looked up, so the call cannot be used to test which names exist; then `-ENOENT`, `-ENOTDIR`, or `-ENOSYS` for a directory below the root of a filesystem without a one-component lookup (ext4). The root of an ext4 volume itself is allowed.
+- Errors, in this order: an unknown bit or flag `-EINVAL`; a bad pointer `-EFAULT`; not euid 0, or a task with an undo log (§9.3), `-EPERM`, before anything is looked up, so the call cannot be used to test which names exist; then `-ENOENT`, `-ENOTDIR`, or `-ENOSYS` for a directory below the root of a filesystem without a one-component lookup (ext4). The root of an ext4 volume itself is allowed.
 - It takes effect at once for every thread of the process. New processes inherit it.
 
 ### 9.3 The one translation
 
-`vfs_route` is the only place. Every path call of a process already goes through it with the process's own root mount: open, create, mkdir, unlink, rename, link, the directory list, trim, snapshots, `execve`, the program interpreter, and a rollback task's undo, which runs in the task itself. Such a task is an agent, not uid 0, so its view cannot change between a write and its undo. Kernel code that names another mount directly (the installer, the audit log at boot) is not translated.
+`vfs_route` is the only place. Every path call of a process already goes through it with the process's own root mount: open, create, mkdir, unlink, rename, link, the directory list, trim, snapshots, `execve`, the program interpreter, and a rollback task's undo, which runs in the task itself. The undo removes files by name, and in another view the same name can be another file, so such a task may not change its view. (This read "Such a task is an agent, not uid 0" at first. That was wrong: an agent has the ids of whoever started it, DDR-1222 §11.) Kernel code that names another mount directly (the installer, the audit log at boot) is not translated.
 
 For a process with a view:
 
@@ -367,6 +367,8 @@ P is the probe: euid 0 and sovereign, so that `/sfs` and `/fat` resolve. It buil
 
 On a tree without the call, V0 and V11 pass (they are controls) and every other arm fails. `rm` is -2 because `SYS_UNLINK` reports every refusal except two as `-ENOENT` (DDR-1222 §9.2 item 16).
 
+One more field in `smoke-rollback`'s line for the undo task: `view=-1`, its call for `/DOCS` after it has created its file.
+
 V5 uses `/sfs` itself on purpose. [Certain] Only a root that is a mount's own root could still reach the mount points by name; below that, the root's text comes first.
 
 | Mutant | Change | Red on |
@@ -375,13 +377,14 @@ V5 uses `/sfs` itself on purpose. [Certain] Only a root that is a mount's own ro
 | Z2 | a new view forgets what the old one had removed | V4 `gone=0` |
 | Z3 | `..` is not stopped at the view's root | V7 |
 | Z4 | a new process does not get the view | V8 `in=0` |
-| Z5 | a moved root keeps the mount points | V5 `gone=1` |
+| Z5 | a moved root keeps the mount points | V5 `out=0 gone=0` |
 | Z6 | no authority check | V2 `r=0` |
 | Z7 | the directory is not checked | V1 `n=3` |
 | Z8 | `unlink` may take the view's root | V10 `rm=0` |
 | Z9 | `rename` may take the view's root | V10 `mv` |
 | Z10 | a further call edits the shared view | V9 `keep=0` |
 | Z11 | the moved root is looked for on the caller's root mount | V5 `out=0` |
+| Z12 | a task with an undo log may change its view | `smoke-rollback`: `view=0`, and the undo fails, `R=0/1 rnew=kept` |
 
 An arm after the named one can also fail, because the arms build on each other's root.
 
