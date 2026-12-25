@@ -1,6 +1,6 @@
 # DDR-1236: the FAT32 driver, failing disks and damaged volumes
 
-Status: P1 built (section 5). P2, the names, follows as an amendment. Ref: DDR-958 (rename), DDR-973 (reads over many clusters), DDR-1190 A3 (page cache), DDR-1213 P2b and P3 (open files, name cache), DDR-1235 (files on a USB stick need this first).
+Status: P1 built (section 5). P2, the names: design in section 7. Ref: DDR-958 (rename), DDR-973 (reads over many clusters), DDR-1190 A3 (page cache), DDR-1213 P2b and P3 (open files, name cache), DDR-1235 (files on a USB stick need this first).
 
 ## 1. The defects
 
@@ -186,7 +186,7 @@ The two drivers have different numbers of cases, because each case is one access
 ## 6. Limits and stop list
 
 - A volume whose FAT has a sector that cannot be read is not mounted. The second copy of the FAT is written but never read.
-- `.` and `..` do not work inside a path, as before. That belongs to P2.
+- `.` and `..` do not work inside a path, as before (section 7, N3).
 - Two files that share clusters, and a circle inside a file that is shorter than its size, are not noticed when they are read. That needs a check of the whole volume.
 - The order in section 3 is the order in which the driver sends its writes. A disk with a write cache can lose power in between.
 - A write far past the end writes the whole gap while the volume is locked.
@@ -196,3 +196,69 @@ The two drivers have different numbers of cases, because each case is one access
 - No key, trust root, boot loader, KASLR, workflow or merge setting. No gate or mutant is loosened.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 7. Amendment 1 (P2): names
+
+### 7.1 What is wrong today
+
+1. **The wrong file.** A lookup cuts the name that it is given to 8 + 3 characters and compares that too. `/document-old.txt` does not exist, but it opens `DOCUMENT.TXT`, and deleting it deletes `DOCUMENT.TXT`. A program that creates `/notes-2026.txt` and `/notes-2025.txt` gets one file, `NOTES-20.TXT`.
+2. **New names are 8.3 names.** Everything behind the eighth character, and the case, is lost without a message.
+3. **Old fragments.** A long name is stored in entries in front of the file's own entry. Deleting or moving a file leaves them behind. They take room for ever, because only deleted entries are used again.
+4. **Fragments are not checked.** Their order and number do not matter, so pieces of two names can show as one. A name of more than 247 characters loses its end.
+5. A character that is not ASCII shows as `?`, and such a file cannot be opened by the name that is shown.
+
+### 7.2 Reading names
+
+- **N1.** A long name counts only if its fragments are complete: the first one has the mark for "last" and a number from 1 to 20, each one after it has the next lower number, down to 1, all have the checksum of the file's own entry, and that entry follows directly. Otherwise the file has only its 8.3 name.
+- **N2.** Shown is the long name, in UTF-8. If it cannot be a name in a path (a control character, `/`, half of a surrogate pair, no characters, more than 255 bytes, `.` or `..`), the 8.3 name is shown. In an 8.3 name the two flags for lower case count, spaces inside stay, and a byte that is not printable ASCII, or a `.` inside, shows as `?`.
+- **N3.** A name in a path must be equal to the whole long name or to the whole 8.3 name, as it is shown. The case of ASCII letters does not matter. Nothing is cut. A `?` that stands for something else matches nothing. `.` and `..` match nothing, as before: they belong to the VFS, which knows the mount points.
+
+### 7.3 Writing names
+
+- **N4.** A new name has 1 to 255 characters of printable ASCII, without `"*/:<>?\|`, and does not end with a dot or a space. Anything else is `-EINVAL`, or `-ENAMETOOLONG`. These are FAT's own rules, except that names beyond ASCII can be read, opened, replaced and deleted, but not created: comparing them without case needs a table that this driver does not have, and without it a volume could get two names that Windows takes for one.
+- **N5.** A name that fits 8.3, with the letters before the dot in one case and those behind it in one case, takes one entry with the two flags. Any other name takes fragments and an 8.3 name of its own.
+- **N6.** That 8.3 name is the name itself in upper case if only the case differs. Otherwise dots and spaces are dropped, `+,;=[]` become `_`, and the first six characters get `~1` to `~9`. If all nine are taken: two characters, four hexadecimal digits that start at a checksum of the name, and `~1`. No other file of the directory may have it, neither as its 8.3 name nor as its long name.
+- **N7.** The entries of one name stand next to each other. The first place with enough free entries is taken, and fragments that belong to no file count as free. If there is none, the directory grows.
+- **N8.** The name appears with one sector write, whatever the number of sectors (at most three):
+  - If the entries do not reach the end of the directory: in ascending order, so the file's own entry comes last.
+  - If they do: the new end mark and everything behind the sector with the old end mark first, where nobody looks yet, then the rest in ascending order. The sector with the old mark comes last.
+  - If a write fails, the sectors that were written get their old bytes back, the failed one first. If that one fails again, the others stay as they are, because they may be in use.
+- **N9.** A name goes with the write of the sector that has the file's own entry. Fragments in other sectors go after that. If that fails, they stay as free entries, and the operation has still worked.
+- **N10.** Section 3's table for "move" and "replace" holds for whole names. A file that is replaced keeps its own long name, its own 8.3 name and their case, as today. Renaming a file to its own name in another case does nothing, as today.
+
+### 7.4 Tests
+
+**On the build host.** The checker gets a reader for long names of its own. It goes backwards from the file's entry, the driver goes forwards.
+
+| Arm | Shows |
+|---|---|
+| F2, F3, F4, F14 | create, move, replace and delete with long names too: in the middle of a directory, over its end mark with old entries behind it, and in a full directory. The name is whole or not there, and old entries stay dead |
+| F11 | names from the disk: N2 |
+| F13 | the random operations use 8.3 names, names in lower case and long names. After each one: no fragments without a file, no two files with one name, and `fsck.fat -n` finds nothing |
+| F17 | N3: names that nearly match find nothing, and deleting them deletes nothing |
+| F18 | a name of every length from 1 to 255, created, listed, opened, and deleted without a trace |
+| F19 | N1: fragments that are out of order, incomplete, interrupted, of another file, or too many; new names use their room, and never the room of a whole name |
+| F20 | 1,000 names that begin alike: all different 8.3 names, and a bounded number of disk accesses; also when every first choice is taken |
+| F21 | names beyond ASCII: shown in UTF-8, and found that way |
+| F22 | N4: every character that is not allowed, and nothing changes on the disk |
+
+`mdir` lists the volume of F18 with the names that the test wrote.
+
+**On the kernel**, in `smoke-fat32`:
+
+| Arm | Shows |
+|---|---|
+| K5 | the program creates two files whose names begin alike, moves one to a long name, lists them, and opens them by their long and their 8.3 names; after the boot `mdir` on the build host shows the same names |
+| K6 | a name that is a file's name plus some characters does not open, and deleting it leaves the file |
+
+**Mutants:** each on its own arm, listed here with the code. The other rules are removed one at a time on the build host, as in section 5.
+
+### 7.5 Limits
+
+- A path has at most 255 bytes, so a program cannot open a name of 255 characters.
+- `SYS_OPEN` still reports `-ENOENT` for a name that cannot be created.
+- A file whose 8.3 name has characters beyond ASCII, and that has no long name, can be listed but not opened. Only DOS wrote such files.
+- To change only the case of a name, move the file away and back.
+- A disk with a write cache can lose power between two of the sectors of N8, as in section 6.
+
+No key, trust root, boot loader, KASLR, workflow or merge setting. No gate or mutant is loosened: the arms that change (F11, F13) check more.
