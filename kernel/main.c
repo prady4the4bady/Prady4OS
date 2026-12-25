@@ -573,7 +573,7 @@ static struct tcb *probe_spawn_args(const char *pin, const char *tname,
         return 0;
     struct tcb *t = 0;
     if (rc == 0)
-        rc = elf_load_args(img, len, tname, args, &t);   /* A3.2; K4: 0 */
+        rc = elf_load_args(img, len, tname, args ? (const struct exec_args *)0 : args, &t);   /* MUTANT K4 */
     probe_put(pg, order);
     if (rc == ELF_OK && t)
         return t;
