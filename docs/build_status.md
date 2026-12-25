@@ -10323,3 +10323,16 @@ QEMU (TCG) only, not verified on real hardware.
   Amendment 1.
 - No kernel change. Mutants WM1 to WM4. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-25 — DDR-1239 P2: IPv6 in the kernel (`c42-ipv6`)
+
+- The kernel has IPv6 addresses: one for the local link and one for each network a
+  router advertises. The last 64 bits are random at each boot and not the MAC
+  address. It asks whether an address is free before it uses it.
+- Without a random source there is no IPv6 address on the network, only `::1`.
+- The test server on port 8007 listens on `::1` only. Nothing new can be reached
+  from outside over IPv6. Programs cannot use IPv6 yet; that is P3.
+- New gate `smoke-ipv6` (shard 8): the peer of `smoke-wire` is an IPv6 router.
+  V1 to V6, mutants VM1 to VM4.
+- `kernel.bin` 1,827,584 B, 32,776 B more. QEMU (TCG) only, not verified on real
+  hardware.

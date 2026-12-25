@@ -271,3 +271,11 @@ The receive side is safe: only the interrupt handler touches that queue after st
 **Mutants.** WM7: D1 left out, red on W7 and W8. **Not gated:** D2. Its window is a few instructions wide and what it costs is one wait of up to 100 ms.
 
 No key, trust root, workflow or merge setting. No gate is loosened; W7 asks for more.
+
+## 12. Results of P2
+
+First boot (local): every arm of `smoke-ipv6` as required, 28 s. `kernel.bin` grows by 32,776 B.
+
+- **The gate boots with a random source** (`QEMU_RNG`). Without one the kernel has no IPv6 address on the network, only `::1`, and prints a line that says so. An address made from the MAC address would be the easy way out, and is what rule 3 of section 3 excludes.
+- **Seen again in the code while writing:** with `IP_ANY_TYPE` the echo server would have taken IPv6 connections from the network as soon as IPv6 was on. V5 is the arm for that.
+- **V6** sends the same router message twice for a second network. With hop limit 64 it must change nothing, with 255 the kernel must ask for an address there. So a gate that sends something the kernel cannot read would be red too (`near=0`).

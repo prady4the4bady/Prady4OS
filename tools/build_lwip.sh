@@ -26,10 +26,10 @@ CFLAGS="-ffreestanding -fno-pic -fno-pie -mcmodel=kernel -mno-red-zone \
 # kernel include dir so lwIP's <string.h> resolves to kernel/string.h.
 INC="-I$PORT -I$LWIP/src/include -I$ROOT/kernel"
 
-# Core + IPv4 + Ethernet netif. IPv6 and the non-ethernet netifs are excluded
-# (LWIP_IPV6=0). Disabled features (dhcp/autoip/igmp/dns/altcp) compile to stubs.
+# Core + IPv4 + IPv6 (DDR-1239 P2) + Ethernet netif. The other netifs are
+# excluded. Disabled features (dhcp/autoip/igmp/dns/altcp) compile to stubs.
 SRCS=()
-for f in "$LWIP"/src/core/*.c "$LWIP"/src/core/ipv4/*.c "$LWIP"/src/netif/ethernet.c; do
+for f in "$LWIP"/src/core/*.c "$LWIP"/src/core/ipv4/*.c "$LWIP"/src/core/ipv6/*.c "$LWIP"/src/netif/ethernet.c; do
   SRCS+=("$f")
 done
 

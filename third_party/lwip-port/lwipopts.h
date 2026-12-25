@@ -42,7 +42,12 @@ void *pradyos_lwip_calloc(unsigned long n, unsigned long size);
 
 /* --- protocols ---------------------------------------------------------- */
 #define LWIP_IPV4                   1
-#define LWIP_IPV6                   0   /* deferred (ADR-025 §D5) */
+#define LWIP_IPV6                   1   /* DDR-1239 P2 */
+#define LWIP_IPV6_FORWARD           0   /* a host, not a router */
+#define LWIP_IPV6_DHCP6             0
+#define LWIP_IPV6_AUTOCONFIG        1   /* an address from the router's prefix */
+#define LWIP_IPV6_DUP_DETECT_ATTEMPTS 1 /* ask before using an address */
+#define LWIP_ND6_RDNSS_MAX_DNS_SERVERS 0 /* name servers come from DHCP only */
 #define LWIP_ARP                    1
 #define LWIP_ETHERNET               1
 #define LWIP_DHCP                   1   /* DDR-1141: no static address, no fallback */
@@ -75,10 +80,12 @@ void *pradyos_lwip_calloc(unsigned long n, unsigned long size);
 #define CHECKSUM_CHECK_TCP          1
 #define CHECKSUM_CHECK_UDP          1
 #define CHECKSUM_CHECK_ICMP         1
+#define CHECKSUM_CHECK_ICMP6        1
 #define CHECKSUM_GEN_IP             1
 #define CHECKSUM_GEN_TCP            1
 #define CHECKSUM_GEN_UDP            1
 #define CHECKSUM_GEN_ICMP           1
+#define CHECKSUM_GEN_ICMP6          1
 /* ISN / SYN-cookie entropy: a kernel PRNG (lwip-port). */
 unsigned int pradyos_lwip_rand(void);
 #define LWIP_RAND()                 (pradyos_lwip_rand())

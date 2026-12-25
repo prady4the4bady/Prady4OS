@@ -10,7 +10,7 @@ LOG="build/gatelogs/$NAME-peer.log"
 : > "$LOG"
 # A unix socket path has at most 107 bytes, so not under build/.
 DIR="$(mktemp -d)"
-python3 tools/ci/wirepeer.py "$DIR" "$LOG" 2>"$LOG.err" &
+python3 tools/ci/wirepeer.py "$DIR" "$LOG" ${3:+"$3"} 2>"$LOG.err" &   # 6: a router
 PEER=$!
 cleanup() {
     kill "$PEER" 2>/dev/null

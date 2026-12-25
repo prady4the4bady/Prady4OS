@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""The other end of the wire (DDR-1239 P1): a small host for smoke-wire.
+"""The other end of the wire (DDR-1239): a small host for smoke-wire and, with
+the third argument `6`, a small IPv6 router for smoke-ipv6.
 
 QEMU's `-netdev dgram` hands every Ethernet frame of the guest to a unix socket
 and takes frames from another. No root and no TAP device are needed. Unlike
 QEMU's user-mode network this peer can send frames the guest did not ask for,
 wrong ones included, and it checks every checksum the guest sends.
 
-usage: wirepeer.py <directory> <log>
+usage: wirepeer.py <directory> <log> [6]
 
 The directory holds guest.sock (QEMU's end) and peer.sock (ours). A file `done`
 appears there when the last arm has run. Only our own code is on this end: this
@@ -25,6 +26,12 @@ BCAST = b"\xff" * 6
 IP = bytes([10, 88, 0, 1])
 LEASE = bytes([10, 88, 0, 15])               # no other gate uses this network
 MASK = bytes([255, 255, 255, 0])
+# IPv6: the network kept for documentation (RFC 3849), so nothing real is named.
+LL6 = bytes.fromhex("fe80") + b"\0" * 13 + b"\x01"
+NET6 = bytes.fromhex("20010db800880000")     # the network we advertise
+FAR6 = bytes.fromhex("20010db800890000")     # advertised with a wrong hop limit first
+OWN6 = NET6 + b"\0" * 7 + b"\x01"
+ALL6 = bytes.fromhex("ff02") + b"\0" * 13 + b"\x01"
 SEG = 512                                    # bytes in one TCP segment we send
 WINDOW = 4096                                # bytes sent and not yet echoed
 
@@ -48,6 +55,31 @@ def ipv4(src, dst, proto, body, ident=0, badsum=False, extra=0):
                     64, proto, 0, src, dst)
     c = csum(h) ^ (0x5555 if badsum else 0)
     return h[:10] + struct.pack("!H", c) + h[12:] + body
+
+
+def l4sum6(src, dst, proto, seg):
+    return csum(src + dst + struct.pack("!IHBB", len(seg), 0, 0, proto) + seg)
+
+
+def ipv6(src, dst, proto, body, hop=255):
+    return struct.pack("!IHBB", 6 << 28, len(body), proto, hop) + src + dst + body
+
+
+def icmp6(src, dst, kind, body, hop=255):
+    """`body` starts behind the checksum field."""
+    m = struct.pack("!BBH", kind, 0, 0) + body
+    return ipv6(src, dst, 58, m[:2] + struct.pack("!H", l4sum6(src, dst, 58, m)) + m[4:], hop)
+
+
+def router_adv(net, hop=255):
+    """One /64, for addresses the host makes by itself; valid for an hour."""
+    return icmp6(LL6, ALL6, 134, struct.pack("!BBHII", 64, 0, 1800, 0, 0)
+                 + bytes([1, 1]) + MAC
+                 + struct.pack("!BBBBIII", 3, 4, 64, 0xc0, 3600, 3600, 0) + net + b"\0" * 8, hop)
+
+
+def eui64(mac):
+    return bytes([mac[0] ^ 2]) + mac[1:3] + b"\xff\xfe" + mac[3:6]
 
 
 def icmp_echo(ident, seq, data):
@@ -76,6 +108,9 @@ class Wire:
         self.gmac = None                     # the guest's address, once it spoke
         self.leased = False
         self.badsum = 0
+        self.route = False                   # answer router solicitations
+        self.asked = []                      # addresses the guest asked about before use
+        self.used = []                       # addresses it sent from
         self.rx = []                         # parsed packets nobody has taken yet
 
     def say(self, line):
@@ -92,6 +127,11 @@ class Wire:
 
     def send_ip(self, body):
         return self.send(self.gmac or BCAST, 0x0800, body)
+
+    def send_ip6(self, body):
+        d = body[24:40]
+        mac = b"\x33\x33" + d[12:] if d[0] == 0xff else self.gmac or BCAST
+        return self.send(mac, 0x86dd, body)
 
     def poll(self, timeout):
         """Take in what arrives within `timeout` seconds, or one batch of it."""
@@ -121,6 +161,41 @@ class Wire:
             self.arp(body)
         elif etype == 0x0800:
             self.ip4(body)
+        elif etype == 0x86dd:
+            self.ip6(body)
+
+    def ip6(self, b):
+        if len(b) < 40 or b[0] >> 4 != 6:
+            return
+        size, proto, hop = struct.unpack("!HBB", b[4:8])
+        src, dst, p = b[8:24], b[24:40], b[40:40 + size]
+        if len(p) != size:
+            self.badsum += 1
+            return
+        if proto == 0 and len(p) >= 8:       # options for routers, on multicast reports
+            proto, p = p[0], p[8 + p[1] * 8:]
+        if src != b"\0" * 16 and src not in self.used:
+            self.used.append(src)
+        if proto not in (6, 58):
+            return
+        if l4sum6(src, dst, proto, p):
+            self.badsum += 1
+            return
+        if proto == 6:
+            sp, dp, seq, ack, off, fl = struct.unpack("!HHIIBB", p[:14])
+            self.rx.append(("tcp6", dp, sp, seq, ack, fl, p[(off >> 4) * 4:]))
+        elif p[0] == 129:
+            ident, seq = struct.unpack("!HH", p[4:8])
+            self.rx.append(("pong6", ident, seq, p[8:], src))
+        elif p[0] == 133 and self.route:
+            self.send_ip6(router_adv(NET6))
+        elif p[0] == 135 and hop == 255:
+            want = p[8:24]
+            if src == b"\0" * 16:            # is anybody using it? Nobody is.
+                self.asked.append(want)
+            elif want in (LL6, OWN6):
+                self.send_ip6(icmp6(want, src, 136, struct.pack("!I", 0x60000000)
+                                    + want + bytes([2, 1]) + MAC))
 
     def arp(self, b):
         if len(b) < 28:
@@ -193,6 +268,39 @@ class Wire:
             if p:
                 return int(p[3] == data)
         return 0
+
+
+def ping6(w, dst, ident, seq, size, tries=5):
+    data = bytes((seq * 7 + i) & 0xff for i in range(size))
+    for _ in range(tries):
+        w.send_ip6(icmp6(OWN6, dst, 128, struct.pack("!HH", ident, seq) + data, 64))
+        p = w.wait(lambda p: p[0] == "pong6" and p[1:3] == (ident, seq), 2)
+        if p:
+            return int(p[3] == data and p[4] == dst)
+    return 0
+
+
+def address_in(w, net, timeout):
+    """The address the guest made for `net`, once it has asked whether it is free."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        for a in w.asked:
+            if a[:8] == net:
+                return a
+        w.poll(0.25)
+    return None
+
+
+def closed6(w, dst, sport):
+    """1 when a connection request to port 8007 is refused with a reset."""
+    for _ in range(5):
+        h = struct.pack("!HHIIBBHHH", sport, 8007, 77, 0, 5 << 4, SYN, 8192, 0, 0)
+        h = h[:16] + struct.pack("!H", l4sum6(OWN6, dst, 6, h)) + h[18:]
+        w.send_ip6(ipv6(OWN6, dst, 6, h, 64))
+        p = w.wait(lambda p: p[0] == "tcp6" and p[1] == sport, 2)
+        if p:
+            return int(bool(p[5] & RST))
+    return 0
 
 
 class Tcp:
@@ -329,12 +437,7 @@ def wrong_frames(w, bad):
     return n
 
 
-def main():
-    w = Wire(sys.argv[1], sys.argv[2])
-    w.say("wire peer up")
-    end = time.monotonic() + 60
-    while not w.leased and time.monotonic() < end:
-        w.poll(0.5)
+def arms4(w):
     # The guest's own network tests run right after the lease; the ARP question
     # is repeated until it can answer.
     arp = None
@@ -360,8 +463,42 @@ def main():
     alive = w.ping(0x300, 1, 56)
     burst = sum(1 for p in w.rx if p[0] == "pong" and p[1] == 0x200)
     w.say("WIRE_W7 alive=%d" % alive)
-    w.say("WIRE_SUM bad=%d" % w.badsum)
     w.say("wire peer: %d of 64 pings of the burst answered" % burst)
+
+
+def arms6(w):
+    me = address_in(w, NET6, 60)
+    if not me:                               # it did not ask, or it has no address
+        me = next((a for a in w.used if a[:8] == NET6), None)
+        w.say("WIRE_V1 prefix=%d dad=0" % bool(me))
+        me = me or NET6 + eui64(w.gmac or MAC)
+    else:
+        # It answers from the address only when the wait after the question is over.
+        w.say("WIRE_V1 prefix=%d dad=1" % ping6(w, me, 0x100, 1, 8, 10))
+    made = [a for a in w.asked + w.used + [me] if w.gmac and a[8:] == eui64(w.gmac)]
+    w.say("WIRE_V2 eui64=%d" % bool(made))
+    w.say("WIRE_V3 small=%d full=%d" % (ping6(w, me, 0x100, 2, 56), ping6(w, me, 0x100, 3, 1452)))
+    w.say("WIRE_V5 rst=%d" % closed6(w, me, 42000))
+    w.send_ip6(router_adv(FAR6, 64))
+    far = address_in(w, FAR6, 5)
+    w.send_ip6(router_adv(FAR6, 255))
+    near = address_in(w, FAR6, 10)
+    w.say("WIRE_V6 far=%d near=%d" % (bool(far), bool(near)))
+
+
+def main():
+    w = Wire(sys.argv[1], sys.argv[2])
+    six = sys.argv[3:] == ["6"]
+    w.route = six
+    w.say("wire peer up")
+    end = time.monotonic() + 60
+    while not w.leased and time.monotonic() < end:
+        w.poll(0.5)
+    if six:
+        arms6(w)
+    else:
+        arms4(w)
+    w.say("WIRE_SUM bad=%d" % w.badsum)
     open(os.path.join(w.dir, "done"), "w").close()
     while True:                              # keep answering until we are stopped
         w.poll(1)

@@ -13,6 +13,8 @@
 #include "lwip/ip_addr.h"
 #include "lwip/dhcp.h"      /* DDR-1141 */
 #include "lwip/dns.h"       /* DDR-1141 */
+#include "lwip/ethip6.h"    /* DDR-1239 P2 */
+#include "lwip/nd6.h"
 #include "netif/ethernet.h"
 
 #include "kheap.h"
@@ -38,6 +40,7 @@
  * takes g_heap_lock); kheap never calls the net stack, so there is no cycle. */
 static spinlock_t g_net_lock = SPINLOCK_INIT;
 #include "virtio_net.h"
+#include "rng.h"          /* DDR-1239 P2: the interface part of the address */
 #include "pradyos_net.h"
 
 /* ---- lwIP platform shims (declared in lwipopts.h / arch/cc.h) -------------- */
@@ -105,8 +108,10 @@ static err_t pradyos_netif_init(struct netif *netif) {
     netif->mtu = 1500;
     netif->hwaddr_len = 6;
     virtio_net_mac(netif->hwaddr);
-    netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_LINK_UP;
+    netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_LINK_UP |
+                   NETIF_FLAG_MLD6;
     netif->output = etharp_output;
+    netif->output_ip6 = ethip6_output;           /* DDR-1239 P2 */
     netif->linkoutput = pradyos_linkoutput;
     return ERR_OK;
 }
@@ -327,7 +332,7 @@ static void net_loopback_test(void) {
     if (tx && p) {
         memcpy(p->payload, "ping", 4);
         ip_addr_t lo;
-        IP4_ADDR(&lo, 127, 0, 0, 1);
+        IP_ADDR4(&lo, 127, 0, 0, 1);
         udp_sendto(tx, p, &lo, 7);
         sent = 1;
     }
@@ -370,13 +375,23 @@ static err_t tcp_echo_accept(void *arg, struct tcp_pcb *newpcb, err_t err) {
     return ERR_OK;
 }
 
-static void tcp_echo_init(void) {
-    struct tcp_pcb *pcb = tcp_new();
+/* DDR-1239 P2: IPv4 on every address as before, and IPv6 on ::1 only. With
+ * IP_ANY_TYPE one listener would take both, and turning IPv6 on would open the
+ * port to the network over it. */
+static const ip_addr_t g_lo6 = IPADDR6_INIT_HOST(0, 0, 0, 1);
+
+static void tcp_echo_listen(const ip_addr_t *at) {
+    struct tcp_pcb *pcb = tcp_new_ip_type(IP_GET_TYPE(at));
     if (!pcb) return;
-    if (tcp_bind(pcb, IP_ANY_TYPE, 8007) != ERR_OK) { tcp_close(pcb); return; }
+    if (tcp_bind(pcb, at, 8007) != ERR_OK) { tcp_close(pcb); return; }
     struct tcp_pcb *lpcb = tcp_listen(pcb);       /* listen() frees the old pcb on success */
     if (!lpcb) { tcp_close(pcb); return; }
     tcp_accept(lpcb, tcp_echo_accept);
+}
+
+static void tcp_echo_init(void) {
+    tcp_echo_listen(IP4_ADDR_ANY);
+    tcp_echo_listen(&g_lo6);
 }
 
 /* ---- loopback TCP echo client gate (smoke-net-tcp-lo, DDR-753) ------------
@@ -408,17 +423,16 @@ static err_t tcp_lo_connected(void *arg, struct tcp_pcb *pcb, err_t err) {
     return ERR_OK;
 }
 
-static void net_loopback_tcp_test(void) {
+static void net_loopback_tcp_test(const ip_addr_t *lo, const char *ok, const char *bad) {
     /* DDR-987 sec.8: bounded setup under the lock; the 200-round pump below runs
      * OUTSIDE it, one locked burst per iteration. Holding across the whole loop
      * froze every other cpu's timer ISR on this lock. */
     uint64_t fl = spin_lock_irqsave(&g_net_lock);
-    struct tcp_pcb *pcb = tcp_new();
+    g_tcp_lo_echoed = 0;
+    struct tcp_pcb *pcb = tcp_new_ip_type(IP_GET_TYPE(lo));
     if (!pcb) { net_unlock(fl); return; }
     tcp_recv(pcb, tcp_lo_recv);
-    ip_addr_t lo;
-    IP4_ADDR(&lo, 127, 0, 0, 1);
-    if (tcp_connect(pcb, &lo, 8007, tcp_lo_connected) != ERR_OK) {
+    if (tcp_connect(pcb, lo, 8007, tcp_lo_connected) != ERR_OK) {
         tcp_close(pcb);
         net_unlock(fl);
         return;
@@ -427,8 +441,7 @@ static void net_loopback_tcp_test(void) {
     for (int i = 0; i < 200 && !g_tcp_lo_echoed; i++) {
         net_pump_locked();                       /* DDR-987 sec.8: short burst, not a long hold */
     }
-    kputs(g_tcp_lo_echoed ? "PRADYOS_NET_TCP_LO_OK\r\n"
-                          : "PRADYOS_NET_TCP_LO_FAIL\r\n");
+    kputs(g_tcp_lo_echoed ? ok : bad);
     /* pcb stays resident (one bounded PCB), like the UDP rx pcb. */
 }
 
@@ -528,11 +541,54 @@ static void kline_ip(kline *k, uint32_t a) {
     kline_d(k, (a >> 8) & 0xffu); kline_c(k, '.'); kline_d(k, a & 0xffu);
 }
 
+/* DDR-1239 P2. lwIP makes the last 64 bits of every IPv6 address from the MAC
+ * address, which shows the same number to every server from every network. Here
+ * they are random at each boot. An address lwIP derives from a router's prefix
+ * takes them from this one. Without a random source the machine has no IPv6
+ * address on the network, and says so. Called under g_net_lock. */
+static void net_ip6_start(void) {
+    uint32_t id[2];
+    if (rng_bytes(id, sizeof id) < 0) {
+        kputs("[net] IPv6: no random source, so no address on the network\r\n");
+        return;
+    }
+    id[0] &= PP_HTONL(~0x02000000u);             /* not a number made from a MAC */
+    netif_ip6_addr_set_parts(&g_netif, 0, PP_HTONL(0xfe800000u), 0, id[0], id[1]);
+    netif_ip6_addr_set_state(&g_netif, 0, IP6_ADDR_TENTATIVE);   /* ask first */
+}
+
+static void kline_ip6(kline *k, const ip6_addr_t *a) {
+    for (int i = 0; i < 8; i++) {
+        uint32_t w = lwip_ntohl(a->addr[i / 2]);
+        uint32_t g = (i & 1) ? (w & 0xffffu) : (w >> 16);
+        if (i) kline_c(k, ':');
+        for (int sh = 12; sh >= 0; sh -= 4)
+            if (sh == 0 || (g >> sh) != 0)
+                kline_c(k, "0123456789abcdef"[(g >> sh) & 15u]);
+    }
+}
+
+/* The first address that works beyond the local network, once. */
+static void net_ip6_report(struct netif *n) {
+    static int printed;
+    for (int i = 1; !printed && i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+        if (!ip6_addr_isvalid(netif_ip6_addr_state(n, i)))
+            continue;
+        printed = 1;
+        kline k; kline_init(&k);
+        kline_s(&k, "[net] IPv6 up ");
+        kline_ip6(&k, netif_ip6_addr(n, i));
+        kline_s(&k, "/64\r\n");
+        kline_emit(&k);
+    }
+}
+
 /* Runs inside lwIP (under g_net_lock) whenever the netif's address changes.
  * Every field printed comes from the lease; none is a literal. On QEMU's default
  * slirp network the lease IS 10.0.2.15/24, so smoke-net-lo's substring
  * "[net] lwIP up 10.0.2.15/24" still matches -- as data now, not a constant. */
 static void net_status_cb(struct netif *n) {
+    net_ip6_report(n);
     if (!netif_is_up(n) || ip4_addr_isany_val(*netif_ip4_addr(n)) || !dhcp_supplied_address(n))
         return;
     g_lease_ip   = v4_host(netif_ip4_addr(n));
@@ -784,7 +840,7 @@ int psock_connect(uint32_t host, uint16_t port, uint32_t owner) {
     tcp_recv(s->pcb, ps_recv);
     tcp_err(s->pcb, ps_err);
     ip_addr_t ip;
-    IP4_ADDR(&ip, (host >> 24) & 0xff, (host >> 16) & 0xff, (host >> 8) & 0xff, host & 0xff);
+    IP_ADDR4(&ip, (host >> 24) & 0xff, (host >> 16) & 0xff, (host >> 8) & 0xff, host & 0xff);
     err_t e = tcp_connect(s->pcb, &ip, port, ps_connected);
     if (e != ERR_OK) {
         /* DDR-987 sec.9: lwIP's contract is that a FAILED tcp_connect() did not
@@ -948,6 +1004,7 @@ void net_init(void) {
               pradyos_netif_init, netif_input);
     netif_set_status_callback(&g_netif, net_status_cb);
     netif_set_default(&g_netif);
+    net_ip6_start();
     netif_set_up(&g_netif);
     virtio_net_set_rx(pradyos_netif_rx_isr);     /* DDR-988 sec.3: RX IRQ -> deferred queue */
     tcp_echo_init();                             /* TCP echo on :8007 (smoke-net) */
@@ -970,7 +1027,12 @@ void net_init(void) {
     if (!g_lease_printed)
         kputs("[net] dhcp: no lease within 5 s -- interface unconfigured\r\n");
     net_loopback_test();
-    net_loopback_tcp_test();                     /* DDR-753: TCP client echo over loopback */
+    ip_addr_t lo;
+    IP_ADDR4(&lo, 127, 0, 0, 1);
+    net_loopback_tcp_test(&lo, "PRADYOS_NET_TCP_LO_OK\r\n",      /* DDR-753 */
+                          "PRADYOS_NET_TCP_LO_FAIL\r\n");
+    net_loopback_tcp_test(&g_lo6, "PRADYOS_NET_TCP6_LO_OK\r\n",  /* DDR-1239 P2 */
+                          "PRADYOS_NET_TCP6_LO_FAIL\r\n");
     net_fuzz_test();                             /* malformed-frame + SYN-flood hardening */
 }
 
