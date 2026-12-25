@@ -524,3 +524,38 @@ them back before the program runs. `smoke-shm` compares free pages only while
 it runs, so the copy does not count.
 
 **A4.6 Not covered.** As A3.5. QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 5 (before code): batch 4, 27 programs
+
+**Why now.** The NVMe work (DDR-1241 P1) leaves the `LOCKDEP=1` kernel
+14,312 B under the size gate: 1,886,232 B, local build of `c44-nvme-irq`
+`acd3d265`. The audio driver and mixer that come next need more than that.
+
+**What moves** (stripped ELF sizes; 203,968 B in all): `accmodetest`,
+`actiondagtest`, `actiondeltest`, `actionexptest`, `actionhypotest`,
+`actionipctest`, `actionquerytest`, `actionreadtest`, `actionspawntest`,
+`argvtest`, `budgettest`, `ckpttest`, `coderewritetest`, `disktest`,
+`exptest`, `fat32mctest`, `ipctest`, `killagenttest`, `killblocktest`,
+`lockboxtest`, `modkeystest`, `mprotecttest`, `polltest`, `rbtest`,
+`renametest`, `sigpipetest`, `sigsemtest`. Every launch site is already behind
+`probe_enabled`, so no default boot and no installed system starts any of
+them, before or after.
+
+**A5.1 Rules kept at each site.** Only the call that loads the program
+changes. Authority flags, the root mount and `smnt_pid` are set on the blocked
+thread before `sched_unblock`, as before.
+
+**A5.2 What stays.** The programs of a default boot, the timing tests
+(`threadtest`, `schedtest`, `schedagt`, `benchtest`), the memory-pressure
+tests (`memtest`, `swaptest`), `nethammer`, and the programs whose launch code
+has another form (for example `ledgertest` and `domcaptest`, started once per
+role). They can follow in a later batch.
+
+**A5.3 Failure lines.** All `FAILED` lines stay in the kernel. `LOADFAIL`
+adds the code.
+
+**A5.4 Gates and mutants.** As A4.4: no new gate, no new mutant.
+`smoke-probepack` counts the pack exactly: 51 becomes 78. Each moved program is
+run by its own gate, whose sentinel is missing if the program does not start.
+
+**A5.5 Not covered.** As A3.5. QEMU (TCG) only, not verified on real hardware.
