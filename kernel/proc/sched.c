@@ -2242,7 +2242,7 @@ static void ended_count(struct tcb *t) {
 
 void sched_start_wait(void) {
     volatile int never = 0;
-    uint64_t end = g_ticks + ENDED_WAIT;
+    uint64_t end = ~0ull;
     while (__atomic_load_n(&g_ended_n, __ATOMIC_RELAXED) >= ENDED_MAX && g_ticks < end &&
            !signal_kill_pending(current_thread)) {
         __atomic_add_fetch(&g_start_sleeps, 1, __ATOMIC_RELAXED);
