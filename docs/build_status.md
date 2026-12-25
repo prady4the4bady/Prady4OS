@@ -9583,3 +9583,32 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: each sender of `SIGKILL` by itself, and `SIGKILL` pending together
   with a lower-numbered signal that has a handler. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-24 — DDR-1188 A11: a short sleep on a busy CPU ends on time
+
+- Before: a sleep that ends before the next tick is ended by a one-shot timer,
+  and its thread was only put into the run queue. When another thread was
+  running on that CPU, the sleeper waited for that thread's slice, 10 to 20 ms.
+  This is the mechanism behind arm C's `early_ok=0` failures of
+  `smoke-schedclass` (blocker record #45 7871541853).
+- Now the one-shot's interrupt runs the scheduler when the thread it woke waits
+  for this CPU and the running thread is of the ordinary class. A real-time,
+  deadline or boosted thread keeps the CPU, as before.
+- A second cause, found when mutant OS2 survived in CI: the tick timeout that
+  backs the one-shot up could fire before the deadline. The sleeper was then
+  awake and queued, and the one-shot asked for no switch. That timeout is now
+  one tick longer. Locally 49 and 50 of 50 sleeps beside a busy thread are on
+  time, 32 and 38 without it.
+- The displaced thread is charged for its time before the switch (found by
+  CodeRabbit on #251). Without that, a busy thread beside a short sleeper was
+  charged only for what a tick found it doing, and got more than its share.
+- New arms in `smoke-schedclass`: C3 (2 ms sleeps beside a spinning thread; on
+  the unfixed kernel 0 of 50 were on time; at least half of the time must be
+  charged) and C4 (a spinning FIFO thread is
+  interrupted neither for an ordinary thread nor for another FIFO thread of its
+  own priority; it runs until five spins had a one-shot wake). Three counters per
+  CPU, readable only in the test boot, support them. Mutants OS1 to OS4.
+- Arm C itself, its threshold and every other arm are unchanged.
+- A sleep that ends on the tick itself still waits for the slice, and so does
+  one on a CPU with several busy threads. QEMU (TCG) only, not verified on real
+  hardware.

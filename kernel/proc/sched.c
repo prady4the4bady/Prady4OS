@@ -579,18 +579,26 @@ static inline void rcu_t_max(uint64_t *p, uint64_t v) {
 }
 #endif
 
+/* The CPU whose queue gets t when it is pushed from `cpu`. DDR-1186: a pinned
+ * thread is queued only on its CPU. DDR-1188 A7 T6: an isolated CPU takes
+ * pinned threads only. */
+static int rq_home(const struct tcb *t, int cpu) {
+    if (t->pin_cpu >= 0)
+        return t->pin_cpu;
+    if (cpu >= 0 && cpu < PERCPU_MAX && g_iso[cpu])
+        return sched_bsp_idx();
+    return cpu;
+}
+
 static void rq_push(int cpu, struct tcb *t) {
     if (__atomic_exchange_n(&t->rq_on, 1, __ATOMIC_ACQ_REL)) {
         __atomic_add_fetch(&g_ub_rqon_skip, 1, __ATOMIC_RELAXED);   /* DDR-936 */
         return;                        /* already queued somewhere — one queue only */
     }
     sched_place(t);
-    /* DDR-1186: a pinned thread is queued only on its CPU. Every path that
-     * makes a thread runnable comes through here, so this is the one site. */
-    if (t->pin_cpu >= 0)
-        cpu = t->pin_cpu;
-    else if (cpu >= 0 && cpu < PERCPU_MAX && g_iso[cpu])
-        cpu = sched_bsp_idx();         /* DDR-1188 A7 T6: isolated, pinned threads only */
+    /* Every path that makes a thread runnable comes through here, so this is
+     * the one site that places it. */
+    cpu = rq_home(t, cpu);
     struct rq *q = &g_rq[cpu];
 #if RCU_TORTURE
     /* RE (f): a push made by the sweep's act step tries the lock first and
@@ -686,6 +694,16 @@ static inline uint64_t sched_rdtsc(void) {
     return ((uint64_t)hi << 32) | lo;
 }
 
+/* DDR-1188 A11 I24, for arm C3: cycles charged to the threads pinned to each
+ * CPU. Only in the test boot. */
+static uint64_t g_charged[PERCPU_MAX];
+
+uint64_t sched_charged(int cpu) {
+    if (cpu < 0 || cpu >= PERCPU_MAX)
+        return 0;
+    return __atomic_load_n(&g_charged[cpu], __ATOMIC_RELAXED);
+}
+
 static void sched_charge_elapsed(struct tcb *t) {
     if (!t || !t->vt_in)
         return;
@@ -744,6 +762,8 @@ static void sched_charge_elapsed(struct tcb *t) {
         g_vrjump_chargcp = pc ? pc->cpu_idx : 0xFFFFFFFFu;
     }
     t->vt_in = now;
+    if (g_sched_probe && t->pin_cpu >= 0)
+        __atomic_fetch_add(&g_charged[t->pin_cpu], d, __ATOMIC_RELAXED);
     uint32_t w = t->weight ? t->weight : 1024u;
     t->dbg_vruntime += ((d >> 10) * 1024u) / w;
     if (t->dbg_vruntime > g_dbg_floor)
@@ -3374,6 +3394,21 @@ void sched_tick(void) {
     }
 }
 
+/* DDR-1188 A11: a one-shot woke a thread that waits for this CPU. Give it the
+ * CPU now, not when the current thread's slice ends. Interrupt context, no lock
+ * held, as in sched_tick. The idle loop looks at the queue itself. A real-time
+ * or boosted current thread keeps the CPU: the tick decides about those. Inside
+ * a switch (DDR-887) the scheduler must not be entered again. The displaced
+ * thread is charged first: its next dispatch sets vt_in again (I24). */
+void sched_oneshot_preempt(void) {
+    struct percpu *pc = this_cpu();
+    struct tcb *cur = current_thread;
+    if (!pc || !cur || cur->is_idle || sched_eff_prio(cur) || g_in_switch[pc->cpu_idx])
+        return;
+    sched_charge_elapsed(cur);
+    schedule();
+}
+
 /* DDR-981: how many yields arrived with interrupts already masked, i.e. how
  * many times the window below was actually needed. A gate observable, and the
  * denominator for the claim that this path is exercised at all (R17). */
@@ -3633,12 +3668,13 @@ int sched_block_timeout(spinlock_t *lk, volatile int *done,
     return __atomic_load_n(&self->wake_timed_out, __ATOMIC_RELAXED) ? -ETIMEDOUT : 0;
 }
 
-void sched_unblock(struct tcb *t) {
+int sched_unblock(struct tcb *t) {
     /* DDR-SMP-3c-locks-1: BLOCKED->READY is a pure state transition (no ring
      * topology), made an atomic CAS so an AP job may wake a BSP thread; the
      * BSP's locked walk observes READY this pass or the next tick (benign). */
     if (!t)
-        return;
+        return 0;
+    int here = 0;                      /* DDR-1188 A11: t now waits for this CPU */
     /* DDR-895: wake-time snapshot. This is the field that separates H1 from H2 —
      * a thread that wakes far below the floor leapfrogs everything regardless of
      * how much it has already run. */
@@ -3704,6 +3740,7 @@ void sched_unblock(struct tcb *t) {
         }
         t->dbg_ub_saw_idle = saw_idle;
         t->dbg_ub_kicked   = kicked;
+        here = !kicked && rq_home(t, self) == self;
     } else {
         /* DDR-936: the CAS did not fire, so NOTHING above ran — no enqueue.
          * Record it and the state we actually saw; `expected` holds the
@@ -3711,6 +3748,7 @@ void sched_unblock(struct tcb *t) {
         __atomic_add_fetch(&g_ub_cas_fail, 1, __ATOMIC_RELAXED);
         __atomic_store_n(&g_ub_last_state, expected, __ATOMIC_RELAXED);
     }
+    return here;
 }
 
 /* Terminate the current thread: save its exit status, become a ZOMBIE (so the
