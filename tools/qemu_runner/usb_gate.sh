@@ -3,8 +3,10 @@
 #   usb_gate.sh <arm> <image> "<device> ..." "<required lines>" ["<forbidden lines>"]
 # A device is one of QEMU's own (usb-mouse, or pci:<device> for one that is not on
 # the USB) or fake:<profile>[@<port>], played by usb_fake.py. QEMU_USB_HC names another
-# controller than qemu-xhci. USB_DO holds commands for QEMU's monitor, sent once the
-# log has the line USB_WAIT (default: the driver waits for reports). USB_SAID is a line
+# controller than qemu-xhci. USB_DRIVES is "<name>=<image> ...", for devices with
+# drive=<name>. USB_DO holds commands for QEMU's monitor, sent once the log has the line
+# USB_WAIT (default: the driver waits for reports); "wait <text>" among them waits for
+# another line. USB_SAID is a line
 # that usb_fake.py must have written after the last reset of that device: what comes
 # before it is the firmware's. USB_ORDER is two texts with a | between them: the first
 # line with the one must come before the first line with the other. The driver
@@ -20,6 +22,9 @@ rm -f "$base".*
 
 args="" fakes=() n=0 fake="" kids=()
 trap '[ "${#kids[@]}" = 0 ] || kill "${kids[@]}" 2>/dev/null' EXIT
+for d in ${USB_DRIVES:-}; do
+    args+=" -drive if=none,id=${d%%=*},format=raw,file=${d#*=}"
+done
 for d in $devs; do
     n=$((n + 1))
     if [ "${d#fake:}" != "$d" ]; then
@@ -49,12 +54,17 @@ if [ -n "${USB_DO:-}" ]; then
     python3 - "$base.log" build/usbmon.sock "$USB_DO" "${USB_WAIT:-[xhci] hid-armed}" <<'PY' &
 import os, socket, sys, time
 log, path, do, line = sys.argv[1:]
-while not os.path.exists(log) or line.encode() not in open(log, "rb").read():
-    time.sleep(0.1)                      # until the gate ends and stops this
-time.sleep(0.5)
+def wait(line):
+    while not os.path.exists(log) or line.encode() not in open(log, "rb").read():
+        time.sleep(0.1)                  # until the gate ends and stops this
+    time.sleep(0.5)
+wait(line)
 s = socket.socket(socket.AF_UNIX)
 s.connect(path)
 for c in do.split(";"):
+    if c.startswith("wait "):
+        wait(c[5:])
+        continue
     s.sendall(c.encode() + b"\n")
     time.sleep(0.1)
 PY
@@ -93,6 +103,6 @@ if [ "$bad" = 0 ]; then
 fi
 echo "[usb] $arm FAIL"
 grep -a "FAIL" "$base.out" | head -5
-grep -as "\[xhci\]" "$base.log"
+grep -as "\[xhci\]\|\[usbdisk\]" "$base.log"
 [ -z "$fake" ] || sed 's/^/[usb_fake] /' "$base.fake"
 exit 1

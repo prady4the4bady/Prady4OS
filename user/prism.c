@@ -746,11 +746,12 @@ int main(void) {
                 if (n < 0) { fprintf(stderr, "install: disk list rc=%ld\n", n); }
                 for (long i = 0; i < n && i < 16; i++) {
                     unsigned f = di[i].flags;
-                    printf("install: disk %u %s %llu MiB%s%s%s%s%s\n", di[i].index,
+                    printf("install: disk %u %s %llu MiB%s%s%s%s%s%s\n", di[i].index,
                            di[i].name, di[i].sectors / 2048,
                            (f & 1) ? " phys" : "", (f & 2) ? " ramdisk" : "",
                            (f & 4) ? " part" : "", (f & 8) ? " blank" : "",
-                           (f & 16) ? " installed" : "");
+                           (f & 16) ? " installed" : "",
+                           (f & 64) ? " removable" : "");      /* DDR-1235 S2 */
                 }
                 printf("install: to wipe disk N type: install N WIPE-<name>N\n");
             } else {

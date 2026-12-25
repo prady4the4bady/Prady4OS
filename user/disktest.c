@@ -26,6 +26,8 @@
 #define DISK_F_BLANK      0x08u
 #define DISK_F_INSTALLED  0x10u
 #define DISK_F_READERR    0x20u
+#define DISK_F_REMOVABLE  0x40u   /* DDR-1235 S2 */
+#define SHOW 12                   /* up to eight fixed disks and four removable ones */
 
 struct disk_info {
     char          name[16];
@@ -64,23 +66,24 @@ static void lflags(struct line *l, unsigned f) {
         { DISK_F_PHYS, "phys" }, { DISK_F_RAMDISK, "ramdisk" },
         { DISK_F_PART, "part" }, { DISK_F_BLANK, "blank" },
         { DISK_F_INSTALLED, "installed" }, { DISK_F_READERR, "readerr" },
+        { DISK_F_REMOVABLE, "removable" },
     };
     for (unsigned i = 0; i < sizeof tk / sizeof tk[0]; i++)
         if (f & tk[i].bit) { if (any) ls(l, ","); ls(l, tk[i].nm); any = 1; }
-    if (f & ~0x3Fu) { if (any) ls(l, ","); ls(l, "unknown"); any = 1; }
+    if (f & ~0x7Fu) { if (any) ls(l, ","); ls(l, "unknown"); any = 1; }
     if (!any) ls(l, "none");
 }
 
 __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     struct line l; l.n = 0;
-    struct disk_info d[8];
-    for (unsigned i = 0; i < 8; i++) {           /* poison: a skipped copy shows */
+    struct disk_info d[SHOW];
+    for (unsigned i = 0; i < SHOW; i++) {           /* poison: a skipped copy shows */
         for (unsigned k = 0; k < 16; k++) d[i].name[k] = '?';
         d[i].name[15] = 0;
         d[i].sectors = 0xDEADul; d[i].flags = 0x80000000u; d[i].index = 99;
     }
     long count = nsi(SYS_DISK_LIST, 0, 0, 0);
-    long n = nsi(SYS_DISK_LIST, (long)d, 8, 0);
+    long n = nsi(SYS_DISK_LIST, (long)d, SHOW, 0);
     long bad = nsi(SYS_DISK_LIST, 0x10, 8, 0);   /* not a user address */
     /* DDR-1143 sec.10.9 deny arm: this probe is NOT the console shell, so
      * SYS_INSTALL must answer -EPERM. The confirmation is deliberately WRONG,
@@ -88,7 +91,7 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
      * confirmation check with -EINVAL and never writes -- blk0 here is
      * build/pradyos.img, which QEMU persists into (OPEN-11's shape). */
     long deny = nsi(SYS_INSTALL, 0, (long)"WIPE-nope", 0);
-    long show = (n > 8) ? 8 : n;
+    long show = (n > SHOW) ? SHOW : n;
     for (long i = 0; i < show; i++) {
         ls(&l, "[disk] i="); ld(&l, (long)d[i].index);
         ls(&l, " name="); ls(&l, d[i].name);

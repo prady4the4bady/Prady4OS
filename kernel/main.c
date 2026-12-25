@@ -2589,6 +2589,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     part_selftest(cap);
                 if (probe_enabled("vblklate"))       /* DDR-1160 */
                     virtio_blk_late_selftest();
+                if (probe_enabled("usbdisk")) {      /* DDR-1235 section 14.3 */
+                    extern void usb_disk_selftest(void);
+                    usb_disk_selftest();
+                }
                 if (probe_enabled("disk")) {         /* DDR-1143 sec.10.8: NSI 104 */
                     /* AFTER part_selftest, so the list holds every device class
                      * (virtio, ramdisk, part, trace). Waited on by pid, not by

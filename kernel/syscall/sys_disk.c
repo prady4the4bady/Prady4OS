@@ -35,6 +35,8 @@ static uint32_t disk_flags(unsigned i, struct blk_device *bd, uint8_t *sec) {
         f |= DISK_F_RAMDISK;
     else if (name_is(bd->name, "part"))
         f |= DISK_F_PART;
+    if (i >= BLK_REMOVABLE)
+        f |= DISK_F_REMOVABLE;
     if (!sec || bd->capacity_sectors == 0 || blk_read(i, 0, sec, 1) != 0)
         return f | DISK_F_READERR;
     int zero = 1;
@@ -52,7 +54,7 @@ static uint32_t disk_flags(unsigned i, struct blk_device *bd, uint8_t *sec) {
  * copied. out == 0 with n == 0 is a pure count. -EFAULT on a bad buffer. */
 static long sys_disk_list(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a3; (void)a4; (void)a5; (void)a6;
-    unsigned total = blk_count();
+    unsigned fixed = blk_count(), total = fixed + blk_removable_count();
     uint64_t want = (uint64_t)a2;
     if (want > total)
         want = total;
@@ -62,10 +64,11 @@ static long sys_disk_list(long a1, long a2, long a3, long a4, long a5, long a6) 
     uint8_t *sec = (uint8_t *)(uintptr_t)pg;
     long rc = (long)total;
     for (unsigned i = 0; i < want; i++) {
-        struct blk_device *bd = blk_get(i);
+        unsigned dev = i < fixed ? i : BLK_REMOVABLE + (i - fixed);   /* DDR-1235 S2 */
+        struct blk_device *bd = blk_get(dev);
         struct disk_info di;
         memset(&di, 0, sizeof di);
-        di.index = i;
+        di.index = dev;
         if (bd) {
             if (bd->name) {
                 size_t nl = strlen(bd->name);
@@ -74,7 +77,7 @@ static long sys_disk_list(long a1, long a2, long a3, long a4, long a5, long a6) 
                 memcpy(di.name, bd->name, nl);
             }
             di.sectors = bd->capacity_sectors;
-            di.flags = disk_flags(i, bd, sec);
+            di.flags = disk_flags(dev, bd, sec);
         }
         if (copyout((void __user *)(a1 + (long)(i * sizeof di)), &di, sizeof di) < 0) {
             rc = -EFAULT;

@@ -9993,3 +9993,21 @@ QEMU (TCG) only, not verified on real hardware.
 - Default kernel 1,753,752 B, 4,096 B more.
 - No SuperSpeed hub, and nothing that is plugged in later. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-25 — DDR-1235 P5: USB sticks and disks (`c41-storage`)
+
+- A USB stick is a block device. Up to four get the numbers 8 to 11 and the names
+  `usb0` to `usb3`. The numbers 0 to 7 stay with the fixed disks, so nothing that
+  picks a disk by its position meets a stick.
+- `SYS_DISK_LIST` shows them with a new flag, `DISK_F_REMOVABLE`, and never as a
+  disk that may be wiped. `SYS_INSTALL` refuses one.
+- One command at a time for each disk, sent by the thread that wants the data. At
+  most three tries. After a protocol error both sides start afresh. A disk that
+  stays silent, or whose medium was changed, is given up, and every later call
+  gets `-EIO`.
+- New gate `smoke-usbstorage` (shard 8). C1 to C3 run on the build host. R1 boots
+  with five of QEMU's sticks and compares the image files afterwards. R2 and R3
+  boot with scripted sticks that are no disks, are late, or fail. Mutants ST1 to
+  ST15.
+- Default kernel 1,766,040 B, 12,288 B more.
+- No file system on a stick yet. QEMU (TCG) only, not verified on real hardware.

@@ -12,6 +12,7 @@
 #define DISK_F_BLANK      0x08u  /* sector 0 is all zero */
 #define DISK_F_INSTALLED  0x10u  /* MBR carries the PRADYOS install signature */
 #define DISK_F_READERR    0x20u  /* sector 0 could not be read: no content flag is claimed */
+#define DISK_F_REMOVABLE  0x40u  /* DDR-1235 S2: on the USB, never an install target */
 
 /* MBR disk-signature bytes at offset 440 on an installed disk. */
 #define DISK_INSTALL_SIG_OFF 440u

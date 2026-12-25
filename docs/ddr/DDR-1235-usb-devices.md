@@ -465,12 +465,12 @@ Today all boots are red, because no stick is driven.
 | ST14 | flush returns 0 and sends nothing | R3 (flush) |
 | ST15 | the list does not say that a disk is removable | R1 (list) |
 
-**Not gated:** that the packet counts of both sides agree after a recovery, because QEMU's devices do not check them. That the data never goes straight to the caller's memory. That an event for another TRB is dropped.
+**Not gated:** that the packet counts of both sides agree after a recovery, because QEMU's devices do not check them. That the data never goes straight to the caller's memory. That an event for another TRB is dropped. Reset Endpoint in place of Stop Endpoint for an endpoint that has halted: QEMU stops a halted endpoint, too.
 
 ### 14.4 Limits, in addition to sections 9, 11.4, 12.4 and 13.4
 
 - No file system on a stick yet: that is P6. No program can read or write a stick directly.
-- The installer neither offers nor accepts a USB disk.
+- The installer lists a USB disk, marked as removable, and refuses to use it.
 - Unit 0 only, so a card reader with several slots shows its first one. No disks of 2 TiB or more, none with sectors of 4096 bytes.
 - A write-protected stick is a disk like any other. Its writes fail with -EIO.
 - `SYS_DISK_LIST` reads the first sector of every disk. A stick that does not answer makes the caller wait, no longer than S10 says.

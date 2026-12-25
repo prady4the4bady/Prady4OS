@@ -28,6 +28,14 @@ void               blk_register(struct blk_device *bd);
 unsigned           blk_count(void);
 struct blk_device *blk_get(unsigned i);
 
+/* DDR-1235 S1: disks that can be pulled out, 8 to 11. blk_count() does not count them,
+ * so whoever goes by position or by count never meets one. The calls below take both
+ * kinds of number. No number is given out twice. */
+#define BLK_REMOVABLE     8u
+#define BLK_REMOVABLE_MAX 4u
+int                blk_register_removable(struct blk_device *bd);   /* the number, or -ENOSPC */
+unsigned           blk_removable_count(void);
+
 int blk_read(unsigned dev, uint64_t lba, void *buf, uint32_t count);
 int blk_write(unsigned dev, uint64_t lba, const void *buf, uint32_t count);
 int blk_flush(unsigned dev);               /* -ENOSYS if the op is absent */

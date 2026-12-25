@@ -262,6 +262,7 @@
 4	smoke-pidns	120	strict
 5	smoke-hostname	120	strict
 8	smoke-mountns	120	strict
+8	smoke-usbstorage	240	strict
 4	smoke-netns	120	strict
 0	smoke-dmount	60	strict
 0	smoke-harden	120	strict

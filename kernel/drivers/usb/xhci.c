@@ -6,10 +6,12 @@
  *   xhci_init    the PCI scan: starts the controller, sends nothing
  *   the thread   `usb` sets up each connected device and repairs what halts; it
  *                alone sends commands and control requests, one at a time
+ *   usb_bulk     a disk's data (P5): the thread that wants it waits here itself
  *   take_events  the interrupt, or the clock tick: always on the boot CPU
  */
 #include "xhci.h"
 #include "usb_desc.h"
+#include "usb_disk.h"
 #include "usb_hub.h"
 #include "usb_kbd.h"
 #include "usb_mouse.h"
@@ -85,23 +87,20 @@ enum {
     TRB_EVAL_CTX, TRB_RESET_EP, TRB_STOP_EP, TRB_SET_DEQ,
     TRB_XFER_EVENT = 32, TRB_CMD_DONE,
 };
-enum { CC_OK = 1, CC_STALL = 6, CC_SHORT = 13, CC_RING_STOPPED = 24 };
+enum { CC_OK = 1, CC_STALL = 6, CC_SHORT = 13, CC_STATE = 19, CC_RING_STOPPED = 24 };
 #define EP_CONTROL 4u                           /* endpoint types in a context */
 #define EP_INTR_IN 7u
+#define EP_BULK(in) ((in) ? 6u : 2u)
 #define EP_RUNNING 1u                           /* its state, bits 2:0 of dword 0 */
 
-/* Why a device is not used, after usb_desc.h's 1 to 10. 27 is in usb_hub.h. */
-enum { BAD_SILENT = 20, BAD_STALL, BAD_XFER, BAD_PORT, BAD_COMMAND, BAD_ROOM, BAD_LATE };
-
-#define MS             1000000ull               /* in ns */
 #define REQUEST_NS     (1000 * MS)              /* V5 */
 #define DEVICE_NS      (5000 * MS)
 #define STOP_NS        (5000 * MS)              /* xHCI section 4.6.1.2 */
-#define NO_END         (~0ull)
 #define MAX_DEV        16u
 #define MAX_TRIES      64u                      /* W3 */
 #define MAX_HID        2u
 #define MAX_HALTS      8u                       /* V11 */
+#define MAX_RESETS     8u                       /* S8: how many get a line */
 
 struct ring { struct trb *r; uint64_t p; uint32_t i, cyc; };
 
@@ -121,6 +120,16 @@ struct hid {                        /* a report endpoint: a keyboard's or a mous
     struct usb_mouse buttons;
 };
 
+struct pipe {                       /* a bulk endpoint of a disk (S5) */
+    struct ring tr;
+    uint64_t cur;                   /* the TRB of the step that runs, or 0 */
+    uint32_t dci, mps;
+    uint8_t  addr;
+    volatile int done;
+    uint32_t cc, left;
+    struct tcb *waiter;
+};
+
 struct usbdev {
     struct usb_place at;            /* at.root 0: this entry is free */
     struct usbdev *up;              /* the hub that it is behind, or 0 */
@@ -133,6 +142,12 @@ struct usbdev {
     uint8_t *buf; uint64_t buf_p;
     uint32_t n_hid, halts;
     struct hid hid[MAX_HID];
+    uint8_t is_disk, unit;          /* unit: the number of its interface */
+    struct pipe pipe[2];            /* a disk: out, in */
+    uint8_t *data; uint64_t data_p; /* S6 */
+    uint32_t resets;
+    int fix, fixed;                 /* S9: what a reader wants done, or 0; what came of it */
+    struct tcb *fix_for;
 };
 
 /* V3: one lock, with interrupts off. It guards the rings, the request, and what
@@ -149,7 +164,8 @@ static struct {
     uint32_t csz, ports, slots;     /* csz: context size, 32 or 64 */
     uint32_t pages;                 /* what the devices hold */
     uint32_t tried, unused, refused;   /* devices, in the scan */
-    int up, poll, dead, work;       /* work: something halted */
+    int up, poll, dead, work;       /* work: something halted, or a disk needs help */
+    int scanned;                    /* every device has had its turn */
     int mute;                       /* test switch `usbcmd`: one doorbell is left out */
     struct tcb *thread;
 } X;
@@ -312,6 +328,16 @@ static void on_transfer(const struct trb *ev) {
 
     spin_lock(&g_lock);
     on_request(slot, dci, ev->param, cc, left, 0);
+    for (uint32_t i = 0; i < MAX_DEV * 2; i++) {      /* a step of a disk (S5) */
+        struct pipe *p = &g_dev[i / 2].pipe[i % 2];
+        if (!p->cur || p->cur != ev->param || g_dev[i / 2].slot != slot || p->dci != dci)
+            continue;
+        p->cur = 0;
+        p->cc = cc;
+        p->left = left;
+        p->done = 1;
+        sched_unblock(p->waiter);
+    }
     for (uint32_t i = 0; i < MAX_DEV * MAX_HID; i++) {
         struct usbdev *d = &g_dev[i / MAX_HID];
         struct hid *t = &d->hid[i % MAX_HID];
@@ -454,7 +480,7 @@ static void command_stop(void) {
 }
 
 /* One command. 0, or the reason. Q.cc is the controller's answer, 0 if none came. */
-static int command(uint64_t end, uint64_t param, uint32_t control) {
+static int send(uint64_t end, uint64_t param, uint32_t control) {
     int why = closed(end);
     Q.cc = Q.new_slot = 0;
     if (why)
@@ -475,11 +501,15 @@ static int command(uint64_t end, uint64_t param, uint32_t control) {
         command_stop();
         return why == BAD_LATE ? why : BAD_COMMAND;
     }
-    if (Q.cc != CC_OK) {
+    return Q.cc == CC_OK ? 0 : BAD_COMMAND;
+}
+
+/* The same, for a command that ought to work. */
+static int command(uint64_t end, uint64_t param, uint32_t control) {
+    int r = send(end, param, control);
+    if (r && Q.cc)
         LINE({ "command=", TRB_GET_TYPE(control) }, { "slot=", control >> 24 }, { "cc=", Q.cc });
-        return BAD_COMMAND;
-    }
-    return 0;
+    return r;
 }
 
 /* The input context: 0 is the control part, 1 the slot, 1 + DCI an endpoint. */
@@ -500,7 +530,8 @@ static void in_ep(uint32_t dci, uint32_t type, uint32_t mps, uint32_t exp, uint3
     e[1] = 3u << 1 | type << 3 | mps << 16;   /* three tries */
     e[2] = (uint32_t)g->p | 1u;               /* the ring's start, cycle 1 */
     e[3] = (uint32_t)(g->p >> 32);
-    e[4] = 8u | esit << 16;                   /* average TRB length, bytes per interval */
+    /* The average length of a TRB, a guess for bulk, and the bytes per interval. */
+    e[4] = ((type & 3u) == 2 ? 3072u : 8u) | esit << 16;
 }
 static uint32_t *out_ep(const struct usbdev *d, uint32_t dci) {
     return (uint32_t *)(void *)(d->ctx + dci * X.csz);
@@ -745,22 +776,19 @@ static int describe(struct usbdev *d, struct usb_config *c) {
 
 /* V10: every interface is offered to the drivers. A hub is class 9 and gets no other
  * driver (W1). The boot devices are class 3, subclass 1: protocol 1 is a keyboard, 2 a
- * mouse. */
-static void offer(struct usbdev *d, const struct usb_iface *f) {
+ * mouse. 1 if one of them takes it. */
+static int take(struct usbdev *d, const struct usb_iface *f) {
     if (f->cls == 9 && !f->bad && !d->n_hid && usb_hub_allowed(&d->at, d->speed)) {
         d->is_hub = 1;
-        return;
+        return 1;
     }
     const struct usb_ep *e = 0;
     for (uint32_t i = 0; i < f->n_ep && !e; i++)
         if (f->ep[i].type == USB_EP_INTR && (f->ep[i].addr & 0x80))
             e = &f->ep[i];
     if (f->bad || f->cls != 3 || f->sub != 1 || (f->proto != 1 && f->proto != 2) || !e ||
-        d->n_hid == MAX_HID || d->is_hub) {
-        LINE({ "port=", path(&d->at) }, { "no-driver class=", f->cls }, { "sub=", f->sub },
-             { "proto=", f->proto });
-        return;
-    }
+        d->n_hid == MAX_HID || d->is_hub)
+        return 0;
     struct hid *h = &d->hid[d->n_hid++];
     h->mouse = f->proto == 2;
     h->iface = f->num;
@@ -768,6 +796,36 @@ static void offer(struct usbdev *d, const struct usb_iface *f) {
     h->dci = 2u * (e->addr & 15u) + 1u;
     h->mps = e->mps;
     h->exp = e->exp;
+    return 1;
+}
+
+/* S3: a disk, if no other driver wants the device. */
+static int take_disk(struct usbdev *d, const struct usb_iface *f) {
+    const struct usb_ep *e[2] = { 0, 0 };     /* out, in */
+    if (f->bad || f->cls != 8 || f->sub != 6 || f->proto != 0x50 || d->is_hub || d->n_hid || d->is_disk)
+        return 0;
+    for (uint32_t i = 0; i < f->n_ep; i++)
+        if (f->ep[i].type == USB_EP_BULK && !e[f->ep[i].addr >> 7])
+            e[f->ep[i].addr >> 7] = &f->ep[i];
+    if (!e[0] || !e[1])
+        return 0;
+    for (uint32_t in = 0; in < 2; in++)
+        d->pipe[in] = (struct pipe){ .dci = 2u * (e[in]->addr & 15u) + in, .mps = e[in]->mps, .addr = e[in]->addr };
+    d->unit = f->num;
+    d->is_disk = 1;
+    return 1;
+}
+
+static void offer(struct usbdev *d, const struct usb_config *c) {
+    uint32_t taken = 0;
+    for (uint32_t i = 0; i < c->n_iface; i++)
+        taken |= (uint32_t)take(d, &c->iface[i]) << i;
+    for (uint32_t i = 0; i < c->n_iface; i++) {
+        const struct usb_iface *f = &c->iface[i];
+        if (!(taken >> i & 1) && !take_disk(d, f))
+            LINE({ "port=", path(&d->at) }, { "no-driver class=", f->cls }, { "sub=", f->sub },
+                 { "proto=", f->proto });
+    }
 }
 
 static int describe_hub(struct usbdev *d) {
@@ -776,25 +834,46 @@ static int describe_hub(struct usbdev *d) {
     return r ? r : -usb_parse_hub(d->buf, len, &d->hub);
 }
 
-/* Starts the endpoints that the drivers took, and tells the controller about a hub. */
+/* Tells the controller about every endpoint that a driver took, and about a hub.
+ * `again`: they are there already, and their packets are to be counted from 0 (S8). */
+static int configure(struct usbdev *d, int again) {
+    uint32_t add = 1, last = 1, n_pipe = d->is_disk ? 2 : 0;
+    for (uint32_t i = 0; i < d->n_hid + n_pipe; i++) {
+        uint32_t dci = i < d->n_hid ? d->hid[i].dci : d->pipe[i - d->n_hid].dci;
+        add |= 1u << dci;
+        if (dci > last) last = dci;
+    }
+    in_start(add);
+    in_ctx(0)[0] = again ? add & ~1u : 0;     /* dropped first */
+    in_slot(d, last);
+    for (uint32_t i = 0; i < d->n_hid; i++) {
+        struct hid *h = &d->hid[i];
+        in_ep(h->dci, EP_INTR_IN, h->mps, h->exp, h->mps, &h->tr);
+    }
+    for (uint32_t i = 0; i < n_pipe; i++)
+        in_ep(d->pipe[i].dci, EP_BULK(i), d->pipe[i].mps, 0, 0, &d->pipe[i].tr);
+    return command(d->end, X.in_p, TRB_TYPE(TRB_CONFIG_EP) | TRB_SLOT(d->slot));
+}
+
+/* Starts what the drivers took. A disk has its own start, after the scan (S4). */
 static int start(struct usbdev *d) {
-    uint32_t add = 1, last = 1;
     int r;
     for (uint32_t i = 0; i < d->n_hid; i++) {
         struct hid *h = &d->hid[i];
         h->buf = page(&h->buf_p);
         if (!h->buf || page_ring(&h->tr))
             return BAD_ROOM;
-        add |= 1u << h->dci;
-        if (h->dci > last) last = h->dci;
     }
-    in_start(add);
-    in_slot(d, last);
-    for (uint32_t i = 0; i < d->n_hid; i++) {
-        struct hid *h = &d->hid[i];
-        in_ep(h->dci, EP_INTR_IN, h->mps, h->exp, h->mps, &h->tr);
+    if (d->is_disk) {
+        d->data_p = pmm_alloc_pages(USB_DATA_ORDER);
+        if (!d->data_p)
+            return BAD_ROOM;
+        d->data = (uint8_t *)(uintptr_t)d->data_p;
+        X.pages += 1u << USB_DATA_ORDER;
+        if (page_ring(&d->pipe[0].tr) || page_ring(&d->pipe[1].tr))
+            return BAD_ROOM;
     }
-    r = command(d->end, X.in_p, TRB_TYPE(TRB_CONFIG_EP) | TRB_SLOT(d->slot));
+    r = configure(d, 0);
     for (uint32_t i = 0; i < d->n_hid; i++)
         LINE({ "configure-ep ep=", HEX | d->hid[i].addr }, { "dci=", d->hid[i].dci },
              { "cc=", Q.cc }, { "port=", path(&d->at) });
@@ -829,11 +908,10 @@ static int setup(struct usbdev *d) {
     if (!r) r = describe(d, &c);
     if (r)
         return r;
-    for (uint32_t i = 0; i < c.n_iface; i++)
-        offer(d, &c.iface[i]);
+    offer(d, &c);
     if (d->is_hub && (r = describe_hub(d)))
         return r;
-    return d->is_hub || d->n_hid ? start(d) : 0;
+    return d->is_hub || d->n_hid || d->is_disk ? start(d) : 0;
 }
 
 /* V8: nothing of the device stays in use. Its pages go back only when the
@@ -846,6 +924,7 @@ static void give_up(struct usbdev *d) {
         d->hid[i].halted = 0;
         __atomic_store_n(&d->hid[i].let_go, 1, __ATOMIC_RELEASE);
     }
+    d->pipe[0].cur = d->pipe[1].cur = 0;
     spin_unlock_irqrestore(&g_lock, f);
     if (d->slot) {
         for (uint32_t dci = 1; d->ctx && dci < 32; dci++)
@@ -870,11 +949,111 @@ static void give_up(struct usbdev *d) {
             unpage(d->hid[i].tr.p);
             unpage(d->hid[i].buf_p);
         }
+        unpage(d->pipe[0].tr.p);
+        unpage(d->pipe[1].tr.p);
+        if (d->data_p) {
+            pmm_free_pages(d->data_p, USB_DATA_ORDER);
+            X.pages -= 1u << USB_DATA_ORDER;
+        }
     }
     f = spin_lock_irqsave(&g_lock);
     d->at.root = d->hub.ports = 0;
-    d->slot = d->n_hid = 0;
+    d->slot = d->n_hid = d->is_disk = 0;
     spin_unlock_irqrestore(&g_lock, f);
+}
+
+/* ---- disks ---- */
+
+int usb_bulk(struct usbdev *d, int in, void *b, uint32_t len, uint64_t end, uint32_t *got) {
+    struct pipe *p = &d->pipe[in];
+    uint64_t f = spin_lock_irqsave(&g_lock);
+    p->done = 0;
+    p->waiter = current_thread;
+    p->cur = ring_put(&p->tr, (uint64_t)(uintptr_t)b, len,
+                      TRB_TYPE(TRB_NORMAL) | TRB_IOC | (in ? TRB_ISP : 0));
+    wr32(X.db, 4 * d->slot, p->dci);
+    for (uint64_t now = ktime_mono_ns(); !p->done && now < end; now = ktime_mono_ns())
+        sched_block_timeout(&g_lock, &p->done, ticks(end - now));
+    p->cur = 0;                               /* a late event names nothing */
+    uint32_t cc = p->done ? p->cc : 0, left = cc ? p->left : len;
+    spin_unlock_irqrestore(&g_lock, f);
+    *got = left < len ? len - left : 0;
+    return cc == CC_OK || cc == CC_SHORT ? 0 : !cc ? BAD_SILENT : cc == CC_STALL ? BAD_STALL : BAD_XFER;
+}
+
+/* Nothing is in flight on this endpoint afterwards. One that has halted cannot be
+ * stopped, and it may do so at any time (xHCI section 4.8.3). */
+static int quiet(struct usbdev *d, uint32_t dci) {
+    uint32_t at = TRB_EP(dci) | TRB_SLOT(d->slot);
+    int r = send(d->end, 0, TRB_TYPE(TRB_STOP_EP) | at);
+    if (r && Q.cc == CC_STATE)
+        r = send(d->end, 0, TRB_TYPE(TRB_RESET_EP) | at);
+    return r && Q.cc == CC_STATE ? 0 : r;     /* neither: it had stopped before */
+}
+
+#define CLEAR_HALT(addr) SETUP(0x02, 1, 0, addr, 0)
+
+/* S8: both sides start afresh. The standard wants this order. */
+static int reset_disk(struct usbdev *d) {
+    if (++d->resets <= MAX_RESETS)
+        LINE({ "port=", path(&d->at) }, { "disk reset n=", d->resets });
+    int r = quiet(d, d->pipe[0].dci);
+    if (!r) r = quiet(d, d->pipe[1].dci);
+    if (!r) r = control(d, SETUP(0x21, 0xFF, 0, d->unit, 0), 0, 0);
+    if (!r) r = control(d, CLEAR_HALT(d->pipe[1].addr), 0, 0);
+    if (!r) r = control(d, CLEAR_HALT(d->pipe[0].addr), 0, 0);
+    if (r)
+        return r;
+    ring_start(&d->pipe[0].tr);
+    ring_start(&d->pipe[1].tr);
+    return configure(d, 1);
+}
+
+/* The thread only. */
+static int fix(struct usbdev *d, int what) {
+    struct pipe *p = &d->pipe[what == USB_CLEAR_IN];
+    d->end = ktime_mono_ns() + DEVICE_NS;
+    if (what == USB_RESET)
+        return reset_disk(d);
+    if (what == USB_DROP) {
+        LINE({ "port=", path(&d->at) }, { "lost", NO_VALUE });
+        give_up(d);
+        return 0;
+    }
+    int r = unhalt(d, &p->tr, p->dci);
+    return r ? r : control(d, CLEAR_HALT(p->addr), 0, 0);
+}
+
+int usb_fix(struct usbdev *d, int what) {
+    if (current_thread == X.thread)
+        return fix(d, what);
+    uint64_t f = spin_lock_irqsave(&g_lock);
+    d->fix_for = current_thread;
+    d->fix = what;
+    X.work = 1;
+    wake();
+    while (d->fix)                            /* it always ends: V5, V6 */
+        sched_block_on(&g_lock);
+    int r = d->fixed;
+    spin_unlock_irqrestore(&g_lock, f);
+    return r;
+}
+
+/* What the disks' readers wait for. */
+static void fix_disks(void) {
+    for (struct usbdev *d = g_dev; d < g_dev + MAX_DEV; d++) {
+        uint64_t f = spin_lock_irqsave(&g_lock);
+        int what = d->fix;
+        spin_unlock_irqrestore(&g_lock, f);
+        if (!what)
+            continue;
+        int r = fix(d, what);
+        f = spin_lock_irqsave(&g_lock);
+        d->fixed = r;
+        d->fix = 0;
+        sched_unblock(d->fix_for);
+        spin_unlock_irqrestore(&g_lock, f);
+    }
 }
 
 /* V11: starts halted report endpoints again. */
@@ -893,7 +1072,7 @@ static void repair(void) {
         d->end = ktime_mono_ns() + DEVICE_NS;
         int r = ++h->row >= MAX_HALTS;
         if (!r) r = unhalt(d, &h->tr, h->dci);
-        if (!r) r = control(d, SETUP(0x02, 1, 0, h->addr, 0), 0, 0);   /* CLEAR_FEATURE */
+        if (!r) r = control(d, CLEAR_HALT(h->addr), 0, 0);
         if (r) {
             LINE({ "port=", path(&d->at) }, { "lost", NO_VALUE });
             give_up(d);
@@ -924,7 +1103,7 @@ static void attach(struct usbdev *up, struct usb_place at) {
     if (r) {
         LINE({ "port=", path(&at) }, { "refused reason=", (uint32_t)r });
         X.refused++;
-    } else if (!d->is_hub && !d->n_hid) {
+    } else if (!d->is_hub && !d->n_hid && !d->is_disk) {
         X.unused++;
         r = 1;
     }
@@ -959,6 +1138,25 @@ static void search(struct usbdev *h) {
     }
 }
 
+void usb_rest(void) {
+    nap(100);
+    repair();
+    fix_disks();
+}
+
+/* S4: what a disk is, and its number. */
+static void disk_up(struct usbdev *d) {
+    uint32_t index = 0, sectors = 0;
+    int r = usb_disk_start(d, d->buf, d->data, &index, &sectors);
+    if (r) {
+        LINE({ "port=", path(&d->at) }, { "refused reason=", (uint32_t)r });
+        X.refused++;
+        give_up(d);
+    } else {
+        LINE({ "port=", path(&d->at) }, { "disk index=", index }, { "sectors=", sectors });
+    }
+}
+
 static void usb_thread(void *arg) {
     (void)arg;
     X.thread = current_thread;
@@ -970,11 +1168,15 @@ static void usb_thread(void *arg) {
         search(h);
     if (X.tried == MAX_TRIES)
         LINE({ "scan stopped tried=", X.tried });
+    for (uint32_t i = 0; i < MAX_DEV; i++)
+        if (g_dev[i].is_disk)
+            disk_up(&g_dev[i]);
     uint32_t used = 0;
     for (uint32_t i = 0; i < MAX_DEV; i++)
         used += g_dev[i].at.root != 0;
     LINE({ "scan done used=", used }, { "unused=", X.unused }, { "refused=", X.refused },
          { "pages=", X.pages });
+    __atomic_store_n(&X.scanned, 1, __ATOMIC_RELEASE);
     for (;;) {
         uint64_t f = spin_lock_irqsave(&g_lock);
         while (!X.work)
@@ -982,7 +1184,12 @@ static void usb_thread(void *arg) {
         X.work = 0;
         spin_unlock_irqrestore(&g_lock, f);
         repair();
+        fix_disks();
     }
+}
+
+int xhci_scanned(void) {
+    return !X.up || __atomic_load_n(&X.scanned, __ATOMIC_ACQUIRE);
 }
 
 void xhci_start(void) {
