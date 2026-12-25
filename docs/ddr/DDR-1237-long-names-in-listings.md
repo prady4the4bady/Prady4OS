@@ -1,6 +1,6 @@
 # DDR-1237: long names in directory listings
 
-Status: design. Ref: DDR-742 (`SYS_GETDENTS`), DDR-1218 §15.9 item 9 (ext4 leaves long names out), DDR-1236 (FAT32).
+Status: built. Ref: DDR-742 (`SYS_GETDENTS`), DDR-1218 §15.9 item 9 (ext4 leaves long names out), DDR-1236 (FAT32).
 
 ## 1. The defects
 
