@@ -1033,7 +1033,7 @@ This closes I26 and all of I28.
 | Mutant | Change | Red on |
 |---|---|---|
 | FR1 | the first frame has interrupts on (the kernel before I29) | C5 `lost` above 0, often `live=0` too |
-| FR2 | a new kernel thread keeps interrupts off | C5 `refused=1`, after `RCU FAIL: synchronize_rcu with IF clear`: the reaper cannot free finished threads any more |
+| FR2 | a new kernel thread keeps interrupts off | the line `RCU FAIL: synchronize_rcu with IF clear`, which the gate forbids (I37) |
 
 **I32. Not gated:** the holes of I28. The first two need a move to another CPU between two given instructions. The third cannot happen in QEMU: its translator does not end a block at `swapgs` (`target/i386/tcg/translate.c`, 8.2.2), so no interrupt is taken before the `iretq`. A kernel that turned interrupts on for every new thread right after `finish_task_switch` would therefore pass every gate.
 
@@ -1056,3 +1056,7 @@ Any program can do this. It is older than this amendment, and it gets its own de
 - The parent sleeps 10 ms after every 4 rounds, which makes at most 4 threads per tick.
 - The quick case had also ended too soon: 1,000 rounds in 280 ms, with 293 one-shots where the arm asks for 300. With the sleeps, 1,000 rounds take at least 2.5 s.
 - A refused thread ends the rounds and is reported as `refused=1`. So it is not mistaken for a lost thread, and a lost `reaper` shows up as `lost=1`. The gate requires `refused=0` as well.
+
+**I37. FR2 passes arm C5.** All values were as wanted in its local run, only the 1,000 rounds took 12.5 s instead of 3.8 s. The kernel does say what is wrong: `reaper` waits for a grace period with interrupts off, and the kernel prints `RCU FAIL: synchronize_rcu with IF clear`. Until now only `smoke-rcu` looked at that line. `smoke-schedclass` now forbids it as well. A correct kernel never prints it.
+
+In CI, [run 51777792729](https://github.com/prady4the4bady/Prady4OS/actions/runs/51777792729), FR2 was red without that: `smoke-rcu` (`fails=4`), `smoke-msixap`, `smoke-numa-steal`, and `[smp] ap preempt FAIL` in `smoke-rqstress-liveness` and `smoke-schedclass`. That last line depends on timing: it was missing in the local run.
