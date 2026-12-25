@@ -1069,4 +1069,4 @@ The count is now operation 10. Number 9 stays without a meaning, and the source 
 
 Now `sched_ring_unlink` adds one to a counter before it takes a thread off, and `sched_free_tcb` subtracts it after the wait. The answer is the sum of both. For a thread that ends as it should, that is a few instructions, or at most until the waiting thread has its next turn. The arm asks again until the answer is 0.
 
-Not gated: no mutant can lose exactly an ended thread. It is checked once in a kernel that leaves the mark of one ended thread on purpose.
+Not gated: no mutant can lose exactly an ended thread. It was checked once, in a kernel that leaves the mark of one ended thread on purpose. None of the arm's 1,000 looks said 0, so the arm failed. The ring alone said 0 in 426 of them, from the first look to the last: without the counter the arm would have passed. In the other looks, programs that call `yield` in a loop were in the middle of a switch.
