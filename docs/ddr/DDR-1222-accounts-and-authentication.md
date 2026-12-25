@@ -358,3 +358,48 @@ QEMU (TCG) only, not verified on real hardware.
 4. **Not gated.** 1 and 2 need another CPU inside a window of a few instructions, 3 needs a disk that fails one read. The arms for the rules themselves are unchanged, and A6 now removes the check in its new place.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 14. Amendment 6: listing a directory needs read permission on it (before the code)
+
+**How this was found.** While placing C3.2's access control hooks (DDR-1225 P6) in the path calls. [Certain] from the code at `dce98e4c`: `readdir_r` checks only the capability. §3.2's table does not name `SYS_GETDENTS`, and §6 does not record it as a limit. So a user who can neither read nor search a 0700 directory still gets every name in it. Nothing on `dev/phase1` is affected; it has no user ids.
+
+1. **The rule.** For a caller that is not euid 0, `SYS_GETDENTS` needs read on the directory itself and search on every directory above it, as POSIX has it. Search on the directory itself is not needed.
+2. **How.** `readdir_r` walks `<directory>/.` with `pathattr`, under the mount lock it already holds. The walk reports the directory as the one that holds the last name, also when it is the filesystem's root, so `pathattr` does not change.
+3. **The answer.** `SYS_GETDENTS` returns 0, "no more entries", for every error, so a refusal would read as an empty directory. It now returns `-EACCES`. Every other error still reads as the end, which existing callers rely on for a path that does not exist.
+4. **Limit.** A filesystem without `pathattr` is not checked. FAT32 stores no owners. ext4 has them on its directories, and they are not read here, as for the rest of an ext4 path (§9.1 items 10 and 11).
+
+| Arm | Shows | Expected line |
+|---|---|---|
+| D20 | uid 1000 lists: a root directory with mode 0700; a 0755 directory inside it; a 0711 directory (search only); a 0744 directory (read only), whose one file has a one-letter name | `PRADYOS_DAC_D20 priv=-13 up=-13 x=-13 r=1 .` |
+
+On the unfixed tree each of the four has one entry with a one-letter name, so the line reads `priv=1 up=1 x=1 r=1`.
+
+| Mutant | Change | Arm |
+|---|---|---|
+| A17 | no check | D20 (`priv=1`) |
+| A18 | the directory itself needs search instead of read | D20 (`x=1 r=-13`) |
+
+**Stop-list check.** The check takes something away from users other than root. No capability, key, trust root, boot loader or workflow. No gate is added; `smoke-dac` gets one more line.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 15. Amendment 7: a task with an undo log keeps its ids (before the code)
+
+**How this was found.** While writing the rules for entering an access profile (DDR-1225 P6), which such a task may not do. [Certain] from the code at `9a3ac656`: the undo of DDR-1171 runs in the dying task, after a rejection, and removes the files it created with the task's own credential. Since §3, removing a name needs write permission on its directory. So a task that creates a file as uid 0 and then becomes uid 1000 can no longer remove it: the undo fails and the rejected file stays. A task that is not root can do the same by giving up the group that let it write there. Nothing on `dev/phase1` is affected; it has no user ids.
+
+1. **The rule.** `SYS_SETRESUID`, `SYS_SETRESGID` and `SYS_SETGROUPS` answer `-EPERM` for a task with an undo log, as `fork`, threads, unlink, rename and link already do.
+2. **Not chosen: the undo as uid 0.** It names files by path. With more rights than the task had, it could remove a file that the task could not.
+3. `SYS_UMASK` stays allowed: removing a file does not depend on the file's own mode.
+4. **Limit, not new.** Another process can still take the task's right to the directory away before the undo runs. The audit entry then counts the file as failed, as before.
+
+**Gate.** `smoke-rollback`, one more field in the undo task's line: `ids=3`, how many of the three calls are refused, made after the file is created. The uid comes last, because the other two need uid 0 to succeed. `PRADYOS_RBTASK task=rb-work create=12 unlink=-1 wexist=-1 ids=3`.
+
+On the unfixed kernel (local boot): red. `ids=0`; the kernel says `AGENT_ROLLED_BACK PID=55 undone=0 failed=1`, and the probe `R=0/1 rnew=kept`: the rejected file is still there.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| A19 | the three calls do not look for an undo log | `ids=0`, and the undo line: `R=0/1 rnew=kept` |
+
+**Stop-list check.** The rule takes something away from tasks that were started for an undo. No capability, key, trust root, boot loader or workflow. No gate is added; one required line gets one more field.
+
+QEMU (TCG) only, not verified on real hardware.
