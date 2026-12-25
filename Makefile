@@ -4437,8 +4437,9 @@ smoke-usbdev: $(IMG)
 
 # DDR-1235 P3, section 12.3. O1: every kind of report. O2: two mice and one button.
 # O3: a mouse halts while it holds a button. O4: QEMU's own mouse. O5: the same with
-# the virtio driver.
-smoke-usbmouse: $(IMG)
+# the virtio driver. The disk images are needed: with no file system to mount, the
+# boot starts no program.
+smoke-usbmouse: $(IMG) fat-image sfs-image
 	@s=0; export QEMU_PROBES=ptr; \
 	o() { bash tools/qemu_runner/usb_gate.sh "$$1" $(IMG) "$$2" "$$(printf "$$3")" "$$(printf '[xhci] FAIL\npointer probe FAILED to load\nPTRTEST FAIL')" || s=1; }; \
 	o O1 fake:mouse-all '[xhci] port=5 mouse ep=0x0000000000000081\nPRADYOS_PTR x=70 y=80 seen=1 held=0 wheel=2 .'; \
