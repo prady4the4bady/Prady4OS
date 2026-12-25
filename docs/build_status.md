@@ -9764,8 +9764,8 @@ QEMU (TCG) only, not verified on real hardware.
 - Eight test programs leave `kernel.bin` for `build/probes.pack`: `vfstest`,
   `agstest`, `privacynettest`, `ftrunctest`, `dnstest1` to `dnstest3`,
   `auditchaintest`. All were already started only on request.
-- `kernel.bin`: 1,868,368 B to 1,761,872 B (local build). LOCKDEP=1: 1,888,848 B to
-  1,782,352 B. The audit log (DDR-1221) needs this first: without it the LOCKDEP=1
+- `kernel.bin`: 1,876,560 B to 1,770,064 B (local build). LOCKDEP=1: 1,897,040 B to
+  1,790,544 B. The audit log (DDR-1221) needs this first: without it the LOCKDEP=1
   kernel is 1,901,136 B then, 592 B over the gate.
 - `probe_spawn_args` passes an `argv` to a pack program (`VFSTEST3`,
   `VFSTEST4`). Mutant K4 drops it; red on `smoke-vfs`.
