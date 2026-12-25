@@ -9656,7 +9656,8 @@ QEMU (TCG) only, not verified on real hardware.
   on for a kernel thread. A user thread keeps them off until its first `iretq`.
 - New arm C5 in `smoke-schedclass`: 1,000 thread starts while four threads
   sleep for 1 ms at a time on the same CPU. Mutant FR1 is the kernel before the
-  fix, FR2 leaves interrupts off in kernel threads.
+  fix, FR2 leaves interrupts off in kernel threads. FR2 passes C5, so the
+  gate now also forbids the kernel's own line `RCU FAIL` (I37).
 - The first version of C5 looked only at its own threads, and FR1 passed it in
   CI. Now the kernel counts all lost threads for the arm (`SYS_SCHED_CPU`
   operation 9, only in the test boot), and the gate requires `lost=0`.
