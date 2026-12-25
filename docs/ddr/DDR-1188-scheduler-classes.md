@@ -1024,17 +1024,77 @@ This closes I26 and all of I28.
 
 **I30. What it does not change.** Who runs, and for how long. A one-shot that is due at that moment is taken at the new thread's first instruction in ring 3, or at a kernel thread's `sti`. Its sleeper runs then, as in I15.
 
-**I31. Gate.** `smoke-schedclass`, arm C5, after C4. On CPU 2 a parent starts a thread and waits for its end, 1,000 times (a slow machine stops after 20 s). Four threads there sleep for 1 ms at a time. Threads spin on the other CPUs, because an idle one would take the new thread. `PRADYOS_SCHED_C5 live=1 ran_ok=1 pin_ok=1`:
+**I31. Gate.** `smoke-schedclass`, arm C5, after C4. On CPU 2 a parent starts a thread and waits for its end, 1,000 times (a slow machine stops after 20 s). After every 4 rounds the parent sleeps 10 ms (I36). Four threads there sleep for 1 ms at a time. Threads spin on the other CPUs, because an idle one would take the new thread. `PRADYOS_SCHED_C5 live=1 lost=0 refused=0 ran_ok=1 pin_ok=1`:
 - `live`: the parent came to its end, and every thread of the arm is still there afterwards;
+- `lost`: how many threads of the whole system are lost afterwards (I35);
+- `refused`: the kernel refused to start a thread (I36);
 - `ran_ok`: at least 300 thread starts, and at least 300 one-shots that woke a sleeper on that CPU. Without them the arm would test nothing.
 
 | Mutant | Change | Red on |
 |---|---|---|
-| FR1 | the first frame has interrupts on (the kernel before I29) | C5 `live=0` |
-| FR2 | a new kernel thread keeps interrupts off | C5 `SCHED FAIL: C5 create`, after `RCU FAIL: synchronize_rcu with IF clear`: the reaper cannot free finished threads any more |
+| FR1 | the first frame has interrupts on (the kernel before I29) | C5 `lost` above 0, often `live=0` too |
+| FR2 | a new kernel thread keeps interrupts off | the line `RCU FAIL: synchronize_rcu with IF clear`, which the gate forbids (I37) |
 
 **I32. Not gated:** the holes of I28. The first two need a move to another CPU between two given instructions. The third cannot happen in QEMU: its translator does not end a block at `swapgs` (`target/i386/tcg/translate.c`, 8.2.2), so no interrupt is taken before the `iretq`. A kernel that turned interrupts on for every new thread right after `finish_task_switch` would therefore pass every gate.
 
 **I33. An older gap, not changed here.** `current_thread` is two loads: this CPU's record, then the thread in it. Kernel code that runs with interrupts on, so kernel threads, would read another CPU's thread if it were moved between the two. System calls run with interrupts off. No failure is known from it. It gets its own change.
 
 **I34. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order.
+
+**I35. The first version of arm C5 missed a loss; the arm now counts them.** It looked only at its own threads. With FR1 it was red in the local runs (`live=0`), but green in CI, [run 51777613150](https://github.com/prady4the4bady/Prady4OS/actions/runs/51777613150): all seven threads of the arm came to their end. Yet there were only 402 thread starts in 20 s, where the repaired kernel has 1,000 in 10 s. The first run of FR1 with the count below shows why: again few thread starts, 393 in 20 s, and `live=1 lost=2`. Threads outside the arm were lost, as in I27, where it was mostly `reaper`. The arm had noticed a loss only if it hit one of its own threads or held them up long enough.
+
+So the arm asks the kernel. `SYS_SCHED_CPU` operation 10 (I38) walks all threads and counts those that are marked as being on a CPU while that CPU runs another thread. Threads that have ended count too (I39). It answers only in the test boot, like operations 3 to 8. In the middle of a switch that is true for a few instructions, so the arm asks again every 10 ms until the answer is 0, for at most 10 s. A lost thread counts for ever, whichever thread it is. The gate requires `lost=0`.
+
+**I36. The arm found a second weakness, which is not repaired here.** One of the first local runs with I35 failed with `[kheap] large registry full in_use=1024` and `SCHED FAIL: C5 create`: the kernel refused a new thread. No thread was lost.
+
+- An ended thread keeps its record and its kernel stack until the thread `reaper` has freed them. Those are two of the 1,024 entries in the heap's table of large blocks (DDR-1207).
+- `reaper` takes at most 64 threads in a pass, a pass waits for a grace period of at least one tick, and like any other thread `reaper` waits for its turn. Measured with counters in the kernel: behind a spinning thread it had 12 or 13 turns and finished 6 or 7 passes in 25 ticks. That is about 16 threads per tick at most.
+- The arm's parent mostly shares CPU 2 with other busy threads and starts 1 or 2 threads per tick. With the CPU to itself it starts 36 to 45, and about 460 ended threads fill the table. A kernel that kept other threads off CPU 2 refused one in its first boot, after 699 threads in 156 ms.
+
+Any program can do this. It is older than this amendment, and it gets its own design record and its own change, DDR-1238. The arm is about the first instructions of a new thread, so it now stays clear of that limit:
+
+- The parent sleeps 10 ms after every 4 rounds, which makes at most 4 threads per tick.
+- The quick case had also ended too soon: 1,000 rounds in 280 ms, with 293 one-shots where the arm asks for 300. With the sleeps, 1,000 rounds take at least 2.5 s.
+- A refused thread ends the rounds and is reported as `refused=1`. So it is not mistaken for a lost thread, and a lost `reaper` shows up as `lost=1`. The gate requires `refused=0` as well.
+
+**I37. FR2 passes arm C5.** All values were as wanted in its local run, only the 1,000 rounds took 12.5 s instead of 3.8 s. The kernel does say what is wrong: `reaper` waits for a grace period with interrupts off, and the kernel prints `RCU FAIL: synchronize_rcu with IF clear`. Until now only `smoke-rcu` looked at that line. `smoke-schedclass` now forbids it as well. A correct kernel never prints it.
+
+In CI, [run 51777792729](https://github.com/prady4the4bady/Prady4OS/actions/runs/51777792729), FR2 was red without that: `smoke-rcu` (`fails=4`), `smoke-msixap`, `smoke-numa-steal`, and `[smp] ap preempt FAIL` in `smoke-rqstress-liveness` and `smoke-schedclass`. That last line depends on timing: it was missing in the local run.
+
+**I38. The count was operation 9 first, and that number is taken.** Arm P of `smoke-thread` (DDR-1186) checks that `SYS_SCHED_CPU` refuses an operation that does not exist, and it uses 9 for that. With I35 it exists, so the arm printed `pinned_ok=1 einval=0`. `smoke-thread` was red for that reason in [run 51791108772](https://github.com/prady4the4bady/Prady4OS/actions/runs/51791108772) and in the run of FR1, [51789236867](https://github.com/prady4the4bady/Prady4OS/actions/runs/51789236867). The jobs of that shard end at the first red gate, so `smoke-schedclass` did not run in either.
+
+The count is now operation 10. Number 9 stays without a meaning, and the source says why. `smoke-thread` is not changed.
+
+**I39. A lost thread that had ended was not counted (CodeRabbit on #254).** A thread can also lose its mark in its last switch, when a new thread comes after it. `reaper`, or the parent in `wait4`, takes an ended thread off the ring of all threads and then waits until it has left its CPU. For a lost one that wait never ends. The walk did not see the thread any more, and the one that waits is not lost itself. Arm C5 would have noticed only when the table of I36 is full, so not for a loss in the second half of its rounds.
+
+Now `sched_ring_unlink` adds one to a counter before it takes a thread off, and `sched_free_tcb` subtracts it after the wait. The answer is the sum of both. For a thread that ends as it should, that is a few instructions, or at most until the waiting thread has its next turn. The arm asks again until the answer is 0.
+
+Not gated: no mutant can lose exactly an ended thread. It was checked once, in a kernel that leaves the mark of one ended thread on purpose. None of the arm's 1,000 looks said 0, so the arm failed. The ring alone said 0 in 426 of them, from the first look to the last: without the counter the arm would have passed. In the other looks, programs that call `yield` in a loop were in the middle of a switch.
+
+## Amendment 13 (2026-12-25): `current_thread` in one load
+
+Design, written before the kernel change. It closes I33 and the first part of what I28 leaves open: CodeRabbit asked for both on #254.
+
+**I40. The gap.** `current_thread` stands for `this_cpu()->current`, which is two loads: the address of this CPU's record, then the thread in it. If the thread is interrupted between the two and goes on on another CPU, the second load still reads the old CPU's record. That names whichever thread runs there now.
+
+It can happen wherever the kernel runs with interrupts on: in kernel threads. System calls and interrupt handlers run with interrupts off. Among the places are `kmutex_lock` (the wrong thread would own the lock), `yield`, the checks in `vfs_write`, and `thread_trampoline`, which would call another thread's function. No failure is known from it. A test kernel counted 17.3 million such reads in one ordinary boot with four CPUs, and none was wrong.
+
+**I41. The change.** One instruction reads the thread through `%gs`: `mov %gs:8, %rax`. An interrupt comes before it or after it. Before or after, the record of the CPU that a thread runs on names that thread. So the answer is right, and unlike the number of a CPU it stays right after a move.
+
+`current_thread` becomes `(*(struct tcb *volatile __seg_gs *)8)`. The compiler makes one load or one store of it, also without optimisation. `percpu.c` already asserts that the field is at offset 8. No user of the name changes, `thread_trampoline` included.
+
+**I42. The other uses of `this_cpu()`.** I read all of them. Nearly all run with interrupts off, or in the idle loop, which never moves. The rest use the number of the CPU as a hint: which queue gets a new thread, which idle CPU gets a kick. A stale number does no harm there. `synchronize_rcu` leaves out the CPU it reads there, and that CPU was outside every read section at that moment, which is all the step needs.
+
+One use is wrong. `synchronize_rcu` first checks that it is not called inside a read section. It reads the number of its CPU and then that CPU's count, with interrupts on. After a move between the two it reads the count of a CPU that may be in a read section by right, and prints `RCU FAIL`. Since I37 that line makes `smoke-schedclass` red too. The check now reads the count with interrupts off.
+
+**I43. Gate.** `smoke-schedclass`, arm C7, after C5 (C6 belongs to DDR-1238). `SYS_SCHED_CPU` operation 14 starts four kernel threads that do nothing but compare `current_thread` with their own record. It answers only in the test boot, like the others. Operations 11 to 13 belong to DDR-1238.
+
+Each of the threads pins itself to the next CPU while it runs. So the end of its slice moves it there, and every preemption is a move. The operation ends after 400 moves, or after 20 s. `PRADYOS_SCHED_C7 wrong=0 moved_ok=1`: no read gave another thread, and there were 400 moves.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| CU1 | `current_thread` is `this_cpu()->current` again | C7 `wrong` above 0 |
+
+**I44. Not gated:** the check in `synchronize_rcu`. It needs a move between two given instructions while the other CPU is in a read section, which takes a few microseconds per tick.
+
+**I45. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order.

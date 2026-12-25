@@ -185,7 +185,7 @@ int vmm_cow_fault(uint64_t cr3, uint64_t fault_va) {
 
 void vmm_cow_break_range(uint64_t cr3, uint64_t va, uint64_t len) {
     uint64_t end = va + len;
-    if (end < va || va < VMM_USER_MIN || end > VMM_USER_MAX)
+    if (len == 0 || end < va || va < VMM_USER_MIN || end > VMM_USER_MAX)
         return;
     for (va &= ~0xFFFull; va < end; ) {
         uint64_t span;                            /* 4 KiB, or 2 MiB (never COW) */
