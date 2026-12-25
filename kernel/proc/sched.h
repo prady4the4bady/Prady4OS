@@ -531,4 +531,4 @@ void        sched_set_init_pid(uint32_t pid);                   /* 5d: designate
 /* DDR-1188 A13: in one instruction. With the address of the record first and the thread
  * second, a kernel thread that is moved to another CPU in between reads the thread of the
  * CPU it left. percpu.c asserts the 8. */
-#define current_thread (*(struct tcb *volatile __seg_gs *)8)
+#define current_thread (this_cpu()->current)
