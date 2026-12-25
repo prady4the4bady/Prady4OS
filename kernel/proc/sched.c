@@ -1380,8 +1380,6 @@ static void thread_trampoline(void) {
      * pc->prev, and the thread named there is never released. A user thread
      * keeps them off until its first iretq (I28, I29). */
     finish_task_switch();
-    if (!current_thread->is_user)
-        __asm__ volatile("sti" ::: "memory");
     current_thread->entry(current_thread->arg);
     /* cap-2b D3: cooperative exit. A returning kernel thread marks itself DONE
      * and schedules away — DONE is unpickable so it never runs again. The old
