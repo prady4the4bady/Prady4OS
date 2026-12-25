@@ -283,6 +283,8 @@ USER_NET6_SRC   := user/net6test.c       # DDR-1239 P3: IPv6 for programs
 USER_NET6_ELF   := build/net6test.elf
 USER_FW_SRC     := user/fwtest.c         # DDR-1240 P1: the firewall
 USER_FW_ELF     := build/fwtest.elf
+USER_AUDIO_SRC  := user/audiotest.c      # DDR-1241 P2: sound output
+USER_AUDIO_ELF  := build/audiotest.elf
 USER_MAC_SRC    := user/mactest.c        # DDR-1225 P6a: access profiles
 USER_MAC_ELF    := build/mactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
@@ -306,7 +308,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) \
   shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) \
   ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF) ptrtest=$(USER_PTR_ELF) \
-  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) \
+  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) audiotest=$(USER_AUDIO_ELF) \
   accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) actiondeltest=$(USER_ADEL_ELF) \
   actionexptest=$(USER_AEXP_ELF) actionhypotest=$(USER_AHYP_ELF) actionipctest=$(USER_AIPC_ELF) \
   actionquerytest=$(USER_AQRY_ELF) actionreadtest=$(USER_AREAD_ELF) actionspawntest=$(USER_ASPW_ELF) \
@@ -362,7 +364,7 @@ KERNEL_CS   := kernel/main.c kernel/console.c kernel/idt.c kernel/irq.c \
                kernel/drivers/blk/blk.c kernel/drivers/blk/virtio_blk.c kernel/drivers/blk/ramdisk.c kernel/drivers/blk/blk_part.c kernel/kimg.c kernel/install/install.c \
                kernel/drivers/net/virtio_net.c kernel/drivers/net/e1000e.c kernel/drivers/net/netbuf.c \
                kernel/drivers/gpu/virtio_gpu.c kernel/drivers/gpu/display.c \
-               kernel/drivers/nvme/nvme.c kernel/drivers/usb/xhci.c kernel/drivers/usb/usb_desc.c kernel/drivers/usb/usb_kbd.c kernel/drivers/usb/usb_mouse.c kernel/drivers/usb/usb_hub.c kernel/drivers/usb/usb_scsi.c kernel/drivers/usb/usb_disk.c kernel/drivers/usb/usb_disk_test.c kernel/drivers/usb/usb_vol.c kernel/drivers/ahci/ahci.c \
+               kernel/drivers/nvme/nvme.c kernel/drivers/usb/xhci.c kernel/drivers/usb/usb_desc.c kernel/drivers/usb/usb_kbd.c kernel/drivers/usb/usb_mouse.c kernel/drivers/usb/usb_hub.c kernel/drivers/usb/usb_scsi.c kernel/drivers/usb/usb_disk.c kernel/drivers/usb/usb_disk_test.c kernel/drivers/usb/usb_vol.c kernel/drivers/audio/hda.c kernel/drivers/audio/hda_codec.c kernel/syscall/sys_audio.c kernel/drivers/ahci/ahci.c \
                kernel/drivers/input/ps2kbd.c kernel/drivers/input/pointer.c kernel/drivers/input/virtio_input.c \
                kernel/drivers/rtc/rtc.c \
                kernel/drivers/fwcfg/fwcfg.c kernel/probe/probepack.c \
@@ -383,7 +385,7 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/cred.o build/mac.o build/harden.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/rgroup.o build/ipc.o build/shm.o \
                build/bcast.o build/syscall.o build/sys_io.o build/sys_file.o build/sys_cred.o build/sys_proc.o build/sys_mmap.o build/sys_exec.o build/sys_fork.o build/sys_thread.o build/sys_wait.o build/sys_io_uring.o build/acpi.o build/pcie.o \
                build/virtio_ring.o build/virtio.o build/virtio_pci.o build/blk.o \
-               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
+               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/hda.o build/hda_codec.o build/sys_audio.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
                build/ext4.o build/elf.o build/user_image.o build/string.o build/fast_memcpy.o build/uaccess_copy.o build/fast_memset.o build/ipc_copy.o build/cpu_mitigations.o build/vdso_page.o build/metric_page.o \
                build/aether.o build/aether_queue.o build/aether_audit.o build/aether_auditlog.o build/aether_mem.o build/sys_aether.o build/sys_socket.o build/sys_fb.o build/sys_input.o build/ps2kbd.o build/pointer.o build/virtio_input.o build/sys_surface.o \
                build/lwip_port.o build/fw.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/lock_stat.o build/keccak.o
@@ -391,7 +393,7 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
 # kernel/ subdirectory reorganization).
 KINCLUDES   := -Ikernel -Ikernel/mm -Ikernel/proc -Ikernel/ipc -Ikernel/syscall \
                -Ikernel/acpi -Ikernel/drivers/pcie -Ikernel/drivers/virtio -Ikernel/drivers/rtc -Ikernel/drivers/fwcfg -Ikernel/probe -Ibuild/gen -Ikernel/crypto -Ikernel/drivers/rng \
-               -Ikernel/drivers/blk -Ikernel/drivers/net -Ikernel/drivers/gpu -Ikernel/drivers/nvme -Ikernel/drivers/usb -Ikernel/drivers/ahci -Ikernel/drivers/input -Ikernel/fs/vfs -Ikernel/fs/fat32 -Ikernel/fs/sfs -Ikernel/fs/pdrive \
+               -Ikernel/drivers/blk -Ikernel/drivers/net -Ikernel/drivers/gpu -Ikernel/drivers/nvme -Ikernel/drivers/usb -Ikernel/drivers/ahci -Ikernel/drivers/audio -Ikernel/drivers/input -Ikernel/fs/vfs -Ikernel/fs/fat32 -Ikernel/fs/sfs -Ikernel/fs/pdrive \
                -Ikernel/fs/ext4 -Ikernel/exec -Ikernel/include -Ikernel/arch/x86_64 -Ikernel/vdso -Ikernel/aether -Ikernel/apic
 KCFLAGS     := --target=$(X64_TRIPLE) -ffreestanding -fno-pic -fno-pie \
                -mcmodel=kernel -mno-red-zone -mgeneral-regs-only \
@@ -839,6 +841,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_NET6_ELF) build/net6test.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_FW_SRC) -o build/fwtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_FW_ELF) build/fwtest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_AUDIO_SRC) -o build/audiotest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_AUDIO_ELF) build/audiotest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_MAC_SRC) -o build/mactest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MAC_ELF) build/mactest.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
@@ -1065,6 +1069,9 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(KCFLAGS) -c kernel/drivers/gpu/virtio_gpu.c     -o build/virtio_gpu.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/gpu/display.c        -o build/display.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/nvme/nvme.c          -o build/nvme.o
+	$(CC) $(KCFLAGS) -c kernel/drivers/audio/hda.c           -o build/hda.o
+	$(CC) $(KCFLAGS) -c kernel/drivers/audio/hda_codec.c     -o build/hda_codec.o
+	$(CC) $(KCFLAGS) -c kernel/syscall/sys_audio.c        -o build/sys_audio.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/xhci.c           -o build/xhci.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_desc.c       -o build/usb_desc.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_kbd.c        -o build/usb_kbd.o
@@ -4109,6 +4116,22 @@ smoke-firewall: $(IMG) fat-image sfs-image
 	WIRE_REQUIRED="$$(printf 'WIRE_F1 open=1 rst=1 stray=0 udp=0 proto=0 ping=1\nWIRE_F1 old=1\nWIRE_F3 cut=1 open=0 ping=0\nWIRE_F2 nine=1 other=0 ping=1 six=1\nWIRE_F6 whole=1 six=1 tiny=0 ext=0\nWIRE_F4 six=7777,7781 four=7778\nWIRE_F5 cutout=1 other=none\nWIRE_R1 echo=40960 free=1\nWIRE_R2 echo=40960 over=0 slow=0\nWIRE_R3 gaps=0\nWIRE_R4 other=1 both=1 ping=1\nWIRE_R5 all=6\nWIRE_R6 some=1 late=0\nWIRE_SUM bad=0')" \
 	    bash tools/ci/wire_gate.sh $(IMG) smoke-firewall fw
 
+# DDR-1241 P2 (C4.4): sound output and the mixer. The host test walks made-up
+# codecs. In the first boot QEMU writes what the card plays to a WAV file, and
+# wavcheck.py compares it with what user/audiotest.c played. The second has no card.
+smoke-audio: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	cc -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+	    -Ikernel/drivers/audio -o build/hda_codec_test tools/ci/hda_codec_test.c kernel/drivers/audio/hda_codec.c
+	build/hda_codec_test
+	TIMEOUT_S=150 QEMU_AUDIO=build/gatelogs/audio.wav QEMU_PROBES=audio \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_AUD_A1 r=0 long=1 asleep=1 .\nPRADYOS_AUD_W bad=0 rate=48000 ch=2 .\nPRADYOS_AUD_A2 all=16 ok=1 free=16 .\nPRADYOS_AUD_A3 closed=-9 same=1 old=-9 other=1 .\nPRADYOS_AUD_A4 ptr=-14 part=-22 vol=-22 op=-22 .\nPRADYOS_AUD_A5 took=1 back=1 .\nPRADYOS_AUD_A7 slept=1 kill=0 quick=1 back=1 .\nPRADYOS_AUD_DONE .\nPRADYOS_AUD_A6 set=-1 master=256 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	python3 tools/ci/wavcheck.py build/gatelogs/audio.wav
+	TIMEOUT_S=90 QEMU_PROBES=audio \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_AUD_A8 info=-19 open=-19 op=-19 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
 # here. Discriminating on SURVIVAL, not on exit status: the kernel sets
 # exit_status = -1 for every default-terminate signal and records no signal
@@ -5009,7 +5032,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=78\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=79\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

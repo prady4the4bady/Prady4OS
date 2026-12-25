@@ -396,6 +396,15 @@ if [ -n "${QEMU_NVME:-}" ]; then
              -device "nvme,serial=PRADYOSNV,drive=nvm${QEMU_NVME_DEV:+,$QEMU_NVME_DEV}")
 fi
 
+# DDR-1241 P2: a sound card, only when QEMU_AUDIO is set. What it plays goes to
+# that file, as 48 kHz, two channels, 16 bit.
+AUDIODEV=()
+if [ -n "${QEMU_AUDIO:-}" ]; then
+    rm -f "$QEMU_AUDIO"
+    AUDIODEV=(-audiodev "wav,id=snd0,path=${QEMU_AUDIO//,/,,},out.frequency=48000,out.channels=2,out.format=s16"
+              -device ich9-intel-hda -device hda-output,audiodev=snd0)
+fi
+
 # DDR-785: exit as soon as every REQUIRED pattern is in the log, instead of always
 # burning the whole window. Eligible ONLY when no forbidden patterns are declared:
 # a forbidden pattern must NOT appear, and stopping early would merely prove it had
@@ -775,7 +784,7 @@ timeout "${TIMEOUT_S}" qemu-system-x86_64 \
     "${NUMAOPT[@]}" \
     "${UEFIOPT[@]}" \
     "${S3OPT[@]}" \
-    "${NVMEDEV[@]}" \
+    "${NVMEDEV[@]}" "${AUDIODEV[@]}" \
     "${XHCIDEV[@]}" \
     "${RNGDEV[@]}" \
     "${QMPOPT[@]}" \

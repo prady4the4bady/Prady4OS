@@ -10407,3 +10407,11 @@ QEMU (TCG) only, not verified on real hardware.
 - **What:** 27 more test programs load from the probe pack instead of the kernel image. The pack now holds 78 programs. Only the loading call changes at each launch site.
 - **Size:** default `kernel.bin` 1,656,856 B, 204,800 B less, 0 warnings. QEMU only, not verified on real hardware.
 - **Gates:** each program's own gate, and `smoke-probepack` with the new count.
+
+## 2026-12-25 — DDR-1241 P2: sound output and a mixer
+
+- **What:** an Intel HD Audio driver (`kernel/drivers/audio/`), a mixer for 16 program streams and `SYS_AUDIO` (157). 48 kHz, two channels, 16 bit. The 100 Hz tick feeds the card.
+- **Gate:** `smoke-audio` (shard 9). QEMU writes the played sound to a WAV file, and `tools/ci/wavcheck.py` compares it frame by frame with what the test program wrote. `tools/ci/hda_codec_test.c` runs the codec search against made-up codecs on the host.
+- **Mutants:** AU1 to AU14: not run yet.
+- **Size:** default `kernel.bin` 1,674,328 B, 17,472 B more than before, 0 warnings.
+- **Labels:** gated in QEMU (TCG) only, not verified on real hardware.

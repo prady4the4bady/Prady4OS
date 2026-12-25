@@ -52,6 +52,7 @@
 #include "virtio_net.h"
 #include "aether.h"      /* DDR-1141: record the DHCP lease (ACTION_NET_DHCP) */
 #include "nvme.h"
+#include "hda.h"
 #include "xhci.h"
 #include "vfs.h"
 #include "fat32.h"
@@ -3822,6 +3823,22 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     while (sched_find_pid(fpid) && g_ticks < ddl)
                         yield();
                 }
+                /* DDR-1241 P2: C4.4, gate smoke-audio: sovereign, then not. */
+                for (int i = 0; probe_enabled("audio") && i < 2; i++) {
+                    const char blob[] = { 'A', 'U', 0, i ? 'n' : 's', 0 };
+                    struct exec_args aa = { blob, sizeof blob, 2, 0 };
+                    struct tcb *at = probe_spawn_args("audiotest", "AUDIOTEST", &aa);
+                    if (!at) {
+                        kputs("[user] audio probe FAILED to load\r\n");
+                        break;
+                    }
+                    uint32_t apid = at->pid;              /* DDR-967 */
+                    at->is_sovereign = i == 0;            /* authority BEFORE the first run */
+                    sched_unblock(at);
+                    uint64_t ddl = g_ticks + 20000;
+                    while (sched_find_pid(apid) && g_ticks < ddl)
+                        yield();
+                }
                 /* DDR-1225 P6a: C3.2, gate smoke-mac. One program on the SFS
                  * disk, three times in turn: sovereign, to load the policy and
                  * fork the arms; then twice with the grants a child never gets. */
@@ -5612,6 +5629,8 @@ __attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
             nvme_init(d->bus, d->dev, d->func);
         if (d->class_code == 0x0C && d->subclass == 0x03 && d->prog_if == 0x30)
             xhci_init(d->bus, d->dev, d->func);                 /* DDR-1161 */
+        if (d->class_code == 0x04 && d->subclass == 0x03)       /* HD Audio (DDR-1241) */
+            hda_init(d->bus, d->dev, d->func);
     }
     /* DDR-1142: after the loop, so virtio-gpu has had its chance. With no
      * virtio-gpu, a UEFI boot draws on the framebuffer the firmware set up. */

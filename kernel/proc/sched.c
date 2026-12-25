@@ -4013,6 +4013,7 @@ static void sched_exit_common(int status, int group) {
      * which we have not taken yet). No-op for kernel threads (no owned surfaces). */
     void surface_reap_pid(uint32_t pid);   /* kernel/syscall/sys_surface.c (DDR-729) */
     void socket_reap_pid(uint32_t pid);    /* kernel/syscall/sys_socket.c (DDR-731) */
+    void audio_reap_pid(uint32_t pid);     /* kernel/syscall/sys_audio.c (DDR-1241) */
     /* DDR-735: capture the final CPU counters into the agent roster slot (if this
      * pid holds one) so the metrics stay readable post-mortem without depending on
      * a SYS_AGENT_METRICS read having landed during the agent's life. */
@@ -4097,6 +4098,7 @@ static void sched_exit_common(int status, int group) {
             aether_rb_replay(current_thread);
         surface_reap_pid(current_thread->tgid);   /* DDR-1181: owned per process */
         socket_reap_pid(current_thread->tgid);
+        audio_reap_pid(current_thread->tgid);
         agent_metrics_reap(current_thread->pid,
                            current_thread->run_ticks, current_thread->dispatches);
     }

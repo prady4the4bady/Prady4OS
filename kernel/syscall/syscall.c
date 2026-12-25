@@ -35,6 +35,7 @@ void swap_register(void);         /* kernel/mm/swap.c (DDR-1190 A1.12) */
 void sys_fb_register(void);       /* kernel/syscall/sys_fb.c (DDR-702) */
 void sys_input_register(void);    /* kernel/syscall/sys_input.c (DDR-703) */
 void sys_surface_register(void);  /* kernel/syscall/sys_surface.c (DDR-706) */
+void sys_audio_register(void);    /* kernel/syscall/sys_audio.c (DDR-1241) */
 void sys_acc_register(void);      /* kernel/syscall/sys_acc.c (DDR-813) */
 void sys_ags_register(void);      /* kernel/syscall/sys_ags.c (DDR-814) */
 void sys_vault_register(void);    /* kernel/syscall/sys_vault.c (DDR-834) */
@@ -305,6 +306,7 @@ void syscall_init(void) {
     sys_fb_register();                    /* SYS_FB_* framebuffer surface (DDR-702) */
     sys_input_register();                 /* SYS_INPUT_POLL / SYS_MOUSE_POLL (DDR-703/705) */
     sys_surface_register();               /* SYS_SURFACE_* per-client surfaces (DDR-706) */
+    sys_audio_register();                 /* SYS_AUDIO: sound output (DDR-1241) */
 
     syscall_init_ap();                    /* the BSP's MSRs — same helper as the APs */
 }

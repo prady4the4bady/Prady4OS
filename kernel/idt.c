@@ -159,6 +159,7 @@ void msix_register(unsigned vector, irq_handler_fn fn) {
         msix_handlers[vector - MSIX_VEC_BASE] = fn;
 }
 
+void audio_tick(void);      /* kernel/syscall/sys_audio.c (DDR-1241) */
 void net_poll_tick(void);   /* NET-B: lwip-port/pradyos_net.h (driven from the PIT) */
 void virtio_blk_watchdog(void);  /* DDR-776: name a stuck blk request (B#3 diag) */
 
@@ -384,6 +385,7 @@ static void timer_tick(struct regs *r) {
      * and single-writer. Move either off the BSP and a lock is owed here.
      * DDR-1235 V4: does nothing when the controller has its own vector. */
     xhci_poll();
+    audio_tick();                 /* DDR-1241 5.3: returns at once when nothing plays */
     if ((now % 10u) == 0)         /* NET-B: drive lwIP timers ~every 100 ms */
         net_poll_tick();
     if ((now % 100u) == 0)        /* DDR-776: ~1 s stuck-blk-request scan */
