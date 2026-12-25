@@ -267,12 +267,13 @@ static long sys_getdents(long upath, long index, long ubuf, long a4, long a5, lo
     char path[PATH_MAX];
     if (copyinstr(path, (const void __user *)(uintptr_t)upath, sizeof path, 0) < 0)
         return -EFAULT;
-    char name[256];
+    char name[VFS_NAME_MAX + 1];
     uint32_t sz = 0;
-    if (vfs_readdir(t->fs_cap, t->root_mnt, path, (int)index, name, &sz) != 0)
-        return 0;                              /* no entry at this index = end of dir */
+    int r = vfs_readdir(t->fs_cap, t->root_mnt, path, (int)index, name, &sz);
+    if (r != 0)                                /* DDR-1222 A6: a refusal is not the end */
+        return r == -EACCES ? r : 0;           /* no entry at this index = end of dir */
     int len = 0;
-    while (len < 255 && name[len]) len++;
+    while (len < VFS_NAME_MAX && name[len]) len++;
     if (copyout((void __user *)(uintptr_t)ubuf, name, (size_t)len + 1) < 0)
         return -EFAULT;
     return len;
@@ -537,13 +538,7 @@ static long sys_fchown(long fd, long uid, long gid, long a4, long a5, long a6) {
         return -EPERM;
     struct vfs_ofd *o = e->ofd;
     vfs_ofd_lock(o);
-    uint32_t md, u, g;
-    vfs_getattr(o->file, &md, &u, &g);
-    if ((uint32_t)uid != CRED_KEEP)
-        u = (uint32_t)uid;
-    if ((uint32_t)gid != CRED_KEEP)
-        g = (uint32_t)gid;
-    int r = vfs_setown(e->cap, o->file, u, g);
+    int r = vfs_setown(e->cap, o->file, (uint32_t)uid, (uint32_t)gid);
     vfs_ofd_unlock(o);
     return r;
 }

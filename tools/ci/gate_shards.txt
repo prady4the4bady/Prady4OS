@@ -256,4 +256,5 @@
 9	smoke-dac	120	strict
 9	smoke-scfilter	120	strict
 0	smoke-dmount	60	strict
+4	smoke-cowpages	60	strict
 1	smoke-ownerdisk	240	strict
