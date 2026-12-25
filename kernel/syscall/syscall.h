@@ -233,6 +233,7 @@
 #define SYS_SOCK_CONNECT6  153 /* DDR-1239 P3: (const uint8_t addr[16], port) -> as SYS_SOCK_CONNECT | -EFAULT | -EINVAL */
 #define SYS_NET_ALLOW6     154 /* (const uint8_t addr[16], port) -> as SYS_NET_ALLOW | -EFAULT | -EINVAL */
 #define SYS_DNS_RESOLVE6   155 /* (name, uint8_t out[16], resolver) -> as SYS_DNS_RESOLVE, the IPv6 address */
+#define SYS_FIREWALL       156 /* DDR-1240: (op, ptr, n) 1: n struct fw_rule replace the list -> 0; 2: copy at most n out -> how many there are; 3: uint64_t[2] packets dropped in, out -> 0 | -EPERM|-EINVAL|-EFAULT|-ENOMEM */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */

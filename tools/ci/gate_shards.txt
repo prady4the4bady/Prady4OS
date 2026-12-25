@@ -273,6 +273,7 @@
 2	smoke-rgroup	120	strict
 2	smoke-wire	45	strict
 8	smoke-ipv6	45	strict
+3	smoke-firewall	120	strict
 1	smoke-memlimit	120	strict
 1	smoke-usbfat	240	strict
 3	smoke-mac	120	strict

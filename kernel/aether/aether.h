@@ -64,7 +64,8 @@ enum aether_action {
      * two halves are the two records in front of the decision, which then has
      * host 0 and the port. Always written together (aether_audit_net). */
     ACTION_NET_ADDR6_HI,
-    ACTION_NET_ADDR6_LO
+    ACTION_NET_ADDR6_LO,
+    ACTION_FIREWALL              /* DDR-1240: the rules, never submitted */
 };
 
 /* Wire-format pins for the pre-existing action types (DDR-832 discipline). */
@@ -140,6 +141,7 @@ _Static_assert(ACTION_QUERY_SCENE        == 17, "action wire format: QUERY_SCENE
 _Static_assert(ACTION_BROWSE_WEB         == 18, "action wire format: BROWSE_WEB is 18");
 _Static_assert(ACTION_NET_ADDR6_HI       == 19, "action wire format: NET_ADDR6_HI is 19");
 _Static_assert(ACTION_NET_ADDR6_LO       == 20, "action wire format: NET_ADDR6_LO is 20");
+_Static_assert(ACTION_FIREWALL           == 21, "action wire format: FIREWALL is 21");
 
 /* DDR-842: never auto-approved, even in sovereign mode (S4 — the human gate is
  * structural). ONE list, used by the queue, so there are not two that must
@@ -221,7 +223,10 @@ enum aether_result {
     AR_ROLLBACK,
     /* DDR-1225 §14.6. APPENDED per DDR-832. The first refusal of a class by an
      * access profile. action_id = (profile << 32) | class (kernel/mac.h). */
-    AR_MAC_DENIED
+    AR_MAC_DENIED,
+    /* DDR-1240. APPENDED per DDR-832. The firewall's rules were replaced
+     * (action_id = how many), and a connect or a name lookup that a rule forbids. */
+    AR_FW_SET, AR_FW_BLOCKED
 };
 
 /* DDR-832 — THIS ENUM IS APPEND-ONLY WIRE FORMAT.
@@ -247,6 +252,8 @@ _Static_assert(AR_MODE_SET         == 28, "audit wire format: user/compositor.c 
 _Static_assert(AR_BUDGET_KILL      == 29, "audit wire format: user/budgettest.c hardcodes 29");
 _Static_assert(AR_ROLLBACK         == 30, "audit wire format: user/rbtest.c hardcodes 30");
 _Static_assert(AR_MAC_DENIED       == 31, "audit wire format: user/mactest.c hardcodes 31");
+_Static_assert(AR_FW_SET           == 32, "audit wire format: user/fwtest.c hardcodes 32");
+_Static_assert(AR_FW_BLOCKED       == 33, "audit wire format: user/fwtest.c hardcodes 33");
 
 /* DDR-800/801: destination packed into the audit record's action_id. The field
  * is 64-bit and unused on the egress path, so no struct change is needed. */

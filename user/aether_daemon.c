@@ -13,6 +13,7 @@
 #include <arpa/inet.h>
 #include <stdio.h>
 #include <string.h>
+#include "fwcfg.h"
 
 /* NSI numbers — keep in sync with kernel/syscall/syscall.h. */
 #define SYS_EXIT        4
@@ -25,6 +26,7 @@
 #define SYS_SET_MODE    30
 #define SYS_SPAWN_AGENT 35
 #define SYS_NET_ALLOW6  154
+#define SYS_FIREWALL    156
 #define WNOHANG         1
 
 static inline long nsi(long n, long a1, long a2, long a3) {
@@ -49,6 +51,7 @@ struct aether_cfg {
     int nnet;
     unsigned char net_addr[8][16];
     unsigned net_port[8];
+    struct fw_cfg fw;                         /* DDR-1240: fw= lines */
 };
 
 /* Parse "a.b.c.d:port" or "[IPv6]:port" -> 16 bytes + port; 1 on success. */
@@ -77,14 +80,19 @@ static int cfg_load(struct aether_cfg *c) {
     c->slot = 0;
     c->task[0] = 't'; c->task[1] = 'e'; c->task[2] = 's'; c->task[3] = 't'; c->task[4] = 0;
     c->nnet = 0;                              /* DDR-734: no rules = deny-all */
+    c->fw.lines = c->fw.bad = 0;              /* DDR-1240: none = the kernel's list stays */
     long fd = nsi(SYS_OPEN, (long)"/etc/aether/config", 0, 0);  /* DDR-761: SFS root */
     if (fd < 0)
         return 0;
-    char buf[257];
-    long n = nsi(SYS_READ, fd, (long)buf, 256);
+    static char buf[4097];
+    long n = 0, got;
+    while (n < 4096 && (got = nsi(SYS_READ, fd, (long)&buf[n], 4096 - n)) > 0)
+        n += got;
     nsi(SYS_CLOSE, fd, 0, 0);
     if (n <= 0)
         return 0;
+    if (n == 4096)
+        c->fw.bad = 1;                        /* perhaps cut: a rule may be missing */
     buf[n] = 0;
     int parsed = 0;
     for (long i = 0; i < n; ) {
@@ -108,6 +116,9 @@ static int cfg_load(struct aether_cfg *c) {
                 c->nnet++;
                 parsed = 1;
             }
+        } else if (!strncmp(ln, "fw=", 3)) {
+            fw_cfg_add(&c->fw, &ln[3]);
+            parsed = 1;
         }
         i = e + 1;
     }
@@ -122,7 +133,7 @@ int main(void) {
     /* DDR-732/761: load the boot policy from /etc/aether/config (falls back to the compiled
      * defaults; the mode is applied AFTER the DDR-701 toggle self-check below so
      * the check's fixed sequence stays deterministic). */
-    struct aether_cfg cfg;
+    static struct aether_cfg cfg;
     if (cfg_load(&cfg))
         printf("PRADYOS_AETHER_CFG_OK mode=%s task=%s slot=%ld\n",
                cfg.mode ? "sovereign" : "manual", cfg.task, cfg.slot);
@@ -154,6 +165,18 @@ int main(void) {
      * = KRYOS by default). The kernel loads the embedded agent image and marks
      * it CAP_AGENT (+CAP_NET, DDR-731); sovereign mode auto-approves its action,
      * so the default agent completes and prints PRADYOS_AGENT_DONE. */
+    /* DDR-1240: the firewall's rules, before any agent too. What is printed is
+     * what the kernel holds afterwards. */
+    if (cfg.fw.lines || cfg.fw.bad) {
+        int bad = cfg.fw.bad;
+        if (bad)
+            printf("aetherd: a fw= line cannot be read: the firewall drops everything\n");
+        long rc = nsi(SYS_FIREWALL, FW_OP_SET, (long)cfg.fw.r, fw_cfg_rules(&cfg.fw));
+        long n = nsi(SYS_FIREWALL, FW_OP_GET, (long)cfg.fw.r, FW_RULES_MAX);
+        printf("PRADYOS_FW_CFG rc=%ld n=%ld bad=%d last=%d\n", rc, n, bad,
+               n > 0 ? cfg.fw.r[n - 1].port_lo : -1);
+        fflush(stdout);
+    }
     /* DDR-734: install the configured egress allowlist BEFORE any agent exists
      * (deny-by-default: with no rules, a CAP_NET agent's connect is -EPERM). */
     {

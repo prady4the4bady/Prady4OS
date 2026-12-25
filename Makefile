@@ -281,6 +281,8 @@ USER_USBFAT_SRC := user/usbfattest.c     # DDR-1235 P6: files on a USB stick
 USER_USBFAT_ELF := build/usbfattest.elf
 USER_NET6_SRC   := user/net6test.c       # DDR-1239 P3: IPv6 for programs
 USER_NET6_ELF   := build/net6test.elf
+USER_FW_SRC     := user/fwtest.c         # DDR-1240 P1: the firewall
+USER_FW_ELF     := build/fwtest.elf
 USER_MAC_SRC    := user/mactest.c        # DDR-1225 P6a: access profiles
 USER_MAC_ELF    := build/mactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
@@ -304,7 +306,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) \
   shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) \
   ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF) ptrtest=$(USER_PTR_ELF) \
-  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF)
+  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -375,7 +377,7 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
                build/ext4.o build/elf.o build/user_image.o build/string.o build/fast_memcpy.o build/uaccess_copy.o build/fast_memset.o build/ipc_copy.o build/cpu_mitigations.o build/vdso_page.o build/metric_page.o \
                build/aether.o build/aether_queue.o build/aether_audit.o build/aether_auditlog.o build/aether_mem.o build/sys_aether.o build/sys_socket.o build/sys_fb.o build/sys_input.o build/ps2kbd.o build/pointer.o build/virtio_input.o build/sys_surface.o \
-               build/lwip_port.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/lock_stat.o build/keccak.o
+               build/lwip_port.o build/fw.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/lock_stat.o build/keccak.o
 # Kernel include search paths (so "#include "pmm.h"" resolves after the
 # kernel/ subdirectory reorganization).
 KINCLUDES   := -Ikernel -Ikernel/mm -Ikernel/proc -Ikernel/ipc -Ikernel/syscall \
@@ -456,7 +458,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -659,7 +661,7 @@ KERNEL_HS := $(wildcard kernel/*.h) $(wildcard kernel/*/*.h) $(wildcard kernel/*
 # to be fixed one entry at a time. A wildcard cannot go stale.
 KERNEL_ALL_CS := $(wildcard kernel/*.c) $(wildcard kernel/*/*.c) $(wildcard kernel/*/*/*.c)
 
-$(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(KERNEL_ASMS) $(KERNEL_CS) $(KERNEL_ALL_CS) $(KERNEL_HS) $(KERNEL_LD) $(USER_ALL_SRCS) $(USER_C_LD) $(MUSL_LIB) $(MUSL_CRT) $(LWIP_LIB) third_party/lwip-port/lwip_port.c $(USER_LD)
+$(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(KERNEL_ASMS) $(KERNEL_CS) $(KERNEL_ALL_CS) $(KERNEL_HS) $(KERNEL_LD) $(USER_ALL_SRCS) $(USER_C_LD) $(MUSL_LIB) $(MUSL_CRT) $(LWIP_LIB) $(wildcard third_party/lwip-port/*.[ch]) $(USER_LD)
 	@mkdir -p build
 	# Phase 5a: build the freestanding ring-3 programs and link each as its own
 	# static ELF at 0x8000000000 (W^X: one R+X segment). user_image.asm then
@@ -826,6 +828,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_USBFAT_ELF) build/usbfattest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_NET6_SRC) -o build/net6test.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_NET6_ELF) build/net6test.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_FW_SRC) -o build/fwtest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_FW_ELF) build/fwtest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_MAC_SRC) -o build/mactest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MAC_ELF) build/mactest.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
@@ -1116,6 +1120,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	# NET-B: the lwIP-port glue (first-party, -Werror) — lwIP headers via -isystem
 	# (no warnings from them), our shims via -I, -nostdlibinc drops host glibc.
 	$(CC) $(KCFLAGS) -nostdlibinc -I$(LWIP_PORT) -isystem $(LWIP_DIR)/src/include -c third_party/lwip-port/lwip_port.c -o build/lwip_port.o
+	$(CC) $(KCFLAGS) -nostdlibinc -I$(LWIP_PORT) -isystem $(LWIP_DIR)/src/include -c third_party/lwip-port/fw.c -o build/fw.o
 	$(LD) -nostdlib --emit-relocs -T $(KERNEL_LD) -o $(KERNEL_ELF) $(KERNEL_OBJS) $(LWIP_LIB)
 	@# DDR-1179 A1: the KASLR relocation table. --emit-relocs keeps the link's
 	@# relocations in kernel.elf; kreloc.py encodes the 64/32S fields (an unknown
@@ -3456,7 +3461,7 @@ smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
 # DDR-770: a host-provisioned SFS ROOT image carrying the real /etc/aether/config
 # (nested-dir provisioning, DDR-769). The kernel roots the AETHER daemon here
 # instead of formatting+provisioning blk2, so the boot policy ships in the build.
-AETHER_CFG_TEXT := mode=sovereign\ntask=verify-boot-chain\nslot=0\nnet=10.0.2.2:11434\nnet=[2001:db8::7]:11434\n
+AETHER_CFG_TEXT := mode=sovereign\ntask=verify-boot-chain\nslot=0\nnet=10.0.2.2:11434\nnet=[2001:db8::7]:11434\nfw=in allow ping any\nfw=in allow tcp 10.0.2.0/24 8007\nfw=out drop tcp [2001:db8:bad::]/48 25\n
 # DDR-1085: `Makefile` is a real prerequisite — the image's CONTENT is defined by
 # AETHER_CFG_TEXT above, and without this an edit to that variable left a stale
 # build/sfsroot.img locally while CI (fresh clone) built the new one, so the same
@@ -3471,8 +3476,10 @@ build/sfsroot.img: $(MKFS_SFS) Makefile
 # VBLK_MAX=4), and the AETHER daemon roots at the provisioned image at blk4 —
 # i.e. the provisioned root coexists with ext4 (no QEMU_NO_EXT4).
 smoke-aether-sfsroot: $(IMG) fat-image sfs-image ext4-image build/sfsroot.img
+	cc -O1 -Wall -Wextra -Werror -o build/fwcfg_test tools/ci/fwcfg_test.c   # DDR-1240 F9
+	build/fwcfg_test
 	TIMEOUT_S=90 QEMU_SFSROOT=1 \
-	    EXTRA_SENTINEL="$$(printf 'blk4 ready\nrooted at provisioned mkfs image\nPRADYOS_AETHER_CFG_OK mode=sovereign\nPRADYOS_NET_ALLOW_OK n=2')" \
+	    EXTRA_SENTINEL="$$(printf 'blk4 ready\nrooted at provisioned mkfs image\nPRADYOS_AETHER_CFG_OK mode=sovereign\nPRADYOS_NET_ALLOW_OK n=2\nPRADYOS_FW_CFG rc=0 n=3 bad=0 last=25')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # ADR-032: FS write-budget token-bucket. The kernel self-test writes 1.5 MiB
@@ -4070,6 +4077,14 @@ smoke-ipv6: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf '[net] IPv6 up 2001:db8:88:0:\nPRADYOS_NET_TCP6_LO_OK\nPRADYOS_NET_TCP_LO_OK\nPRADYOS_NET6_P0 six=0 four=0 dns=0 .\nPRADYOS_NET6_P1 ok=1 .\nPRADYOS_NET6_P2 port=-1 addr=-1 .\nPRADYOS_NET6_P3 off=-1 on=1 .\nPRADYOS_NET6_P4 none=-22 multi=-22 link=-22 old=-22 .\nPRADYOS_NET6_P5 hi=1 lo=1 port=1 .\nPRADYOS_NET6_P8 r=0 same=1 four=1 .\nPRADYOS_NET6_P9 r=-1 .\nPRADYOS_NET6_P6 live=1 connect=-1 write=-1 dns=-1 .\nPRADYOS_NET6_P7 own=0 r=-1 .\nPRADYOS_NET6_DONE r=1 .')" \
 	WIRE_REQUIRED="$$(printf 'WIRE_V1 prefix=1 dad=1\nWIRE_V2 eui64=0\nWIRE_V3 small=1 full=1\nWIRE_V5 rst=1\nWIRE_V6 far=0 near=1\nWIRE_P1 six=1\nWIRE_P3 four=1 mapped=0\nWIRE_P6 other=none done=1\nWIRE_SUM bad=0')" \
 	    bash tools/ci/wire_gate.sh $(IMG) smoke-ipv6 6
+
+# DDR-1240 P1 (C3.4): the firewall. user/fwtest.c changes the rules, and
+# tools/ci/wirepeer.py tries from outside what they forbid and what they allow.
+smoke-firewall: $(IMG) fat-image sfs-image
+	TIMEOUT_S=240 QEMU_RNG=1 QEMU_PROBES=fw \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_FW_F0 n=2 ping=1 port=8007 .\nPRADYOS_FW_F3 set=0 .\nPRADYOS_FW_F2 set=0 aud=3 .\nPRADYOS_FW_F8 n=3 allow=1 drop=1 rest=1 .\nPRADYOS_FW_F7 dir=-22 bits=-22 range=-22 rate=-22 act=-22 many=-22 .\nPRADYOS_FW_F7 kept=1 ptr=-14 op=-22 .\nPRADYOS_FW_F7 plain=0 set=-1 get=-1 drops=-1 .\nPRADYOS_FW_F7 ns=0 set=-1 get=-1 drops=-1 .\nPRADYOS_FW_F6 self=1 .\nPRADYOS_FW_F8 dns=0 last=1 wrong=1 .\nPRADYOS_FW_F4 lo=1 first=-1 last=-1 hi=1 four=1 aud=7780 .\nPRADYOS_FW_F5 wrote=4 out=1 .\nPRADYOS_FW_DONE r=1 .')" \
+	WIRE_REQUIRED="$$(printf 'WIRE_F1 open=1 rst=1 stray=0 udp=0 proto=0 ping=1\nWIRE_F1 old=1\nWIRE_F3 cut=1 open=0 ping=0\nWIRE_F2 nine=1 other=0 ping=1 six=1\nWIRE_F6 whole=1 six=1 tiny=0 ext=0\nWIRE_F4 six=7777,7781 four=7778\nWIRE_F5 cutout=1 other=none\nWIRE_SUM bad=0')" \
+	    bash tools/ci/wire_gate.sh $(IMG) smoke-firewall fw
 
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
 # here. Discriminating on SURVIVAL, not on exit status: the kernel sets
@@ -4970,7 +4985,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=50\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=51\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

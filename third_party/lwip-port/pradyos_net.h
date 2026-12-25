@@ -42,4 +42,10 @@ uint32_t pdns_default_server(void);
 int pdns_start(const char *name, uint32_t server, int v6, struct netaddr *out, uint32_t *gen);
 int pdns_poll(uint32_t gen, struct netaddr *out);
 void pdns_abandon(uint32_t gen);
+/* DDR-1240: the firewall. */
+struct fw_rule;                                 /* kernel/fw.h */
+int pfw_may_connect(const struct netaddr *to, int proto, uint16_t port);
+int pfw_replace(const struct fw_rule *r, uint32_t n);   /* 0 | -1: one of them is no rule */
+uint32_t pfw_copy(struct fw_rule *out);                 /* room for FW_RULES_MAX; how many */
+void pfw_drops(uint64_t out[2]);                        /* in, out */
 #endif

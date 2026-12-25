@@ -15,6 +15,8 @@
 #include "pradyos_net.h"  /* psock_* */
 #include "cred.h"         /* DDR-1225 P4a: cred_net_ok, cred_net_add */
 #include "mac.h"          /* DDR-1225 P6a: mac_may */
+#include "fw.h"           /* DDR-1240 */
+#include "kheap.h"
 
 /* psock_state() codes (mirror the enum in lwip_port.c). */
 #define PS_CONNECTING 1
@@ -121,6 +123,14 @@ static long net_connect(const struct netaddr *a, uint16_t port) {
         !netlist_has(&g_net_allow, a, port)) {
         aether_audit_net(current_thread->tgid, ACTION_NET_CONNECT, a, port,
                          AR_CAP_DENIED);
+        return -EPERM;
+    }
+
+    /* DDR-1240: last, so that a rule can only take away, and for the operator's
+     * programs too: they may change the rule, not ignore it. */
+    if (!pfw_may_connect(a, FW_TCP, port)) {
+        aether_audit_net(current_thread->tgid, ACTION_NET_CONNECT, a, port,
+                         AR_FW_BLOCKED);
         return -EPERM;
     }
 
@@ -369,6 +379,10 @@ static long dns_resolve(long a1, long a2, long a3, int v6) {
         aether_audit(pid, ACTION_NET_DNS, id, AR_CAP_DENIED);
         return -EPERM;
     }
+    if (!pfw_may_connect(&srv, FW_UDP, 53)) {                          /* DDR-1240 */
+        aether_audit(pid, ACTION_NET_DNS, id, AR_FW_BLOCKED);
+        return -EPERM;
+    }
     /* 4. DDR-800 bypass named as such; otherwise the ordinary allowed record. */
     aether_audit(pid, ACTION_NET_DNS, id,
                  (current_thread->is_sovereign && (!current_thread->is_net || !listed))
@@ -408,6 +422,46 @@ static long sys_dns_resolve6(long a1, long a2, long a3, long a4, long a5, long a
     return dns_resolve(a1, a2, a3, 1);
 }
 
+/* DDR-1240: who may add to the allowlist may change the rules. */
+static long sys_firewall(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    if (!current_thread->is_sovereign ||                                /* FW11: 0 && */
+        __atomic_load_n(&current_thread->cred->net, __ATOMIC_ACQUIRE)) {
+        aether_audit(current_thread->tgid, ACTION_FIREWALL, (uint64_t)a1, AR_CAP_DENIED);
+        return -EPERM;
+    }
+    if (a1 == FW_OP_DROPS) {
+        uint64_t d[2];
+        pfw_drops(d);
+        return copyout((void __user *)a2, d, sizeof d) < 0 ? -EFAULT : 0;
+    }
+    if ((a1 != FW_OP_SET && a1 != FW_OP_GET) || a3 < 0 || (a1 == FW_OP_SET && a3 > FW_RULES_MAX))
+        return -EINVAL;
+    struct fw_rule *r = kmalloc(FW_RULES_MAX * sizeof *r);
+    if (!r)
+        return -ENOMEM;
+    long rc = 0;
+    uint32_t n = (uint32_t)a3;
+    if (a1 == FW_OP_SET) {
+        if (n && copyin(r, (const void __user *)a2, n * sizeof *r) < 0)
+            rc = -EFAULT;
+        else if (pfw_replace(r, n) < 0)
+            rc = -EINVAL;
+        else
+            aether_audit(current_thread->tgid, ACTION_FIREWALL, n, AR_FW_SET);
+    } else {
+        uint32_t have = pfw_copy(r);
+        if (a3 > (long)have)
+            n = have;
+        if (n && copyout((void __user *)a2, r, n * sizeof *r) < 0)
+            rc = -EFAULT;
+        else
+            rc = have;
+    }
+    kfree(r);
+    return rc;
+}
+
 void sys_socket_register(void) {
     syscall_register(SYS_SOCK_CONNECT, sys_sock_connect);
     syscall_register(SYS_SOCK_WRITE,   sys_sock_write);
@@ -418,4 +472,5 @@ void sys_socket_register(void) {
     syscall_register(SYS_SOCK_CONNECT6, sys_sock_connect6);   /* DDR-1239 P3 */
     syscall_register(SYS_NET_ALLOW6,    sys_net_allow6);
     syscall_register(SYS_DNS_RESOLVE6,  sys_dns_resolve6);
+    syscall_register(SYS_FIREWALL,      sys_firewall);        /* DDR-1240 */
 }

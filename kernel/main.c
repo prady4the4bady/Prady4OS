@@ -3892,6 +3892,25 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     while (sched_find_pid(npid) && g_ticks < ddl)
                         yield();
                 }
+                /* DDR-1240 P1: C3.4, gate smoke-firewall. One program, three parts in
+                 * turn: without authority, in its own namespace, and the operator's
+                 * (user/fwtest.c). */
+                for (int i = 0; probe_enabled("fw") && i < 3; i++) {
+                    const char blob[] = { 'F', 'W', 0, (char)('a' + i), 0 };
+                    struct exec_args fa = { blob, sizeof blob, 2, 0 };
+                    struct tcb *ft = probe_spawn_args("fwtest", "FWTEST", &fa);
+                    if (!ft) {
+                        kputs("[user] fw probe FAILED to load\r\n");
+                        break;
+                    }
+                    uint32_t fpid = ft->pid;              /* DDR-967 */
+                    ft->is_net = i == 0;                  /* authority BEFORE the first run */
+                    ft->is_sovereign = i > 0;
+                    sched_unblock(ft);
+                    uint64_t ddl = g_ticks + 20000;       /* at most 200 s each */
+                    while (sched_find_pid(fpid) && g_ticks < ddl)
+                        yield();
+                }
                 /* DDR-1225 P6a: C3.2, gate smoke-mac. One program on the SFS
                  * disk, three times in turn: sovereign, to load the policy and
                  * fork the arms; then twice with the grants a child never gets. */

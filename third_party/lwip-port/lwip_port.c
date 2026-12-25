@@ -24,6 +24,7 @@
 #include "pmm.h"          /* proxy-socket RX rings come from the PMM pool */
 #include "spinlock.h"     /* DDR-987: the lwIP core lock */
 #include "netlist.h"      /* DDR-1239 P3: struct netaddr */
+#include "fw_port.h"      /* DDR-1240 */
 #include "sched.h"        /* DDR-1239 A1: the ring check runs on another CPU */
 #include "percpu.h"
 #include "netbuf.h"
@@ -102,6 +103,8 @@ static err_t pradyos_linkoutput(struct netif *netif, struct pbuf *p) {
     if (p->tot_len > sizeof frame)
         return ERR_BUF;
     pbuf_copy_partial(p, frame, p->tot_len, 0);
+    if (!fw_frame(frame, p->tot_len, FW_OUT))
+        return ERR_OK;                           /* DDR-1240: as if the wire had lost it */
     return virtio_net_tx(frame, p->tot_len) == 0 ? ERR_OK : ERR_IF;
 }
 
@@ -238,7 +241,8 @@ static void net_drain_locked(void) {
             uint16_t n = 0;
             if (!net_rxq_pop(&n))
                 break;
-            pradyos_netif_rx(g_net_rx_stage, n);
+            if (fw_frame(g_net_rx_stage, n, FW_IN))      /* DDR-1240 */
+                pradyos_netif_rx(g_net_rx_stage, n);
             did = 1;
         }
         /* Exchange, not test-and-clear: a set racing with this drain must not be
@@ -533,6 +537,17 @@ static void net_fuzz_test(void) {
             f[j] = (uint8_t)(pradyos_lwip_rand() >> ((j & 3) * 8));
         if (len >= 14) { f[12] = 0x08; f[13] = 0x00; }   /* bias some toward IPv4 */
         net_inject_locked(f, len);               /* DDR-988 sec.9: NOT the ISR path */
+        /* DDR-1240: the filter gets the same bytes, for both versions of IP. lwIP
+         * gets them directly, so this test sends it no less than before. */
+        for (int six = 0; six < 2; six++) {
+            if (len >= 15) {
+                f[12] = six ? 0x86 : 0x08; f[13] = six ? 0xdd : 0x00;
+                f[14] = (uint8_t)((six ? 0x60 : 0x40) | (f[14] & 15));
+            }
+            uint64_t fl = spin_lock_irqsave(&g_net_lock);
+            (void)fw_frame(f, len, FW_IN);
+            net_unlock(fl);
+        }
     }
     /* 2) SYN flood from distinct src ports/IPs to a CLOSED port: every segment
      *    is fully parsed + checksum-verified, then answered with RST and freed —
@@ -683,6 +698,38 @@ static void pdns_found(const char *name, const ip_addr_t *ip, void *arg) {
     } else {
         g_dns_state = -1;
     }
+}
+
+/* ---- DDR-1240: the firewall for sys_socket.c ----------------------------- */
+int pfw_may_connect(const struct netaddr *to, int proto, uint16_t port) {
+    uint64_t fl = spin_lock_irqsave(&g_net_lock);
+    int ok = fw_may_connect(to, proto, port);
+    net_unlock(fl);
+    return ok;
+}
+
+/* Complete or not at all: -1, and nothing has changed. */
+int pfw_replace(const struct fw_rule *r, uint32_t n) {
+    for (uint32_t i = 0; i < n; i++)
+        if (!fw_valid(&r[i]))
+            return -1;                           /* FW10: break */
+    uint64_t fl = spin_lock_irqsave(&g_net_lock);
+    fw_replace(r, n);
+    net_unlock(fl);
+    return 0;
+}
+
+uint32_t pfw_copy(struct fw_rule *out) {
+    uint64_t fl = spin_lock_irqsave(&g_net_lock);
+    uint32_t n = fw_copy(out);
+    net_unlock(fl);
+    return n;
+}
+
+void pfw_drops(uint64_t out[2]) {
+    uint64_t fl = spin_lock_irqsave(&g_net_lock);
+    fw_drops(out);
+    net_unlock(fl);
 }
 
 /* 1 = answered now (cache or literal; *out set), 0 = in flight (poll with *gen),

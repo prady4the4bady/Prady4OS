@@ -10374,3 +10374,12 @@ QEMU (TCG) only, not verified on real hardware.
   should have kept in. Mutants PM1 to PM7.
 - `kernel.bin` 1,835,776 B. Name servers are reached over IPv4 only. QEMU (TCG)
   only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1240 P1 (C3.4): a stateful firewall
+
+- **What:** up to 32 rules, first match decides, for connections others open to us and for those we open. The filter reads the flat frame in the port layer in both directions and takes lwIP's own connection lists as its state, so a new rule also ends open connections. `SYS_FIREWALL` 156, for the operator's programs only; a connect that a rule forbids is `-EPERM` and audited. The rules come from `fw=` lines in `/etc/aether/config`; one line that cannot be read closes everything.
+- **At boot** ping and TCP 8007 are open from outside, as before. New: a stray TCP segment, a UDP packet to a closed port and an unknown protocol get no answer.
+- **Gate:** `smoke-firewall` (shard 3), judged from outside by `tools/ci/wirepeer.py`: F1–F8. F9 is in `smoke-aether-sfsroot`, with the host test `tools/ci/fwcfg_test.c`.
+- **Local result** (QEMU only, not verified on real hardware): `smoke-firewall` green on its first boot, 64 s: `WIRE_F1 open=1 rst=1 stray=0 udp=0 proto=0 ping=1`, `WIRE_F2 nine=1 other=0 ping=1 six=1`, `WIRE_F3 cut=1 open=0 ping=0`, `WIRE_F4 six=7777,7781 four=7778`, `WIRE_F5 cutout=1 other=none`, `WIRE_F6 whole=1 six=1 tiny=0 ext=0`.
+- **Size:** default `kernel.bin` 1,853,464 B, 0 warnings. Pack n=51.
+- **Mutants** FW1–FW12: not run yet.

@@ -32,6 +32,7 @@ NET6 = bytes.fromhex("20010db800880000")     # the network we advertise
 FAR6 = bytes.fromhex("20010db800890000")     # advertised with a wrong hop limit first
 OWN6 = NET6 + b"\0" * 7 + b"\x01"
 ALL6 = bytes.fromhex("ff02") + b"\0" * 13 + b"\x01"
+NINE = bytes([10, 88, 0, 9])                 # a second address of ours, for the firewall
 SERVE = (7777, 7999)                         # our echo servers, for both kinds of address
 SEG = 512                                    # bytes in one TCP segment we send
 WINDOW = 4096                                # bytes sent and not yet echoed
@@ -50,9 +51,10 @@ def l4sum(src, dst, proto, seg):
     return csum(src + dst + struct.pack("!BBH", 0, proto, len(seg)) + seg)
 
 
-def ipv4(src, dst, proto, body, ident=0, badsum=False, extra=0):
-    """`extra` is added to the length field: a header that claims too much."""
-    h = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(body) + extra, ident, 0,
+def ipv4(src, dst, proto, body, ident=0, badsum=False, extra=0, frag=0):
+    """`extra` is added to the length field: a header that claims too much.
+    `frag` is the field with the fragment's place and the "more follows" bit."""
+    h = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(body) + extra, ident, frag,
                     64, proto, 0, src, dst)
     c = csum(h) ^ (0x5555 if badsum else 0)
     return h[:10] + struct.pack("!H", c) + h[12:] + body
@@ -95,6 +97,11 @@ def tcp_seg(src, dst, sport, dport, seq, ack, flags, data=b"", opt=b"", badsum=F
     return h[:16] + struct.pack("!H", c) + h[18:]
 
 
+def udp(sport, dport, data, dst):
+    u = struct.pack("!HHHH", sport, dport, 8 + len(data), 0) + data
+    return ipv4(IP, dst, 17, u[:6] + struct.pack("!H", l4sum(IP, dst, 17, u) or 0xffff) + u[8:])
+
+
 FIN, SYN, RST, PSH, ACK = 1, 2, 4, 8, 16
 
 
@@ -117,6 +124,12 @@ class Wire:
         self.served = set()                  # (4 or 6, port) that got its data back
         self.other = []                      # ports asked for in our networks and not served
         self.mapped = 0                      # IPv6 packets to ::ffff:a.b.c.d
+        self.ports = SERVE
+        self.held = None                     # with [], data to port 7999 waits for held[0]()
+        self.syns = []                       # (4 or 6, port) of what reached our servers
+        self.segs = 0                        # segments of IPv6 connections to port 7777
+        self.errs = 0                        # ICMP errors
+        self.lie = False                     # a wrong answer before each right one
 
     def say(self, line):
         self.log.write(line + "\n")
@@ -193,6 +206,8 @@ class Wire:
                 self.serve(6, src, dst, p)
                 return
             self.rx.append(("tcp6", dp, sp, seq, ack, fl, p[(off >> 4) * 4:]))
+        elif p[0] in (1, 4):
+            self.errs += 1
         elif p[0] == 129:
             ident, seq = struct.unpack("!HH", p[4:8])
             self.rx.append(("pong6", ident, seq, p[8:], src))
@@ -226,9 +241,12 @@ class Wire:
                 h = h[:16] + struct.pack("!H", l4sum6(dst, src, 6, h)) + h[18:]
                 self.send_ip6(ipv6(dst, src, 6, h, 64))
         key = (src, sp, dp)
+        self.segs += kind == 6 and dp == 7777
+        if fl & SYN:
+            self.syns.append((kind, dp))
         if fl & RST:
             self.conns.pop(key, None)
-        elif dp not in SERVE or dst not in (IP, OWN6):
+        elif dp not in self.ports or dst not in (IP, OWN6):
             if fl & SYN:
                 self.other.append(dp)
                 out(0, seq + 1, RST | ACK)
@@ -240,6 +258,13 @@ class Wire:
             if (data or fl & FIN) and seq == c[0]:
                 c[0] = (seq + len(data) + (fl & FIN)) & 0xffffffff
                 at = c[1]
+                if data and dp == 7999 and self.held is not None:
+                    def answer():
+                        c[1] += len(data)
+                        out(at, c[0], ACK | PSH, data)
+                    self.held.append((data, answer))
+                    out(at, c[0], ACK)
+                    return
                 c[1] += len(data) + (fl & FIN)
                 out(at, c[0], ACK | (fl & FIN) | (PSH if data else 0), data)
                 if data:
@@ -255,6 +280,8 @@ class Wire:
         r = q[:2] + struct.pack("!HHHHH", 0x8180 if data else 0x8183, 1, bool(data), 0, 0) + q[12:end]
         if data:
             r += struct.pack("!HHHIH", 0xc00c, kind, 1, 60, len(data)) + data
+        if self.lie:                         # right in all but the port it comes from
+            self.send_ip(udp(54, sport, r, src))
         u = struct.pack("!HHHH", 53, sport, 8 + len(r), 0) + r
         self.send_ip(ipv4(IP, src, 17, u[:6] + struct.pack("!H", l4sum(IP, src, 17, u) or 0xffff) + u[8:]))
 
@@ -262,9 +289,9 @@ class Wire:
         if len(b) < 28:
             return
         op, sha, spa, tpa = struct.unpack("!H", b[6:8])[0], b[8:14], b[14:18], b[24:28]
-        if op == 1 and tpa == IP:
+        if op == 1 and tpa in (IP, NINE):
             self.send(sha, 0x0806, struct.pack("!HHBBH", 1, 0x0800, 6, 4, 2)
-                      + MAC + IP + sha + spa)
+                      + MAC + tpa + sha + spa)
         elif op == 2:
             self.rx.append(("arp", sha, spa))
 
@@ -279,6 +306,8 @@ class Wire:
         if proto == 1:
             if csum(p):
                 self.badsum += 1
+            elif p[0] == 3:
+                self.errs += 1
             elif p[0] == 0:
                 ident, seq = struct.unpack("!HH", p[4:8])
                 self.rx.append(("pong", ident, seq, p[8:]))
@@ -568,16 +597,131 @@ def arms6(w):
                                        (6, 7999) in w.served))
 
 
+def knock(w, sport, dport, src=IP, flags=SYN, cut=0):
+    """One segment of a connection that does not exist, up to three times. The
+    flags of the answer, or 0. With `cut` it comes in two pieces, the first with
+    that many bytes."""
+    seg = tcp_seg(src, LEASE, sport, dport, 77, 5 if flags & ACK else 0, flags)
+    for n in range(3):
+        if cut:
+            w.send_ip(ipv4(src, LEASE, 6, seg[:cut], 0x900 + n, frag=0x2000))
+            w.send_ip(ipv4(src, LEASE, 6, seg[cut:], 0x900 + n, frag=cut // 8))
+        else:
+            w.send_ip(ipv4(src, LEASE, 6, seg))
+        p = w.wait(lambda p: p[0] == "tcp" and p[1] == sport, 1)
+        if p:
+            if p[5] & SYN:
+                w.send_ip(ipv4(src, LEASE, 6, tcp_seg(src, LEASE, sport, dport, 78, 0, RST)))
+            return p[5]
+    return 0
+
+
+def quiet(w, packet):
+    """1 when `packet`, sent three times, brings an ICMP error back."""
+    was = w.errs
+    for _ in range(3):
+        w.send_ip(packet)
+        w.poll(0.3)
+    w.poll(0.5)
+    return int(w.errs > was)
+
+
+def pieces(w, ident, first):
+    """An echo request in two pieces. 1 when the whole comes back."""
+    data = bytes(i & 0xff for i in range(120))
+    m = icmp_echo(ident, 1, data)
+    w.send_ip(ipv4(IP, LEASE, 1, m[:first], ident, frag=0x2000))
+    w.send_ip(ipv4(IP, LEASE, 1, m[first:], ident, frag=first // 8))
+    p = w.wait(lambda p: p[0] == "pong" and p[1] == ident, 2)
+    return int(bool(p) and p[3] == data)
+
+
+def ping6_behind(w, me, ident, kind):
+    """An IPv6 echo request behind one more header: 44, a fragment header that says
+    "whole", or 60, options for the destination."""
+    m = icmp6(OWN6, me, 128, struct.pack("!HH", ident, 1) + b"behind", 64)[40:]
+    h = bytes([58, 0, 0, 0]) + (struct.pack("!I", ident) if kind == 44 else b"\x01\x02\0\0")
+    for _ in range(3):
+        w.send_ip6(ipv6(OWN6, me, kind, h + m, 64))
+        if w.wait(lambda p: p[0] == "pong6" and p[1] == ident, 1):
+            return 1
+    return 0
+
+
+def arms_fw(w):
+    """user/fwtest.c changes the rules and sends one letter for each phase."""
+    w.ports, w.held = (7777, 7778, 7781, 7999), []
+    me = address_in(w, NET6, 60)
+    old = Tcp(w, 43000, 8007)
+    end = time.monotonic() + 200
+    while time.monotonic() < end:
+        if not w.held:
+            w.poll(0.25)
+            continue
+        what, answer = w.held.pop(0)
+        w.rx.clear()
+        if what == b"1":
+            both = SYN | ACK
+            w.say("WIRE_F1 open=%d rst=%d stray=%d udp=%d proto=%d ping=%d" % (
+                knock(w, 43001, 8007) & both == both, knock(w, 43002, 4444) & RST != 0,
+                bool(knock(w, 43003, 8007, flags=ACK) | knock(w, 43004, 4444, flags=ACK)),
+                quiet(w, udp(5000, 4444, b"anybody", LEASE)),
+                quiet(w, ipv4(IP, LEASE, 99, b"anybody")), w.ping(0x800, 1, 56, 2)))
+            w.say("WIRE_F1 old=%d" % (old.open() and old.echo(b"before", 5)))
+        elif what == b"3":
+            old.got = b""
+            old.iss += 6                     # what was sent and echoed is behind us
+            old.una = 0
+            w.say("WIRE_F3 cut=%d open=%d ping=%d" % (not old.echo(b"after!", 4) and not old.got,
+                  knock(w, 43005, 8007) != 0, w.ping(0x801, 1, 56, 2)))
+        elif what == b"2":
+            w.say("WIRE_F2 nine=%d other=%d ping=%d six=%d" % (
+                knock(w, 43006, 8007, NINE) != 0, knock(w, 43007, 8007) != 0,
+                w.ping(0x802, 1, 56, 2), bool(me) and ping6(w, me, 0x802, 1, 56, 2)))
+        elif what == b"6":
+            w.say("WIRE_F6 whole=%d six=%d tiny=%d ext=%d" % (
+                pieces(w, 0x803, 64), bool(me) and ping6_behind(w, me, 0x804, 44),
+                bool(knock(w, 43008, 8007, cut=8) | knock(w, 43009, 8007, cut=16)),
+                bool(me) and ping6_behind(w, me, 0x805, 60)))
+        elif what == b"s":
+            for i in range(5):
+                w.send_ip(ipv4(LEASE, LEASE, 1, icmp_echo(0x806, i, b"myself")))
+        elif what == b"u":
+            w.lie = True
+        elif what == b"4":
+            w.say("WIRE_F4 six=%s four=%s" % tuple(
+                ",".join(str(p) for p in sorted({p for k, p in w.syns if k == kind and p != 7999})) or "none"
+                for kind in (6, 4)))
+            w.segs = 0
+        elif what == b"5":
+            w.poll(3)
+            t = time.monotonic() + 4
+            while time.monotonic() < t:
+                w.poll(0.5)
+            w.say("WIRE_F5 cutout=%d other=%s" % (w.segs == 0,
+                  ",".join(map(str, sorted(set(w.other)))) or "none"))
+        elif what != b"e":
+            w.say("wire peer: unknown phase %r" % what)
+        answer()
+        if what == b"e":
+            w.poll(1)
+            return
+    w.say("wire peer: the test program did not finish")
+
+
 def main():
     w = Wire(sys.argv[1], sys.argv[2])
     six = sys.argv[3:] == ["6"]
-    w.route = six
+    fw = sys.argv[3:] == ["fw"]
+    w.route = six or fw
     w.say("wire peer up")
     end = time.monotonic() + 60
     while not w.leased and time.monotonic() < end:
         w.poll(0.5)
     if six:
         arms6(w)
+    elif fw:
+        arms_fw(w)
     else:
         arms4(w)
     w.say("WIRE_SUM bad=%d" % w.badsum)
