@@ -9667,3 +9667,16 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` stays at 1,868,368 B; no warnings.
 - Not gated: three smaller holes in the same instructions, which the same
   change closes (I28, I32). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1215 Amendment 3: probe pack batch 2
+
+- Eight test programs leave `kernel.bin` for `build/probes.pack`: `vfstest`,
+  `agstest`, `privacynettest`, `ftrunctest`, `dnstest1` to `dnstest3`,
+  `auditchaintest`. All were already started only on request.
+- `kernel.bin`: 1,868,368 B to 1,761,872 B (local build). LOCKDEP=1: 1,888,848 B to
+  1,782,352 B. The audit log (DDR-1221) needs this first: without it the LOCKDEP=1
+  kernel is 1,901,136 B then, 592 B over the gate.
+- `probe_spawn_args` passes an `argv` to a pack program (`VFSTEST3`,
+  `VFSTEST4`). Mutant K4 drops it; red on `smoke-vfs`.
+- `smoke-probepack`'s exact count is `n=25`. No new gate: each program is run
+  by its own. QEMU (TCG) only, not verified on real hardware.
