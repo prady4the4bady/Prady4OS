@@ -507,7 +507,7 @@ The table goes first, because a partitioned stick may still have the boot sector
 
 **U7. Nobody else waits.** A thread that reads holds the lock of its mount until the stick has answered, in the worst case for 105 s (S10). Two parts of the kernel visit all mounts, one after the other: the thread that writes back changed pages, and `sync`. They pass over a read-only mount, which has nothing to write back.
 
-**U8. Pulled out, or lost (S10).** A read that needs the stick is -EIO at once. What is in the page cache can still be read. The mount stays.
+**U8. Pulled out, or lost (S10).** A read that needs the stick is -EIO at once. What is in the page cache can still be read: whole pages only, so the last part of most files is not (DDR-1190 A3.14). The mount stays.
 
 **U9. Large sticks.** At a mount the FAT32 driver reads the whole FAT to count the free clusters. Only a driver that writes needs the number. For a read-only device it does not do that: a stick of 64 GB would cost 8 MB of reading, and one bad sector in the FAT would make all files unreachable. `struct blk_device` gets a flag for read only.
 
@@ -522,19 +522,26 @@ On the build host, `tools/ci/usb_vol_test.c`, with the sanitizers:
 | T1 | MBR and GPT with one field wrong at a time: signature, each checksum, position, number and size of the entries, an entry that ends past the disk, an empty one, one that ends before it starts | not used; the right one is used |
 | T2 | one million tables with random changes, half of them with the checksums made right again | no access outside a buffer, and every volume lies on its disk |
 
-Boots, with a program that is started by the probe name `usbfat`. Each stick has a list of its files with their sizes and checksums, made by the script that made the image:
+Three boots, with a program that is started by the probe names `usbfat` (Y1 to Y5), `usbfat2` (Y6) and `usbfat3` (Y6 to Y9). Each stick has a list of its files with their sizes and checksums, made by the script that made the image:
 
 | Arm | What | Required |
 |---|---|---|
-| Y1 | four of QEMU's sticks: (0) MBR, the FAT32 volume in the second entry, and the boot sector of an older volume in the first bytes; (1) GPT, the volume in the third entry, after a Linux partition and a boot partition with FAT32; (2) the whole disk; (3) no FAT32. Names up to 255 characters, some beyond ASCII, directories in directories, files up to 200 KB | the first three: the same names, sizes and sums as in their lists; the fourth: -ENOENT |
-| Y2 | on (0): open for writing, create, truncate, delete, rename, link, change the mode, rename to and from `/sfs` | -EROFS each; opening an existing file for reading with `O_CREAT` works; the images are the same, byte for byte, after the boot |
-| Y3 | start a program from a stick, map one as executable, make a mapping executable | -EACCES each |
-| Y4 | four threads use a stick for the first time at the same moment | one line from U10, and it comes after the program has started |
-| Y5 | a process in a view that hides nothing; one with its root on `/usb0` | the first gets -ENOENT for `/usb0`; the second sees the stick's files as its root and nothing else |
+| Y1 | four of QEMU's sticks: (0) MBR, the FAT32 volume in the second entry, and the boot sector of an older volume in the first bytes; (1) GPT, the volume in the third entry, after a Linux partition and a boot partition with FAT32; (2) the whole disk; (3) no FAT32. Names up to 255 characters, some beyond ASCII, directories in directories, files up to 200 KB | the first three: the same names, sizes and sums as in their lists, and `.` and `..` in every directory except the root; the fourth: -ENOENT |
+| Y2 | on (0): open for writing, create, truncate, delete, rename, link, change the mode and the owner, rename to and from the system's disk | -EROFS each; opening an existing file for reading with `O_CREAT` works; the images are the same, byte for byte, after the boot |
+| Y3 | start a program from a stick, map it as executable, make a mapping executable | -EACCES each; with a copy of the same file on the system's disk all three work |
+| Y4 | four programs, all started by the kernel, use a stick for the first time at the same moment | all four read the file; one line from U10, and it comes after the programs have said that all sticks are there |
+| Y5 | one of the four enters a view that hides nothing; another one a view with its root on `/usb0`, and starts a child | the first had `/usb0`, gets -ENOENT for it now, and still opens a file under `/fat`; the second and its child see the stick's files as their root and nothing else |
 | Y6 | five images: GPT with a wrong header checksum, with a wrong checksum of the entries, an MBR entry that ends past the disk, a volume that is larger than its partition, only zeros | -ENOENT each, and the system goes on |
-| Y7 | a scripted stick that stops answering inside a file, while one thread reads that file. The program writes to `/sfs` and calls `sync` | `sync` returns within 5 s; the reader gets -EIO in the end |
-| Y8 | a stick is pulled out after its first file has been read | that file can be read again; another one is -EIO |
+| Y7 | a scripted stick that stops answering inside a file, while one thread reads that file. The program writes to the system's disk and calls `sync` | `sync` returns within 5 s; the reader gets -EIO in the end |
+| Y8 | a stick is pulled out after its first file, 32 KiB, has been read | that file can be read again; another one is -EIO |
 | Y9 | a scripted stick with one unreadable sector in the FAT, for clusters that no file uses | all files can be read |
+
+**Corrected while the test was written, and after its first boots.** Each time the test was wrong, not the kernel:
+
+- The program writes to the system's FAT disk, not to `/sfs`. The kernel makes a new file system there in every boot, after at most 20 s.
+- Y4 had four threads. Only a sovereign thread has the names, and nothing that a program starts is sovereign (DDR-1213 P4.5). For the same reason the first version of Y5 showed nothing: it looked from a child, which has no `/usb0` in any case, so UF9 would have passed.
+- The file of Y8 had 30,000 bytes, and its last part went away with the stick (U8).
+- In Y6 the volume that is larger than its partition was not: `mkfs.fat` rounds the size down.
 
 | Mutant | Change | Red on |
 |---|---|---|
