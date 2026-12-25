@@ -739,7 +739,7 @@ Almost every number is exact. The program finds out how much room its group has 
 |---|---|---|
 | M0 | refused: four bad values (1, 4095, 2^40 + 1, -1); one page, which the caller itself is above. It stays outside: a good value is accepted afterwards | `val=4 low=-12 then=0` |
 | M1 | the group is full: a mapping of one page is refused, while a process outside maps 1 MiB. After `munmap` the room is the same as before. A private mapping of a file of 16 pages costs 20, a huge page 518 | `over=-12 out=1 back=1 file=20 huge=518` |
-| M2 | the machine's free memory falls by no more than the count rises: for 28 mappings of one page, 1 GiB apart (each needs two tables of its own); for 20 threads; for a child | `area=1 thr=1 kid=1` |
+| M2 | the machine's free memory falls by no more than the count rises: for 27 mappings of one page, 1 GiB apart (each needs two tables of its own), from the second GiB of the mapping area on; for 20 threads; for a child | `area=1 thr=1 kid=1` |
 | M3 | what one of each costs: a thread, a pipe, an epoll set, a shared object of 64 pages, mapping it, a file of 16 pages mapped shared, a ring, a window of 100 x 100, the same resized to 200 x 200. All but the ring come back | `thr=10 pipe=1 ep=1 shm=64 map=4 fshr=20 ring=5 win=19 size=67 back=1` |
 | M4 | a child costs what its parent has. With more than half of the group in use, `fork` is refused. After a child has ended the room is as before | `same=1 big=-12 back=1` |
 | M5 | `execve` with one page too little: refused, and the program goes on. With just enough: it works, and the old program's pages are back | `miss=-12 fit=1 back=1` |
@@ -747,11 +747,11 @@ Almost every number is exact. The program finds out how much room its group has 
 
 | Mutant | Change | Red on |
 |---|---|---|
-| B1 | a private mapping is not charged | M1 `over` |
-| B2 | page tables are not counted | M1 `file`, M2 `area`, M3 `map` |
-| B3 | `munmap` gives nothing back | M1 `back` |
+| B1 | a private mapping is not charged | M1 has no line. What was never charged is still given back, so a process that unmapped something counts below 0, and its next child cannot join (`rgroup -12`) |
+| B2 | page tables are not counted | M1 has no line. The room is what the largest mapping costs, and that no longer adds up (`fill -12`) |
+| B3 | `munmap` gives nothing back | M1 has no line. Looking for the room uses it up (`fill -12`) |
 | B4 | a huge page counts as one page | M1 `huge` |
-| B5 | a thread is not charged | M2 `thr`, M3 `thr` |
+| B5 | a thread is not charged | M2 has no line. It waits for the threads' pages, and there is nothing to wait for, so the next twenty start before the last ones are gone (`thread -11`) |
 | B6 | a thread's pages do not come back | M3 `back` |
 | B7 | a pipe is not charged | M3 `pipe` |
 | B8 | an epoll set is not charged | M3 `ep` |
@@ -767,6 +767,8 @@ Almost every number is exact. The program finds out how much room its group has 
 | B18 | a refused `execve` is `-ENOEXEC`, as today | M5 `miss` |
 | B19 | a stack page is not charged | M6 `grow`, `dead` |
 | B20 | joining charges nothing | M0 `low` |
+
+**Why the second GiB (B10's first run).** The program asks for its 1 GiB steps by address. Its first version began in the first GiB, where the kernel also puts the start of the mapping area, at random (DDR-1189 L3). In that run the two met: a mapping that the kernel placed ran into one of the 28, the answer was `map -22`, and the gate was red for a reason that has nothing to do with the mutant. It would have been red now and then without one, too. All mutants are built again on the corrected program.
 
 **Not gated:** two CPUs charging the last page in the same instant (the compare-and-swap loop); giving back after a failure that is not the limit's (no page left in the machine, a read error), the agent's charge among them; SysV segments (the same function as `shm_open`'s); a program started by an agent call rather than by `fork` and `execve`.
 
