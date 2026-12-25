@@ -121,9 +121,9 @@ The 100 Hz tick looks after it. No interrupt is used: the tick already comes onc
 
 1. Read the position and count the periods that were played.
 2. Clear them, so that a late tick gives silence and not old sound.
-3. Mix new periods until 6 are ready after the one that is playing (60 ms).
+3. Mix new periods until 8 are ready after the one that is playing (80 ms).
 
-If the tick was so late that the hardware has caught up, mixing starts again 2 periods after the position. If it was away longer than 28 periods, the position cannot be told any more: the ring is cleared and the count starts again.
+If the tick was so late that the hardware has caught up, mixing starts again 5 periods after the position. The margin is that wide because a card may read ahead: QEMU's takes up to 40 ms at once. If it was away longer than 28 ticks, the position cannot be told any more: the ring is cleared and the count starts again.
 
 The stream starts when a program has written something. It stops when it has played 10 periods of silence and no program has anything to play. Without a program that plays, the tick reads one variable.
 
@@ -147,7 +147,7 @@ A stream that has fewer than 480 frames left plays what it has, then silence.
 | 4 DRAIN | sleeps until all of it has been played | 0 |
 | 5 CLOSE | drops what has not been mixed yet | 0 |
 | 6 MASTER | `(volume)` | the old volume |
-| 7 INFO | `(ptr)`: rate, channels, free streams, master volume, position in frames, periods missed | 0 |
+| 7 INFO | `(ptr)`: rate, channels, free streams, master volume, how often mixing was too late | 0 |
 
 - No card: every op gives `-ENODEV`. No stream free: `-ENOSPC` for the system, `-EMFILE` for the process. A handle that is closed or belongs to another process: `-EBADF`.
 - A handle carries a generation number, so an old one never reaches the stream that took its place.
