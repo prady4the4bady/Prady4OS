@@ -1372,10 +1372,16 @@ static void schedule(void);        /* fwd decl: thread_trampoline schedules on e
 static void thread_trampoline(void) {
     /* rq-2: a brand-new thread has no resumed schedule() frame, so IT performs
      * the finish_task_switch — releasing the thread this CPU just switched away
-     * from (its stack is saved; context_switch has left it). The crafted initial
-     * RFLAGS already restored IF via context_switch's popfq. (Before rq-2 this
-     * released g_sched_lock, which the switch no longer holds.) */
+     * from (its stack is saved; context_switch has left it). (Before rq-2 this
+     * released g_sched_lock, which the switch no longer holds.)
+     *
+     * DDR-1188 A12: the crafted first frame has interrupts OFF. An interrupt
+     * taken before finish_task_switch may switch again; that overwrites
+     * pc->prev, and the thread named there is never released. A user thread
+     * keeps them off until its first iretq (I28, I29). */
     finish_task_switch();
+    if (!current_thread->is_user)
+        __asm__ volatile("sti" ::: "memory");
     current_thread->entry(current_thread->arg);
     /* cap-2b D3: cooperative exit. A returning kernel thread marks itself DONE
      * and schedules away — DONE is unpickable so it never runs again. The old
@@ -1572,6 +1578,27 @@ uint64_t sched_nohz_stat(int cpu, int which) {
     if (cpu < 0 || cpu >= PERCPU_MAX)
         return 0;
     return which == 1 ? g_nz_stop[cpu] : which == 2 ? g_nz_refuse[cpu] : g_nz_ready[cpu];
+}
+
+/* DDR-1188 A12 I39: ended threads that are off the ring and may not have left their
+ * CPU yet. Counted before the unlink, so that sched_lost() misses none. */
+static int g_unlinked;
+
+/* DDR-1188 A12 I35, probe-only (SYS_SCHED_CPU op 10): how many threads are marked as
+ * being on a CPU that runs another one. In the middle of a switch that is so for a
+ * few instructions. A thread for which it stays so is never run again. */
+int sched_lost(void) {
+    int n = 0;
+    uint64_t rf = rcu_read_lock();
+    struct tcb *t = &idle0;                  /* never leaves the ring (DDR-1201) */
+    do {
+        int cpu = __atomic_load_n(&t->on_cpu, __ATOMIC_ACQUIRE);
+        struct percpu *pc = cpu < 0 ? 0 : percpu_get((uint32_t)cpu);
+        n += pc && __atomic_load_n(&pc->current, __ATOMIC_ACQUIRE) != t;
+        t = rcu_dereference(t->next);
+    } while (t != &idle0);
+    rcu_read_unlock(rf);
+    return n + __atomic_load_n(&g_unlinked, __ATOMIC_ACQUIRE);
 }
 
 int sched_iso_set(int cpu, int on) {
@@ -1838,7 +1865,8 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     memcpy(t->fpu_state, fpu_init_template, sizeof t->fpu_state);  /* 5d: clean FPU */
 
     /* Seed the stack with a context_switch frame whose RET enters the
-     * trampoline, with RFLAGS = IF set so the thread runs interruptible. */
+     * trampoline, with interrupts off: the trampoline has the switch to finish
+     * first and turns them on itself (DDR-1188 A12). */
     uint64_t *sp = (uint64_t *)(uintptr_t)(base + STACK_SIZE);
     *--sp = (uint64_t)(uintptr_t)thread_trampoline;  /* return address */
     *--sp = 0;            /* rbx */
@@ -1847,7 +1875,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     *--sp = 0;            /* r13 */
     *--sp = 0;            /* r14 */
     *--sp = 0;            /* r15 */
-    *--sp = 0x202;        /* rflags: IF | reserved bit 1 */
+    *--sp = 0x002;        /* rflags: IF clear, reserved bit 1 */
     t->rsp = (uint64_t)(uintptr_t)sp;
 
     /* Insert into the ring after the current thread — topology, under the
@@ -2147,6 +2175,7 @@ static void sched_ring_unlink(struct tcb *t) {
     struct tcb *p = t->next;
     while (p->next != t)
         p = p->next;
+    __atomic_add_fetch(&g_unlinked, 1, __ATOMIC_ACQ_REL);       /* until sched_free_tcb */
     /* DDR-1200 §5: t->next is left as it is, so a lockless sweep standing on t
      * walks back into the ring. t is freed only after a grace period (D5). */
     rcu_assign_pointer(p->next, t->next);
@@ -2239,6 +2268,7 @@ static void sched_free_tcb(struct tcb *t) {
      * before freeing that stack — this is what replaces rq-1's
      * lock-held-across-the-exit-switch (DDR-SMP-exit-stack-race). */
     switch_wait_offcpu(t);
+    __atomic_sub_fetch(&g_unlinked, 1, __ATOMIC_ACQ_REL);       /* DDR-1188 A12 I39 */
     {   /* DDR-1188 A4: an RT thread leaves g_rt_threads when it is freed. */
         uint64_t pfl = spin_lock_irqsave(&g_prio_lk);
         uint32_t before = sched_eff_prio(t);
@@ -2727,7 +2757,7 @@ static void schedule_locked(uint64_t fl) {
      * one sentence: next->rsp did not point at the frame context_switch saved.
      * Two independent slots held values from elsewhere on that stack --
      * RFLAGS = 0x2702 (TF|IF|DF, IOPL 2), which NEITHER legitimate writer can
-     * produce (sched_create seeds the constant 0x202; pushfq captures a kernel
+     * produce (sched_create seeds the constant 0x002; pushfq captures a kernel
      * thread's live flags, which have no TF, no DF and IOPL 0), and R15 holding
      * a finish_task_switch return address where a real frame holds the address
      * after the kernel's only `call context_switch`.
@@ -2764,7 +2794,7 @@ static void schedule_locked(uint64_t fl) {
      * never set; kernel threads run at IOPL 0 and nothing writes RFLAGS.IOPL.
      * The arithmetic flags and IF are deliberately NOT masked -- pushfq captures
      * whatever the outgoing thread's last arithmetic left, and IF varies, so
-     * requiring 0x202 exactly would fire constantly.
+     * requiring one exact value would fire constantly.
      *
      * DDR-1115 ADDED TWO ARCHITECTURAL CLAUSES BESIDE THAT MASK, and the mask
      * is KEPT rather than replaced. The instrument fired for the first time on
@@ -2823,7 +2853,7 @@ static void schedule_locked(uint64_t fl) {
              *
              * (b) bit 1 is architecturally RESERVED-ONE on x86_64 and (c) bits
              *     22..63 are RESERVED-ZERO, so pushfq stores them set and clear
-             *     respectively, and sched_create's 0x202 seed satisfies both.
+             *     respectively, and sched_create's 0x002 seed satisfies both.
              *     These ask the strictly stronger question -- "could ANY pushfq
              *     on this ISA have produced this word" -- so they cannot fire on
              *     a legitimate slot, which is what makes them free to add on a

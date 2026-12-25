@@ -9640,3 +9640,34 @@ QEMU (TCG) only, not verified on real hardware.
   threads at a page while memory runs out, and the ledger's
   copy under a lock, which does not repeat (DDR-1228 §5). QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-25 — DDR-1188 A12: a new thread starts with interrupts off
+
+- **The defect.** A thread that ran for the first time had interrupts on before
+  it had finished the switch it came from. Since A11 (#251) a one-shot timer
+  interrupt there could switch again at once. The thread that had run before
+  was then never marked as off its CPU, and the scheduler could never run it
+  again. In a test it was mostly the kernel's `reaper`. On that CPU next to
+  nothing else ran after that.
+- **Found** through a red `smoke-vfs` on an unpushed branch, and reproduced on
+  `dev/phase1` `5433ecbe`: 15 to 38 of 1,500 thread starts lost a thread.
+- **Fix** (`kernel/proc/sched.c`): the first frame of a new thread has
+  interrupts off. `thread_trampoline` finishes the switch and then turns them
+  on for a kernel thread. A user thread keeps them off until its first `iretq`.
+- New arm C5 in `smoke-schedclass`: 1,000 thread starts while four threads
+  sleep for 1 ms at a time on the same CPU. Mutant FR1 is the kernel before the
+  fix, FR2 leaves interrupts off in kernel threads. FR2 passes C5, so the
+  gate now also forbids the kernel's own line `RCU FAIL` (I37).
+- The first version of C5 looked only at its own threads, and FR1 passed it in
+  CI. Now the kernel counts all lost threads for the arm (`SYS_SCHED_CPU`
+  operation 10, only in the test boot), and the gate requires `lost=0`.
+  The count was operation 9 first, which `smoke-thread` uses as the operation
+  that does not exist, so that gate was red in CI (I38). Ended threads that
+  wait to be freed count as well (I39).
+- C5 also found that a program can start threads faster than ended ones are
+  freed, until the kernel refuses new ones (I36). That is older than this
+  change and gets its own (DDR-1238). C5 sleeps 10 ms after every 4 thread
+  starts to stay clear of it, and reports a refused thread as `refused=1`.
+- `kernel.bin` stays at 1,868,368 B; no warnings.
+- Not gated: three smaller holes in the same instructions, which the same
+  change closes (I28, I32). QEMU (TCG) only, not verified on real hardware.
