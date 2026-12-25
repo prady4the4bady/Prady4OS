@@ -905,15 +905,17 @@ static void arm_c4(void) {
  * So must every other thread of the system: the kernel counts the lost ones (I35).
  * Threads spin on the other CPUs, because an idle CPU would take the new thread.
  * With fewer than C5_MIN rounds, or one-shots that woke a sleeper, the arm would
- * have tested nothing. */
+ * have tested nothing. The parent sleeps now and then: ended threads are freed at
+ * a limited pace, and without the sleeps the kernel can run out of room (I36). */
 #define C5_ROUNDS   1000
+#define C5_PACE     4                  /* rounds between two sleeps of the parent */
 #define C5_LIMIT    20                 /* s: a slow machine ends the rounds here */
 #define C5_SLEEPERS 4
 #define C5_NS       (1 * MS)
 #define C5_MIN      300
 
 struct c5_state {
-    volatile long pinned, ready, stop, done, rounds, sleeps;
+    volatile long pinned, ready, stop, done, rounds, sleeps, refused;
     volatile int  tid;             /* cleared, and woken, at the new thread's end */
 };
 
@@ -945,6 +947,8 @@ __attribute__((noreturn, force_align_arg_pointer)) static void c5_new(long arg) 
     texit();
 }
 
+static void sleep_ms(long ms);
+
 __attribute__((noreturn, force_align_arg_pointer)) static void c5_parent(long arg) {
     struct c5_state *s = (struct c5_state *)arg;
     long stk = nsi6(SYS_MMAP, 0, STK, PROT_READ | PROT_WRITE,
@@ -954,17 +958,19 @@ __attribute__((noreturn, force_align_arg_pointer)) static void c5_parent(long ar
     uint64_t t0 = mono();
     for (long i = 0; i < C5_ROUNDS && mono() - t0 < C5_LIMIT * 1000 * MS; i++) {
         s->tid = 1;
-        if (nsi6(SYS_THREAD_CREATE, (long)c5_new, stk + STK, 0, 0, (long)&s->tid, 0) < 0)
-            fail("C5 create");
+        if (nsi6(SYS_THREAD_CREATE, (long)c5_new, stk + STK, 0, 0, (long)&s->tid, 0) < 0) {
+            s->refused = 1;
+            break;
+        }
         while (__atomic_load_n(&s->tid, __ATOMIC_ACQUIRE))
             nsi6(SYS_FUTEX, (long)&s->tid, FX_WAIT, 1, 0, 0, 0);
         s->rounds = i + 1;
+        if (s->rounds % C5_PACE == 0)
+            sleep_ms(10);
     }
     __atomic_add_fetch(&s->done, 1, __ATOMIC_ACQ_REL);
     texit();
 }
-
-static void sleep_ms(long ms);
 
 static void arm_c5(void) {
     struct c5_state *s = page();
@@ -990,7 +996,7 @@ static void arm_c5(void) {
     nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
     say("[sched] C5 rounds=%d shots=%d sleeps=%d ms=%d done=%d pinned=%d\n",
         s->rounds, w1 - w0, s->sleeps, (long)((t1 - t0) / MS), s->done, s->pinned + mp);
-    say("PRADYOS_SCHED_C5 live=%d lost=%d ran_ok=%d pin_ok=%d\n", live, lost,
+    say("PRADYOS_SCHED_C5 live=%d lost=%d refused=%d ran_ok=%d pin_ok=%d\n", live, lost, s->refused,
         (long)(s->rounds >= C5_MIN && w1 - w0 >= C5_MIN),
         (long)(s->pinned == 3 + C5_SLEEPERS && mp));
 }
