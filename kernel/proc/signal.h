@@ -21,6 +21,9 @@
  * delivery on SYSCALL EXIT (syscall_entry.asm), which is what makes EINTR and
  * SA_RESTART correct. Every write to sig_pending goes through sig_raise /
  * atomic clears: the sender and the receiver run on different CPUs.
+ *
+ * DDR-1227: while a handler runs, every other signal waits for it, because a
+ * thread has one saved frame. SIGKILL does not wait.
  */
 #pragma once
 #include <stdint.h>

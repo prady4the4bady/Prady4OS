@@ -119,8 +119,10 @@ uint64_t vmm_fork_address_space_cow(uint64_t parent_cr3) {
                     } else {
                         /* Read-only (e.g. text): share as-is, no COW needed.
                          * DDR-1189 A4: a page written and then made read-only
-                         * keeps its write history in the child. */
-                        childflags = (e1 & 0xFFFull) | (e1 & (VMM_NX | PTE_SW_EVERW));
+                         * keeps its write history in the child. DDR-1228 D2:
+                         * and a write that mprotect took away stays away. */
+                        childflags = (e1 & 0xFFFull) |
+                                     (e1 & (VMM_NX | PTE_SW_EVERW | PTE_SW_NOWRITE));
                     }
 
                     if (vmm_map_in(child, va, frame, childflags) != 0) {
@@ -146,7 +148,12 @@ int vmm_cow_fault(uint64_t cr3, uint64_t fault_va) {
     if (!pte)
         return -1;
     uint64_t e = *pte;
-    if (!(e & VMM_PRESENT) || !(e & PTE_SW_COW))
+    const uint64_t rw = VMM_PRESENT | VMM_USER | VMM_RW;
+    if ((e & rw) == rw) {
+        invlpg(va);
+        return 0;                                /* DDR-1228 D4: another thread was first */
+    }
+    if (!(e & VMM_PRESENT) || !(e & PTE_SW_COW) || (e & PTE_SW_NOWRITE))
         return -1;                               /* not COW (e.g. real W^X fault) */
 
     uint64_t frame = e & PG_ADDR;
@@ -162,13 +169,33 @@ int vmm_cow_fault(uint64_t cr3, uint64_t fault_va) {
         if (!copy)
             return -1;                           /* OOM -> treat as real fault (kill) */
         memcpy(copy, (const void *)(uintptr_t)frame, (size_t)PAGE_SIZE);
+        /* DDR-1228 D3: the new frame goes in read-only. Every CPU running this
+         * address space must have left the old frame before any thread writes
+         * the new one, and before our reference to the old one is given up. */
+        *pte = ((uint64_t)(uintptr_t)copy & PG_ADDR) | (e & ~PG_ADDR);
+        invlpg(va);
+        tlb_shoot(cr3, va, 1);
         pmm_free_page(frame);                     /* drop this AS's reference */
-        *pte = ((uint64_t)(uintptr_t)copy & PG_ADDR) | newflags;
-    } else {
-        *pte = frame | newflags;                  /* sole owner: just re-grant write */
+        frame = (uint64_t)(uintptr_t)copy & PG_ADDR;
     }
+    *pte = frame | newflags;                      /* sole owner now: grant write */
     invlpg(va);
     return 0;
+}
+
+void vmm_cow_break_range(uint64_t cr3, uint64_t va, uint64_t len) {
+    uint64_t end = va + len;
+    if (end < va || va < VMM_USER_MIN || end > VMM_USER_MAX)
+        return;
+    for (va &= ~0xFFFull; va < end; ) {
+        uint64_t span;                            /* 4 KiB, or 2 MiB (never COW) */
+        uint64_t e = vmm_resolve_leaf(cr3, va, &span);
+        if (!(e & VMM_PRESENT) || !(e & VMM_USER))
+            return;
+        if (!(e & VMM_RW) && (!(e & PTE_SW_COW) || vmm_cow_fault(cr3, va) != 0))
+            return;
+        va = (va & ~(span - 1)) + span;
+    }
 }
 
 /* ADR-038 — demand-paged user stack.
