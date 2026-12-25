@@ -1,6 +1,6 @@
 # DDR-1235: USB: checked descriptors, several devices, mouse, hubs, storage (C4.1)
 
-**Status:** design. P1 to P3 are specified in full (sections 6, 11 and 12). P4 to P6 fix the order and the decisions; each gets an amendment before its code.
+**Status:** design. P1 to P5 are specified in full (sections 6 and 11 to 14). P6 has its order and its decisions; it gets an amendment before its code.
 **Checklist:** C4.1, "hubs, mouse, mass storage, descriptors hardening". Needs C1.4 (done).
 **Builds on:** DDR-1161 to DDR-1165 and DDR-1167 (xHCI bring-up and one keyboard).
 
@@ -124,7 +124,7 @@ The adjusted total in H3 is needed: a set that is only cut is refused by U3, bef
 
 **P4, hubs.** In full in section 13.
 
-**P5, mass storage.** Bulk-only transport with the SCSI command set, unit 0, sectors of 512 bytes. Every status block is checked (signature, tag, remainder). A failed command goes through the reset recovery of the standard, and then gives an I/O error, not a hang. A flush reaches the stick as SYNCHRONIZE CACHE. USB disks are added after the scan of the PCI bus and carry a removable flag. The boot chooses its disks by position (`main.c`), and that must not change because a stick is plugged in.
+**P5, mass storage.** In full in section 14.
 
 **P6, files.** The FAT32 driver believes its disk: it ignores some read errors, checks a cluster number only against the end mark, and follows a chain that loops for ever. A stick can come from anyone. So P6 first makes the driver refuse such a disk, with images made for each case, and then mounts the first partition at `/usb`.
 
@@ -358,4 +358,123 @@ Today all four are red, because no hub is driven.
 
 - A hub with several translators is used as if it had one, which is its default setting.
 - Over-current is not handled. A port that switches itself off stays off.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 14. Amendment 4: P5, mass storage
+
+### 14.1 What there is
+
+A USB stick gets an address and a configuration, and then `no-driver class=8`.
+
+Disks are known by a number from 0 to 7, in the order in which their drivers found them. The boot picks its disks by that number and by how many there are: the root file system, `/persist`, swap, the ext4 disk.
+
+### 14.2 Decisions
+
+**S1. Numbers of their own.** A removable disk gets a number from 8 to 11. `blk_count()` goes on counting the fixed disks only. So nothing that goes by position or by count can meet a USB disk, and the boot, swap and the installer do not change. `blk_read` and the other calls take both kinds of number. A fifth removable disk is refused (reason 25). No number is given out twice.
+
+**S2. The list.** `SYS_DISK_LIST` names the removable disks after the fixed ones, as `usb0` to `usb3`, with a new flag, 0x40, for removable. They never get the flag for a disk that the installer may wipe.
+
+**S3. Which devices.** An interface of class 8, subclass 6, protocol 0x50 (bulk only), with a bulk IN and a bulk OUT endpoint. Unit 0 only. A device gets input drivers or the disk driver, not both, and input goes first. The reason: a keyboard that keeps failing is given up, and its memory with it. Nobody may be waiting for the disk half of the same device then.
+
+**S4. Start.** After the root ports and all hubs, and before the line `scan done`: one disk after the other, at most 20 s each. INQUIRY must say that it is a disk. TEST UNIT READY is repeated until the disk is ready. READ CAPACITY must give exactly 8 bytes, sectors of 512 bytes, and fewer than 2^32 of them. Then the disk gets its number: `[xhci] port=<n> disk index=<i> sectors=<n>`.
+
+**S5. One command at a time.** The thread that wants the data runs the command itself and sleeps while it waits. A sleeping lock for each disk lets one thread in. A command has two or three steps: the command block (31 bytes), the data if there is any, the status block (13 bytes). Each step may take 10 s. A device with a disk has two bulk endpoints, each with a ring of its own. An event ends a step only if it names the slot, the endpoint and the TRB of that step, as in V3.
+
+**S6. Memory.** The data goes through a block of 32 KiB that belongs to the driver, never straight to or from the caller's memory. Larger requests are split. A step that ran out of time may still be with the controller, and it must not find memory there that somebody else uses by then. The block also never crosses a 64 KiB boundary, which one TRB must not do. What the driver asks for itself (INQUIRY, capacity, sense data) goes to the device's own page: a write that is sent again must find its data unchanged.
+
+**S7. What counts as done.** The status block has exactly 13 bytes, the right signature and the tag of this command, and its remainder is not larger than what was asked for. A read or write is done only if the status is 0, the remainder is 0 and every byte went over the wire. Nothing else is success.
+
+**S8. When a step fails.**
+- A STALL in the data step is an answer. The endpoint is started again (Reset Endpoint, Set TR Dequeue Pointer, CLEAR_FEATURE), and then the status is read. If the status block is refused, the same happens and it is read once more.
+- Anything else means that the two sides no longer agree where they are: no answer, a refused command block, too much data, a status block that breaks S7, status 2 or more. Then comes the reset recovery of the standard: both endpoints are stopped, Bulk-Only Mass Storage Reset, CLEAR_FEATURE for both endpoints. After that one Configure Endpoint command drops and adds both, so that both sides count packets from 0 again. Line: `[xhci] port=<n> disk reset n=<count>`, for the first 8.
+- Status 1 means that the disk refuses the command. REQUEST SENSE asks why.
+
+**S9. Who recovers.** Only the thread `usb` sends commands to the controller and requests to endpoint 0. A thread that needs that for its disk leaves an order, wakes the thread `usb` and waits for the answer. The answer always comes, because everything that thread does has a limit.
+
+**S10. Three tries.** A command is sent at most three times: again after a recovery, and again after a unit attention (the disk was reset or switched on). If the third try breaks as well, or the recovery itself fails, the device is given up as in V8, with the line `[xhci] port=<n> lost`. Every later call for this disk returns -EIO at once. One call can take 105 s for each 32 KiB in the worst case. A refusal for any other reason is -EIO for this call only.
+
+**S11. A changed medium.** After its start, a disk that says that its medium may have changed (unit attention, code 0x28) is given up at once. Whoever uses this number means the old medium, and a write must not land on the new one. During the start the same answer is normal and means: ask again.
+
+**S12. Flush.** SYNCHRONIZE CACHE for the whole medium. A disk that does not know this command has no cache that it could write back: that counts as success. Any other failure is an error.
+
+| Reason | Meaning |
+|---|---|
+| 22 | also: three tries of a command broke during the start |
+| 25 | also: more than four removable disks |
+| 26 | also: not ready within 20 s |
+| 28 | not a disk |
+| 29 | no medium |
+| 30 | the capacity: not 8 bytes, sectors of another size, or too many |
+
+### 14.3 Gate `smoke-usbstorage`
+
+The kernel gets a test behind the probe name `usbdisk`. After the scan it starts one thread for each removable disk. Sector 0 of the disk holds a list of orders: read, write, flush, pause. The thread carries them out and prints one line for each, with the return value and, for a read, the first 8 bytes of the SHA-256 of the data. So each stick brings its own test. `tools/qemu_runner/usb_image.py` makes the images, and Python works out the expected sums from them.
+
+The firmware also asks each stick for its state. A scripted stick has no medium for the firmware. It starts to misbehave when somebody reads the 18 bytes of its device descriptor, which only the kernel does.
+
+On the build host, `tools/ci/usb_scsi_test.c`:
+
+| Arm | What | Required |
+|---|---|---|
+| C1 | the command blocks of all seven commands | the bytes, written down from the standards |
+| C2 | status blocks: done, refused, wrong signature, wrong tag, status 2 and 3, remainder too large, 12 bytes | done, refused, or broken |
+| C3 | INQUIRY of a disk, of a CD drive, of a missing unit, 4 bytes of one; capacities with sectors of 512 and 4096 bytes, 7 bytes of one, 2^32 sectors; sense data in both formats, whole and cut short | accepted or refused; key and code |
+
+Boots:
+
+| Arm | Devices | Required |
+|---|---|---|
+| R1 | five of QEMU's own sticks: SuperSpeed at port 1, high speed at two ports, full speed at two ports of a hub. On each: the whole contents; writes of 1, 64, 65 and 129 sectors and of the last sector; flush; the 129 sectors again; the whole contents again; three calls that go past the end. A program lists the disks | the first four are used, the fifth gets reason 25; every sum as worked out; -EINVAL past the end; the number of fixed disks as without sticks; the image files, byte for byte, after the boot; `usb0` to `usb3` with the new flag in the list |
+| R2 | scripted: (5) a CD drive, (6) no medium, (7) sectors of 4096 bytes, (8) never ready, (9) first a changed medium, then five times not ready, then ready, (10) one device with a disk and, behind it, a keyboard | reasons 28, 29, 30, 26; (9) is the disk with number 8; (10) is a keyboard, and `no-driver class=8` |
+| R3 | (5) a scripted stick with the faults below. (6) one that stops answering for good at one sector. One of QEMU's own that is pulled out during a pause. A keyboard | (5) as below; (6) two resets, then lost, -EIO; the pulled-out one: -EIO, lost; the keyboard still types afterwards |
+
+The faults of the first stick in R3, in this order:
+
+| Sector | What the stick does | Required |
+|---|---|---|
+| 16 | cannot read it: STALL, status 1, sense key 3 | -EIO, no reset; sector 17 is good |
+| 32 | status 2 once, and then refuses everything until it is reset | data, reset 1 |
+| 36 | the status block of the command before, once | data, reset 2 |
+| 40 | refuses the command block once | data, reset 3 |
+| 44 | half of the data, status 0, remainder 256 | -EIO, no reset |
+| 48 | refuses the status block once | data, no reset |
+| 52 | twice as much data as asked for, once | data, reset 4 |
+| 64 | a write of 8 sectors: unit attention once | 0, and a read gives what was written |
+| 72 | a write: status 0, but remainder 512 | -EIO |
+| | flush | 0, and the script has seen SYNCHRONIZE CACHE |
+| 96 | no answer once | data, reset 5 |
+| 128 | the medium has changed | -EIO, lost; sector 1, good before, is -EIO now |
+
+Today all boots are red, because no stick is driven.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| ST1 | a USB disk is registered like a fixed one | R1 (count, numbers), R2 and R3 (numbers) |
+| ST2 | a request is not split | R1 (65 and 129 sectors) |
+| ST3 | no check for the end of the disk | R1 (past the end) |
+| ST4 | the tag is not compared | C2, R3 (36) |
+| ST5 | the remainder is not looked at | R3 (72) |
+| ST6 | a STALL in the data step is not cleared | R3 (17) |
+| ST7 | another try without the reset | R3 (32) |
+| ST8 | sense data goes into the data block | R3 (64) |
+| ST9 | a changed medium is like any other unit attention | R3 (128) |
+| ST10 | no limit of three tries | R3 (6) |
+| ST11 | the start does not wait for a disk that is not ready | R2 (9) |
+| ST12 | the kind of the device is not checked | C3, R2 (5) |
+| ST13 | the disk driver goes before the input drivers | R2 (10) |
+| ST14 | flush returns 0 and sends nothing | R3 (flush) |
+| ST15 | the list does not say that a disk is removable | R1 (list) |
+
+**Not gated:** that the packet counts of both sides agree after a recovery, because QEMU's devices do not check them. That the data never goes straight to the caller's memory. That an event for another TRB is dropped.
+
+### 14.4 Limits, in addition to sections 9, 11.4, 12.4 and 13.4
+
+- No file system on a stick yet: that is P6. No program can read or write a stick directly.
+- The installer neither offers nor accepts a USB disk.
+- Unit 0 only, so a card reader with several slots shows its first one. No disks of 2 TiB or more, none with sectors of 4096 bytes.
+- A write-protected stick is a disk like any other. Its writes fail with -EIO.
+- `SYS_DISK_LIST` reads the first sector of every disk. A stick that does not answer makes the caller wait, no longer than S10 says.
+- SuperSpeed works without bursts, which is slower than it could be.
+- If a reset recovery does not help, the port is not reset as a last resort.
+- Time spent waiting for a USB disk does not show in `SYS_PSI`. The same is true for NVMe and AHCI.
 - QEMU (TCG) only, not verified on real hardware.
