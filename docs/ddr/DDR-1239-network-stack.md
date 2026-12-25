@@ -250,9 +250,20 @@ The receive side is safe: only the interrupt handler touches that queue after st
 - **L3.** Nothing is called while one of them is held: no lwIP, no console. The device is notified after the lock is released.
 - **L4.** The handler takes the lock for one finished packet at a time.
 
-**Gate arm `smoke-wire` R1.** A probe-only operation (`SYS_SCHED_CPU` 15) sends 20,000 small frames of ethertype 0x88B5 (kept for experiments) from a thread pinned to a CPU that is not the boot CPU. Then it waits until nothing is under way and checks both lists: every descriptor is free exactly once, every buffer is in the pool exactly once. It prints `PRADYOS_NETRING desc=ok bufs=ok`. The peer ignores the frames.
+**Gate arm `smoke-wire` R1.** A kernel thread, started only when the boot asks for the probe `netring`, sends 20,000 small frames of ethertype 0x88B5 (kept for experiments) from a CPU that is not the boot CPU. Then it waits until nothing is under way and checks both lists: every descriptor is free exactly once, every buffer is in the pool exactly once. It prints `PRADYOS_NETRING desc=ok bufs=ok sent=20000 other_cpu=1`. The peer ignores the frames.
 
 **Mutants.** WM5: L1 left out. WM6: L2 left out. Both must be red on R1. First the kernel without the repair is run: if R1 is green there, the arm proves nothing and is made stronger before anything is claimed.
+
+**The gate boots four CPUs.** With one CPU the interrupt handler can not run beside a sender, because the sender has interrupts off. The check then prints that it had no second CPU, which is red.
+
+**Run without the repair** (local, the driver as it is on `dev/phase1`): red on both lists.
+
+```
+PRADYOS_NETRING desc=bad bufs=bad sent=20000 other_cpu=1
+[netring] idle=1 before=56 after=9999 full=15952
+```
+
+Of the 56 buffers that were in the pool at the start, at least one was there twice at the end (`9999` stands for that), and the free list of the send queue was no longer whole. `full` counts sends that were refused because no buffer or descriptor was free. So the defect is real and not only possible. How often it happens in normal use is not measured: the arm sends as fast as it can.
 
 ## 11. Amendment 2: received packets are handled at once (before the code)
 
@@ -269,6 +280,8 @@ The receive side is safe: only the interrupt handler touches that queue after st
 **Gate arms.** W7 becomes stricter: all 64 pings of the burst are answered (before: 14). New W8: of 20 single pings, at least 15 are answered within 30 ms. With the old code each has a chance of about 3 in 10.
 
 **Mutants.** WM7: D1 left out, red on W7 and W8. **Not gated:** D2. Its window is a few instructions wide and what it costs is one wait of up to 100 ms.
+
+**Result** (local): all 64 pings of the burst are answered (before: 14), and all 20 single pings within 30 ms, the slowest after 3 ms. The timer tick releases the same lock by itself, so rule D2 applies there too. That was missing in the first version of the code and found by reading it again.
 
 No key, trust root, workflow or merge setting. No gate is loosened; W7 asks for more.
 

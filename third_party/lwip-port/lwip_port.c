@@ -24,6 +24,9 @@
 #include "pmm.h"          /* proxy-socket RX rings come from the PMM pool */
 #include "spinlock.h"     /* DDR-987: the lwIP core lock */
 #include "netlist.h"      /* DDR-1239 P3: struct netaddr */
+#include "sched.h"        /* DDR-1239 A1: the ring check runs on another CPU */
+#include "percpu.h"
+#include "netbuf.h"
 
 /* DDR-987. lwIP is built NO_SYS=1 / SYS_LIGHTWEIGHT_PROT=0, i.e. with NO internal
  * locking, on the assumption recorded in lwipopts.h that this is a single core.
@@ -162,6 +165,7 @@ struct net_rxq_ent { uint16_t len; uint8_t data[NET_RXQ_FRAME]; };
 static spinlock_t g_net_rxq_lock = SPINLOCK_INIT;   /* order: net -> rxq -> heap */
 static struct net_rxq_ent g_net_rxq[NET_RXQ_N];
 static uint32_t g_net_rxq_head, g_net_rxq_tail;
+static volatile int g_net_ready;   /* set once lwIP is initialised (PIT may fire earlier) */
 static uint8_t  g_net_rx_stage[NET_RXQ_FRAME];      /* drainer holds g_net_lock */
 static uint32_t g_net_timer_pending;
 
@@ -250,10 +254,30 @@ static void net_drain_locked(void) {
     }
 }
 
-/* The only correct way to release g_net_lock: drain, THEN unlock. */
+/* DDR-1239 A2: empty the queue of received frames if nobody is in lwIP. Called
+ * with interrupts off, from the network interrupt and after a release. It never
+ * waits for the lock: whoever holds it looks at the queue again after releasing it
+ * (D2), so a frame that comes in the meantime is not left for the tick. The fence
+ * keeps that look behind the release. */
+#define NET_KICK_ROUNDS 4
+static void net_rx_kick(void) {
+    for (int round = 0; round < NET_KICK_ROUNDS; round++) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&g_net_rxq_head, __ATOMIC_RELAXED) ==
+                __atomic_load_n(&g_net_rxq_tail, __ATOMIC_RELAXED) ||
+            !spin_trylock(&g_net_lock))
+            return;
+        net_drain_locked();
+        spin_unlock(&g_net_lock);
+    }
+}
+
+/* The only correct way to release g_net_lock: drain, THEN unlock, then look again. */
 static void net_unlock(uint64_t fl) {
     net_drain_locked();
-    spin_unlock_irqrestore(&g_net_lock, fl);
+    spin_unlock(&g_net_lock);
+    net_rx_kick();
+    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
 }
 
 /* DDR-988 sec.9: synchronous injection, for kernel self-tests that are NOT
@@ -289,10 +313,13 @@ static void net_timeouts_locked(void) {
     net_unlock(fl);
 }
 
-/* DDR-988 sec.3: the RX interrupt no longer enters lwIP at all. It queues the
- * frame; the next cpu to release g_net_lock injects it. */
+/* DDR-988 sec.3: the RX interrupt never WAITS for lwIP. It queues the frame. Then,
+ * since DDR-1239 A2, it empties the queue itself if the lock is free; if not, the
+ * holder does. */
 static void pradyos_netif_rx_isr(const uint8_t *frame, uint32_t len) {
     net_rxq_push(frame, len);
+    if (g_net_ready)
+        net_rx_kick();                           /* DDR-1239 A2 */
 }
 
 static void pradyos_netif_rx(const uint8_t *frame, uint32_t len) {
@@ -526,7 +553,6 @@ static void net_fuzz_test(void) {
     kputs("PRADYOS_NET_FUZZ_OK\r\n");
 }
 
-static volatile int g_net_ready;   /* set once lwIP is initialised (PIT may fire earlier) */
 
 /* ---- DDR-1141: DHCP lease + DNS resolution ---------------------------------
  * Addresses cross this file as uint32 with the first octet in the MOST
@@ -1086,8 +1112,72 @@ void net_poll_tick(void) {
     if (spin_trylock(&g_net_lock)) {
         net_drain_locked();
         spin_unlock(&g_net_lock);
+        net_rx_kick();                     /* DDR-1239 A2 */
     } else {
         NET_CNT_INC(g_net_tick_skipped);   /* deferred, not lost (R17 denominator) */
     }
     __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+}
+
+/* DDR-1239 A1, probe "netring": send from a CPU that does not take the network
+ * interrupt, then look at the driver's two lists. The ethertype is the one kept
+ * for experiments, so nobody answers. */
+#define NETRING_FRAMES 20000u
+static int net_ring_wait(void) {               /* 5 s for the device to give all back */
+    for (uint64_t end = g_ticks + 500; g_ticks < end; yield())
+        if (virtio_net_tx_idle())
+            return 1;
+    return 0;
+}
+
+static void net_ring_thread(void *arg) {
+    (void)arg;
+    uint8_t f[60];
+    memset(f, 0, sizeof f);
+    memset(f, 0xFF, 6);
+    virtio_net_mac(f + 6);
+    f[12] = 0x88; f[13] = 0xB5;
+    current_thread->pin_cpu = 1;
+    yield();
+    uint32_t cpu = this_cpu()->cpu_idx, sent = 0, full = 0;
+    int idle = net_ring_wait(), before = netbuf_check();
+    for (uint64_t end = g_ticks + 3000; sent < NETRING_FRAMES && g_ticks < end; ) {
+        uint64_t fl = spin_lock_irqsave(&g_net_lock);
+        int r = virtio_net_tx(f, sizeof f);
+        net_unlock(fl);
+        if (r == 0) {
+            sent++;
+        } else {
+            full++;
+            yield();
+        }
+    }
+    idle &= net_ring_wait();
+    int after = netbuf_check(), desc = virtio_net_tx_check();
+    kline k;
+    kline_init(&k);
+    kline_s(&k, "PRADYOS_NETRING desc="); kline_s(&k, idle && desc ? "ok" : "bad");
+    kline_s(&k, " bufs="); kline_s(&k, before > 0 && after == before ? "ok" : "bad");
+    kline_s(&k, " sent="); kline_d(&k, sent);
+    kline_s(&k, " other_cpu="); kline_d(&k, cpu != 0);
+    kline_s(&k, "\r\n");
+    kline_emit(&k);
+    kline_init(&k);
+    kline_s(&k, "[netring] idle="); kline_d(&k, (uint64_t)idle);
+    kline_s(&k, " before="); kline_d(&k, (uint64_t)(before < 0 ? 9999 : before));
+    kline_s(&k, " after="); kline_d(&k, (uint64_t)(after < 0 ? 9999 : after));
+    kline_s(&k, " full="); kline_d(&k, full);
+    kline_s(&k, "\r\n");
+    kline_emit(&k);
+}
+
+void net_ring_selftest(void) {
+    struct percpu *pc = percpu_get(1);         /* with one CPU there is nothing to show */
+    struct tcb *t = 0;
+    if (g_net_ready && pc && pc->present)
+        t = sched_create_blocked(net_ring_thread, 0, "netring");
+    if (t)
+        sched_unblock(t);
+    else
+        kputs("PRADYOS_NETRING no second CPU or no network\r\n");
 }
