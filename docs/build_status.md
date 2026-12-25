@@ -10333,3 +10333,14 @@ QEMU (TCG) only, not verified on real hardware.
   lists were damaged (`desc=bad bufs=bad`). With the two locks both are whole.
 - `smoke-wire` now boots four CPUs and has the arm R1 (`PRADYOS_NETRING`). Mutants
   WM5 and WM6. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1239 A2: received packets are handled at once (`c42-net`)
+
+- On an idle system a received packet waited for the timer tick, up to 100 ms, and
+  more than 15 packets in that time were lost. Now the network interrupt hands them
+  to the network stack itself if nobody else is in it, and whoever is in it looks
+  again when leaving. It never waits for the lock, so the freeze that DDR-988
+  repaired cannot come back.
+- `smoke-wire`: all 64 pings of a burst are answered (before: 14), W7 now requires
+  that. New W8: 15 of 20 single pings within 30 ms; seen: 20, the slowest 3 ms.
+  Mutant WM7. QEMU (TCG) only, not verified on real hardware.

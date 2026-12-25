@@ -4055,7 +4055,7 @@ smoke-dhcpdns: $(IMG) fat-image sfs-image
 smoke-wire: $(IMG) fat-image sfs-image
 	TIMEOUT_S=150 QEMU_SMP=4 QEMU_PROBES=netring \
 	EXTRA_SENTINEL="$$(printf '[net] lwIP up 10.88.0.15/24 gw=10.88.0.1 dns=10.88.0.1 via dhcp\nPRADYOS_NETRING desc=ok bufs=ok sent=20000 other_cpu=1')" \
-	WIRE_REQUIRED="$$(printf 'WIRE_W1 lease=10.88.0.15\nWIRE_W2 arp=1 mac=1\nWIRE_W3 small=1 full=1\nWIRE_W4 echo=8192 fin=1\nWIRE_W5 echo=8192 resent=1\nWIRE_W6 answered=0 good=3\nWIRE_W7 alive=1\nWIRE_SUM bad=0')" \
+	WIRE_REQUIRED="$$(printf 'WIRE_W1 lease=10.88.0.15\nWIRE_W2 arp=1 mac=1\nWIRE_W3 small=1 full=1\nWIRE_W4 echo=8192 fin=1\nWIRE_W5 echo=8192 resent=1\nWIRE_W6 answered=0 good=3\nWIRE_W7 alive=1 burst=64\nWIRE_W8 prompt=1\nWIRE_SUM bad=0')" \
 	    bash tools/ci/wire_gate.sh $(IMG) smoke-wire
 
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only

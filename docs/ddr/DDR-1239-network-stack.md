@@ -281,4 +281,6 @@ Of the 56 buffers that were in the pool at the start, at least one was there twi
 
 **Mutants.** WM7: D1 left out, red on W7 and W8. **Not gated:** D2. Its window is a few instructions wide and what it costs is one wait of up to 100 ms.
 
+**Result** (local): all 64 pings of the burst are answered (before: 14), and all 20 single pings within 30 ms, the slowest after 3 ms. The timer tick releases the same lock by itself, so rule D2 applies there too. That was missing in the first version of the code and found by reading it again.
+
 No key, trust root, workflow or merge setting. No gate is loosened; W7 asks for more.

@@ -159,6 +159,7 @@ struct net_rxq_ent { uint16_t len; uint8_t data[NET_RXQ_FRAME]; };
 static spinlock_t g_net_rxq_lock = SPINLOCK_INIT;   /* order: net -> rxq -> heap */
 static struct net_rxq_ent g_net_rxq[NET_RXQ_N];
 static uint32_t g_net_rxq_head, g_net_rxq_tail;
+static volatile int g_net_ready;   /* set once lwIP is initialised (PIT may fire earlier) */
 static uint8_t  g_net_rx_stage[NET_RXQ_FRAME];      /* drainer holds g_net_lock */
 static uint32_t g_net_timer_pending;
 
@@ -247,10 +248,30 @@ static void net_drain_locked(void) {
     }
 }
 
-/* The only correct way to release g_net_lock: drain, THEN unlock. */
+/* DDR-1239 A2: empty the queue of received frames if nobody is in lwIP. Called
+ * with interrupts off, from the network interrupt and after a release. It never
+ * waits for the lock: whoever holds it looks at the queue again after releasing it
+ * (D2), so a frame that comes in the meantime is not left for the tick. The fence
+ * keeps that look behind the release. */
+#define NET_KICK_ROUNDS 4
+static void net_rx_kick(void) {
+    for (int round = 0; round < NET_KICK_ROUNDS; round++) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&g_net_rxq_head, __ATOMIC_RELAXED) ==
+                __atomic_load_n(&g_net_rxq_tail, __ATOMIC_RELAXED) ||
+            !spin_trylock(&g_net_lock))
+            return;
+        net_drain_locked();
+        spin_unlock(&g_net_lock);
+    }
+}
+
+/* The only correct way to release g_net_lock: drain, THEN unlock, then look again. */
 static void net_unlock(uint64_t fl) {
     net_drain_locked();
-    spin_unlock_irqrestore(&g_net_lock, fl);
+    spin_unlock(&g_net_lock);
+    net_rx_kick();
+    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
 }
 
 /* DDR-988 sec.9: synchronous injection, for kernel self-tests that are NOT
@@ -286,10 +307,13 @@ static void net_timeouts_locked(void) {
     net_unlock(fl);
 }
 
-/* DDR-988 sec.3: the RX interrupt no longer enters lwIP at all. It queues the
- * frame; the next cpu to release g_net_lock injects it. */
+/* DDR-988 sec.3: the RX interrupt never WAITS for lwIP. It queues the frame. Then,
+ * since DDR-1239 A2, it empties the queue itself if the lock is free; if not, the
+ * holder does. */
 static void pradyos_netif_rx_isr(const uint8_t *frame, uint32_t len) {
     net_rxq_push(frame, len);
+    if (g_net_ready)
+        net_rx_kick();                           /* DDR-1239 A2 */
 }
 
 static void pradyos_netif_rx(const uint8_t *frame, uint32_t len) {
@@ -515,7 +539,6 @@ static void net_fuzz_test(void) {
     kputs("PRADYOS_NET_FUZZ_OK\r\n");
 }
 
-static volatile int g_net_ready;   /* set once lwIP is initialised (PIT may fire earlier) */
 
 /* ---- DDR-1141: DHCP lease + DNS resolution ---------------------------------
  * Addresses cross this file as uint32 with the first octet in the MOST
@@ -1003,6 +1026,7 @@ void net_poll_tick(void) {
     if (spin_trylock(&g_net_lock)) {
         net_drain_locked();
         spin_unlock(&g_net_lock);
+        net_rx_kick();                     /* DDR-1239 A2 */
     } else {
         NET_CNT_INC(g_net_tick_skipped);   /* deferred, not lost (R17 denominator) */
     }

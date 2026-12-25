@@ -359,9 +359,17 @@ def main():
         w.send_ip(ipv4(IP, LEASE, 1, icmp_echo(0x200, i, b"burst" * 40)))
     alive = w.ping(0x300, 1, 56)
     burst = sum(1 for p in w.rx if p[0] == "pong" and p[1] == 0x200)
-    w.say("WIRE_W7 alive=%d" % alive)
+    w.say("WIRE_W7 alive=%d burst=%d" % (alive, burst))
+    times = []
+    for i in range(20):                      # one at a time, on a quiet wire
+        t = time.monotonic()
+        ok = w.ping(0x400, i, 56, 1)
+        times.append(time.monotonic() - t if ok else 9)
+        time.sleep(0.037)                    # not in step with the guest's clock
+    quick = sum(1 for t in times if t < 0.030)
+    w.say("WIRE_W8 prompt=%d" % (quick >= 15))
+    w.say("wire peer: %d of 20 pings within 30 ms, slowest %d ms" % (quick, max(times) * 1000))
     w.say("WIRE_SUM bad=%d" % w.badsum)
-    w.say("wire peer: %d of 64 pings of the burst answered" % burst)
     open(os.path.join(w.dir, "done"), "w").close()
     while True:                              # keep answering until we are stopped
         w.poll(1)
