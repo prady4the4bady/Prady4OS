@@ -1,0 +1,148 @@
+# DDR-1240 — Stateful firewall and traffic shaping (C3.4)
+
+Status: design (before code). QEMU (TCG) only, not verified on real hardware.
+
+## 0. Scope
+
+C3.4 is "general stateful firewall and traffic shaping (beyond egress allowlist)", exit gate "firewall gate (name TBD)". It needs C4.2. Its needed parts are built (DDR-1239 P1 to P3). TLS, which waits for the operator, plays no part in it.
+
+| Phase | What | Gate |
+|---|---|---|
+| P1 | rules for both directions, for IPv4 and IPv6 | `smoke-firewall` |
+| P2 | traffic shaping | more arms there |
+
+## 1. What exists (on `dacdd018`)
+
+[Certain] from the code:
+
+- The allowlist decides which destination a **program** may connect to. It does not look at packets, and nothing at all decides about packets that come in.
+- From outside one TCP port is open on every address: 8007, the kernel's echo server for the tests. Programs cannot listen.
+- A TCP segment that belongs to no connection is answered with a reset, and a UDP packet to a closed port with an ICMP error. Both tell a scanner that a machine is there.
+- The hooks lwIP offers for a filter run before it has checked the header, and before fragments are joined. A filter there must check every length itself.
+
+## 2. P1: the rules
+
+### 2.1 One rule
+
+`struct fw_rule` (40 bytes, the same in the kernel and in programs):
+
+| Field | Meaning |
+|---|---|
+| `dir` | 1 = connections others open to us, 2 = connections we open |
+| `action` | 1 = allow, 2 = drop |
+| `proto` | 0 any, 1 ping, 6 TCP, 17 UDP |
+| `prefix`, `addr` | the other side, as 16 bytes and 0 to 128 bits. IPv4 is `::ffff:a.b.c.d`, so `10.0.0.0/8` has 104 bits. 0 bits is everybody, on both |
+| `port_lo`, `port_hi` | the port of the **service**: ours for `dir` 1, theirs for `dir` 2. Not used for ping |
+| `rate` | P2, must be 0 until then |
+| `hits` | filled in by the kernel |
+
+Up to 32 rules in order, the first that fits decides. If none fits: a connection to us is dropped, one we open is allowed.
+
+At boot the list is: ping to us allowed, TCP 8007 to us allowed. So every gate sees what it saw before, and what is open is written down in a list that can be read and changed.
+
+### 2.2 What "stateful" means here
+
+The kernel is a host, not a router. The TCP stack already knows every connection, with its sequence numbers. A second table beside it could only disagree with the first and be filled up by an attacker. So the filter asks the stack:
+
+| TCP segment | Judged by |
+|---|---|
+| its local port has a listener, and it is a first SYN or belongs to a connection | the rules for `dir` 1 |
+| belongs to a connection we opened | the rules for `dir` 2 |
+| first SYN to a port without a listener | dropped if a `dir` 1 rule says so; else the stack answers with a reset, as before |
+| anything else | dropped |
+
+**Every segment is judged, not only the first.** A new rule therefore also ends the connections that are open.
+
+UDP has no connections. The filter remembers what was sent: 16 entries of own port, other address and other port, for 30 s, the oldest one makes room. A UDP packet to us passes if it is an answer to one of them, or if a `dir` 1 rule allows it and somebody listens. A UDP packet to nobody is dropped without an answer.
+
+### 2.3 What no rule can touch
+
+ARP, DHCP between ports 67 and 68, IPv6 neighbour and router messages, "packet too big", and multicast group messages. Without them there is no network, or a machine that is connected wrongly without a sign of it. lwIP checks each of them as before. An answer to something that was let in (a pong, a reset) goes out without a question too.
+
+All other ICMP messages, and all other protocols, are dropped. lwIP does nothing with them but answer.
+
+### 2.4 Hard edges
+
+1. **Fragments.** The first one must hold the whole header of TCP, UDP or ICMP, else it is dropped. Later ones pass: lwIP throws overlapping ones away, so they cannot change what was judged, and without the first they never become a packet.
+2. **IPv6 extension headers.** Only a fragment header directly after the IPv6 header is accepted. Others are dropped, except hop-by-hop options before an ICMPv6 group message.
+3. **A packet from the wire with one of our own addresses as its sender**, or with a loopback address, is dropped. Packets the machine sends to itself never reach the filter.
+4. **Replacing the list is one step.** It is checked completely, then exchanged under the network lock. A wrong rule leaves the old list in place.
+5. **Drops are counted, not audited.** Otherwise anybody on the network could fill the audit log.
+
+### 2.5 For programs
+
+`SYS_FIREWALL(op, rules, n)`, number 156:
+
+| `op` | Does | Returns |
+|---|---|---|
+| 1 | replace the list by `n` rules (0 to 32) | 0, `-EINVAL`, `-EFAULT` |
+| 2 | copy the list with its counters out, at most `n` | the number of rules |
+| 3 | copy two counters out: dropped coming in, dropped going out | 0 |
+
+For the operator's own programs only (`is_sovereign`), everybody else gets `-EPERM`. As with the sockets, a program in its own network namespace gets it too. Each replacement and each refused one is one audit record: `ACTION_FIREWALL` 21, number of rules, `AR_FW_SET` 32 or `AR_CAP_DENIED`.
+
+**A connect that a rule forbids** is refused at once: `-EPERM`, audited with `AR_FW_BLOCKED` 33. The question comes last, after privacy mode, namespace, access profile, `CAP_NET` and allowlist. So the firewall can only take away, never give. It holds for the operator's programs too: they can change the rule, not ignore it. Name lookups ask the same for UDP port 53 of the name server.
+
+### 2.6 The configuration file
+
+`aether.cfg` gets `fw=` lines, one rule each:
+
+    fw=in allow tcp 10.0.0.0/8 8007
+    fw=in allow ping any
+    fw=out drop any [2001:db8::]/32
+
+Direction, action, protocol (`any`, `ping`, `tcp`, `udp`), address with an optional `/bits` or `any`, and a port, a range `a-b`, or nothing for all. If there is at least one such line, the lines are the whole list. **If one of them cannot be read, the daemon installs "drop everything" in both directions and says so.** Leaving out one line quietly could leave something open that its author believes closed.
+
+## 3. Gate `smoke-firewall`
+
+One boot with the peer from DDR-1239, `QEMU_PROBES=fw`. `user/fwtest.c` changes the rules and calls the peer; the peer then tries, and answers when it is done. So each arm is seen from outside.
+
+| Arm | Rules | Required |
+|---|---|---|
+| F1 | as at boot | SYN to 8007 answered, to a closed port reset; a stray ACK, UDP to a closed port and an unknown protocol unanswered; ping answered: `open=1 rst=1 stray=0 udp=0 proto=0 ping=1` |
+| F2 | allow TCP 8007 from 10.88.0.9/32, drop it from 10.88.0.0/24, allow everything | `nine=1 other=0 ping=1 six=1` |
+| F3 | none | a connection opened before gets no more answers, a new one neither: `cut=1 open=0 ping=0` |
+| F4 | drop out TCP to 2001:db8:88::1/128 ports 7778 to 7780 | connect to 7777 and 7781 works, to 7778 and 7780 gives `-EPERM`, IPv4 7778 works, the peer sees no segment to the forbidden ones |
+| F5 | as F4, after 7777 is added to it | the open connection to 7777 sends nothing more: `cutout=1` |
+| F6 | as at boot | ping in two fragments answered, a SYN whose header is split unanswered, an unknown extension header unanswered, own address as sender unanswered: `whole=1 tiny=0 ext=0 self=0` |
+| F7 | wrong lists, wrong callers | `dir` 3, 129 bits, an upside-down port range, 33 rules and a rate give `-EINVAL`; a plain program gets `-EPERM`; the list is as before |
+| F8 | – | the counters of the rules in F2 and the two drop counters have moved |
+| F9 | `fw=` lines, in `smoke-aether-sfsroot` | the daemon installs them |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| FW1 | no rule fits a connection to us: allowed | F3 |
+| FW2 | a segment that belongs to nothing passes | F1 |
+| FW3 | the number of bits is not used, every address fits | F2 |
+| FW4 | the last rule that fits decides | F2 |
+| FW5 | segments of a connection others opened are not judged | F3 (`cut`) |
+| FW6 | packets that go out are not judged | F5 |
+| FW7 | the connect does not ask | F4 |
+| FW8 | the first fragment may be shorter than the header | F6 (`tiny`) |
+| FW9 | the check of the sender's address is skipped | F6 (`self`) |
+| FW10 | a wrong rule does not stop the exchange | F7 |
+| FW11 | anybody may change the rules | F7 |
+| FW12 | UDP answers from anywhere pass | see 3.1 |
+
+### 3.1 The UDP arm
+
+lwIP's name lookup compares the sender itself, so a wrong answer that gets past the filter changes nothing that a program sees. The counter does show it: before the right answer the peer sends one from another port, and F8 requires that it was dropped.
+
+## 4. P2: traffic shaping (outline, detailed before its code)
+
+`rate` in an "allow" rule limits what goes out through it, in bytes per second. What is over the limit waits in a queue of bounded length and goes out with the timer. Decided with the numbers from P1.
+
+## 5. Limits
+
+- The filter sits on the one network card. A second card would need its own `dir`.
+- The rules are the same for all programs. What one program may do is the allowlist, the namespace and the access profile.
+- No rules for time of day, no logging of single packets, no address translation: the machine is not a router.
+- A dropped connection shows a scanner that something is there, because a closed port answers with a reset. Dropping both would hide it, and would also take the quick "nobody here" from everybody else.
+
+## 6. Stop-list check
+
+- **Keys, secrets, trust roots:** none.
+- **Capability model:** the firewall only refuses. Who may change it is who may change the allowlist today. Nobody can do anything they could not do before.
+- **Gates:** one is added, `smoke-aether-sfsroot` gets one more required line, none is loosened.
+- **Workflow, branch protection, boot loaders, KASLR:** no change.
+- **Scope and order:** the next open line of the checklist whose needs are built. C4.2 is not finished (TLS), and C3.4 uses nothing of what is missing.
