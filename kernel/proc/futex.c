@@ -169,14 +169,16 @@ static long fx_wait(struct tcb *t, uint64_t uaddr, uint32_t val, int priv,
     return ret;
 }
 
-void futex_kick(struct tcb *t) {
+int futex_kick(struct tcb *t) {
     spinlock_t *lk = __atomic_load_n(&t->fx_lock, __ATOMIC_SEQ_CST);
     if (!lk)
-        return;
+        return 0;
+    int here = 0;
     uint64_t fl = spin_lock_irqsave(lk);
     if (__atomic_load_n(&t->fx_lock, __ATOMIC_SEQ_CST) == lk)
-        sched_unblock(t);              /* its loop sees the signal and leaves */
+        here = sched_unblock(t);       /* its loop sees the signal and leaves */
     spin_unlock_irqrestore(lk, fl);
+    return here;
 }
 
 struct fx_timespec { int64_t tv_sec, tv_nsec; };

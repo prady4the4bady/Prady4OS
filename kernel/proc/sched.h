@@ -338,6 +338,8 @@ struct tcb {
      * count when this thread first joined it. Initialised in sched_create_state. */
     uint32_t   blk_wait_tkt;
     uint32_t   blk_wait_g0;
+    /* DDR-1238: counted in g_ended_n. Initialised in sched_create_state. */
+    uint32_t   ended;
 #if LOCKDEP
     /* DDR-1209 D3: the spinlocks this thread holds, checking build only. Last,
      * so no offset above it moves; initialised in sched_create_state. */
@@ -394,6 +396,9 @@ int  psi_read(long res, long cpu);
 extern volatile uint32_t g_nohz;
 int  sched_iso_set(int cpu, int on);
 uint64_t sched_nohz_stat(int cpu, int which);   /* 1 stops, 2 refused, 3 found work */
+uint64_t sched_charged(int cpu);                /* A11 I24: cycles charged to its pinned threads */
+int  sched_lost(void);                          /* A12 I35: SYS_SCHED_CPU op 10 */
+long sched_cur_test(void);                      /* A13 I43: SYS_SCHED_CPU op 14 */
 int  sched_setsched_self(uint32_t policy, uint32_t prio, uint64_t runtime_ns,
                          uint64_t period_ns);   /* A5 D5: -EBUSY on admission */
 /* S3: kernel-only grant of RES_SCHED with `rights`. -EPERM for an agent. */
@@ -459,6 +464,10 @@ void        sched_fork_snap_take(struct tcb *t);
 /* Unlink a never-run / reaped thread from the ready ring and free its kstack,
  * cap table, open files, and TCB. Not for the currently running thread. */
 void        sched_destroy(struct tcb *t);
+/* DDR-1238: sleep while too many ended threads wait to be freed. For a system call
+ * that starts a thread or a process, before it takes a lock or memory. */
+void        sched_start_wait(void);
+long        sched_ended_op(int op, long v);  /* SYS_SCHED_CPU operations 11 to 13 */
 int         sched_rq_walk_ok(void);   /* DDR-996 §5 arm B: runqueue links sane? */
 /* DDR-989 §4: vruntime + pick-count for the running thread and the queue head. */
 void        sched_vr_sample(uint32_t *cur_pid, uint64_t *cur_vr, uint32_t *cur_pk,
@@ -505,7 +514,8 @@ void        sched_steal_counts(uint64_t *local, uint64_t *remote);
  * accounting. Probe-gated; never called on a default boot. */
 void        sched_trace_dump(void);
 
-void        sched_unblock(struct tcb *t);                       /* mark a blocked thread ready */
+int         sched_unblock(struct tcb *t);   /* mark a blocked thread ready; 1 = it waits for this CPU (A11) */
+void        sched_oneshot_preempt(void);    /* DDR-1188 A11: from the timer vector */
 struct tcb *sched_find_pid(uint32_t pid);                       /* DDR-837: live thread by pid, or NULL */
 
 /* DDR-1159 (Fix 3): find a live USER thread by pid and act on it ENTIRELY under
@@ -537,4 +547,7 @@ void        sched_set_init_pid(uint32_t pid);                   /* 5d: designate
  * from kmain top via percpu_init_early). Every existing site — reads and the
  * scheduler's writes — resolves per-CPU unchanged. */
 #include "percpu.h"
-#define current_thread (this_cpu()->current)
+/* DDR-1188 A13: in one instruction. With the address of the record first and the thread
+ * second, a kernel thread that is moved to another CPU in between reads the thread of the
+ * CPU it left. percpu.c asserts the 8. */
+#define current_thread (*(struct tcb *volatile __seg_gs *)8)
