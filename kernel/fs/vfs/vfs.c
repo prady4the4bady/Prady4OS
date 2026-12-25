@@ -1241,7 +1241,8 @@ int vfs_link(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     return r;
 }
 
-int vfs_readdir(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {
+int vfs_readdir(cap_t cap, int mnt, const char *path, int index,
+                char name[static VFS_NAME_MAX + 1], uint32_t *size) {
     char *b;
     int r = vfs_route(&mnt, &path, &b);
     if (r == 0) r = readdir_r(cap, mnt, path, index, name, size);
