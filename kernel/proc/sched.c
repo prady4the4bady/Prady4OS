@@ -1372,10 +1372,16 @@ static void schedule(void);        /* fwd decl: thread_trampoline schedules on e
 static void thread_trampoline(void) {
     /* rq-2: a brand-new thread has no resumed schedule() frame, so IT performs
      * the finish_task_switch — releasing the thread this CPU just switched away
-     * from (its stack is saved; context_switch has left it). The crafted initial
-     * RFLAGS already restored IF via context_switch's popfq. (Before rq-2 this
-     * released g_sched_lock, which the switch no longer holds.) */
+     * from (its stack is saved; context_switch has left it). (Before rq-2 this
+     * released g_sched_lock, which the switch no longer holds.)
+     *
+     * DDR-1188 A12: the crafted first frame has interrupts OFF. An interrupt
+     * taken before finish_task_switch may switch again; that overwrites
+     * pc->prev, and the thread named there is never released. A user thread
+     * keeps them off until its first iretq (I28, I29). */
     finish_task_switch();
+    if (!current_thread->is_user)
+        __asm__ volatile("sti" ::: "memory");
     current_thread->entry(current_thread->arg);
     /* cap-2b D3: cooperative exit. A returning kernel thread marks itself DONE
      * and schedules away — DONE is unpickable so it never runs again. The old
@@ -1838,7 +1844,8 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     memcpy(t->fpu_state, fpu_init_template, sizeof t->fpu_state);  /* 5d: clean FPU */
 
     /* Seed the stack with a context_switch frame whose RET enters the
-     * trampoline, with RFLAGS = IF set so the thread runs interruptible. */
+     * trampoline, with interrupts off: the trampoline has the switch to finish
+     * first and turns them on itself (DDR-1188 A12). */
     uint64_t *sp = (uint64_t *)(uintptr_t)(base + STACK_SIZE);
     *--sp = (uint64_t)(uintptr_t)thread_trampoline;  /* return address */
     *--sp = 0;            /* rbx */
@@ -1847,7 +1854,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     *--sp = 0;            /* r13 */
     *--sp = 0;            /* r14 */
     *--sp = 0;            /* r15 */
-    *--sp = 0x202;        /* rflags: IF | reserved bit 1 */
+    *--sp = 0x002;        /* rflags: IF clear, reserved bit 1 */
     t->rsp = (uint64_t)(uintptr_t)sp;
 
     /* Insert into the ring after the current thread — topology, under the
@@ -2727,7 +2734,7 @@ static void schedule_locked(uint64_t fl) {
      * one sentence: next->rsp did not point at the frame context_switch saved.
      * Two independent slots held values from elsewhere on that stack --
      * RFLAGS = 0x2702 (TF|IF|DF, IOPL 2), which NEITHER legitimate writer can
-     * produce (sched_create seeds the constant 0x202; pushfq captures a kernel
+     * produce (sched_create seeds the constant 0x002; pushfq captures a kernel
      * thread's live flags, which have no TF, no DF and IOPL 0), and R15 holding
      * a finish_task_switch return address where a real frame holds the address
      * after the kernel's only `call context_switch`.
@@ -2764,7 +2771,7 @@ static void schedule_locked(uint64_t fl) {
      * never set; kernel threads run at IOPL 0 and nothing writes RFLAGS.IOPL.
      * The arithmetic flags and IF are deliberately NOT masked -- pushfq captures
      * whatever the outgoing thread's last arithmetic left, and IF varies, so
-     * requiring 0x202 exactly would fire constantly.
+     * requiring one exact value would fire constantly.
      *
      * DDR-1115 ADDED TWO ARCHITECTURAL CLAUSES BESIDE THAT MASK, and the mask
      * is KEPT rather than replaced. The instrument fired for the first time on
@@ -2823,7 +2830,7 @@ static void schedule_locked(uint64_t fl) {
              *
              * (b) bit 1 is architecturally RESERVED-ONE on x86_64 and (c) bits
              *     22..63 are RESERVED-ZERO, so pushfq stores them set and clear
-             *     respectively, and sched_create's 0x202 seed satisfies both.
+             *     respectively, and sched_create's 0x002 seed satisfies both.
              *     These ask the strictly stronger question -- "could ANY pushfq
              *     on this ISA have produced this word" -- so they cannot fire on
              *     a legitimate slot, which is what makes them free to add on a

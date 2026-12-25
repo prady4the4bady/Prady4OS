@@ -1000,14 +1000,15 @@ Design, written before the kernel change. It repairs a defect that A11 (#251) ma
 1. `sched_create_state` gives a new thread a first frame with interrupts on (RFLAGS `0x202`).
 2. `schedule_locked` stores the thread it leaves in `pc->prev` and calls `context_switch`, which restores the new thread's flags first. Only after that does `thread_trampoline` call `finish_task_switch`. That takes `pc->prev` and marks the thread as off the CPU (`on_cpu = -1`).
 3. A system call runs with interrupts off, and so does the switch. A one-shot whose deadline passes while a thread blocks is therefore taken exactly between those two steps, when the next thread is a new one.
-4. Since A11 that one-shot may switch at once (`sched_oneshot_preempt`). The second switch overwrites `pc->prev` with the new thread, and nobody marks the first one as off the CPU any more.
+4. Since A11 that one-shot may switch at once (`sched_oneshot_preempt`). The second switch overwrites `pc->prev` with the new thread, and nobody marks the first one as off the CPU any more. A11's guard for a CPU inside a switch (`g_in_switch`) covers only the wait for the next thread, not these first instructions.
 5. Every later pick of the lost thread waits 4,096 spins and puts it back. The picker takes the smallest `dbg_vruntime`, so on one CPU it picks the same thread again each time, and other ordinary threads get next to nothing. If the lost thread is a zombie, whoever collects it waits without a limit (`switch_wait_offcpu`).
 
 Before A11 only the tick could switch there, and only while a real-time thread waited (A4): a new thread's slice is 2 ticks, so its first tick never ends it. A resumed thread is not affected, because it runs `finish_task_switch` with interrupts still off.
 
 **I27. Reproduced** on `dev/phase1` `5433ecbe`, local boots with four CPUs:
-- The arm of I31 hangs (`live=0`).
-- With a counter in `schedule_locked`, 12 to 30 of the arm's 1,500 thread starts lost the thread that ran before them (six runs).
+- The arm of I31 hangs: `live=0`, after 552 thread starts.
+- A test kernel that counts the lost threads and repairs them: 15 to 38 of 1,500 thread starts lost the thread that ran before them (eight runs). None was lost before the arm began.
+- In one of those runs it also recorded the names: 16 of 29 were `reaper`, the kernel thread that collects finished threads, and 13 were `SURFTEST.ELF`, a program that polls with `yield`. Both are nearly always ready, so they are the ones that run just before a new thread.
 
 **I28. Three more holes in the same few instructions,** found by reading the code. No failure is known from any of them.
 - `finish_task_switch` reads this CPU's record and then `pc->prev` in it. If the thread is moved to another CPU between the two, it marks a thread as off the CPU that may still be on it.
@@ -1030,7 +1031,7 @@ This closes I26 and all of I28.
 | Mutant | Change | Red on |
 |---|---|---|
 | FR1 | the first frame has interrupts on (the kernel before I29) | C5 `live=0` |
-| FR2 | a new kernel thread keeps interrupts off | not known yet: a kernel thread that computes for long would then keep its CPU without a tick. The code commit names the arm that shows it |
+| FR2 | a new kernel thread keeps interrupts off | C5 `SCHED FAIL: C5 create`, after `RCU FAIL: synchronize_rcu with IF clear`: the reaper cannot free finished threads any more |
 
 **I32. Not gated:** the holes of I28. The first two need a move to another CPU between two given instructions. The third cannot happen in QEMU: its translator does not end a block at `swapgs` (`target/i386/tcg/translate.c`, 8.2.2), so no interrupt is taken before the `iretq`. A kernel that turned interrupts on for every new thread right after `finish_task_switch` would therefore pass every gate.
 

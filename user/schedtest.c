@@ -17,6 +17,7 @@
  * H (C8, C8b; with user/schedagt.c), N (C14), P (C16, DDR-1193 D1).
  * C1.5 P4 arms (DDR-1188 Amendment 5): I (C9), J (C10), Q (C17).
  * C1.5 P5 arms (DDR-1188 Amendment 6): K (C11), K0 (C11b), O (C15).
+ * Amendment 11: C3, C4. Amendment 12: C5.
  *
  * `[sched]` lines are data; the PRADYOS_SCHED_* lines are the sentinels, each
  * emitted by one write (DDR-1182 §3.1). QEMU (TCG) only; not verified on real
@@ -895,6 +896,97 @@ static void arm_c4(void) {
         (long)(s->done == 3 && s->pinned == 3 && s->setok == 2 && s->second == s->rounds));
 }
 
+/* ---- arm C5 (Amendment 12): one-shots at the first instructions of new threads ----
+ * On CPU 2 a parent starts a thread and waits for its end, C5_ROUNDS times.
+ * Meanwhile four threads there sleep 1 ms at a time. A system call runs with
+ * interrupts off, and so does the switch: a one-shot that fires after the
+ * parent's wait began comes in at the new thread's first chance. Its sleeper
+ * then runs, and the parent and the sleepers must all still be there at the end.
+ * Threads spin on the other CPUs, because an idle CPU would take the new thread.
+ * With fewer than C5_MIN rounds, or one-shots that woke a sleeper, the arm would
+ * have tested nothing. */
+#define C5_ROUNDS   1000
+#define C5_LIMIT    20                 /* s: a slow machine ends the rounds here */
+#define C5_SLEEPERS 4
+#define C5_NS       (1 * MS)
+#define C5_MIN      300
+
+struct c5_state {
+    volatile long pinned, ready, stop, done, rounds, sleeps;
+    volatile int  tid;             /* cleared, and woken, at the new thread's end */
+};
+
+__attribute__((noreturn, force_align_arg_pointer)) static void c5_spinner(long arg) {
+    struct c5_state *s = (struct c5_state *)(arg & ~3L);
+    __atomic_add_fetch(&s->pinned, pin(arg & 3), __ATOMIC_ACQ_REL);
+    __atomic_add_fetch(&s->ready, 1, __ATOMIC_ACQ_REL);
+    while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE))
+        __asm__ volatile("pause");
+    __atomic_add_fetch(&s->done, 1, __ATOMIC_ACQ_REL);
+    texit();
+}
+
+__attribute__((noreturn, force_align_arg_pointer)) static void c5_sleeper(long arg) {
+    struct c5_state *s = (struct c5_state *)arg;
+    __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
+    __atomic_add_fetch(&s->ready, 1, __ATOMIC_ACQ_REL);
+    while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE)) {
+        struct ts req = { 0, (long)C5_NS };
+        nsi(SYS_NANOSLEEP, (long)&req, 0, 0);
+        __atomic_add_fetch(&s->sleeps, 1, __ATOMIC_ACQ_REL);
+    }
+    __atomic_add_fetch(&s->done, 1, __ATOMIC_ACQ_REL);
+    texit();
+}
+
+__attribute__((noreturn, force_align_arg_pointer)) static void c5_new(long arg) {
+    (void)arg;
+    texit();
+}
+
+__attribute__((noreturn, force_align_arg_pointer)) static void c5_parent(long arg) {
+    struct c5_state *s = (struct c5_state *)arg;
+    long stk = nsi6(SYS_MMAP, 0, STK, PROT_READ | PROT_WRITE,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (stk < 0) fail("C5 mmap");
+    __atomic_add_fetch(&s->pinned, pin(C_CPU), __ATOMIC_ACQ_REL);
+    uint64_t t0 = mono();
+    for (long i = 0; i < C5_ROUNDS && mono() - t0 < C5_LIMIT * 1000 * MS; i++) {
+        s->tid = 1;
+        if (nsi6(SYS_THREAD_CREATE, (long)c5_new, stk + STK, 0, 0, (long)&s->tid, 0) < 0)
+            fail("C5 create");
+        while (__atomic_load_n(&s->tid, __ATOMIC_ACQUIRE))
+            nsi6(SYS_FUTEX, (long)&s->tid, FX_WAIT, 1, 0, 0, 0);
+        s->rounds = i + 1;
+    }
+    __atomic_add_fetch(&s->done, 1, __ATOMIC_ACQ_REL);
+    texit();
+}
+
+static void arm_c5(void) {
+    struct c5_state *s = page();
+    long mp = pin(0);
+    spawn(c5_spinner, (long)s | 1);
+    spawn(c5_spinner, (long)s | 3);
+    for (int i = 0; i < C5_SLEEPERS; i++)
+        spawn(c5_sleeper, (long)s);
+    if (!await_eq(&s->ready, 2 + C5_SLEEPERS, 10)) fail("C5 ready");
+    long w0 = nsi(SYS_SCHED_CPU, 7, C_CPU, 4);
+    uint64_t t0 = mono();
+    spawn(c5_parent, (long)s);
+    long live = await_eq(&s->done, 1, 2 * C5_LIMIT);
+    long w1 = nsi(SYS_SCHED_CPU, 7, C_CPU, 4);
+    uint64_t t1 = mono();
+    __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
+    live = live && await_eq(&s->done, 3 + C5_SLEEPERS, 10);
+    nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
+    say("[sched] C5 rounds=%d shots=%d sleeps=%d ms=%d done=%d pinned=%d\n",
+        s->rounds, w1 - w0, s->sleeps, (long)((t1 - t0) / MS), s->done, s->pinned + mp);
+    say("PRADYOS_SCHED_C5 live=%d ran_ok=%d pin_ok=%d\n", live,
+        (long)(s->rounds >= C5_MIN && w1 - w0 >= C5_MIN),
+        (long)(s->pinned == 3 + C5_SLEEPERS && mp));
+}
+
 /* ---- arm H: RES_SCHED (K1) ---- */
 static long find_pid(const char *name) {
     struct { uint32_t pid, ppid, state, flags; char name[16];
@@ -1427,6 +1519,7 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     arms_p3();
     arm_c3();     /* after the boot's own disk self-tests, which load CPUs */
     arm_c4();
+    arm_c5();
     arms_p4();
     arms_p5();
     arms_p6();
