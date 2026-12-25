@@ -478,3 +478,89 @@ Today all boots are red, because no stick is driven.
 - If a reset recovery does not help, the port is not reset as a last resort.
 - Time spent waiting for a USB disk does not show in `SYS_PSI`. The same is true for NVMe and AHCI.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 15. Amendment 5: P6, files on a USB stick
+
+### 15.1 What there is
+
+A stick has a number from 8 to 11 (S1), and no program can read its files. The FAT32 driver is repaired (DDR-1236). Four names lead to mounted volumes: `/fat`, `/sfs`, `/ext4` and `/persist` (DDR-1213 P4). The kernel can read an MBR, but no GPT.
+
+### 15.2 Decisions
+
+**U1. Names.** `/usb0` to `/usb3`, the same numbers as in the disk list (S2). They work like the other four: for a sovereign thread whose root is the system's root. A process in a view (DDR-1225 P3) does not get them, whatever its view hides. It can be given a view that has its root on a stick.
+
+**U2. At first use.** Nothing looks at a stick's contents when the system starts. The thread whose path first leads to `/usb<n>` looks for the volume and mounts it. So a damaged or hostile stick does nothing by just being there, and a stick that does not answer holds up only the thread that asked. A sleeping lock for each stick makes sure that it is mounted once. The mount then stays until the end of the boot. If there is no volume, the path does not exist (-ENOENT), and the next path tries again.
+
+**U3. Which volume.** In this order, and the first one that the FAT32 driver accepts is taken:
+
+1. the entries of the MBR with type 0x0B or 0x0C;
+2. if an entry of the MBR has type 0xEE: the entries of the GPT with the type "basic data", which is what the usual tools give a stick;
+3. the whole disk.
+
+The table goes first, because a partitioned stick may still have the boot sector of an older volume in its first bytes. Only the FAT32 driver is asked. A GPT counts only if the header and the list of entries have the right checksum and everything lies on the disk. The second copy of the GPT at the end of the disk is not used.
+
+**U4. Read only.** This is the safe choice: a stick is often somebody's only copy, and without hot plug nobody tells the system before it is pulled out. Every call that would change something gets -EROFS. That is checked where a path is resolved, before the file system sees the call. The device that the driver gets refuses writes as well.
+
+**U5. No programs.** A file on a stick cannot be started or mapped as executable (-EACCES).
+
+**U6. Places in the mount table.** Four more, and stick n always uses place 6 + n. The other mounts use only the first six. So the search for a free place does not change, and no number moves.
+
+**U7. Nobody else waits.** A thread that reads holds the lock of its mount until the stick has answered, in the worst case for 105 s (S10). Two parts of the kernel visit all mounts, one after the other: the thread that writes back changed pages, and `sync`. They pass over a read-only mount, which has nothing to write back.
+
+**U8. Pulled out, or lost (S10).** A read that needs the stick is -EIO at once. What is in the page cache can still be read. The mount stays.
+
+**U9. Large sticks.** At a mount the FAT32 driver reads the whole FAT to count the free clusters. Only a driver that writes needs the number. For a read-only device it does not do that: a stick of 64 GB would cost 8 MB of reading, and one bad sector in the FAT would make all files unreachable. `struct blk_device` gets a flag for read only.
+
+**U10. What it says.** At the mount, `[usb] /usb<n>: FAT32 start=<sector> sectors=<n> from=<mbr|gpt|disk>`. If there is none, `[usb] /usb<n>: no FAT32 volume`.
+
+### 15.3 Gate `smoke-usbfat`
+
+On the build host, `tools/ci/usb_vol_test.c`, with the sanitizers:
+
+| Arm | What | Required |
+|---|---|---|
+| T1 | MBR and GPT with one field wrong at a time: signature, each checksum, position, number and size of the entries, an entry that ends past the disk, an empty one, one that ends before it starts | not used; the right one is used |
+| T2 | one million tables with random changes, half of them with the checksums made right again | no access outside a buffer, and every volume lies on its disk |
+
+Boots, with a program that is started by the probe name `usbfat`. Each stick has a list of its files with their sizes and checksums, made by the script that made the image:
+
+| Arm | What | Required |
+|---|---|---|
+| Y1 | four of QEMU's sticks: (0) MBR, the FAT32 volume in the second entry, and the boot sector of an older volume in the first bytes; (1) GPT, the volume in the third entry, after a Linux partition and a boot partition with FAT32; (2) the whole disk; (3) no FAT32. Names up to 255 characters, some beyond ASCII, directories in directories, files up to 200 KB | the first three: the same names, sizes and sums as in their lists; the fourth: -ENOENT |
+| Y2 | on (0): open for writing, create, truncate, delete, rename, link, change the mode, rename to and from `/sfs` | -EROFS each; opening an existing file for reading with `O_CREAT` works; the images are the same, byte for byte, after the boot |
+| Y3 | start a program from a stick, map one as executable, make a mapping executable | -EACCES each |
+| Y4 | four threads use a stick for the first time at the same moment | one line from U10, and it comes after the program has started |
+| Y5 | a process in a view that hides nothing; one with its root on `/usb0` | the first gets -ENOENT for `/usb0`; the second sees the stick's files as its root and nothing else |
+| Y6 | five images: GPT with a wrong header checksum, with a wrong checksum of the entries, an MBR entry that ends past the disk, a volume that is larger than its partition, only zeros | -ENOENT each, and the system goes on |
+| Y7 | a scripted stick that stops answering inside a file, while one thread reads that file. The program writes to `/sfs` and calls `sync` | `sync` returns within 5 s; the reader gets -EIO in the end |
+| Y8 | a stick is pulled out after its first file has been read | that file can be read again; another one is -EIO |
+| Y9 | a scripted stick with one unreadable sector in the FAT, for clusters that no file uses | all files can be read |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| UF1 | the whole disk goes before the tables | Y1 (0) |
+| UF2 | the checksums of the GPT are not compared | T1, Y6 |
+| UF3 | an entry may end past the disk | T1, T2 |
+| UF4 | the path check does not refuse writes | Y2 |
+| UF5 | programs may be started from a stick | Y3 |
+| UF6 | write-back and `sync` do not pass over a read-only mount | Y7 |
+| UF7 | sticks are mounted when the system starts | Y4 |
+| UF8 | no lock at the first use | Y4 |
+| UF9 | a view gets the names | Y5 |
+| UF10 | the free clusters are counted | Y9 |
+| UF11 | every type of GPT entry is taken | Y1 (1) |
+| UF12 | a file on a stick can be mapped as executable | Y3 |
+
+**Not gated:** the device that refuses writes, because no write gets that far.
+
+### 15.4 Limits, in addition to sections 9, 11.4, 12.4, 13.4 and 14.4
+
+- Read only. One volume for each stick, and only FAT32: no FAT12, FAT16, exFAT or NTFS, and no boot partitions of a GPT.
+- Small sticks are often FAT16: `mkfs.fat` takes it for every volume below 512 MB. They have no `/usb<n>`.
+- Only sovereign threads see the names, like the other mount points.
+- Several programs that use the same stick wait for each other. While one waits for a slow answer, the others look again and again, which costs CPU time.
+- QEMU (TCG) only, not verified on real hardware.
+
+### 15.5 Stop-list check
+
+No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. The names of U1 extend the four that the operator chose (#45 7600369636) in the same style; this is recorded on #45. What a process may do does not grow: only sovereign threads get the names, they can only read, and nothing runs from there.
