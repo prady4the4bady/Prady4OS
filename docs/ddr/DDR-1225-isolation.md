@@ -759,9 +759,9 @@ Almost every number is exact. The program finds out how much room its group has 
 | B10 | mapping a shared object charges its pages again | M3 `map`, `fshr` |
 | B11 | a ring is not charged | M3 `ring` |
 | B12 | a window is not charged | M3 `win`, `size` |
-| B13 | `fork` charges nothing | M2 `kid`, M4 `same`, `big` |
+| B13 | `fork` charges nothing | M1 has no line. The child counts as holding nothing, so its room is over 256 pages, and from there on the program's sums miss one page table (`fill -12`) |
 | B14 | the pages of an ended process do not come back | M4 `back` |
-| B15 | `execve` charges nothing for the new program | M5 `miss` |
+| B15 | `execve` charges nothing for the new program | M1 has no line, as with B13: the program, and so its children, count as holding less than they do (`fill -12`) |
 | B16 | the program file is not charged | M5 `miss` |
 | B17 | the old program's pages do not come back | M5 `back` |
 | B18 | a refused `execve` is `-ENOEXEC`, as today | M5 `miss` |
