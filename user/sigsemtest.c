@@ -1,6 +1,6 @@
 /* user/sigsemtest.c — DDR-1174: POSIX signal semantics (C1.1).
  *
- * Six arms, each printing a value the KERNEL produced, so a probe that skipped
+ * Eight arms, each printing a value the KERNEL produced, so a probe that skipped
  * the behaviour cannot print the passing line:
  *   A  sigprocmask: a blocked SIGUSR1 does not run (pre=0), unblocking delivers
  *      it on that syscall's exit (post=1).
@@ -12,6 +12,12 @@
  *      handled signal and returns EXACTLY -4 (not "< 0": DDR-1044).
  *   F  SA_RESTART: same, with SA_RESTART; the read restarts and returns the 2
  *      bytes written afterwards ("ok"), and the handler ran exactly once.
+ *   G  SIGKILL ends a process that is inside its own handler (DDR-1227): one
+ *      whose handler spins in ring 3, so only the timer sees it, and one whose
+ *      handler sleeps in a loop, so it is seen on a system call's exit.
+ *   H  every other signal still waits for the running handler: SIGUSR2 raised
+ *      inside SIGUSR1's handler has not run when that handler ends (nest=0)
+ *      and runs after it (after=1).
  *
  * Handler state lives in a page mapped at a fixed hint (no writable globals:
  * user.ld gives a probe one R+X segment). Every handler is SA_SIGINFO, so the
@@ -33,15 +39,19 @@
 #define SYS_CLOCK       57
 #define SYS_SIGPROCMASK 108
 #define SYS_SIGACTION2  109
+#define SYS_NANOSLEEP  121
 
 #define SIGKILL     9
 #define SIGUSR1    10
+#define SIGUSR2    12
 #define SIGCHLD    17
 #define SA_SIGINFO  0x00000004ul
 #define SA_RESTART  0x10000000ul
 #define SIG_BLOCK   0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2
+#define WNOHANG     1
+#define EAGAIN     11
 
 #define STATE_VA 0x8E00000000ul  /* inside [VMM_MMAP_BASE, VMM_MMAP_TOP); TOP itself is refused -EINVAL */
 
@@ -55,6 +65,10 @@ struct state {
     volatile long chld_pid;
     volatile long chld_status;
     volatile long chld_code;
+    volatile long stuck_fd;       /* G: where the handler reports */
+    volatile long stuck_sleeps;   /* G: it sleeps in a loop instead of spinning */
+    volatile long inner_runs;     /* H: runs of the inner handler */
+    volatile long nest;           /* H: inner_runs as the outer handler ends */
 };
 #define ST ((struct state *)STATE_VA)
 
@@ -164,6 +178,76 @@ static long interrupted_read(long me, char *got) {
     return rc;
 }
 
+/* G: a handler that never returns. It reports that it runs, then stays. */
+__attribute__((noreturn, force_align_arg_pointer))
+static void on_stuck(long sig, struct k_siginfo *si) {
+    (void)sig; (void)si;
+    nsi(SYS_WRITE, ST->stuck_fd, (long)"h", 1);
+    while (ST->stuck_sleeps) {
+        long req[2] = { 100, 0 };                /* seconds, nanoseconds */
+        nsi(SYS_NANOSLEEP, (long)req, 0, 0);
+    }
+    for (;;) { }
+}
+
+/* G: 1 if a child inside its handler is alive until it is sent SIGKILL and can
+ * be reaped soon after. The 10 s bound costs time only on a failing kernel. */
+static long killed_in_handler(long sleeps) {
+    int fds[2];
+    if (nsi(SYS_PIPE, (long)fds, 0, 0) != 0) die("pipe");
+    long kid = nsi(SYS_FORK, 0, 0, 0);
+    if (kid < 0) die("fork");
+    if (kid == 0) {
+        ST->stuck_fd = fds[1];
+        ST->stuck_sleeps = sleeps;
+        install(SIGUSR1, on_stuck, 0);
+        nsi(SYS_KILL, nsi(SYS_GETPID, 0, 0, 0), SIGUSR1, 0);
+        for (;;) { }
+    }
+    char b = 0;
+    long in = nsi(SYS_READ, fds[0], (long)&b, 1);       /* the handler runs */
+    waitsec(1);
+    long st = 0;
+    long alive = nsi(SYS_WAIT4, kid, (long)&st, WNOHANG) == -EAGAIN;
+    nsi(SYS_KILL, kid, SIGKILL, 0);
+    long t0 = nsi(SYS_CLOCK, 0, 0, 0), r;
+    while ((r = nsi(SYS_WAIT4, kid, (long)&st, WNOHANG)) == -EAGAIN) {
+        long w = nsi(SYS_CLOCK, 0, 0, 0) - t0;
+        if (w < 0 || w > 10) break;
+        nsi(SYS_YIELD, 0, 0, 0);
+    }
+    return in == 1 && alive && r == kid;
+}
+
+__attribute__((noreturn, force_align_arg_pointer))
+static void on_inner(long sig, struct k_siginfo *si) {
+    (void)sig; (void)si;
+    ST->inner_runs++;
+    nsi(SYS_SIGRETURN, 0, 0, 0);
+    for (;;) { }
+}
+
+/* H: raises SIGUSR2 and stays a second, partly in ring 3, so both the system
+ * call's exit and the timer have seen it before the handler ends. */
+__attribute__((noreturn, force_align_arg_pointer))
+static void on_outer(long sig, struct k_siginfo *si) {
+    (void)sig; (void)si;
+    nsi(SYS_KILL, nsi(SYS_GETPID, 0, 0, 0), SIGUSR2, 0);
+    long t0 = nsi(SYS_CLOCK, 0, 0, 0);
+    for (long it = 0; it < 400; it++) {
+        for (volatile long i = 0; i < 1000000; i++) { }
+        long t = nsi(SYS_CLOCK, 0, 0, 0);
+        if (t < t0 || t - t0 >= 1) break;
+    }
+    ST->nest = ST->inner_runs;
+    if (ST->nest) {                 /* a nested run ate this handler's return */
+        wr("PRADYOS_SIGSEM_H nest=1\n");
+        nsi(SYS_EXIT, 1, 0, 0);
+    }
+    nsi(SYS_SIGRETURN, 0, 0, 0);
+    for (;;) { }
+}
+
 __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     long m = nsi6(SYS_MMAP, (long)STATE_VA, 4096, 3, 0x22, -1, 0);
     if (m != (long)STATE_VA) die("mmap");
@@ -245,6 +329,24 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     p = str(line, "PRADYOS_SIGSEM_F rc="); p = dec(p, rcf);
     p = str(p, " data="); p = dec(p, got[0] == 'o' && got[1] == 'k');
     p = str(p, " runs="); p = dec(p, ST->usr1_runs); *p++ = '\n';
+    nsi(SYS_WRITE, 1, (long)line, p - line);
+
+    /* G: SIGKILL inside a running handler. */
+    long gspin = killed_in_handler(0);
+    long gsleep = killed_in_handler(1);
+    p = str(line, "PRADYOS_SIGSEM_G spin="); p = dec(p, gspin);
+    p = str(p, " sleep="); p = dec(p, gsleep); *p++ = '\n';
+    nsi(SYS_WRITE, 1, (long)line, p - line);
+
+    /* H: other signals wait for the running handler. */
+    install(SIGUSR2, on_inner, 0);
+    install(SIGUSR1, on_outer, 0);
+    ST->inner_runs = 0; ST->nest = -1;
+    nsi(SYS_KILL, me, SIGUSR1, 0);
+    for (int i = 0; i < 1000 && !ST->inner_runs; i++)
+        nsi(SYS_YIELD, 0, 0, 0);
+    p = str(line, "PRADYOS_SIGSEM_H nest="); p = dec(p, ST->nest);
+    p = str(p, " after="); p = dec(p, ST->inner_runs); *p++ = '\n';
     nsi(SYS_WRITE, 1, (long)line, p - line);
 
     wr("PRADYOS_SIGSEM_DONE\n");

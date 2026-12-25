@@ -30,6 +30,7 @@
 volatile uint32_t g_sched_probe;
 static struct kmutex g_pi_test_mx;      /* zeroed = unlocked */
 #include "percpu.h"   /* DDR-1186: cpu_idx, present */
+#include "lapic.h"    /* DDR-1188 A11 I23: hrt_stat */
 
 #define THREAD_MAX_PER_MM  64        /* bound on live threads in one process */
 
@@ -56,6 +57,7 @@ static long sys_thread_create(long a_entry, long a_stack, long a_arg,
      * hold of the mm lock. */
     if ((stack & 15) || stack < 16)
         return -EINVAL;
+    sched_start_wait();                         /* DDR-1238 */
     mm_lock(t);
     int ok = swap_user_range_ok_locked(t->mm, t->cr3, stack - 16, 16, 1) &&
              swap_user_range_ok_locked(t->mm, t->cr3, entry, 1, 0) &&
@@ -170,6 +172,10 @@ static long sys_sched_cpu(long a_op, long a_cpu, long a3, long a4, long a5, long
             return -EINVAL;
         if (a3 >= 1 && a3 <= 3)                 /* arm L data */
             return (long)(sched_nohz_stat((int)a_cpu, (int)a3) & 0x7FFFFFFFFFFFull);
+        if (a3 == 4 || a3 == 5)                 /* A11 I23: arms C, C3 and C4 */
+            return (long)(hrt_stat(tp->cpu_idx, a3 == 5) & 0x7FFFFFFFFFFFull);
+        if (a3 == 6)                            /* A11 I24: arm C3 */
+            return (long)(sched_charged((int)a_cpu) & 0x7FFFFFFFFFFFull);
         return (long)(__atomic_load_n(&tp->tirq, __ATOMIC_RELAXED) & 0x7FFFFFFFFFFFull);
     }
     case 8: {                                   /* DDR-1188 A7 arm L2: one grace period, in us */
@@ -184,6 +190,13 @@ static long sys_sched_cpu(long a_op, long a_cpu, long a3, long a4, long a5, long
         __asm__ volatile("cli" ::: "memory");
         return (long)(d / 1000);
     }
+    /* 9 stays unknown: arm P of smoke-thread uses it as an op that does not exist. */
+    case 10:                                    /* DDR-1188 A12 I35, arm C5: lost threads */
+        return g_sched_probe ? sched_lost() : -ENOSYS;
+    case 11: case 12: case 13:                  /* DDR-1238, arm C6 */
+        return g_sched_probe ? sched_ended_op((int)a_op, a_cpu) : -ENOSYS;
+    case 14:                                    /* DDR-1188 A13 I43, arm C7: current_thread */
+        return g_sched_probe ? sched_cur_test() : -ENOSYS;
     }
     return -EINVAL;
 }

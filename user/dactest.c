@@ -154,6 +154,13 @@ static long try_open(const char *path, long flags) {
     return fd;
 }
 
+/* D20: the length of a directory's first name, 0 when it has none, or the
+ * error. */
+static long list1(const char *dir) {
+    char nm[256];
+    return nsi(SYS_GETDENTS, (long)dir, 0, (long)nm);
+}
+
 /* D19: how many of the eight shared-device and log calls return -EPERM. The
  * arguments ask for nothing, so the calls that are let through do no harm. */
 static long refused(void) {
@@ -203,6 +210,10 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void dac_main(void) {
     mkfile("/sfs/dac/g640", 0640, 0, 1000);
     mkfile("/sfs/dac/o640", 0640, 0, 2000);
     mkfile("/sfs/dac/mine", 0644, 1000, 1000);
+    mkd("/sfs/dac/lx", 0711);                 /* D20: search only, read only */
+    mkfile("/sfs/dac/lx/g", 0644, 0, 0);
+    mkd("/sfs/dac/lr", 0744);
+    mkfile("/sfs/dac/lr/f", 0644, 0, 0);
     nsi(SYS_UMASK, 022, 0, 0);
 
     /* D15: an old version of a private file, opened once as uid 0. */
@@ -338,6 +349,9 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void dac_main(void) {
     nsi(SYS_WAIT4, rootkid, (long)&st, 0);
     say("PRADYOS_DAC_D18 root=", k0, " agent=", k1, " own=", k2, " st=", st);
     say("PRADYOS_DAC_D19 root=", refroot, " n=", refused(), 0, 0, 0, 0);
+
+    say("PRADYOS_DAC_D20 priv=", list1("/sfs/dac/p"), " up=", list1("/sfs/dac/p/q"),
+        " x=", list1("/sfs/dac/lx"), " r=", list1("/sfs/dac/lr"));
 
     say("PRADYOS_DAC_DONE", NONE, 0, 0, 0, 0, 0, 0);
     nsi(SYS_EXIT, 0, 0, 0);

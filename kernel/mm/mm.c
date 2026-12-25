@@ -113,6 +113,7 @@ struct mm *mm_create(uint64_t cr3) {
     mm->mmap_base = VMM_MMAP_BASE;  /* DDR-1189 A1 P1-1: the fixed layout until */
     mm->stack_top = USER_STACK_TOP; /* elf_build_image's draw is stored here    */
     mm->refs      = 1;
+    mm->tcbs      = 1;
     mm->live      = 1;
     mm->grp       = rg_inherit();   /* DDR-1225 P5a: the creator's */
     ring_link(mm);                  /* DDR-1190 A2.3 */
@@ -139,6 +140,18 @@ void mm_put(struct mm *mm) {
         vmm_destroy_address_space(mm->cr3);
     rg_put(mm->grp);                   /* DDR-1225 P5a */
     kfree(mm);
+}
+
+void mm_attach(struct mm *mm) {
+    __atomic_add_fetch(&mm->tcbs, 1, __ATOMIC_ACQ_REL);
+    mm_get(mm);
+}
+
+void mm_detach(struct mm *mm) {
+    if (!mm)
+        return;
+    __atomic_sub_fetch(&mm->tcbs, 1, __ATOMIC_ACQ_REL);
+    mm_put(mm);
 }
 
 /* DDR-1189 A1 P1-3: for readers below the scheduler (vmm.c's [stkdepth]
