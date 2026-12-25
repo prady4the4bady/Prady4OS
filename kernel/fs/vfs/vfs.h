@@ -282,7 +282,7 @@ int  vfs_rename (cap_t cap, int mnt, const char *old_path, const char *new_path)
  * `static` makes the compiler refuse a smaller array. */
 #define VFS_NAME_MAX 255
 int  vfs_readdir(cap_t cap, int mnt, const char *path, int index,
-                 char name[static VFS_NAME_MAX + 1], uint32_t *size);
+                 char *name, uint32_t *size);
 
 /* DDR-994 sec.6 arm B — probe-gated; see vfs.c for why the scratch mount is
  * private rather than one of g_mounts. */
