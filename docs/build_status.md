@@ -9660,7 +9660,10 @@ QEMU (TCG) only, not verified on real hardware.
   gate now also forbids the kernel's own line `RCU FAIL` (I37).
 - The first version of C5 looked only at its own threads, and FR1 passed it in
   CI. Now the kernel counts all lost threads for the arm (`SYS_SCHED_CPU`
-  operation 9, only in the test boot), and the gate requires `lost=0`.
+  operation 10, only in the test boot), and the gate requires `lost=0`.
+  The count was operation 9 first, which `smoke-thread` uses as the operation
+  that does not exist, so that gate was red in CI (I38). Ended threads that
+  wait to be freed count as well (I39).
 - C5 also found that a program can start threads faster than ended ones are
   freed, until the kernel refuses new ones (I36). That is older than this
   change and gets its own (DDR-1238). C5 sleeps 10 ms after every 4 thread

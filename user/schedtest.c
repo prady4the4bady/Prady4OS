@@ -988,10 +988,10 @@ static void arm_c5(void) {
     uint64_t t1 = mono();
     __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
     live = live && await_eq(&s->done, 3 + C5_SLEEPERS, 10);
-    long lost = nsi(SYS_SCHED_CPU, 9, 0, 0);        /* a switch in progress counts too */
+    long lost = nsi(SYS_SCHED_CPU, 10, 0, 0);       /* a switch in progress counts too */
     for (int i = 0; lost && i < 1000; i++) {
         sleep_ms(10);
-        lost = nsi(SYS_SCHED_CPU, 9, 0, 0);
+        lost = nsi(SYS_SCHED_CPU, 10, 0, 0);
     }
     nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
     say("[sched] C5 rounds=%d shots=%d sleeps=%d ms=%d done=%d pinned=%d\n",
