@@ -1390,7 +1390,8 @@ int vfs_link(cap_t cap, int mnt, const char *old_path, const char *new_path) {
     return r;
 }
 
-int vfs_readdir(cap_t cap, int mnt, const char *path, int index, char *name, uint32_t *size) {
+int vfs_readdir(cap_t cap, int mnt, const char *path, int index,
+                char name[static VFS_NAME_MAX + 1], uint32_t *size) {
     char *b;
     int r = vfs_route(&mnt, &path, &b);
     if (r == 0) r = readdir_r(cap, mnt, path, index, name, size);
@@ -1732,6 +1733,28 @@ static int dac_change(struct vfs_mount *m, const struct cred *c, const char *pat
     if (r == 0 && sticky)
         r = dac_sticky(&w);
     return r;
+}
+
+/* DDR-1222 A6: listing a directory needs read on it and search above it. The
+ * walk of "<dir>/." reports the directory as the last one, the root too. No
+ * pathattr: not checked (A1 item 10). */
+static int dac_list_cb(void *arg, uint32_t mode, uint32_t uid, uint32_t gid, int last) {
+    int want = last ? DAC_R : DAC_X;               /* A18: DAC_X */
+    return cred_dac_ok((const struct cred *)arg, mode, uid, gid, want) ? 0 : -EACCES;
+}
+
+static int dac_list(struct vfs_mount *m, const char *path) {
+    struct cred cs;
+    cred_snap(current_thread->cred, &cs);
+    if (cs.euid == 0 || !m->fs->pathattr)          /* A17: 1 || */
+        return 0;
+    size_t n = strlen(path);
+    char p[VFS_PATH_MAX + 2];
+    if (n >= VFS_PATH_MAX)
+        return -ENAMETOOLONG;
+    memcpy(p, path, n);
+    memcpy(p + n, "/.", 3);
+    return m->fs->pathattr(m->ctx, p, dac_list_cb, &cs);
 }
 
 /* DDR-1221 §2.6: tbl is the cap table the cap is checked in. */
@@ -2706,7 +2729,9 @@ static int readdir_r(cap_t cap, int mnt, const char *path, int index, char *name
     if (!m || !fs || !fs->readdir || !cap_ok(cap, CAP_FS_READ))
         return -1;
     if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
-    int r = m->fs->readdir(m->ctx, path, index, name, size);
+    int r = dac_list(m, path);                /* DDR-1222 A6 */
+    if (r == 0)
+        r = m->fs->readdir(m->ctx, path, index, name, size);
     mnt_unlock(m);
     return r;
 }
