@@ -1,6 +1,6 @@
 # DDR-1236: the FAT32 driver, failing disks and damaged volumes
 
-Status: design, before code. Ref: DDR-958 (rename), DDR-973 (reads over many clusters), DDR-1190 A3 (page cache), DDR-1213 P2b and P3 (open files, name cache), DDR-1235 (files on a USB stick need this first).
+Status: P1 built (section 5). P2, the names, follows as an amendment. Ref: DDR-958 (rename), DDR-973 (reads over many clusters), DDR-1190 A3 (page cache), DDR-1213 P2b and P3 (open files, name cache), DDR-1235 (files on a USB stick need this first).
 
 ## 1. The defects
 
@@ -41,7 +41,7 @@ This record has two parts. P1 is everything but the names. P2 is mechanism 6 and
 - **R2.** A cluster number is good if it is at least 2 and below the number the volume has. `0x0FFFFFF8` and above ends a list. Anything else is damage.
 - **R3.** A walk takes at most as many steps as the volume has clusters. A directory has at most 65,536 entries, FAT32's own limit.
 - **R4.** A read returns all the bytes asked for, up to the file's size, or `-EIO`. It never returns fewer because of an error: `mmap` and shared memory take a short count for the end of the file and fill the rest with zeros. A list that ends before the file's size is damage.
-- **R5.** The driver keeps eight sectors of the FAT and remembers four places in cluster lists. Up to eight sectors that follow each other on the disk are one access. If a read of eight fails and only one was needed, that one is tried alone.
+- **R5.** The driver keeps eight sectors of the FAT and remembers four places in cluster lists. Up to eight sectors that follow each other on the disk are one access. If such a read of the FAT or of a directory fails, the one sector that was needed is tried alone.
 - **R6.** `readdir` remembers where the last call stopped, until a name on the volume changes. Today listing a directory reads it from the start for each name.
 - **R7.** `SYS_GETDENTS` returns `-EIO` for a directory that cannot be read. Today it returns 0, which means that the directory ends there.
 - **R8.** Mounting refuses a cluster size that is not a power of two up to 128 sectors, a root directory outside the volume, the fields of FAT12 and FAT16, and an unknown version. If the volume says that only one of its FATs is in use, that one is used. A free-space sector (FSInfo) outside the reserved area is ignored.
@@ -53,8 +53,8 @@ This record has two parts. P1 is everything but the names. P2 is mechanism 6 and
 - **W2.** The new clusters are taken all or none, linked to each other, and written to the FAT before anything names them.
 - **W3.** Then the data. Bytes between the old end and the new data are written as zeros. What a new cluster held before is never read. Every run is read back and compared, as today.
 - **W4.** Then the link from the file's last cluster, then the directory entry.
-- **W5.** A write never makes the size in the directory entry smaller. The page cache writes through handles whose size can be behind (`pc_ab_flush`), and today such a write cuts the file on the disk until the next one (from reading; F12 shows it for the driver alone).
-- **W6.** Before a write, the directory entry must still be the handle's: in use, with the handle's first cluster. Otherwise `-EIO`, and nothing is written.
+- **W5.** A write never makes the size in the directory entry smaller. What counts as the file's end is the size in that entry, or the handle's for a file without a name. Afterwards the entry and the handle each have the larger of their own size and the end of the write. The page cache writes through handles whose size can be behind (`pc_ab_flush`), and today such a write cuts the file on the disk until the next one (from reading; F12 shows it for the driver alone).
+- **W6.** Before a write, the directory entry must still be the handle's: in use, with the handle's first cluster. Otherwise `-EIO`, and nothing is written. The same holds for a write that needs new clusters in a file whose list is shorter than its size.
 - **W7.** Freeing sets each entry to 0 as it goes, so a circle ends by itself. It stops at damage.
 - **W8.** The driver never counts more free clusters than there are. FSInfo is written once for each operation, with that count.
 - **W9.** A name that takes the place of the end-of-directory mark first puts the mark behind it, if something else is there. Old entries behind the end stay dead.
@@ -66,7 +66,7 @@ What happens when an access fails in the middle:
 | a write that grows the file | list, data, link, entry | before the link: the new clusters are given back. Link or entry: the old value is written again, and only if that worked are the clusters given back |
 | create | room in the directory, entry | the old bytes are written again |
 | a directory grows | cluster full of zeros, link | as a write |
-| delete, empty | entry, then the list | entry: nothing is freed. List: the rest stays marked as used |
+| delete, empty | entry, then the list | entry: the old one is written back and nothing is freed. List: the rest stays marked as used |
 | move | new entry, then the old one goes | the old entry is written back, and only if that worked does the new one go |
 | replace | the source's data into the destination's entry, the source's entry goes, the old list is freed | the source's entry is written back, then the destination's |
 
@@ -81,7 +81,7 @@ Replacing a file now needs one sector write for the name. Before, the destinatio
 | Arm | Shows |
 |---|---|
 | F1 | a file is read, and each device access fails once: right bytes or an error |
-| F2 | create, first write, append, write past the end, overwrite, delete, empty, move, replace; in each, every device access fails once: no failure is hidden, no other file changes, no name on a free cluster, no cluster with two owners, the count is right, and the next operation works |
+| F2 | create, first write, append, write past the end, overwrite, a write of 20 clusters, delete, empty, move, replace; in each, every device access fails once: no failure is hidden, no other file changes, no name on a free cluster, no cluster with two owners, the count is right, and the next operation works |
 | F3 | the same, but the failed write was done all the same |
 | F4 | the same, but nothing works from that access on |
 | F5 | circles, numbers outside the volume, a list that is too short |
@@ -92,40 +92,101 @@ Replacing a file now needs one sector write for the name. Before, the destinatio
 | F10 | device accesses for the last page of a 4 MB file, all of it, writing it, deleting it, and listing 1,000 files |
 | F11 | names of R9, old entries of W9 |
 | F12 | handles of W5 and W6 |
-| F13 | 4,000 random operations on good volumes: the files are what a model says, and `fsck.fat -n` finds nothing |
+| F13 | 4,200 random operations on good volumes with 1, 2 and 8 sectors per cluster: the files are what a model says, and `fsck.fat -n` finds nothing |
+| F14 | as F3, and one more access fails after it |
+| F15 | data that the disk reports as written but does not have is noticed |
+| F16 | a directory is not opened, removed or replaced as a file, and a file is not walked as a directory |
 
 **On the kernel.** The boot volume is a copy of the test image with damaged files in `/BAD`, and QEMU's `blkdebug` fails every read of one sector. The program is `user/fat32mctest.c`, which looks for `/BAD` first.
 
 | Arm | Shows |
 |---|---|
 | K1 | a name in a circular directory is not found, and listing that directory ends with `-EIO` |
-| K2 | a file outside the volume cannot be read |
+| K2 | a file that starts behind the volume, but still on the disk, cannot be read |
 | K3 | a file with one unreadable sector: that page is `-EIO`, the pages before and after it are right |
 | K4 | a gap reads as zeros |
 
-Mutants. FT0 is the driver as it was.
+Mutants. FT0 is the driver as it was. The host arms are measured; the K arms are what the mutant's boot has to show.
 
-| Mutant | Change | Red on |
-|---|---|---|
-| FT0 | the old `fat32.c` | F1 to F12, K1 |
-| FT1 | a failed read of a file's sectors is not reported | F1, K3 |
-| FT2 | a move whose second step fails removes the new name at once | F3 |
-| FT3 | the new clusters are linked to the file before their own list is written | F4 |
-| FT4 | no upper bound for a cluster number | F5, F6, K2 |
-| FT5 | the gap is not zeroed | F7, K4 |
-| FT6 | only the first copy of the FAT is written | F13 |
-| FT7 | `SYS_GETDENTS` returns 0 for every error | K1 |
+| Mutant | Change | Red on the host | Red in the boot |
+|---|---|---|---|
+| FT0 | the old `fat32.c` | F1 to F16 | K1 |
+| FT1 | a failed read of a file's sectors is not reported | F1 | K3 |
+| FT2 | a move whose second step fails removes the new name at once | F3 | |
+| FT3 | the new clusters are linked to the file before their own list is written | F2, F3, F4, F14 | |
+| FT4 | no upper bound for a cluster number | F2 to F6, F9, F12 to F14 | K2 |
+| FT5 | the gap is not zeroed | F2, F3, F4, F7, F13, F14 | K4 |
+| FT6 | only the first copy of the FAT is written | F2, F3, F4, F13, F14 | |
+| FT7 | `SYS_GETDENTS` returns 0 for every error | | K1 |
 
-The arms on the build host take seconds, so I also remove the other rules there one at a time, and record the result in section 5.
+The gate runs the host arms first and stops when one is red. For a mutant that is red on both sides I therefore also run the boot alone.
 
-**Not gated:** that a stale number in FSInfo is corrected (`fsck.fat` in F13 compares it on good volumes only), and the choice of the FAT in use (R8).
+The arms on the build host take seconds, so I also remove the other rules there one at a time (section 5).
 
 ## 5. Results
 
-To be filled in with the code.
+QEMU 8.2.2 (TCG) and the build host, not verified on real hardware. `kernel.bin` stays at 1,868,368 B; no warnings.
+
+**Host arms, before and after:**
+
+| Arm | Old driver | New driver |
+|---|---|---|
+| F1 | wrong data in 118 of 132 cases, no error in any | 21 cases, 19 errors, none wrong |
+| F2 | 1,402 cases: 373 failures not reported, other files hurt in 319 | 314 cases, no finding |
+| F3, F4, F14 | not reported in 264, 95 and 339 cases | no finding |
+| F5 | three walks without an end; 29 accesses outside the volume | `-EIO` for each; deleting them gives back every cluster |
+| F6 | 13,496,230 accesses outside, 88 of 600 volumes without an end | none; at most 512 accesses for one operation |
+| F7 | 99,810 old bytes in the gaps | 0 |
+| F8 | -1 for both | `-EFBIG`, `-ENOSPC`, no cluster taken |
+| F9 | 8 bad volumes mounted | 0 |
+| F10, 4 MB file: last page / all of it / written / deleted | 16,000 / 8,008,000 / 12,117,996 / 56,003 accesses | 8 / 1,008 / 10,257 / 138 |
+| F10, listing 1,000 files | 36,239 | 2,003 |
+| F11, F12, F15, F16 | red | no finding |
+| F13 | stops at the first operation | 4,200 operations right, `fsck.fat -n` clean on all three volumes |
+
+The two drivers have different numbers of cases, because each case is one access of the operation and the old driver makes more of them.
+
+**Boot:** `PRADYOS_FAT32_K1 open=-2 list=-5`, `K2 read=-5`, `K3 before=4096 at=-5 after=4096`, `K4 old=0 right=13 fsync=0`.
+
+**The other rules, removed one at a time.** Each makes at least one host arm red:
+
+| Rule that was removed | Red on |
+|---|---|
+| R3: a free cluster in a list is damage | F5, F6 |
+| R3: a list is not longer than the volume; a directory has an end | F5 |
+| R4: a list that is shorter than its file is damage | F5 |
+| R5: the needed sector alone, in the FAT and in a directory | F1 |
+| R5: places in lists are remembered; and forgotten when a list is freed | F10; F13 |
+| R6: the place in a listing is remembered; and forgotten after a delete | F10; F11 |
+| R8: sectors per cluster, the root's first cluster, FAT16's fields, the FAT in use, a failed read of the FAT when mounting | F9 |
+| R8: a volume larger than its disk; FSInfo outside the reserved area | F6, F9 |
+| R9: characters of long and of short names, a name of no characters, an empty long name, `.` and `..` as long names | F11 |
+| W1: 4 GiB; clusters that are promised to buffered writes | F8 |
+| W2: new clusters are given back after a failure; linked forward first | F2, F3 |
+| W3: the data before the entry | F2, F3, F4, F14 |
+| W3: what was written is read back | F15 |
+| W3: new clusters given back when the data fails | F2, F3 |
+| W4: the old end of the list is written again | F2, F3, F14 |
+| W4: the old entry is written again | F3, F14 |
+| W4: new clusters are cut off again when the entry fails | F2, F3 |
+| W4: nothing is freed when nobody knows what the entry says | F14 |
+| W5: the old size comes from the entry | F12 |
+| W6: the entry is this file's; it is in use | F12 |
+| W8: only what is free on the disk counts | F2, F4, F14 |
+| W9: the end mark moves on, in the same sector and into the next | F11 |
+| delete, and replace: the entry before the clusters | F2, F3, F4, F14 |
+| empty: the entry before the clusters | F2, F3, F4, F12, F14 |
+| replace: both files are back after a failure | F2, F3 |
+| a directory's new cluster is full of zeros | F2, F3, F4, F13, F14 |
+| the upper four bits of a FAT entry stay | F13 |
+| one entry under two spellings is one file | F13, F16 |
+| a directory is not a file, a file is not a directory, a path through nothing | F16 |
+| an open file without a name keeps its clusters | F12, F13 |
 
 ## 6. Limits and stop list
 
+- A volume whose FAT has a sector that cannot be read is not mounted. The second copy of the FAT is written but never read.
+- `.` and `..` do not work inside a path, as before. That belongs to P2.
 - Two files that share clusters, and a circle inside a file that is shorter than its size, are not noticed when they are read. That needs a check of the whole volume.
 - The order in section 3 is the order in which the driver sends its writes. A disk with a write cache can lose power in between.
 - A write far past the end writes the whole gap while the volume is locked.

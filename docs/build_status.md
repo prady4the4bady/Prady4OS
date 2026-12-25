@@ -9612,3 +9612,26 @@ QEMU (TCG) only, not verified on real hardware.
 - A sleep that ends on the tick itself still waits for the slice, and so does
   one on a CPU with several busy threads. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-25 — DDR-1236 P1: FAT32 on a disk that fails or is damaged
+
+- The driver of the boot volume believed every read and every number on the
+  disk. After a failed read it returned the sector read before as the file's
+  data (41 of 60 cases, no error), or wrote that old sector over other files'
+  cluster lists. A circular list never ended. A write past the end showed a
+  deleted file's bytes.
+- `kernel/fs/fat32/fat32.c` is rewritten. Every access is checked, every cluster
+  number is compared with the volume, and every walk ends. A failed access and a
+  damaged list are both `-EIO`. Section 3 of the record has the order of the
+  writes, and what is put back when one of them fails.
+- The last page of a 4 MB file takes 8 accesses to the disk, before 16,000.
+  Listing 1,000 files takes 2,003, before 36,239.
+- `SYS_GETDENTS` returns `-EIO` for a directory that cannot be read. Before, it
+  looked like the end of the directory.
+- New gate `smoke-fat32` (shard 9): sixteen arms on the build host with the
+  kernel's own source file and the sanitizers, `fsck.fat` on the volumes they
+  leave, and a boot with a damaged volume and one unreadable sector (K1 to K4).
+  The old driver is red on all sixteen. Mutants FT0 to FT7.
+- `kernel.bin` stays at 1,868,368 B; no warnings.
+- Not changed yet: a long name that does not exist can open the file whose 8.3
+  name it is cut to (P2). QEMU (TCG) only, not verified on real hardware.

@@ -693,7 +693,7 @@ static void arm_m(void) {
 /* M5 (P4.5): a caller that is not sovereign is not routed, so /sfs/FILE0
  * (one of the ten files the kernel makes on the SFS root before any probe
  * runs) is looked up on the FAT32 root, where it does not exist. getdents
- * cannot tell: it reports every error as the end of the directory. */
+ * cannot tell: it reports any error but -EIO as the end of the directory. */
 static void arm_m5(void) {
     long r = nsi(SYS_OPEN, (long)"/sfs/FILE0", 0, 0);
     if (r >= 0) {

@@ -86,7 +86,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | POSIX core (read/write/open/fork/exec/wait/mmap/pipe/epoll/poll/mprotect/ftruncate/rename/unlink) | gated | `smoke-sys*`, `smoke-poll`, `smoke-mprotect`, `smoke-ftruncate`, `smoke-rename*`, `smoke-execve-argv` | User programs |
 | File-backed `MAP_PRIVATE` mmap | gated | `smoke-sysmmap` | Map a file read-only/private |
 | io_uring (read/write, aligned ring) | partial | `smoke-sysiouring` | Batched I/O; no FSYNC/OPENAT/eventfd/chaining, index fields inert |
-| FAT32 r/w | gated | `smoke-fs`, `smoke-fs-rw`, `smoke-fat32-multicluster` | Boot volume, user binaries |
+| FAT32 r/w | gated | `smoke-fs`, `smoke-fs-rw`, `smoke-fat32-multicluster`, `smoke-fat32` | Boot volume, user binaries. A disk that fails and a damaged volume give an error, never wrong data (DDR-1236). Long names are read, 8.3 names are written; a long name that does not exist can still match an 8.3 name (DDR-1236 P2, not built) |
 | SFS (B+tree, dirs, unlink, GC, persistence, LZ4, journal) | gated | `smoke-sfs-*`, `smoke-fs-sfs-rw`, `smoke-mkfs-sfs`, `smoke-vfs` D5S | Native filesystem and root; a directory cannot be moved into itself (#246, DDR-1226) |
 | SFS large files (past four extents) | gated | `smoke-vfs-bigwrite`, `smoke-fs-sfs-rw` | #214, DDR-1217 P1; the on-disk free tree (P2) waits for the operator |
 | TRIM on SFS (`SYS_FSTRIM`, virtio-blk discard) | gated | `smoke-trim`, `smoke-fs-sfs-rw` | #238, DDR-1219 P1; gives freed space back to the disk |

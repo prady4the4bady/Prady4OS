@@ -397,7 +397,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim smoke-fat32
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -2133,6 +2133,39 @@ smoke-fat32-multicluster: $(IMG) fat-image sfs-image
 	    exit 1; \
 	  fi; \
 	  echo "[smoke] fat32-multicluster: 65536 B / 128 clusters verified, 6 straddles, arm C execve OK ($$n/2 MUSL_OK)"
+
+# DDR-1236: the FAT32 driver on failing disks and damaged volumes.
+#
+# First on the build host, against a disk in memory (tools/ci/fat32_test.c, arms F1
+# to F16), with fsck.fat over the three volumes that arm F13 leaves. Then on the
+# kernel: a copy of the test image with damaged files in /BAD, and QEMU's blkdebug
+# failing every read of one sector (arms K1 to K4 of user/fat32mctest.c). A red
+# host arm does not stop the boot, so that one run shows both.
+FAT32_BAD := build/fat32bad.img
+FAT32_INC := $(foreach d,kernel kernel/mm kernel/proc kernel/drivers/rtc kernel/drivers/blk \
+             kernel/fs/vfs kernel/fs/fat32 kernel/include kernel/ipc,-iquote $(d))
+FAT32_SENT := PRADYOS_FAT32_K1 open=-2 list=-5\nPRADYOS_FAT32_K2 read=-5\nPRADYOS_FAT32_K3 before=4096 at=-5 after=4096\nPRADYOS_FAT32_K4 old=0 right=13 fsync=0
+smoke-fat32: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	cc -g -O1 -Wall -Wextra -Werror -fsanitize=address,undefined $(FAT32_INC) \
+	    -o build/fat32_test tools/ci/fat32_test.c kernel/fs/fat32/fat32.c
+	cp $(FAT_IMG) $(FAT32_BAD)
+	mmd -i $(FAT32_BAD) ::/BAD ::/BAD/LOOP
+	printf 'far away' > build/far.txt
+	mcopy -i $(FAT32_BAD) build/far.txt ::/BAD/FAR.BIN
+	mcopy -i $(FAT32_BAD) build/bigpat.bin ::/BAD/SECTOR.BIN
+	python3 tools/ci/fat32_bad.py $(FAT32_BAD) build/fat32bad.rules
+	@s=0; ASAN_OPTIONS=detect_leaks=0 timeout 300 build/fat32_test build || s=1; \
+	for k in 1 2 8; do \
+	    fsck.fat -n build/fat32-$$k.img > build/gatelogs/fsck-$$k.log 2>&1 || { \
+	        echo "[fat32] FAIL fsck.fat, $$k sectors per cluster:"; cat build/gatelogs/fsck-$$k.log; s=1; }; \
+	done; \
+	SERIAL_LOG=$(CURDIR)/build/gatelogs/fat32.log KEEP_SERIAL=1 TIMEOUT_S=90 QEMU_PROBES=fat32mc \
+	QEMU_FAT_IMG=$(FAT32_BAD) QEMU_FAT_RULES=build/fat32bad.rules \
+	EXTRA_SENTINEL="$$(printf '$(FAT32_SENT)')" \
+	FORBIDDEN_SENTINEL="FAT32MC FAIL" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG) && [ $$s = 0 ]
+	@echo "[fat32] PASS: F1 to F16 on the host, K1 to K4 on the kernel"
 
 # DDR-958: fat32_rename, driven through PRISM's `mv` builtin.
 #
