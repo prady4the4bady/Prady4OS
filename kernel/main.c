@@ -2633,6 +2633,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     extern void net_ring_selftest(void);
                     net_ring_selftest();
                 }
+                if (probe_enabled("nvmeio"))         /* DDR-1241 §3 */
+                    nvme_io_probe();
+                if (probe_enabled("nvmeslow"))
+                    nvme_slow_probe();
                 if (probe_enabled("iosched")) {      /* DDR-1219 A1 §7.3 */
                     extern void vblk_iosched_selftest(void);
                     vblk_iosched_selftest();

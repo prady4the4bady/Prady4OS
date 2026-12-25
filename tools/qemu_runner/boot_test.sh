@@ -391,8 +391,9 @@ if [ -n "${QEMU_USB:-}" ]; then
     read -ra XHCIDEV <<< "-device ${QEMU_USB_HC:-qemu-xhci},id=xhci $QEMU_USB"
 fi
 if [ -n "${QEMU_NVME:-}" ]; then
-    NVMEDEV=(-drive if=none,format=raw,file=build/nvme.img,id=nvm
-             -device nvme,serial=PRADYOSNV,drive=nvm)
+    # DDR-1241: QEMU_NVME_DRIVE / QEMU_NVME_DEV add options to the disk / the controller.
+    NVMEDEV=(-drive "if=none,format=raw,file=build/nvme.img,id=nvm${QEMU_NVME_DRIVE:+,$QEMU_NVME_DRIVE}"
+             -device "nvme,serial=PRADYOSNV,drive=nvm${QEMU_NVME_DEV:+,$QEMU_NVME_DEV}")
 fi
 
 # DDR-785: exit as soon as every REQUIRED pattern is in the log, instead of always

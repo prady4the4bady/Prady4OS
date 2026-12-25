@@ -6,10 +6,11 @@
  * pair and registers the namespace as a generic block device ("nvme0"), with a
  * boot self-test that round-trips a scratch LBA.
  *
- * Completion is polled via the CQ phase bit (no NVMe IRQ); every hardware wait
- * is spin-bounded so a missing/wedged controller can never hang the boot. PMM
- * pages are page-aligned and identity-mapped (phys == pointer), so a queue / PRP
- * page doubles as both its DMA address and a CPU pointer.
+ * DDR-1241: an I/O request sleeps until the MSI-X interrupt. Up to eight are in
+ * flight, each in a slot with its own buffer, all under one lock. The admin queue
+ * is polled, and so is I/O until nvme_init returns, because the boot thread must
+ * not sleep; every such wait is bounded. PMM pages are page-aligned and
+ * identity-mapped (phys == pointer), so a page's address is its DMA address too.
  */
 #include "nvme.h"
 #include "../fwcfg/fwcfg.h"   /* testdisks(): DDR-1224 */
@@ -21,6 +22,10 @@
 #include "irq.h"        /* DDR-774b: msix_register */
 #include "lapic.h"      /* DDR-774b: lapic_id for the MSI-X message address */
 #include "rgroup.h"     /* DDR-1225 P5a: who read this */
+#include "sched.h"      /* DDR-1241: sched_block_timeout */
+#include "spinlock.h"
+#include "errno.h"
+#include "string.h"
 
 /* BAR0-relative controller registers (NVMe 1.x). */
 #define NVME_CAP   0x00      /* u64: MQES[15:0], DSTRD[35:32], TO[31:24] */
@@ -95,6 +100,33 @@ struct nvme_queue {
     uint16_t qid;
 };
 
+/* DDR-1241 §2. A slot's number is its command's CID. */
+#define NVME_NSLOT      8u
+#define NVME_SLOT_ORDER 3u                     /* 8 pages: 32 KiB */
+#define NVME_SLOT_PAGES (1u << NVME_SLOT_ORDER)
+#define NVME_SLOT_LBAS  (NVME_SLOT_PAGES * (PAGE_SIZE / 512u))
+#define NVME_WAIT_TICKS 500u                   /* a request, or a wait for a slot */
+#define NVME_PIECE      100u                   /* then look at the queue by hand */
+
+enum { SLOT_FREE, SLOT_HELD, SLOT_SENT, SLOT_LATE };   /* LATE: its caller gave up */
+
+struct nvme_slot {
+    int          state;
+    volatile int done;
+    uint16_t     status;
+    uint8_t      psi;                          /* counted in g_psi_io_wait */
+    struct tcb  *waiter;
+    uint64_t     buf;                          /* NVME_SLOT_PAGES pages, for good */
+    uint64_t     list;                         /* PRP list: pages 1 and up of buf */
+};
+
+/* One thread waiting for a slot; lies on its stack, linked under the lock. */
+struct nvme_want {
+    struct nvme_want *next;
+    struct tcb       *t;
+    volatile int      got;                     /* slot + 1 */
+};
+
 struct nvme {
     volatile uint8_t *bar;
     uint32_t dstrd;                 /* doorbell stride shift from CAP */
@@ -103,7 +135,17 @@ struct nvme {
     uint16_t cid;
     uint8_t  ready;                 /* controller enabled + Identify done */
     uint8_t  io_ready;              /* I/O queue up + registered */
-    uint64_t prp_list;              /* DDR-772: scratch PRP-list page (512 entries) */
+    /* DDR-1241: everything from here to `stray`, and queue io, under lk. */
+    spinlock_t lk;
+    struct nvme_slot slot[NVME_NSLOT];
+    unsigned nslot;
+    struct nvme_want *want_head, *want_tail;
+    uint32_t inflight, peak;
+    uint32_t by_irq, by_hand, tmo, late, stray;
+    uint32_t max_lbas;              /* one command: the slot, or the controller's MDTS */
+    uint8_t  msix;
+    uint8_t  can_sleep;             /* nvme_init has returned */
+    volatile uint32_t *msix_entry;  /* its vector control is [3] */
     uint64_t nsze;                  /* namespace size in LBAs */
     uint32_t lba_bytes;             /* logical block size */
     char     model[41];
@@ -112,13 +154,17 @@ struct nvme {
 
 static struct nvme g_nvme;          /* single controller this slice */
 
-/* DDR-774b: MSI-X completion interrupts are ARMED but nothing depends on them yet
- * — completion is still polled. The handler therefore does bounded work (one
- * increment) and deliberately does NOT touch CQ head/phase, which the polling
- * loop owns; racing it here would corrupt an in-flight command (S6). The LAPIC
- * EOI is done by the MSI-X dispatch in idt.c. DDR-774c converts the wait. */
 static volatile uint32_t g_nvme_irqs;
-static void nvme_msix_isr(void) { g_nvme_irqs++; }
+static uint32_t nvme_reap(struct nvme *n);
+
+/* The LAPIC EOI is done by the MSI-X dispatch in idt.c. */
+static void nvme_msix_isr(void) {
+    struct nvme *n = &g_nvme;
+    uint64_t fl = spin_lock_irqsave(&n->lk);
+    g_nvme_irqs++;
+    n->by_irq += nvme_reap(n);
+    spin_unlock_irqrestore(&n->lk, fl);
+}
 
 /* Physical base of BAR `idx` (handles a 64-bit memory BAR), or 0. */
 static uint64_t nvme_bar_base(uint8_t bus, uint8_t dev, uint8_t func, uint8_t idx) {
@@ -132,9 +178,8 @@ static uint64_t nvme_bar_base(uint8_t bus, uint8_t dev, uint8_t func, uint8_t id
 }
 
 /* Locate, map and program the controller's MSI-X entry 0 for NVME_MSIX_VEC.
- * Returns 0 on success. Leaves completion polling untouched (DDR-774b). */
+ * Returns 0 on success. */
 static int nvme_msix_setup(struct nvme *n, uint8_t bus, uint8_t dev, uint8_t func) {
-    (void)n;
     uint8_t bir; uint32_t table_off;
     uint8_t cap = pcie_msix_find(bus, dev, func, &bir, &table_off);
     if (!cap)
@@ -152,6 +197,7 @@ static int nvme_msix_setup(struct nvme *n, uint8_t bus, uint8_t dev, uint8_t fun
     msix_register(NVME_MSIX_VEC, nvme_msix_isr);
     pcie_msix_program(bus, dev, func, cap, entry0, (uint8_t)NVME_MSIX_VEC, lapic_id());
     pcie_intx_disable(bus, dev, func);
+    n->msix_entry = entry0;
     return 0;
 }
 
@@ -195,15 +241,13 @@ static int wait_reg(struct nvme *n, uint32_t reg, uint32_t mask, uint32_t want) 
     return -1;
 }
 
-/* Submit one command on queue q and poll its completion. Returns the CQE status
- * field (0 = success) or 0xFFFF on completion timeout. */
-static uint16_t nvme_submit(struct nvme *n, struct nvme_queue *q, uint8_t opcode,
-                            uint32_t nsid, uint64_t prp1, uint64_t prp2,
-                            uint32_t cdw10, uint32_t cdw11, uint32_t cdw12) {
+/* Write one command and ring the doorbell. The I/O queue: lk held. It cannot be
+ * full, there are fewer slots than entries. */
+static void nvme_send(struct nvme *n, struct nvme_queue *q, uint16_t cid, uint8_t opcode,
+                      uint32_t nsid, uint64_t prp1, uint64_t prp2,
+                      uint32_t cdw10, uint32_t cdw11, uint32_t cdw12) {
     struct nvme_sqe *e = &q->sq[q->sq_tail];
-    for (unsigned i = 0; i < sizeof *e / sizeof(uint32_t); i++)
-        ((uint32_t *)e)[i] = 0;                        /* clear the 64-byte entry */
-    uint16_t cid = n->cid++;
+    memset(e, 0, sizeof *e);
     e->cdw0  = (uint32_t)opcode | ((uint32_t)cid << 16);
     e->nsid  = nsid;
     e->prp1  = prp1;
@@ -211,24 +255,187 @@ static uint16_t nvme_submit(struct nvme *n, struct nvme_queue *q, uint8_t opcode
     e->cdw10 = cdw10;
     e->cdw11 = cdw11;
     e->cdw12 = cdw12;
-
     q->sq_tail = (uint16_t)((q->sq_tail + 1) % Q_DEPTH);
-    wr32(n, sq_db(n, q->qid), q->sq_tail);             /* ring SQ tail doorbell */
+    __asm__ volatile("" ::: "memory");                 /* the entry before the doorbell */
+    wr32(n, sq_db(n, q->qid), q->sq_tail);
+}
 
-    struct nvme_cqe *c = &q->cq[q->cq_head];
+/* The next completion of q, or 0. The caller rings the head doorbell. */
+static int nvme_next(struct nvme_queue *q, uint16_t *cid, uint16_t *status) {
+    volatile struct nvme_cqe *c = &q->cq[q->cq_head];
+    uint16_t st = c->status;
+    if ((st & 1) != q->phase)
+        return 0;
+    *cid = c->cid;
+    *status = (uint16_t)(st >> 1);                     /* strip phase bit */
+    q->cq_head = (uint16_t)((q->cq_head + 1) % Q_DEPTH);
+    if (q->cq_head == 0)
+        q->phase ^= 1;                                 /* wrapped: toggle phase */
+    return 1;
+}
+
+/* One admin command, polled: only nvme_init uses it, one at a time. The CQE
+ * status field (0 = success), or 0xFFFF when nothing came. */
+static uint16_t nvme_admin(struct nvme *n, uint8_t opcode, uint32_t nsid, uint64_t prp1,
+                           uint32_t cdw10, uint32_t cdw11) {
+    uint16_t cid, status;
+    nvme_send(n, &n->admin, n->cid++, opcode, nsid, prp1, 0, cdw10, cdw11, 0);
     for (uint64_t i = 0; i < 50000000ull; i++) {
-        uint16_t st = c->status;
-        if ((st & 1) == q->phase) {
-            uint16_t status = (uint16_t)(st >> 1);     /* strip phase bit */
-            q->cq_head = (uint16_t)((q->cq_head + 1) % Q_DEPTH);
-            if (q->cq_head == 0)
-                q->phase ^= 1;                         /* wrapped → toggle phase */
-            wr32(n, cq_db(n, q->qid), q->cq_head);     /* ring CQ head doorbell */
+        if (nvme_next(&n->admin, &cid, &status)) {
+            wr32(n, cq_db(n, 0), n->admin.cq_head);
             return status;
         }
         __asm__ volatile("pause");
     }
     return 0xFFFF;
+}
+
+/* DDR-1241 §2: hand a slot straight to the oldest waiter, or free it. lk held. */
+static void slot_put(struct nvme *n, unsigned s) {
+    struct nvme_want *w = n->want_head;
+    if (w) {
+        n->want_head = w->next;
+        if (!n->want_head)
+            n->want_tail = 0;
+        n->slot[s].state = SLOT_HELD;
+        w->got = (int)s + 1;
+        sched_unblock(w->t);
+        return;
+    }
+    n->slot[s].state = SLOT_FREE;
+    n->inflight--;
+}
+
+/* A slot for the caller, or -EIO after NVME_WAIT_TICKS. */
+static int slot_get(struct nvme *n) {
+    uint64_t fl = spin_lock_irqsave(&n->lk);
+    for (unsigned s = 0; s < n->nslot; s++) {
+        if (n->slot[s].state == SLOT_FREE) {
+            n->slot[s].state = SLOT_HELD;
+            if (++n->inflight > n->peak)
+                n->peak = n->inflight;
+            spin_unlock_irqrestore(&n->lk, fl);
+            return (int)s;
+        }
+    }
+    if (!n->can_sleep) {                               /* boot: nobody else has one */
+        spin_unlock_irqrestore(&n->lk, fl);
+        return -EIO;
+    }
+    struct nvme_want w = { 0, current_thread, 0 };
+    if (n->want_tail)
+        n->want_tail->next = &w;
+    else
+        n->want_head = &w;
+    n->want_tail = &w;
+    uint64_t end = g_ticks + NVME_WAIT_TICKS;
+    while (!w.got && g_ticks < end)
+        (void)sched_block_timeout(&n->lk, &w.got, end - g_ticks);
+    if (!w.got) {
+        struct nvme_want *p = 0, *e = n->want_head;
+        while (e != &w) {
+            p = e;
+            e = e->next;
+        }
+        if (p)
+            p->next = w.next;
+        else
+            n->want_head = w.next;
+        if (n->want_tail == &w)
+            n->want_tail = p;
+    }
+    spin_unlock_irqrestore(&n->lk, fl);
+    return w.got ? w.got - 1 : -EIO;
+}
+
+/* The request no longer waits for the disk, one way or the other. lk held. */
+static void slot_unpsi(struct nvme_slot *sl) {
+    if (sl->psi)
+        __atomic_sub_fetch(&g_psi_io_wait, 1, __ATOMIC_RELAXED);
+    sl->psi = 0;
+}
+
+/* Walk the I/O completion queue. How many requests it finished. lk held. */
+static uint32_t nvme_reap(struct nvme *n) {
+    uint32_t seen = 0, fin = 0;
+    uint16_t cid, status;
+    while (nvme_next(&n->io, &cid, &status)) {
+        struct nvme_slot *sl = cid < n->nslot ? &n->slot[cid] : 0;
+        seen++;
+        if (sl && sl->state == SLOT_SENT) {
+            sl->state = SLOT_HELD;
+            sl->status = status;
+            slot_unpsi(sl);
+            sl->done = 1;
+            if (sl->waiter)
+                sched_unblock(sl->waiter);
+            fin++;
+        } else if (sl && sl->state == SLOT_LATE) {
+            n->late++;
+            slot_put(n, cid);
+        } else {
+            n->stray++;
+        }
+    }
+    if (seen)
+        wr32(n, cq_db(n, IO_QID), n->io.cq_head);
+    return fin;
+}
+
+/* Send slot s's command and wait. 0, -1 when the disk refused it, -EIO when no
+ * answer came in time: then the slot is the disk's until the answer comes. */
+static int slot_run(struct nvme *n, unsigned s, uint8_t opcode, uint64_t prp1,
+                    uint64_t prp2, uint64_t lba, uint32_t cdw12) {
+    struct nvme_slot *sl = &n->slot[s];
+    uint64_t fl = spin_lock_irqsave(&n->lk);
+    sl->state = SLOT_SENT;
+    sl->done = 0;
+    sl->waiter = n->can_sleep ? current_thread : 0;
+    sl->psi = n->can_sleep && opcode == 0x02;
+    if (sl->psi)
+        __atomic_add_fetch(&g_psi_io_wait, 1, __ATOMIC_RELAXED);
+    nvme_send(n, &n->io, (uint16_t)s, opcode, 1, prp1, prp2,
+              (uint32_t)lba, (uint32_t)(lba >> 32), cdw12);
+
+    if (!n->can_sleep) {
+        for (uint64_t i = 0; i < 50000000ull && !sl->done; i++) {
+            (void)nvme_reap(n);
+            spin_unlock_irqrestore(&n->lk, fl);        /* let the interrupt in */
+            __asm__ volatile("pause");
+            fl = spin_lock_irqsave(&n->lk);
+        }
+    } else {
+        uint64_t end = g_ticks + NVME_WAIT_TICKS;
+        while (!sl->done && g_ticks < end) {
+            int r = sched_block_timeout(&n->lk, &sl->done, n->msix ? NVME_PIECE : 1);
+            if (r == -ETIMEDOUT)
+                n->by_hand += nvme_reap(n);            /* the interrupt was lost */
+        }
+    }
+    int r;
+    sl->waiter = 0;
+    if (sl->done) {
+        r = sl->status ? -1 : 0;
+    } else {
+        sl->state = SLOT_LATE;
+        slot_unpsi(sl);
+        n->tmo++;
+        r = -EIO;
+    }
+    spin_unlock_irqrestore(&n->lk, fl);
+    if (r == -EIO) {
+        kline k; kline_init(&k);
+        kline_s(&k, "[nvme] no answer, lba=");
+        kline_d(&k, lba);
+        kline_s(&k, "\r\n"); kline_emit(&k);
+    }
+    return r;
+}
+
+static void slot_release(struct nvme *n, unsigned s) {
+    uint64_t fl = spin_lock_irqsave(&n->lk);
+    slot_put(n, s);
+    spin_unlock_irqrestore(&n->lk, fl);
 }
 
 /* Allocate + init a queue's SQ/CQ pages. Returns 0 on success, -1 on no memory. */
@@ -248,43 +455,51 @@ static int queue_alloc(struct nvme_queue *q, uint16_t qid) {
     return 0;
 }
 
-/* One NVM Read (0x02) / Write (0x01) covering `sectors` 512-byte LBAs from the
- * identity-mapped buffer at buf_phys. Each command spans at most to the next
- * 4 KiB page boundary so PRP1 alone suffices (DDR-766: no PRP list this slice).
- * Returns 0 on success, -1 on any command failure. */
+/* The slots' memory. How many slots there are. */
+static unsigned slots_alloc(struct nvme *n) {
+    for (n->nslot = 0; n->nslot < NVME_NSLOT; n->nslot++) {
+        struct nvme_slot *sl = &n->slot[n->nslot];
+        sl->buf = pmm_alloc_pages(NVME_SLOT_ORDER);
+        sl->list = sl->buf ? pmm_alloc_page() : 0;
+        if (!sl->list) {
+            if (sl->buf)
+                pmm_free_pages(sl->buf, NVME_SLOT_ORDER);
+            break;
+        }
+        for (unsigned i = 1; i < NVME_SLOT_PAGES; i++)
+            ((uint64_t *)(uintptr_t)sl->list)[i - 1] = sl->buf + (uint64_t)i * PAGE_SIZE;
+    }
+    return n->nslot;
+}
+
+/* Read (0x02) or write (0x01) `sectors` 512-byte LBAs, through the slot's buffer:
+ * the disk never sees the caller's memory (DDR-1241 §1 D4). */
 static int nvme_io(struct nvme *n, int is_write, uint64_t lba,
                    uint64_t buf_phys, uint32_t sectors) {
     if (!n->io_ready)
         return -1;
-    /* Cap a single command at what one PRP-list page covers: PRP1 (partial first
-     * page) + 512 further pages ~= 2 MiB. Fall back to 2 pages if no list page. */
-    const uint32_t max_lbas = n->prp_list ? 4096u : (2u * (PAGE_SIZE / 512u));
     while (sectors) {
-        uint32_t this = (sectors > max_lbas) ? max_lbas : sectors;
+        uint32_t this = sectors > n->max_lbas ? n->max_lbas : sectors;
         uint32_t nbytes = this * 512u;
-        uint32_t off    = (uint32_t)(buf_phys & (PAGE_SIZE - 1));
-        uint32_t first  = PAGE_SIZE - off;              /* bytes PRP1 covers */
-        uint64_t prp2   = 0;
-
-        if (nbytes > first) {
-            uint64_t p2 = (buf_phys & ~(uint64_t)(PAGE_SIZE - 1)) + PAGE_SIZE;
-            uint32_t more = (nbytes - first + PAGE_SIZE - 1) / PAGE_SIZE;
-            if (more == 1) {
-                prp2 = p2;                              /* one more page */
-            } else {
-                uint64_t *list = (uint64_t *)(uintptr_t)n->prp_list;
-                for (uint32_t i = 0; i < more; i++)
-                    list[i] = p2 + (uint64_t)i * PAGE_SIZE;
-                prp2 = n->prp_list;                     /* PRP list for pages 2..N */
-            }
-        }
-
-        uint16_t st = nvme_submit(n, &n->io, is_write ? 0x01 : 0x02, 1,
-                                  buf_phys, prp2,
-                                  (uint32_t)lba, (uint32_t)(lba >> 32), this - 1);
-        if (st != 0)
-            return -1;
-        buf_phys += (uint64_t)nbytes;
+        int s = slot_get(n);
+        if (s < 0)
+            return s;
+        struct nvme_slot *sl = &n->slot[s];
+        void *mine = (void *)(uintptr_t)sl->buf, *his = (void *)(uintptr_t)buf_phys;
+        if (is_write)
+            memcpy(mine, his, nbytes);
+        uint64_t prp2 = nbytes <= PAGE_SIZE ? 0
+                      : nbytes <= 2 * PAGE_SIZE ? sl->buf + PAGE_SIZE : sl->list;
+        int r = slot_run(n, (unsigned)s, is_write ? 0x01 : 0x02, sl->buf, prp2,
+                         lba, this - 1);
+        if (r == -EIO)
+            return r;                                  /* the slot is not ours */
+        if (r == 0 && !is_write)
+            memcpy(his, mine, nbytes);
+        slot_release(n, (unsigned)s);
+        if (r)
+            return r;
+        buf_phys += nbytes;
         lba      += this;
         sectors  -= this;
     }
@@ -296,7 +511,13 @@ static int nvme_bd_flush(struct blk_device *bd) {
     struct nvme *n = (struct nvme *)bd->drv;
     if (!n->io_ready)
         return -1;
-    return nvme_submit(n, &n->io, 0x00, 1, 0, 0, 0, 0, 0) == 0 ? 0 : -1;
+    int s = slot_get(n);
+    if (s < 0)
+        return s;
+    int r = slot_run(n, (unsigned)s, 0x00, 0, 0, 0, 0);
+    if (r != -EIO)
+        slot_release(n, (unsigned)s);
+    return r ? -1 : 0;
 }
 
 static int nvme_bd_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t count) {
@@ -339,7 +560,8 @@ static void nvme_rw_selftest(struct nvme *n) {
     pmm_free_page(wp);
     pmm_free_page(rp);
 
-    /* DDR-772: 16 KiB (4-page) round-trip — one command via a 3-entry PRP list. */
+    /* DDR-772: 16 KiB (4-page) round-trip — through a PRP list, in one command
+     * if the controller takes 16 KiB. */
     uint64_t wq = pmm_alloc_pages(2);   /* 16 KiB contiguous */
     uint64_t rq = pmm_alloc_pages(2);
     if (wq && rq) {
@@ -378,8 +600,8 @@ static void nvme_selftest(struct nvme *n) {
     kputs(nvme_bd_flush(&n->bd) == 0 ? "PRADYOS_NVME_FLUSH_OK\r\n"
                                      : "PRADYOS_NVME_FLUSH_FAIL\r\n");
 
-    /* DDR-774c (c-1): prove MSI-X completions are actually DELIVERED. Completion
-     * is still polled, so the final command's interrupt may still be in flight
+    /* DDR-774c (c-1): prove MSI-X completions are actually DELIVERED. I/O is
+     * polled at boot, so the final command's interrupt may still be in flight
      * when we get here — settle with a BOUNDED spin (S2) so the assertion is
      * deterministic rather than timing-dependent. Every earlier command's
      * interrupt has long since been raised, so this normally exits immediately. */
@@ -456,11 +678,15 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
 
     /* Identify Controller (opcode 0x06, CNS=1). Model = bytes 24..63. */
     zero_page(data);
-    uint16_t st = nvme_submit(n, &n->admin, 0x06, 0, data_phys, 0, 1, 0, 0);
+    uint16_t st = nvme_admin(n, 0x06, 0, data_phys, 1, 0);
     if (st != 0) {
         kputs("[nvme] identify-ctrl failed status="); kputhex(st); kputs("\r\n");
         return;
     }
+    /* DDR-1241: MDTS, byte 77: the largest transfer is 2^MDTS pages, 0 = no limit. */
+    n->max_lbas = NVME_SLOT_LBAS;
+    if (data[77] && data[77] < NVME_SLOT_ORDER)
+        n->max_lbas = (PAGE_SIZE / 512u) << data[77];
     for (int i = 0; i < 40; i++)
         n->model[i] = (char)data[24 + i];
     n->model[40] = 0;
@@ -470,7 +696,7 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
     /* Identify Namespace (CNS=0, NSID=1). NSZE @0 (u64); LBA size from the active
      * format lbaf[FLBAS&0xf], LBADS = bits 16..23 → 2^LBADS bytes. */
     zero_page(data);
-    st = nvme_submit(n, &n->admin, 0x06, 1, data_phys, 0, 0, 0, 0);
+    st = nvme_admin(n, 0x06, 1, data_phys, 0, 0);
     if (st != 0) {
         kputs("[nvme] identify-ns failed status="); kputhex(st); kputs("\r\n");
         return;
@@ -500,11 +726,15 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
         kputs("[nvme] no io-queue mem\r\n");
         return;
     }
+    if (!slots_alloc(n)) {
+        kputs("[nvme] no slot mem\r\n");
+        return;
+    }
     /* DDR-774b: arm MSI-X before creating the CQ, so the CQ can be created with
-     * IEN + vector in one shot. Failure is non-fatal — the controller simply
-     * stays in the (unchanged) polled mode. */
-    int msix = (nvme_msix_setup(n, bus, dev, func) == 0);
-    if (msix) {
+     * IEN + vector in one shot. Failure is non-fatal: a request then looks at the
+     * queue every tick. */
+    n->msix = (nvme_msix_setup(n, bus, dev, func) == 0);
+    if (n->msix) {
         { kline k; kline_init(&k);                   /* DDR-1055 */
           kline_s(&k, "[nvme] msix vec=");
           kline_d(&k, NVME_MSIX_VEC);
@@ -514,25 +744,23 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
     }
 
     /* Create I/O Completion Queue (admin 0x05): PC=1, plus IEN + interrupt vector
-     * (cdw11 bit 1 and bits 31:16) once MSI-X is armed. Completion is still
-     * POLLED in nvme_submit — DDR-774c converts the wait. */
+     * (cdw11 bit 1 and bits 31:16) once MSI-X is armed. */
     uint32_t cq_cdw11 = 1u /*PC*/;
-    if (msix)
+    if (n->msix)
         cq_cdw11 |= (1u << 1) | ((uint32_t)NVME_MSIX_ENTRY << 16); /* IEN | IV */
-    st = nvme_submit(n, &n->admin, 0x05, 0, (uint64_t)(uintptr_t)n->io.cq, 0,
-                     ((Q_DEPTH - 1) << 16) | IO_QID, cq_cdw11, 0);
+    st = nvme_admin(n, 0x05, 0, (uint64_t)(uintptr_t)n->io.cq,
+                    ((Q_DEPTH - 1) << 16) | IO_QID, cq_cdw11);
     if (st != 0) {
         kputs("[nvme] create-iocq failed status="); kputhex(st); kputs("\r\n");
         return;
     }
     /* Create I/O Submission Queue (admin 0x01): PC=1, CQID=IO_QID. */
-    st = nvme_submit(n, &n->admin, 0x01, 0, (uint64_t)(uintptr_t)n->io.sq, 0,
-                     ((Q_DEPTH - 1) << 16) | IO_QID, 1u | ((uint32_t)IO_QID << 16), 0);
+    st = nvme_admin(n, 0x01, 0, (uint64_t)(uintptr_t)n->io.sq,
+                    ((Q_DEPTH - 1) << 16) | IO_QID, 1u | ((uint32_t)IO_QID << 16));
     if (st != 0) {
         kputs("[nvme] create-iosq failed status="); kputhex(st); kputs("\r\n");
         return;
     }
-    n->prp_list = pmm_alloc_page();     /* DDR-772: scratch PRP-list page (>2-page I/O) */
     n->io_ready = 1;
 
     n->bd.name = "nvme0";
@@ -547,4 +775,215 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
     kputs(" sectors)\r\n");
 
     nvme_selftest(n);
+    n->can_sleep = 1;                   /* the threads that read come later */
+}
+
+/* ---- DDR-1241 §3: the arms of smoke-nvme-irq, opt-in probes ---- */
+#define NVT_THREADS 12u
+#define NVT_ROUNDS  24u
+#define NVT_LBA     1024u                      /* thread t: 64 sectors from here on */
+
+static struct {
+    uint64_t w, r;                             /* two buffers of 32 KiB */
+    int rc;
+    uint64_t t0, dt, cpu;
+} g_nvt[NVT_THREADS];
+static uint32_t g_nvt_ended, g_nvt_ok, g_nvt_bad;
+
+static void nvt_say(const char *name, const char *const *key, const long *val, unsigned cnt) {
+    kline k; kline_init(&k);
+    kline_s(&k, name);
+    for (unsigned i = 0; i < cnt; i++) {
+        kline_s(&k, " "); kline_s(&k, key[i]); kline_s(&k, "=");
+        if (val[i] < 0)
+            kline_s(&k, "-");
+        kline_d(&k, (uint64_t)(val[i] < 0 ? -val[i] : val[i]));
+    }
+    kline_s(&k, "\r\n"); kline_emit(&k);
+}
+
+static int nvt_join(uint32_t want, uint64_t ticks) {
+    uint64_t end = g_ticks + ticks;
+    while (__atomic_load_n(&g_nvt_ended, __ATOMIC_ACQUIRE) < want && g_ticks < end)
+        yield();
+    return __atomic_load_n(&g_nvt_ended, __ATOMIC_ACQUIRE) == want;
+}
+
+static void nvt_nap(uint64_t ticks) {
+    uint64_t end = g_ticks + ticks;
+    while (g_ticks < end)
+        yield();
+}
+
+static void nvt_writer(void *arg) {
+    unsigned t = (unsigned)(uintptr_t)arg;
+    uint32_t *w = (uint32_t *)(uintptr_t)g_nvt[t].w, *r = (uint32_t *)(uintptr_t)g_nvt[t].r;
+    uint64_t lba = NVT_LBA + (uint64_t)t * NVME_SLOT_LBAS;
+    int ok = 1;
+    for (uint32_t round = 0; round < NVT_ROUNDS && ok; round++) {
+        for (uint32_t i = 0; i < NVME_SLOT_LBAS * 128u; i++) {
+            w[i] = 0x5A000000u | (t << 20) | (round << 14) | i;
+            r[i] = 0;
+        }
+        if (nvme_io(&g_nvme, 1, lba, g_nvt[t].w, NVME_SLOT_LBAS) ||
+            nvme_io(&g_nvme, 0, lba, g_nvt[t].r, NVME_SLOT_LBAS)) {
+            ok = 0;
+            break;
+        }
+        for (uint32_t i = 0; i < NVME_SLOT_LBAS * 128u; i++)
+            if (r[i] != w[i]) {
+                __atomic_add_fetch(&g_nvt_bad, 1, __ATOMIC_RELAXED);
+                ok = 0;
+                break;
+            }
+    }
+    __atomic_add_fetch(&g_nvt_ok, (uint32_t)ok, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_nvt_ended, 1, __ATOMIC_RELEASE);
+}
+
+/* One read of a page, timed. */
+static void nvt_reader(void *arg) {
+    unsigned t = (unsigned)(uintptr_t)arg;
+    uint64_t cpu0 = current_thread->run_ticks;
+    g_nvt[t].t0 = g_ticks;
+    g_nvt[t].rc = nvme_io(&g_nvme, 0, NVT_LBA + (uint64_t)t * 8u, g_nvt[t].r, 8);
+    g_nvt[t].dt = g_ticks - g_nvt[t].t0;
+    g_nvt[t].cpu = current_thread->run_ticks - cpu0;
+    __atomic_add_fetch(&g_nvt_ended, 1, __ATOMIC_RELEASE);
+}
+
+static int nvt_mem(void) {
+    if (!g_nvme.io_ready || !testdisks()) {
+        kputs("NV_FAIL no test disk\r\n");
+        return 0;
+    }
+    for (unsigned t = 0; t < NVT_THREADS; t++) {
+        g_nvt[t].w = pmm_alloc_pages(NVME_SLOT_ORDER);
+        g_nvt[t].r = pmm_alloc_pages(NVME_SLOT_ORDER);
+        if (!g_nvt[t].w || !g_nvt[t].r) {
+            kputs("NV_FAIL no memory\r\n");
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void nvt_mask(int on) {
+    if (g_nvme.msix_entry)
+        g_nvme.msix_entry[3] = on ? 1u : 0u;
+}
+
+/* Boot 1: N1 to N6. */
+void nvme_io_probe(void) {
+    struct nvme *n = &g_nvme;
+    if (!nvt_mem())
+        return;
+    n->peak = 0;
+    uint32_t irq0 = n->by_irq, hand0 = n->by_hand;
+    g_nvt_ended = 0;
+    unsigned made = 0;
+    for (unsigned t = 0; t < NVT_THREADS; t++)
+        made += sched_create(nvt_writer, (void *)(uintptr_t)t, "nvw") != 0;
+    int all = nvt_join(made, 6000);
+    nvt_say("NV_N1", (const char *const[]){ "all", "ok", "bad", "many", "peak" },
+            (const long[]){ all, (long)g_nvt_ok, (long)g_nvt_bad,
+                            n->peak >= 2 && n->peak <= NVME_NSLOT, (long)n->peak }, 5);
+    nvt_say("NV_N2", (const char *const[]){ "max" }, (const long[]){ (long)n->max_lbas }, 1);
+    nvt_say("NV_N3", (const char *const[]){ "irq", "hand", "stray" },
+            (const long[]){ (long)(n->by_irq - irq0), (long)(n->by_hand - hand0),
+                            (long)n->stray }, 3);
+    if (!all)
+        return;                                /* the buffers are still in use */
+
+    hand0 = n->by_hand;
+    nvt_mask(1);
+    int r = nvme_io(n, 0, NVT_LBA, g_nvt[0].r, 8);
+    nvt_mask(0);
+    nvt_say("NV_N4", (const char *const[]){ "r", "hand" },
+            (const long[]){ r, (long)(n->by_hand - hand0) }, 2);
+
+    uint8_t had = n->msix;
+    nvt_mask(1);
+    n->msix = 0;
+    uint64_t t0 = g_ticks;
+    r = nvme_io(n, 0, NVT_LBA, g_nvt[0].r, 8);
+    uint64_t dt = g_ticks - t0;
+    n->msix = had;
+    nvt_mask(0);
+    nvt_say("NV_N5", (const char *const[]){ "r", "quick" },
+            (const long[]){ r, dt <= 10 }, 2);
+
+    r = nvme_io(n, 0, n->nsze, g_nvt[0].r, 8);
+    int r2 = nvme_io(n, 0, NVT_LBA, g_nvt[0].r, 8);
+    nvt_say("NV_N6", (const char *const[]){ "r", "next" }, (const long[]){ r, r2 }, 2);
+}
+
+/* Boot 2: N7 to N10, on a disk that QEMU slows down to one request a second. */
+void nvme_slow_probe(void) {
+    struct nvme *n = &g_nvme;
+    if (!nvt_mem())
+        return;
+    /* Every sector the readers use holds its own number. */
+    uint32_t *w = (uint32_t *)(uintptr_t)g_nvt[0].w;
+    for (uint32_t i = 0; i < 128u * NVME_SLOT_LBAS; i++)
+        w[i] = 0x51000000u | (i / 128u);
+    int up = nvme_io(n, 1, NVT_LBA, g_nvt[0].w, NVME_SLOT_LBAS);
+    int up2 = nvme_io(n, 1, NVT_LBA + NVME_SLOT_LBAS, g_nvt[0].w, 32);
+
+    /* Use up QEMU's burst: read until one is slow. That one is N7. */
+    unsigned tries = 0;
+    do {
+        g_nvt_ended = 0;
+        if (!sched_create(nvt_reader, (void *)0, "nvr") || !nvt_join(1, 1000))
+            break;
+    } while (g_nvt[0].dt < 20 && ++tries < 60);
+    nvt_say("NV_N7", (const char *const[]){ "up", "r", "slow", "asleep" },
+            (const long[]){ up == 0 && up2 == 0, g_nvt[0].rc, g_nvt[0].dt >= 20,
+                            g_nvt[0].cpu <= 5 }, 4);
+    nvt_say("NV_N7T", (const char *const[]){ "tries", "ticks", "cpu" },
+            (const long[]){ (long)tries, (long)g_nvt[0].dt, (long)g_nvt[0].cpu }, 3);
+
+    /* Eight at once; the last ones give up after five seconds. */
+    for (unsigned t = 0; t < NVME_NSLOT; t++) {
+        g_nvt[t].rc = 1;
+        memset((void *)(uintptr_t)g_nvt[t].r, 0xEE, PAGE_SIZE);
+    }
+    uint32_t tmo0 = n->tmo, late0 = n->late;
+    g_nvt_ended = 0;
+    unsigned made = 0;
+    for (unsigned t = 0; t < NVME_NSLOT; t++)
+        made += sched_create(nvt_reader, (void *)(uintptr_t)t, "nvr") != 0;
+    uint64_t end = g_ticks + 1500;
+    while (n->tmo == tmo0 && g_ticks < end)
+        yield();
+    /* N9: every free slot is used once while the late answers are still out. */
+    uint32_t *r9 = (uint32_t *)(uintptr_t)g_nvt[8].r;
+    int rc9 = nvme_io(n, 0, NVT_LBA + NVME_SLOT_LBAS + 8u, g_nvt[8].r, 8);
+    int mine = rc9 == 0;
+    for (uint32_t i = 0; i < 1024u; i++)
+        mine &= r9[i] == (0x51000000u | (8u + i / 128u));
+    int all = nvt_join(made, 1500);
+    uint32_t tmo = n->tmo - tmo0;
+    nvt_say("NV_N8", (const char *const[]){ "all", "some" },
+            (const long[]){ all, tmo > 0 && tmo < 8 }, 2);
+    nvt_say("NV_N9", (const char *const[]){ "r", "mine" }, (const long[]){ rc9, mine }, 2);
+    end = g_ticks + 1500;
+    while (n->late - late0 < n->tmo - tmo0 && g_ticks < end)
+        yield();
+    nvt_nap(20);
+    unsigned unfree = 0, dirty = 0, wrong = 0;
+    for (unsigned s = 0; s < n->nslot; s++)
+        unfree += n->slot[s].state != SLOT_FREE;
+    for (unsigned t = 0; t < NVME_NSLOT; t++) {
+        uint32_t *r = (uint32_t *)(uintptr_t)g_nvt[t].r;
+        for (uint32_t i = 0; i < 1024u; i++) {
+            if (g_nvt[t].rc && r[i] != 0xEEEEEEEEu) { dirty++; break; }
+            if (!g_nvt[t].rc && r[i] != (0x51000000u | (t * 8u + i / 128u))) { wrong++; break; }
+        }
+    }
+    nvt_say("NV_N10", (const char *const[]){ "late", "unfree", "dirty", "wrong" },
+            (const long[]){ n->late - late0 == n->tmo - tmo0, (long)unfree, (long)dirty,
+                            (long)wrong }, 4);
+    nvt_say("NV_N10T", (const char *const[]){ "tmo", "late", "stray" },
+            (const long[]){ (long)tmo, (long)(n->late - late0), (long)n->stray }, 3);
 }

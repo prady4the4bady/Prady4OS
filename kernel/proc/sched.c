@@ -164,7 +164,7 @@ static struct psi_win g_psi_cpu[PERCPU_MAX];
 static struct psi_win g_psi_io;
 static struct psi_win g_psi_mem;          /* DDR-1188 A8 M2: the BSP's tick only (M6.3) */
 static uint8_t g_psi_last[PERCPU_MAX];    /* P1: the last sample, for a busy queue lock */
-volatile uint32_t g_psi_io_wait;          /* P1: threads in a virtio-blk read wait */
+volatile uint32_t g_psi_io_wait;          /* P1: threads waiting for a disk read (virtio-blk, NVMe) */
 volatile uint32_t g_psi_mem_wait;         /* A8 M1: threads in reclaim or a swap-in */
 
 /* DDR-1188 Amendment 7 (C1.5 P6). g_nohz: APs may stop their tick when idle,

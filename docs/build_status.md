@@ -10392,3 +10392,12 @@ QEMU (TCG) only, not verified on real hardware.
 - **First boot red on R5** (`full=0`), a mistake in the test: four connections of 4 KB make about twelve full frames and never fill sixteen places. Now six of 8 KB.
 - **Limits:** nothing slows down what others send to us; no priorities, no limit per program.
 - **Size:** default `kernel.bin` 1,853,464 B, 0 warnings. Mutants SH1–SH7: not run yet.
+
+## 2026-12-25 — DDR-1241 P1 (C4.4): NVMe requests wait for the interrupt
+
+- **What:** an I/O request on an NVMe disk sleeps until the MSI-X interrupt instead of spinning. Up to eight run at once, each with its own buffer, under one lock. A completion is matched to its request by number, a late one never counts for another request, and the disk no longer writes into the caller's memory. A lost interrupt costs up to a second, not the request. The controller's largest transfer is honoured.
+- **Was wrong before:** no lock over the queue and the one page list, so two threads on the disk could overwrite each other's commands (found by reading; no gate had two threads there).
+- **Gate:** `smoke-nvme-irq` (shard 6), two boots, arms N1 to N10. `smoke-nvme` is unchanged.
+- **Local result** (QEMU only, not verified on real hardware): both boots green. 12 threads, 1152 commands, all finished by the interrupt, 8 slots in use at once. On a disk slowed to one request a second a reader waited 98 ticks and used 0 ticks of the CPU; three of eight readers gave up after 5 s, all three late answers were caught, no page was touched.
+- **Limits:** no priorities as in virtio-blk; no controller reset, so an answer that never comes costs its slot until the next boot; large reads now take more commands, speed not measured.
+- **Size:** default `kernel.bin` 1,861,656 B, 0 warnings. Mutants NV1 to NV10: not run yet.

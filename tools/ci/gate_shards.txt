@@ -278,3 +278,4 @@
 1	smoke-usbfat	240	strict
 3	smoke-mac	120	strict
 4	smoke-argon2	60	strict
+6	smoke-nvme-irq	210	strict
