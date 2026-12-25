@@ -9982,18 +9982,6 @@ QEMU (TCG) only, not verified on real hardware.
   slots are shared by the whole machine; no address of its own. QEMU (TCG) only,
   not verified on real hardware.
 
-## 2026-12-23 — DDR-1222 Amendment 5: an owner check and its change are one step
-
-- `fchmod` and `fchown` checked the owner, let go of the mount lock and took it
-  again for the change, so a file could change hands in between. Both now
-  happen under one hold of the lock, and `fchown`'s "-1 keeps" is resolved
-  there too.
-- An attribute read that failed counted as "0644, owned by root". The check
-  after an open on ext4 and FAT32, `fchmod` and `fchown` now refuse with `-EIO`.
-- Not gated: the window is a few instructions on another CPU, and the read
-  error needs a disk that fails once. The arms for the rules are unchanged.
-  QEMU (TCG) only, not verified on real hardware.
-
 ## 2026-12-23 — DDR-1225 P4b (C3.2): user ids for an isolated process
 
 - `SYS_USERMAP(base, count)` (150) gives the calling process its own range of
