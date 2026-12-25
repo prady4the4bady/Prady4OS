@@ -10336,3 +10336,20 @@ QEMU (TCG) only, not verified on real hardware.
   V1 to V6, mutants VM1 to VM4.
 - `kernel.bin` 1,827,584 B, 32,776 B more. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-25 — DDR-1239 P3: IPv6 for programs (`c42-ipv6-user`)
+
+- Three new calls: `SYS_SOCK_CONNECT6` (153), `SYS_NET_ALLOW6` (154) and
+  `SYS_DNS_RESOLVE6` (155). They use the same code as the IPv4 calls behind the
+  address: privacy mode, network namespace, access profile, `CAP_NET` and the
+  allowlist decide in the same order.
+- `::ffff:a.b.c.d` is that IPv4 address, for the rule and for the connection, so
+  it is no way around a rule. Multicast, link-local, `::` and `::a.b.c.d` are
+  refused.
+- An IPv6 destination takes three audit records, written with nothing in between.
+- The daemon's `net=` lines accept `[address]:port`.
+- `smoke-ipv6` has the arms P0 to P9 (`user/net6test.c`, `net6test` in the probe
+  pack, n=50) and three lines from the peer, which sees every packet that a refusal
+  should have kept in. Mutants PM1 to PM7.
+- `kernel.bin` 1,835,776 B. Name servers are reached over IPv4 only. QEMU (TCG)
+  only, not verified on real hardware.

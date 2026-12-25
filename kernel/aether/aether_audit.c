@@ -11,6 +11,7 @@
 #include "pmm.h"      /* big tables come from the PMM pool, not BSS (low-mem cap) */
 #include "sha256.h"   /* DDR-842: the audit chain */
 #include "spinlock.h" /* DDR-842: the chain makes appends interdependent */
+#include "netlist.h"  /* DDR-1239 P3: struct netaddr */
 #define CRLF "\r\n"
 
 struct aether_audit_entry {
@@ -104,11 +105,9 @@ void aether_audit_init(void) {
         memset(g_log, 0, AUDIT_RING_BYTES);
 }
 
-void aether_audit(uint32_t agent_pid, uint32_t action_type,
-                  uint64_t action_id, uint32_t result) {
-    if (!g_log)
-        return;
-    uint64_t fl = spin_lock_irqsave(&g_audit_lock);
+/* One record; g_audit_lock is held. */
+static void append(uint32_t agent_pid, uint32_t action_type,
+                   uint64_t action_id, uint32_t result) {
     struct aether_audit_entry *e = &g_log[g_head];
     e->timestamp   = g_ticks;
     e->agent_pid   = agent_pid;
@@ -138,6 +137,34 @@ void aether_audit(uint32_t agent_pid, uint32_t action_type,
     if (g_count < AETHER_AUDIT_LEN)
         g_count++;
     g_written++;                 /* DDR-1098: monotonic; the seq of THIS entry */
+}
+
+void aether_audit(uint32_t agent_pid, uint32_t action_type,
+                  uint64_t action_id, uint32_t result) {
+    if (!g_log)
+        return;
+    uint64_t fl = spin_lock_irqsave(&g_audit_lock);
+    append(agent_pid, action_type, action_id, result);
+    spin_unlock_irqrestore(&g_audit_lock, fl);
+}
+
+/* DDR-1239 §4.3. The halves carry the decision's result too, so that a reader who
+ * filters on it does not lose the address. */
+void aether_audit_net(uint32_t agent_pid, uint32_t action_type,
+                      const struct netaddr *a, uint16_t port, uint32_t result) {
+    if (!g_log)
+        return;
+    int v4 = netaddr_is_v4(a);
+    uint64_t half[2] = { 0, 0 };
+    for (int i = 0; i < 16; i++)
+        half[i / 8] = half[i / 8] << 8 | a->b[i];
+    uint64_t fl = spin_lock_irqsave(&g_audit_lock);
+    if (!v4) {                                   /* PM4: 0 && */
+        append(agent_pid, ACTION_NET_ADDR6_HI, half[0], result);
+        append(agent_pid, ACTION_NET_ADDR6_LO, half[1], result);
+    }
+    append(agent_pid, action_type,
+           AETHER_DEST_ID(v4 ? netaddr_host(a) : 0, port), result);
     spin_unlock_irqrestore(&g_audit_lock, fl);
 }
 

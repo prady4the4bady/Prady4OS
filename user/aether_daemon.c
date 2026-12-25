@@ -10,7 +10,9 @@
  * (/etc/aether/config) reading is deferred — the reference build defaults to test
  * mode (see docs/build_status.md).
  */
+#include <arpa/inet.h>
 #include <stdio.h>
+#include <string.h>
 
 /* NSI numbers — keep in sync with kernel/syscall/syscall.h. */
 #define SYS_EXIT        4
@@ -22,7 +24,7 @@
 #define SYS_GET_MODE    29
 #define SYS_SET_MODE    30
 #define SYS_SPAWN_AGENT 35
-#define SYS_NET_ALLOW   65
+#define SYS_NET_ALLOW6  154
 #define WNOHANG         1
 
 static inline long nsi(long n, long a1, long a2, long a3) {
@@ -41,29 +43,31 @@ static inline long nsi(long n, long a1, long a2, long a3) {
  * read and at least one key parsed (the CFG_OK/CFG_DEFAULT distinction). */
 struct aether_cfg {
     int mode; long slot; char task[64];
-    /* DDR-734: net=<a.b.c.d>:<port> egress rules (up to 8, matching the kernel
-     * list bound); installed via SYS_NET_ALLOW before any agent spawns. */
+    /* DDR-734: net=<a.b.c.d>:<port> or, DDR-1239 P3, net=[<IPv6>]:<port> egress
+     * rules (up to 8, matching the kernel list bound); installed via
+     * SYS_NET_ALLOW6 before any agent spawns. An IPv4 address is ::ffff:a.b.c.d. */
     int nnet;
-    unsigned net_host_be[8];
+    unsigned char net_addr[8][16];
     unsigned net_port[8];
 };
 
-/* Parse "a.b.c.d:port" -> big-endian host + port; 1 on success. */
-static int parse_hostport(const char *s, unsigned *host_be, unsigned *port) {
-    unsigned oct[4] = {0, 0, 0, 0};
-    int i = 0;
-    for (int o = 0; o < 4; o++) {
-        int d = 0;
-        while (s[i] >= '0' && s[i] <= '9') { oct[o] = oct[o] * 10 + (unsigned)(s[i] - '0'); i++; d++; }
-        if (!d || oct[o] > 255) return 0;
-        if (o < 3) { if (s[i] != '.') return 0; i++; }
-    }
-    if (s[i] != ':') return 0;
-    i++;
+/* Parse "a.b.c.d:port" or "[IPv6]:port" -> 16 bytes + port; 1 on success. */
+static int parse_hostport(const char *s, unsigned char addr[16], unsigned *port) {
+    char host[INET6_ADDRSTRLEN];
+    int six = *s == '[';
+    const char *end = strchr(s, six ? ']' : ':');
+    size_t n = end ? (size_t)(end - s) - (size_t)six : sizeof host;
+    if (n >= sizeof host) return 0;
+    memcpy(host, s + six, n);
+    host[n] = 0;
+    memset(addr, 0, 10);
+    addr[10] = addr[11] = 0xff;
+    if (inet_pton(six ? AF_INET6 : AF_INET, host, six ? addr : addr + 12) != 1) return 0;
+    s = end + six;
+    if (*s++ != ':') return 0;
     unsigned p = 0; int d = 0;
-    while (s[i] >= '0' && s[i] <= '9') { p = p * 10 + (unsigned)(s[i] - '0'); i++; d++; }
-    if (!d || s[i] || p > 65535) return 0;
-    *host_be = (oct[0] << 24) | (oct[1] << 16) | (oct[2] << 8) | oct[3];
+    while (*s >= '0' && *s <= '9' && d < 6) { p = p * 10 + (unsigned)(*s++ - '0'); d++; }
+    if (!d || *s || p > 65535) return 0;
     *port = p;
     return 1;
 }
@@ -98,9 +102,8 @@ static int cfg_load(struct aether_cfg *c) {
         } else if (ln[0] == 's' && ln[1] == 'l' && ln[2] == 'o' && ln[3] == 't' && ln[4] == '=') {
             if (ln[5] >= '0' && ln[5] <= '7' && !ln[6]) { c->slot = ln[5] - '0'; parsed = 1; }
         } else if (ln[0] == 'n' && ln[1] == 'e' && ln[2] == 't' && ln[3] == '=') {
-            unsigned h, p;                     /* DDR-734: net=<a.b.c.d>:<port> */
-            if (c->nnet < 8 && parse_hostport(&ln[4], &h, &p)) {
-                c->net_host_be[c->nnet] = h;
+            unsigned p;                        /* DDR-734: net=<address>:<port> */
+            if (c->nnet < 8 && parse_hostport(&ln[4], c->net_addr[c->nnet], &p)) {
                 c->net_port[c->nnet] = p;
                 c->nnet++;
                 parsed = 1;
@@ -156,7 +159,7 @@ int main(void) {
     {
         int installed = 0;
         for (int i = 0; i < cfg.nnet; i++)
-            if (nsi(SYS_NET_ALLOW, (long)cfg.net_host_be[i], (long)cfg.net_port[i], 0) == 0)
+            if (nsi(SYS_NET_ALLOW6, (long)cfg.net_addr[i], (long)cfg.net_port[i], 0) == 0)
                 installed++;
         printf("PRADYOS_NET_ALLOW_OK n=%d\n", installed);
         fflush(stdout);

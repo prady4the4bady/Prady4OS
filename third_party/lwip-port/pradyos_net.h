@@ -21,15 +21,16 @@ void net_poll_tick(void);  /* drive lwIP timers; call from the PIT tick (~every 
  * authority must be checked under the same lock as the operation.
  * Errors: -1 stale/closed handle (-EBADF), -2 not this caller's slot (-EPERM),
  *         -3 the operation itself failed (-EIO). */
-int psock_connect(uint32_t host_be, uint16_t port, uint32_t owner);
+struct netaddr;                                 /* kernel/netlist.h, DDR-1239 P3 */
+int psock_connect(const struct netaddr *a, uint16_t port, uint32_t owner);
 int psock_state(int h, uint32_t owner, int sovereign);
 int psock_read(int h, uint32_t owner, int sovereign, uint8_t *kbuf, int len);
 int psock_write(int h, uint32_t owner, int sovereign, const uint8_t *kbuf, int len);
 int psock_close(int h, uint32_t owner, int sovereign);
-/* DDR-1070: the peer (packed a.b.c.d, port) behind a handle, for auditing a
+/* DDR-1070: the peer (address, port) behind a handle, for auditing a
  * privacy-refused read/write with a real destination instead of a handle. */
 int psock_dest(int h, uint32_t owner, int sovereign,
-               uint32_t *host_out, uint16_t *port_out);
+               struct netaddr *out, uint16_t *port_out);
 void psock_reap_owner(uint32_t pid);
 
 /* DDR-1141: the DHCP lease (0 once bound; ip/server first-octet-MSB) and the
@@ -38,7 +39,7 @@ void psock_reap_owner(uint32_t pid);
  * -2 failed or superseded. pdns_abandon: drop an in-flight query at deadline. */
 int net_dhcp_lease(uint32_t *ip, uint32_t *server);
 uint32_t pdns_default_server(void);
-int pdns_start(const char *name, uint32_t server, uint32_t *out, uint32_t *gen);
-int pdns_poll(uint32_t gen, uint32_t *out);
+int pdns_start(const char *name, uint32_t server, int v6, struct netaddr *out, uint32_t *gen);
+int pdns_poll(uint32_t gen, struct netaddr *out);
 void pdns_abandon(uint32_t gen);
 #endif

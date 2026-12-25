@@ -279,6 +279,8 @@ USER_PTR_SRC    := user/ptrtest.c        # DDR-1235 P3: what a program sees of t
 USER_PTR_ELF    := build/ptrtest.elf
 USER_USBFAT_SRC := user/usbfattest.c     # DDR-1235 P6: files on a USB stick
 USER_USBFAT_ELF := build/usbfattest.elf
+USER_NET6_SRC   := user/net6test.c       # DDR-1239 P3: IPv6 for programs
+USER_NET6_ELF   := build/net6test.elf
 USER_MAC_SRC    := user/mactest.c        # DDR-1225 P6a: access profiles
 USER_MAC_ELF    := build/mactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
@@ -302,7 +304,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) \
   shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) \
   ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF) ptrtest=$(USER_PTR_ELF) \
-  usbfattest=$(USER_USBFAT_ELF)
+  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -822,6 +824,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_PTR_ELF) build/ptrtest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_USBFAT_SRC) -o build/usbfattest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_USBFAT_ELF) build/usbfattest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_NET6_SRC) -o build/net6test.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_NET6_ELF) build/net6test.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_MAC_SRC) -o build/mactest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MAC_ELF) build/mactest.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
@@ -3452,7 +3456,7 @@ smoke-ownerdisk: iso fat-image ext4w-image $(MKFS_SFS)
 # DDR-770: a host-provisioned SFS ROOT image carrying the real /etc/aether/config
 # (nested-dir provisioning, DDR-769). The kernel roots the AETHER daemon here
 # instead of formatting+provisioning blk2, so the boot policy ships in the build.
-AETHER_CFG_TEXT := mode=sovereign\ntask=verify-boot-chain\nslot=0\nnet=10.0.2.2:11434\n
+AETHER_CFG_TEXT := mode=sovereign\ntask=verify-boot-chain\nslot=0\nnet=10.0.2.2:11434\nnet=[2001:db8::7]:11434\n
 # DDR-1085: `Makefile` is a real prerequisite — the image's CONTENT is defined by
 # AETHER_CFG_TEXT above, and without this an edit to that variable left a stale
 # build/sfsroot.img locally while CI (fresh clone) built the new one, so the same
@@ -3468,7 +3472,7 @@ build/sfsroot.img: $(MKFS_SFS) Makefile
 # i.e. the provisioned root coexists with ext4 (no QEMU_NO_EXT4).
 smoke-aether-sfsroot: $(IMG) fat-image sfs-image ext4-image build/sfsroot.img
 	TIMEOUT_S=90 QEMU_SFSROOT=1 \
-	    EXTRA_SENTINEL="$$(printf 'blk4 ready\nrooted at provisioned mkfs image\nPRADYOS_AETHER_CFG_OK mode=sovereign')" \
+	    EXTRA_SENTINEL="$$(printf 'blk4 ready\nrooted at provisioned mkfs image\nPRADYOS_AETHER_CFG_OK mode=sovereign\nPRADYOS_NET_ALLOW_OK n=2')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # ADR-032: FS write-budget token-bucket. The kernel self-test writes 1.5 MiB
@@ -4062,9 +4066,9 @@ smoke-wire: $(IMG) fat-image sfs-image
 # address from the advertised network and a random part (QEMU_RNG), so the full
 # address is judged by the peer and not here.
 smoke-ipv6: $(IMG) fat-image sfs-image
-	TIMEOUT_S=150 QEMU_RNG=1 \
-	EXTRA_SENTINEL="$$(printf '[net] IPv6 up 2001:db8:88:0:\nPRADYOS_NET_TCP6_LO_OK\nPRADYOS_NET_TCP_LO_OK')" \
-	WIRE_REQUIRED="$$(printf 'WIRE_V1 prefix=1 dad=1\nWIRE_V2 eui64=0\nWIRE_V3 small=1 full=1\nWIRE_V5 rst=1\nWIRE_V6 far=0 near=1\nWIRE_SUM bad=0')" \
+	TIMEOUT_S=240 QEMU_RNG=1 QEMU_PROBES=net6 \
+	EXTRA_SENTINEL="$$(printf '[net] IPv6 up 2001:db8:88:0:\nPRADYOS_NET_TCP6_LO_OK\nPRADYOS_NET_TCP_LO_OK\nPRADYOS_NET6_P0 six=0 four=0 dns=0 .\nPRADYOS_NET6_P1 ok=1 .\nPRADYOS_NET6_P2 port=-1 addr=-1 .\nPRADYOS_NET6_P3 off=-1 on=1 .\nPRADYOS_NET6_P4 none=-22 multi=-22 link=-22 old=-22 .\nPRADYOS_NET6_P5 hi=1 lo=1 port=1 .\nPRADYOS_NET6_P8 r=0 same=1 four=1 .\nPRADYOS_NET6_P9 r=-1 .\nPRADYOS_NET6_P6 live=1 connect=-1 write=-1 dns=-1 .\nPRADYOS_NET6_P7 own=0 r=-1 .\nPRADYOS_NET6_DONE r=1 .')" \
+	WIRE_REQUIRED="$$(printf 'WIRE_V1 prefix=1 dad=1\nWIRE_V2 eui64=0\nWIRE_V3 small=1 full=1\nWIRE_V5 rst=1\nWIRE_V6 far=0 near=1\nWIRE_P1 six=1\nWIRE_P3 four=1 mapped=0\nWIRE_P6 other=none done=1\nWIRE_SUM bad=0')" \
 	    bash tools/ci/wire_gate.sh $(IMG) smoke-ipv6 6
 
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
@@ -4966,7 +4970,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=49\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=50\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

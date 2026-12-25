@@ -224,24 +224,24 @@ undo:
 
 /* DDR-1225 §10.3. `net` never changes once set and `c` holds a reference, so
  * only the list needs the lock. */
-int cred_net_ok(struct cred *c, uint32_t host_be, uint16_t port) {
+int cred_net_ok(struct cred *c, const struct netaddr *a, uint16_t port) {
     struct netns *nn = __atomic_load_n(&c->net, __ATOMIC_ACQUIRE);
     if (!nn)
         return 1;
     uint64_t fl = spin_lock_irqsave(&g_host_lk);
-    int ok = netlist_has(&nn->list, host_be, port);
+    int ok = netlist_has(&nn->list, a, port);
     spin_unlock_irqrestore(&g_host_lk, fl);
     return ok;
 }
 
-int cred_net_add(struct cred *c, uint32_t host_be, uint16_t port) {
+int cred_net_add(struct cred *c, const struct netaddr *a, uint16_t port) {
     struct netns *nn = __atomic_load_n(&c->net, __ATOMIC_ACQUIRE);
     if (!nn)
         return 1;
     if (!cred_is_root())                 /* Q4: 0 && */
         return -EPERM;
     uint64_t fl = spin_lock_irqsave(&g_host_lk);
-    int full = netlist_add(&nn->list, host_be, port);
+    int full = netlist_add(&nn->list, a, port);
     spin_unlock_irqrestore(&g_host_lk, fl);
     return full ? -ENOSPC : 0;
 }

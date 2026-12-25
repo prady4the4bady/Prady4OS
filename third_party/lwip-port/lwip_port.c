@@ -23,6 +23,7 @@
 #include "string.h"
 #include "pmm.h"          /* proxy-socket RX rings come from the PMM pool */
 #include "spinlock.h"     /* DDR-987: the lwIP core lock */
+#include "netlist.h"      /* DDR-1239 P3: struct netaddr */
 
 /* DDR-987. lwIP is built NO_SYS=1 / SYS_LIGHTWEIGHT_PROT=0, i.e. with NO internal
  * locking, on the assumption recorded in lwipopts.h that this is a single core.
@@ -624,14 +625,34 @@ uint32_t pdns_default_server(void) { return g_dhcp_dns; }
  * dropped instead of being written into the NEXT caller's result. */
 static volatile uint32_t g_dns_gen;
 static volatile int g_dns_busy, g_dns_state;   /* state: 0 pending, 1 ok, -1 failed */
-static volatile uint32_t g_dns_result;
+static struct netaddr g_dns_result;
+
+/* DDR-1239 P3: between lwIP's address and ours. The caller has refused the kinds
+ * that need an interface (netaddr_ok), so there is no zone to set. */
+static void addr_to_lwip(ip_addr_t *ip, const struct netaddr *a) {
+    if (netaddr_is_v4(a)) {
+        IP_ADDR4(ip, a->b[12], a->b[13], a->b[14], a->b[15]);
+        return;
+    }
+    uint32_t w[4];
+    memcpy(w, a->b, sizeof w);
+    IP_ADDR6(ip, w[0], w[1], w[2], w[3]);
+}
+
+static struct netaddr addr_from_lwip(const ip_addr_t *ip) {
+    if (IP_IS_V4(ip))
+        return netaddr_v4(v4_host(ip_2_ip4(ip)));
+    struct netaddr a;
+    memcpy(a.b, ip_2_ip6(ip)->addr, sizeof a.b);
+    return a;
+}
 
 static void pdns_found(const char *name, const ip_addr_t *ip, void *arg) {
     (void)name;
     if ((uint32_t)(uintptr_t)arg != g_dns_gen || g_dns_state != 0)
         return;                                    /* abandoned or already answered */
-    if (ip && IP_IS_V4(ip)) {
-        g_dns_result = v4_host(ip_2_ip4(ip));
+    if (ip) {
+        g_dns_result = addr_from_lwip(ip);
         g_dns_state = 1;
     } else {
         g_dns_state = -1;
@@ -640,7 +661,7 @@ static void pdns_found(const char *name, const ip_addr_t *ip, void *arg) {
 
 /* 1 = answered now (cache or literal; *out set), 0 = in flight (poll with *gen),
  * -1 = another query is in flight, -2 = lwIP refused the name, -3 = no network. */
-int pdns_start(const char *name, uint32_t server, uint32_t *out, uint32_t *gen) {
+int pdns_start(const char *name, uint32_t server, int v6, struct netaddr *out, uint32_t *gen) {
     if (!g_net_ready)
         return -3;
     uint64_t fl = spin_lock_irqsave(&g_net_lock);
@@ -653,9 +674,12 @@ int pdns_start(const char *name, uint32_t server, uint32_t *out, uint32_t *gen) 
              (server >> 8) & 0xffu, server & 0xffu);
     dns_setserver(0, &srv);
     ip_addr_t addr;
-    err_t e = dns_gethostbyname(name, &addr, pdns_found, (void *)(uintptr_t)*gen);
+    err_t e = dns_gethostbyname_addrtype(name, &addr, pdns_found, (void *)(uintptr_t)*gen,
+                                         v6 ? LWIP_DNS_ADDRTYPE_IPV6 : LWIP_DNS_ADDRTYPE_IPV4);
     int rc;
-    if (e == ERR_OK && IP_IS_V4(&addr)) { *out = v4_host(ip_2_ip4(&addr)); g_dns_busy = 0; rc = 1; }
+    if (e == ERR_OK && (v6 != 0) == (IP_IS_V6(&addr) != 0)) {
+        *out = addr_from_lwip(&addr); g_dns_busy = 0; rc = 1;
+    }
     else if (e == ERR_INPROGRESS)        { rc = 0; }
     else                                 { g_dns_busy = 0; rc = -2; }
     net_unlock(fl);
@@ -663,7 +687,7 @@ int pdns_start(const char *name, uint32_t server, uint32_t *out, uint32_t *gen) 
 }
 
 /* 0 = still pending, 1 = answered (*out set), -2 = failed / superseded. */
-int pdns_poll(uint32_t gen, uint32_t *out) {
+int pdns_poll(uint32_t gen, struct netaddr *out) {
     uint64_t fl = spin_lock_irqsave(&g_net_lock);
     int rc;
     if (gen != g_dns_gen)        rc = -2;
@@ -715,7 +739,7 @@ struct proxy_sock {
      * Stored from psock_connect's own arguments rather than re-derived from
      * pcb->remote_ip, which would round-trip through lwIP's representation of a
      * value the caller handed us verbatim. */
-    uint32_t host_be;              /* packed a.b.c.d, as the NSI takes it */
+    struct netaddr addr;           /* as the NSI took it */
     uint16_t port;
 };
 
@@ -799,7 +823,7 @@ static int psock_resolve(int h, uint32_t owner, int sovereign,
 }
 
 /* Open a connection to host (big-endian a.b.c.d packed) : port. Returns slot. */
-int psock_connect(uint32_t host, uint16_t port, uint32_t owner) {
+int psock_connect(const struct netaddr *a, uint16_t port, uint32_t owner) {
     if (!g_net_ready) return -1;
 
     /* DDR-987 sec.2: the scan-and-claim MUST be inside the lock. Unlocked, two
@@ -827,11 +851,11 @@ int psock_connect(uint32_t host, uint16_t port, uint32_t owner) {
     s->state = PS_CONNECTING;
     s->owner = owner;                 /* DDR-987 sec.10: claimed under the lock */
     s->gen   = g_psock_gen++;         /* monotonic; never reuses a live handle */
-    s->host_be = host; s->port = port;   /* DDR-1070: audit identity of the peer */
-    s->pcb = tcp_new();
+    s->addr = *a; s->port = port;   /* DDR-1070: audit identity of the peer */
+    s->pcb = tcp_new_ip_type(netaddr_is_v4(a) ? IPADDR_TYPE_V4 : IPADDR_TYPE_V6);
     if (!s->pcb) {
         s->rx = 0; s->used = 0; s->state = PS_CLOSED; s->owner = 0;
-        s->host_be = 0; s->port = 0;                    /* DDR-1070 */
+        s->addr = netaddr_v4(0); s->port = 0;                    /* DDR-1070 */
         net_unlock(fl);        /* DDR-987 */
         pmm_free_page((uint64_t)(uintptr_t)rxpage);     /* free the page AFTER release */
         return -1;
@@ -840,7 +864,7 @@ int psock_connect(uint32_t host, uint16_t port, uint32_t owner) {
     tcp_recv(s->pcb, ps_recv);
     tcp_err(s->pcb, ps_err);
     ip_addr_t ip;
-    IP_ADDR4(&ip, (host >> 24) & 0xff, (host >> 16) & 0xff, (host >> 8) & 0xff, host & 0xff);
+    addr_to_lwip(&ip, a);
     err_t e = tcp_connect(s->pcb, &ip, port, ps_connected);
     if (e != ERR_OK) {
         /* DDR-987 sec.9: lwIP's contract is that a FAILED tcp_connect() did not
@@ -851,7 +875,7 @@ int psock_connect(uint32_t host, uint16_t port, uint32_t owner) {
          * lock; free the page after release, as everywhere else here. */
         tcp_abort(s->pcb);
         s->pcb = 0; s->rx = 0; s->used = 0; s->state = PS_CLOSED; s->owner = 0;
-        s->host_be = 0; s->port = 0;                    /* DDR-1070 */
+        s->addr = netaddr_v4(0); s->port = 0;                    /* DDR-1070 */
         net_unlock(fl);
         pmm_free_page((uint64_t)(uintptr_t)rxpage);
         return -1;
@@ -878,11 +902,11 @@ int psock_state(int h, uint32_t owner, int sovereign) {
  * matching generation) and it applies the same ownership rule as every other
  * operation. Returns 0 and fills the two out-params, or the psock error code. */
 int psock_dest(int h, uint32_t owner, int sovereign,
-               uint32_t *host_out, uint16_t *port_out) {
+               struct netaddr *out, uint16_t *port_out) {
     struct proxy_sock *s;
     uint64_t fl = spin_lock_irqsave(&g_net_lock);
     int rc = psock_resolve(h, owner, sovereign, &s);
-    if (rc == 0) { *host_out = s->host_be; *port_out = s->port; }
+    if (rc == 0) { *out = s->addr; *port_out = s->port; }
     net_unlock(fl);
     return rc;
 }

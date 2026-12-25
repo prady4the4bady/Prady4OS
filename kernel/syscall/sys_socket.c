@@ -46,13 +46,23 @@ static struct netlist g_net_allow;
  * self-test, which proves match/deny without a live connection. */
 int netallow_check(uint32_t host_be, uint16_t port);
 int netallow_check(uint32_t host_be, uint16_t port) {
-    return netlist_has(&g_net_allow, host_be, port) ? 0 : -1;
+    struct netaddr a = netaddr_v4(host_be);
+    return netlist_has(&g_net_allow, &a, port) ? 0 : -1;
 }
 
 /* Install one rule (kmain self-test uses this too; ring 3 goes via the NSI). */
 int netallow_add(uint32_t host_be, uint16_t port);
 int netallow_add(uint32_t host_be, uint16_t port) {
-    return netlist_add(&g_net_allow, host_be, port);
+    struct netaddr a = netaddr_v4(host_be);
+    return netlist_add(&g_net_allow, &a, port);
+}
+
+/* DDR-1239 P3: an address given by a program, copied once and before the first
+ * decision. 0, -EFAULT, or -EINVAL for one that is no destination. */
+static long netaddr_in(struct netaddr *a, long ptr) {
+    if (copyin(a->b, (const void __user *)ptr, sizeof a->b) < 0)
+        return -EFAULT;
+    return netaddr_ok(a) ? 0 : -EINVAL;          /* PM3: 0 */
 }
 
 /* Map the port's error shape onto errno. -2 = not this caller's slot (DDR-731
@@ -66,9 +76,8 @@ static long sock_err(int rc) {
     return -EBADF;
 }
 
-static long sys_sock_connect(long a1, long a2, long a3, long a4, long a5, long a6) {
-    (void)a5; (void)a6;
-    (void)a3; (void)a4;
+/* The one connect, for both kinds of address (DDR-1239 P3). */
+static long net_connect(const struct netaddr *a, uint16_t port) {
     /* DDR-802: privacy mode refuses egress BEFORE any other question is asked.
      *
      * The ordering is the substance of the control, not a detail:
@@ -85,34 +94,33 @@ static long sys_sock_connect(long a1, long a2, long a3, long a4, long a5, long a
      *    the flag override the control the operator just set. The refusal is
      *    audited with the sovereign's own pid, so the attempt stays visible. */
     if (aether_privacy_active()) {
-        aether_audit(current_thread->tgid, ACTION_NET_CONNECT,
-                     AETHER_DEST_ID((uint32_t)a1, (uint16_t)a2),
-                     AR_PRIVACY_BLOCKED);
+        aether_audit_net(current_thread->tgid, ACTION_NET_CONNECT, a, port,
+                         AR_PRIVACY_BLOCKED);
         return -EPERM;
     }
     /* DDR-1225 P4a: whoever made the caller's network namespace said where it
      * may go. Ahead of the sovereign bypass too, for DDR-802's reason. P6a: and
      * its access profile whether it may at all. */
-    if (!cred_net_ok(current_thread->cred, (uint32_t)a1, (uint16_t)a2) ||  /* Q1: 0 && */
+    if (!cred_net_ok(current_thread->cred, a, port) ||  /* Q1: 0 && */
         !mac_may(MAC_NET)) {                                               /* K16 */
-        aether_audit(current_thread->tgid, ACTION_NET_CONNECT,
-                     AETHER_DEST_ID((uint32_t)a1, (uint16_t)a2), AR_CAP_DENIED);
+        aether_audit_net(current_thread->tgid, ACTION_NET_CONNECT, a, port,
+                         AR_CAP_DENIED);
         return -EPERM;
     }
     /* DDR-731: network authority. Agents are granted CAP_NET at spawn; the
      * sovereign operator passes for diagnostics. Everyone else: audited -EPERM
      * (the AETHER pattern — denial is logged, the caller survives). */
     if (!current_thread->is_net && !current_thread->is_sovereign) {
-        aether_audit(current_thread->tgid, ACTION_NET_CONNECT,
-                     AETHER_DEST_ID((uint32_t)a1, (uint16_t)a2), AR_CAP_DENIED);
+        aether_audit_net(current_thread->tgid, ACTION_NET_CONNECT, a, port,
+                         AR_CAP_DENIED);
         return -EPERM;
     }
     /* DDR-734: CAP_NET is scoped by the egress allowlist (deny-by-default);
      * the sovereign operator bypasses it. Audited like every denial. */
     if (!current_thread->is_sovereign &&
-        netallow_check((uint32_t)a1, (uint16_t)a2) != 0) {
-        aether_audit(current_thread->tgid, ACTION_NET_CONNECT,
-                     AETHER_DEST_ID((uint32_t)a1, (uint16_t)a2), AR_CAP_DENIED);
+        !netlist_has(&g_net_allow, a, port)) {
+        aether_audit_net(current_thread->tgid, ACTION_NET_CONNECT, a, port,
+                         AR_CAP_DENIED);
         return -EPERM;
     }
 
@@ -131,10 +139,9 @@ static long sys_sock_connect(long a1, long a2, long a3, long a4, long a5, long a
      * meaning "this happened because of operator authority". */
     if (current_thread->is_sovereign &&
         (!current_thread->is_net ||
-         netallow_check((uint32_t)a1, (uint16_t)a2) != 0)) {
-        aether_audit(current_thread->tgid, ACTION_NET_CONNECT,
-                     AETHER_DEST_ID((uint32_t)a1, (uint16_t)a2),
-                     AR_SOVEREIGN_BYPASS);
+         !netlist_has(&g_net_allow, a, port))) {
+        aether_audit_net(current_thread->tgid, ACTION_NET_CONNECT, a, port,
+                         AR_SOVEREIGN_BYPASS);
     }
     /* DDR-801 (R3): record the ALLOWED-BY-POLICY case too. Before this, the
      * denial path and the DDR-800 bypass path were both audited and the
@@ -150,14 +157,28 @@ static long sys_sock_connect(long a1, long a2, long a3, long a4, long a5, long a
      * network conditions. */
     if (!(current_thread->is_sovereign &&
           (!current_thread->is_net ||
-           netallow_check((uint32_t)a1, (uint16_t)a2) != 0))) {
-        aether_audit(current_thread->tgid, ACTION_NET_CONNECT,
-                     AETHER_DEST_ID((uint32_t)a1, (uint16_t)a2),
-                     AR_NET_CONNECT);
+           !netlist_has(&g_net_allow, a, port)))) {
+        aether_audit_net(current_thread->tgid, ACTION_NET_CONNECT, a, port,
+                         AR_NET_CONNECT);
     }
 
-    int h = psock_connect((uint32_t)a1, (uint16_t)a2, current_thread->tgid);
+    int h = psock_connect(a, port, current_thread->tgid);
     return (h < 0) ? -EMFILE : (long)h;           /* no free socket / net down */
+}
+
+static long sys_sock_connect(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct netaddr a = netaddr_v4((uint32_t)a1);
+    return netaddr_ok(&a) ? net_connect(&a, (uint16_t)a2) : -EINVAL;
+}
+
+/* DDR-1239 P3: (const uint8_t addr[16], port). ::ffff:a.b.c.d is that IPv4
+ * address: it is checked against the IPv4 rules and connected over IPv4. */
+static long sys_sock_connect6(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct netaddr a;
+    long r = netaddr_in(&a, a1);
+    return r ? r : net_connect(&a, (uint16_t)a2);
 }
 
 /* DDR-1070 — privacy mode on the I/O paths.
@@ -191,12 +212,12 @@ static long sys_sock_connect(long a1, long a2, long a3, long a4, long a5, long a
 static int privacy_refuses_io(long handle) {
     if (!aether_privacy_active())
         return 0;
-    uint32_t host_be = 0;
+    struct netaddr a = netaddr_v4(0);
     uint16_t port = 0;
     (void)psock_dest((int)handle, current_thread->tgid,
-                     current_thread->is_sovereign, &host_be, &port);
-    aether_audit(current_thread->tgid, ACTION_NET_EGRESS,
-                 AETHER_DEST_ID(host_be, port), AR_PRIVACY_BLOCKED);
+                     current_thread->is_sovereign, &a, &port);
+    aether_audit_net(current_thread->tgid, ACTION_NET_EGRESS, &a, port,
+                     AR_PRIVACY_BLOCKED);
     return 1;
 }
 
@@ -277,11 +298,9 @@ void socket_reap_pid(uint32_t pid) {
 
 /* DDR-734: sovereign-only, append an egress rule. -EPERM (audited) otherwise;
  * -ENOSPC when the bounded list is full. Install-only by design. */
-static long sys_net_allow(long a1, long a2, long a3, long a4, long a5, long a6) {
-    (void)a5; (void)a6;
-    (void)a3; (void)a4;
+static long net_allow(const struct netaddr *a, uint16_t port) {
     /* DDR-1225 P4a: in a namespace, its uid 0 adds to its own list. */
-    int r = cred_net_add(current_thread->cred, (uint32_t)a1, (uint16_t)a2);
+    int r = cred_net_add(current_thread->cred, a, port);
     if (r <= 0) {
         if (r == -EPERM)
             aether_audit(current_thread->tgid, 0, 0, AR_CAP_DENIED);
@@ -291,7 +310,21 @@ static long sys_net_allow(long a1, long a2, long a3, long a4, long a5, long a6) 
         aether_audit(current_thread->tgid, 0, 0, AR_CAP_DENIED);
         return -EPERM;
     }
-    return (netallow_add((uint32_t)a1, (uint16_t)a2) < 0) ? -ENOSPC : 0;
+    return (netlist_add(&g_net_allow, a, port) < 0) ? -ENOSPC : 0;
+}
+
+static long sys_net_allow(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct netaddr a = netaddr_v4((uint32_t)a1);
+    return net_allow(&a, (uint16_t)a2);
+}
+
+/* DDR-1239 P3: (const uint8_t addr[16], port) */
+static long sys_net_allow6(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct netaddr a;
+    long r = netaddr_in(&a, a1);
+    return r ? r : net_allow(&a, (uint16_t)a2);
 }
 
 /* DDR-1141 sec.3 -- SYS_DNS_RESOLVE(name, uint32_t *out, resolver).
@@ -307,8 +340,7 @@ static long sys_net_allow(long a1, long a2, long a3, long a4, long a5, long a6) 
  * resolver == 0 means the one DHCP handed out. A non-zero resolver is a real
  * destination and is allowlisted like any other. */
 #define DNS_NAME_MAX 128
-static long sys_dns_resolve(long a1, long a2, long a3, long a4, long a5, long a6) {
-    (void)a4; (void)a5; (void)a6;
+static long dns_resolve(long a1, long a2, long a3, int v6) {
     char name[DNS_NAME_MAX];
     ssize_t nl = copyinstr(name, (const void __user *)a1, sizeof name, 0);
     if (nl < 0) return nl;                        /* -EFAULT | -ENAMETOOLONG */
@@ -316,13 +348,14 @@ static long sys_dns_resolve(long a1, long a2, long a3, long a4, long a5, long a6
     uint32_t resolver = (uint32_t)a3 ? (uint32_t)a3 : pdns_default_server();
     if (!resolver) return -ENODEV;                /* no lease, so no resolver */
     uint64_t id = AETHER_DEST_ID(resolver, 53);
+    struct netaddr srv = netaddr_v4(resolver);
     uint32_t pid = current_thread->tgid;
 
     if (aether_privacy_active()) {                /* 1. ahead of everything, incl. the bypass */
         aether_audit(pid, ACTION_NET_DNS, id, AR_PRIVACY_BLOCKED);
         return -EPERM;
     }
-    if (!cred_net_ok(current_thread->cred, resolver, 53) ||   /* DDR-1225 P4a; Q2: 0 && */
+    if (!cred_net_ok(current_thread->cred, &srv, 53) ||   /* DDR-1225 P4a; Q2: 0 && */
         !mac_may(MAC_NET)) {                      /* P6a; K17 */
         aether_audit(pid, ACTION_NET_DNS, id, AR_CAP_DENIED);
         return -EPERM;
@@ -341,8 +374,9 @@ static long sys_dns_resolve(long a1, long a2, long a3, long a4, long a5, long a6
                  (current_thread->is_sovereign && (!current_thread->is_net || !listed))
                      ? AR_SOVEREIGN_BYPASS : AR_NET_CONNECT);
 
-    uint32_t ip = 0, gen = 0;
-    int rc = pdns_start(name, resolver, &ip, &gen);
+    struct netaddr ip = { { 0 } };
+    uint32_t gen = 0;
+    int rc = pdns_start(name, resolver, v6, &ip, &gen);
     if (rc == -1) return -EAGAIN;                 /* another query in flight */
     if (rc == -3) return -ENODEV;
     if (rc == -2) return -ENOENT;
@@ -356,9 +390,22 @@ static long sys_dns_resolve(long a1, long a2, long a3, long a4, long a5, long a6
             __asm__ volatile("sti; hlt; cli");    /* RX + timers run; sys_sock_read's wait */
         }
     }
-    if (copyout((void __user *)a2, &ip, sizeof ip) < 0)
+    uint32_t host = netaddr_host(&ip);
+    if (v6 ? copyout((void __user *)a2, ip.b, sizeof ip.b) < 0
+           : copyout((void __user *)a2, &host, sizeof host) < 0)
         return -EFAULT;
     return 0;
+}
+
+static long sys_dns_resolve(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    return dns_resolve(a1, a2, a3, 0);
+}
+
+/* DDR-1239 P3: (name, uint8_t out[16], resolver): asks for the IPv6 address. */
+static long sys_dns_resolve6(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    return dns_resolve(a1, a2, a3, 1);
 }
 
 void sys_socket_register(void) {
@@ -368,4 +415,7 @@ void sys_socket_register(void) {
     syscall_register(SYS_SOCK_CLOSE,   sys_sock_close);
     syscall_register(SYS_NET_ALLOW,    sys_net_allow);    /* DDR-734 */
     syscall_register(SYS_DNS_RESOLVE,  sys_dns_resolve);  /* DDR-1141 */
+    syscall_register(SYS_SOCK_CONNECT6, sys_sock_connect6);   /* DDR-1239 P3 */
+    syscall_register(SYS_NET_ALLOW6,    sys_net_allow6);
+    syscall_register(SYS_DNS_RESOLVE6,  sys_dns_resolve6);
 }

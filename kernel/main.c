@@ -3870,6 +3870,24 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                             yield();
                     }
                 }
+                /* DDR-1239 P3: C4.2, gate smoke-ipv6. One program, five parts in
+                 * turn, each with its own authority (user/net6test.c). */
+                for (int i = 0; probe_enabled("net6") && i < 5; i++) {
+                    const char blob[] = { 'N', 'E', 'T', '6', 0, (char)('a' + i), 0 };
+                    struct exec_args na = { blob, sizeof blob, 2, 0 };
+                    struct tcb *n6 = probe_spawn_args("net6test", "NET6TEST", &na);
+                    if (!n6) {
+                        kputs("[user] net6 probe FAILED to load\r\n");
+                        break;
+                    }
+                    uint32_t npid = n6->pid;              /* DDR-967 */
+                    n6->is_net = i == 1 || i == 3;        /* authority BEFORE the first run */
+                    n6->is_sovereign = i == 0 || i >= 3;
+                    sched_unblock(n6);
+                    uint64_t ddl = g_ticks + 4000;        /* at most 40 s each */
+                    while (sched_find_pid(npid) && g_ticks < ddl)
+                        yield();
+                }
                 /* DDR-1225 P6a: C3.2, gate smoke-mac. One program on the SFS
                  * disk, three times in turn: sovereign, to load the policy and
                  * fork the arms; then twice with the grants a child never gets. */

@@ -59,7 +59,12 @@ enum aether_action {
      * bridge stays deferred (DDR-793) -- so the boundary is on PROPOSING. */
     ACTION_PARSE_DOCUMENT,       /* CAP_OCR        */
     ACTION_QUERY_SCENE,          /* CAP_SCENE      */
-    ACTION_BROWSE_WEB            /* CAP_NET_BROWSE */
+    ACTION_BROWSE_WEB,           /* CAP_NET_BROWSE */
+    /* DDR-1239 P3: audit-only. An IPv6 destination does not fit in one record. Its
+     * two halves are the two records in front of the decision, which then has
+     * host 0 and the port. Always written together (aether_audit_net). */
+    ACTION_NET_ADDR6_HI,
+    ACTION_NET_ADDR6_LO
 };
 
 /* Wire-format pins for the pre-existing action types (DDR-832 discipline). */
@@ -133,6 +138,8 @@ _Static_assert(ACTION_NET_DHCP           == 15, "action wire format: NET_DHCP is
 _Static_assert(ACTION_PARSE_DOCUMENT     == 16, "action wire format: PARSE_DOCUMENT is 16");
 _Static_assert(ACTION_QUERY_SCENE        == 17, "action wire format: QUERY_SCENE is 17");
 _Static_assert(ACTION_BROWSE_WEB         == 18, "action wire format: BROWSE_WEB is 18");
+_Static_assert(ACTION_NET_ADDR6_HI       == 19, "action wire format: NET_ADDR6_HI is 19");
+_Static_assert(ACTION_NET_ADDR6_LO       == 20, "action wire format: NET_ADDR6_LO is 20");
 
 /* DDR-842: never auto-approved, even in sovereign mode (S4 — the human gate is
  * structural). ONE list, used by the queue, so there are not two that must
@@ -321,6 +328,11 @@ void aether_audit_head(uint64_t *written, uint8_t head[32]);
 void aether_audit_tamper(void);
 void aether_audit(uint32_t agent_pid, uint32_t action_type,
                   uint64_t action_id, uint32_t result);
+/* DDR-1239 P3: a decision about a network destination: one record for an IPv4
+ * address, three for an IPv6 address, with nothing in between. */
+struct netaddr;
+void aether_audit_net(uint32_t agent_pid, uint32_t action_type,
+                      const struct netaddr *a, uint16_t port, uint32_t result);
 /* Copy up to max entries (oldest..newest) into a kernel-side caller buffer.
  * Returns the number copied. Used by SYS_READ_AUDIT after copyout staging.
  * Equivalent to aether_audit_read_since(out, max, NULL) -- the newest max. */

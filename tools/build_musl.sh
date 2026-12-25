@@ -139,6 +139,9 @@ SRCS=(
   src/string/strncmp.c
   src/string/strcpy.c
   src/string/stpcpy.c
+  src/string/strchrnul.c
+  src/ctype/isdigit.c
+  src/network/inet_pton.c
 )
 
 echo "[musl] compiling ${#SRCS[@]} sources -> $LIB/libc.a"

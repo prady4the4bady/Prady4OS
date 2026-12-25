@@ -106,8 +106,8 @@ int          cred_logs_ok(void);                 /* and it is in no namespace   
 int          cred_unshare(struct cred *c, uint32_t flags);  /* DDR-1225 P2: 0 | -EPERM | -ENOMEM */
 uint32_t     cred_host_get(struct cred *c, char *out);      /* HOST_MAX + 1 bytes; the length */
 int          cred_host_set(struct cred *c, const char *name, uint32_t len);  /* 0 | -EINVAL | -EPERM */
-int          cred_net_ok(struct cred *c, uint32_t host_be, uint16_t port);   /* DDR-1225 P4a: its namespace allows it */
-int          cred_net_add(struct cred *c, uint32_t host_be, uint16_t port);  /* 0 | -EPERM | -ENOSPC; 1: it is in none */
+int          cred_net_ok(struct cred *c, const struct netaddr *a, uint16_t port);   /* DDR-1225 P4a: its namespace allows it */
+int          cred_net_add(struct cred *c, const struct netaddr *a, uint16_t port);  /* 0 | -EPERM | -ENOSPC; 1: it is in none */
 struct mntns *cred_mnt_get(struct cred *c);                 /* a reference, or 0 */
 int          cred_mnt_set(struct cred *c, struct mntns *was, struct mntns *m);  /* takes m over; 0 if it is not `was` any more */
 void         mntns_put(struct mntns *m);                    /* m may be 0 */

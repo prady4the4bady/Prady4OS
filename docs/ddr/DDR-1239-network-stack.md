@@ -292,7 +292,7 @@ What section 4 left open, or says differently.
 
 **The test** is one program, started five times in turn with different authority: it installs the rules (P0), P1 to P5 and P8, P9, P6 and P7, and a last call that tells the peer that all is done.
 
-**The peer** has echo servers on ports 7777 and 7999 for both kinds of address, and a name server. An attempt on any other port is answered with a reset and counted. So a refusal that let a packet out is seen from outside:
+**The peer** has echo servers on ports 7777 and 7999 for both kinds of address, and a name server. An attempt on any other port, or on another address in its two networks, is answered with a reset and counted. So a refusal that let a packet out is seen from outside. (Corrected after the first boot, which was green in the kernel and red here: two older test programs call 192.0.2.1 in every boot, and the peer, as their gateway, had counted that.)
 
 | Peer line | Shows |
 |---|---|
@@ -301,3 +301,5 @@ What section 4 left open, or says differently.
 | `WIRE_P6 other=none done=1` | nothing arrived for the refused ports 7778, 7779, 7780 and 7781 |
 
 **Not gated:** a list, slot or rule table that is full works as before (the code is shared). Name servers are reached over IPv4 only.
+
+**Result** (local): every arm as required, 13 s. `smoke-aether-sfsroot` installs both rules.

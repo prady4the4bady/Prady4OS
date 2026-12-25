@@ -32,6 +32,7 @@ NET6 = bytes.fromhex("20010db800880000")     # the network we advertise
 FAR6 = bytes.fromhex("20010db800890000")     # advertised with a wrong hop limit first
 OWN6 = NET6 + b"\0" * 7 + b"\x01"
 ALL6 = bytes.fromhex("ff02") + b"\0" * 13 + b"\x01"
+SERVE = (7777, 7999)                         # our echo servers, for both kinds of address
 SEG = 512                                    # bytes in one TCP segment we send
 WINDOW = 4096                                # bytes sent and not yet echoed
 
@@ -112,6 +113,10 @@ class Wire:
         self.asked = []                      # addresses the guest asked about before use
         self.used = []                       # addresses it sent from
         self.rx = []                         # parsed packets nobody has taken yet
+        self.conns = {}                      # connections to our servers: [next, sent]
+        self.served = set()                  # (4 or 6, port) that got its data back
+        self.other = []                      # ports asked for in our networks and not served
+        self.mapped = 0                      # IPv6 packets to ::ffff:a.b.c.d
 
     def say(self, line):
         self.log.write(line + "\n")
@@ -181,8 +186,12 @@ class Wire:
         if l4sum6(src, dst, proto, p):
             self.badsum += 1
             return
+        self.mapped += dst[:12] == b"\0" * 10 + b"\xff\xff"
         if proto == 6:
             sp, dp, seq, ack, off, fl = struct.unpack("!HHIIBB", p[:14])
+            if dp < 40000:                   # not one of the connections we opened
+                self.serve(6, src, dst, p)
+                return
             self.rx.append(("tcp6", dp, sp, seq, ack, fl, p[(off >> 4) * 4:]))
         elif p[0] == 129:
             ident, seq = struct.unpack("!HH", p[4:8])
@@ -196,6 +205,58 @@ class Wire:
             elif want in (LL6, OWN6):
                 self.send_ip6(icmp6(want, src, 136, struct.pack("!I", 0x60000000)
                                     + want + bytes([2, 1]) + MAC))
+
+    # ---- servers: echo on SERVE, names on port 53 -------------------------
+    def serve(self, kind, src, dst, p):
+        """One TCP segment to us. The wire loses nothing here, so nothing is ever
+        sent again from this end; what the guest repeats is acknowledged. Two test
+        programs of every boot call 192.0.2.1 and we are their gateway: that is
+        not for us and gets no answer."""
+        if dst[:3] != IP[:3] and dst[:4] != NET6[:4]:
+            return
+        sp, dp, seq, ack, off, fl = struct.unpack("!HHIIBB", p[:14])
+        data = p[(off >> 4) * 4:]
+
+        def out(at, nxt, flags, body=b""):
+            if kind == 4:
+                self.send_ip(ipv4(dst, src, 6, tcp_seg(dst, src, dp, sp, at, nxt, flags, body)))
+            else:
+                h = struct.pack("!HHIIBBHHH", dp, sp, at & 0xffffffff, nxt & 0xffffffff,
+                                5 << 4, flags, 8192, 0, 0) + body
+                h = h[:16] + struct.pack("!H", l4sum6(dst, src, 6, h)) + h[18:]
+                self.send_ip6(ipv6(dst, src, 6, h, 64))
+        key = (src, sp, dp)
+        if fl & RST:
+            self.conns.pop(key, None)
+        elif dp not in SERVE or dst not in (IP, OWN6):
+            if fl & SYN:
+                self.other.append(dp)
+                out(0, seq + 1, RST | ACK)
+        elif fl & SYN:
+            self.conns[key] = [seq + 1, 5001]
+            out(5000, seq + 1, SYN | ACK)
+        elif key in self.conns:
+            c = self.conns[key]
+            if (data or fl & FIN) and seq == c[0]:
+                c[0] = (seq + len(data) + (fl & FIN)) & 0xffffffff
+                at = c[1]
+                c[1] += len(data) + (fl & FIN)
+                out(at, c[0], ACK | (fl & FIN) | (PSH if data else 0), data)
+                if data:
+                    self.served.add((kind, dp))
+            elif data or fl & FIN:
+                out(c[1], c[0], ACK)
+
+    def name(self, src, sport, q):
+        """six.test is this machine; no other name exists."""
+        end = q.index(b"\0", 12) + 5
+        kind = struct.unpack("!H", q[end - 4:end - 2])[0]
+        data = {1: IP, 28: OWN6}.get(kind) if q[12:end - 4] == b"\x03six\x04test\0" else None
+        r = q[:2] + struct.pack("!HHHHH", 0x8180 if data else 0x8183, 1, bool(data), 0, 0) + q[12:end]
+        if data:
+            r += struct.pack("!HHHIH", 0xc00c, kind, 1, 60, len(data)) + data
+        u = struct.pack("!HHHH", 53, sport, 8 + len(r), 0) + r
+        self.send_ip(ipv4(IP, src, 17, u[:6] + struct.pack("!H", l4sum(IP, src, 17, u) or 0xffff) + u[8:]))
 
     def arp(self, b):
         if len(b) < 28:
@@ -226,12 +287,17 @@ class Wire:
                 self.badsum += 1
                 return
             sp, dp, seq, ack, off, fl = struct.unpack("!HHIIBB", p[:14])
+            if dp < 40000:
+                self.serve(4, src, dst, p)
+                return
             self.rx.append(("tcp", dp, sp, seq, ack, fl, p[(off >> 4) * 4:]))
         elif proto == 17:
             if p[6:8] != b"\0\0" and l4sum(src, dst, 17, p):
                 self.badsum += 1
             elif struct.unpack("!H", p[2:4])[0] == 67:
                 self.dhcp(p[8:])
+            elif struct.unpack("!H", p[2:4])[0] == 53 and dst == IP and len(p) > 24:
+                self.name(src, struct.unpack("!H", p[:2])[0], p[8:])
 
     # ---- DHCP server: one lease, for whoever asks ------------------------
     def dhcp(self, m):
@@ -484,6 +550,14 @@ def arms6(w):
     w.send_ip6(router_adv(FAR6, 255))
     near = address_in(w, FAR6, 10)
     w.say("WIRE_V6 far=%d near=%d" % (bool(far), bool(near)))
+    # user/net6test.c calls port 7999 when it is done.
+    end = time.monotonic() + 90
+    while (6, 7999) not in w.served and time.monotonic() < end:
+        w.poll(0.5)
+    w.say("WIRE_P1 six=%d" % ((6, 7777) in w.served))
+    w.say("WIRE_P3 four=%d mapped=%d" % ((4, 7777) in w.served, w.mapped))
+    w.say("WIRE_P6 other=%s done=%d" % (",".join(map(str, sorted(set(w.other)))) or "none",
+                                       (6, 7999) in w.served))
 
 
 def main():
