@@ -9814,3 +9814,7 @@ QEMU (TCG) only, not verified on real hardware.
   `fsck.fat` read what the driver wrote. Mutants FN0 to FN3.
 - `kernel.bin` 1,880,656 B, 12,288 B more than P1; no warnings. QEMU (TCG) only,
   not verified on real hardware.
+- Amendment 2, from the review of #255: the boot listing writes each line at
+  once, so another task's output cannot split it and turn `smoke-fs` or
+  `smoke-fs-ext4` red. `smoke-fs-ext4` looks for the damaged record only in a log
+  that has the long name and the read line.

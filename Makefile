@@ -1395,6 +1395,8 @@ smoke-fs-ext4: $(IMG) fat-image sfs-image ext4-image
 	TIMEOUT_S=120 QEMU_EXT4_IMG=$(E4_LONG_IMG) SERIAL_LOG=build/ext4long.log KEEP_SERIAL=1 \
 	EXTRA_SENTINEL="$$(printf '    $(E4_LONG_NAME)  0 bytes\next4 read works')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@grep -aq '^    $(E4_LONG_NAME)  0 bytes' build/ext4long.log && grep -aq '^ext4 read works' build/ext4long.log || \
+	    { echo "[ext4] FAIL: no complete log to look for the damaged record in"; exit 1; }
 	@if grep -a '^    EVIL' build/ext4long.log; then echo "[ext4] FAIL: the listing believes a damaged record"; exit 1; fi
 	@echo "[ext4] PASS: the long name is listed, the damaged record is not"
 
