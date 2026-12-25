@@ -209,9 +209,9 @@ On today's kernel all four are red: D1 because only port 5 is tried, D2 and D3 b
 | UT5 | a device may take 100 s | D1 (port 9) |
 | UT6 | the interrupt handler is not registered | D1, D3, D4 |
 | UT7 | the clock tick does not poll | D2 |
-| UT8 | the pages of a device that is given up are not returned | D1 (pages) |
+| UT8 | the pages of a device that is given up are not returned | D1, D4 (pages) |
 | UT9 | no Evaluate Context | D1 (port 11) |
-| UT10 | only the first interface is offered | D1 (port 10) |
+| UT10 | only the first interface is offered | D1 (ports 9 and 10: the late keyboard then needs less than 5 s) |
 | UT11 | a halted report endpoint is not repaired | D3 |
 | UT12 | no limit of 8 | D3 (port 6) |
 | UT13 | keys are not released | D3 (port 5) |
