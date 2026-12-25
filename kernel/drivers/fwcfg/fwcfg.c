@@ -91,6 +91,8 @@ void fwcfg_init(void) {
      * directory must be walked in order — a matching entry cannot be seeked to. */
     uint16_t sel = 0;
     uint32_t size = 0;
+    uint16_t dsel = 0;                   /* DDR-1224: the test-disk marker */
+    uint32_t dsize = 0;
     for (uint32_t i = 0; i < count; i++) {
         uint8_t ent[4 + 2 + 2 + FWCFG_NAME_LEN];
         fwcfg_read(ent, sizeof ent);
@@ -104,8 +106,16 @@ void fwcfg_init(void) {
             g_pack_size = be32(ent);
             g_pack_sel  = be16(ent + 4);
         }
-        if (name_matches(ent + 8, DISKS_FILE_NAME))
-            g_testdisks = 1;
+        if (!dsel && name_matches(ent + 8, DISKS_FILE_NAME)) {
+            dsize = be32(ent);
+            dsel  = be16(ent + 4);
+        }
+    }
+    if (dsel && dsize == 1) {            /* DDR-1224: exactly "1", nothing else */
+        uint8_t v = 0;
+        fwcfg_select(dsel);
+        fwcfg_read(&v, 1);
+        g_testdisks = v == '1';          /* UD6: 1 */
     }
     if (!sel)
         return;                          /* file absent: no probes selected */
