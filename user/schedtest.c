@@ -902,6 +902,7 @@ static void arm_c4(void) {
  * interrupts off, and so does the switch: a one-shot that fires after the
  * parent's wait began comes in at the new thread's first chance. Its sleeper
  * then runs, and the parent and the sleepers must all still be there at the end.
+ * So must every other thread of the system: the kernel counts the lost ones (I35).
  * Threads spin on the other CPUs, because an idle CPU would take the new thread.
  * With fewer than C5_MIN rounds, or one-shots that woke a sleeper, the arm would
  * have tested nothing. */
@@ -963,6 +964,8 @@ __attribute__((noreturn, force_align_arg_pointer)) static void c5_parent(long ar
     texit();
 }
 
+static void sleep_ms(long ms);
+
 static void arm_c5(void) {
     struct c5_state *s = page();
     long mp = pin(0);
@@ -979,10 +982,15 @@ static void arm_c5(void) {
     uint64_t t1 = mono();
     __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
     live = live && await_eq(&s->done, 3 + C5_SLEEPERS, 10);
+    long lost = nsi(SYS_SCHED_CPU, 9, 0, 0);        /* a switch in progress counts too */
+    for (int i = 0; lost && i < 1000; i++) {
+        sleep_ms(10);
+        lost = nsi(SYS_SCHED_CPU, 9, 0, 0);
+    }
     nsi(SYS_SCHED_CPU, 2, 0, 0);                    /* unpin */
     say("[sched] C5 rounds=%d shots=%d sleeps=%d ms=%d done=%d pinned=%d\n",
         s->rounds, w1 - w0, s->sleeps, (long)((t1 - t0) / MS), s->done, s->pinned + mp);
-    say("PRADYOS_SCHED_C5 live=%d ran_ok=%d pin_ok=%d\n", live,
+    say("PRADYOS_SCHED_C5 live=%d lost=%d ran_ok=%d pin_ok=%d\n", live, lost,
         (long)(s->rounds >= C5_MIN && w1 - w0 >= C5_MIN),
         (long)(s->pinned == 3 + C5_SLEEPERS && mp));
 }
