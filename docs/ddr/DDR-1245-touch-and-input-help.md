@@ -183,11 +183,92 @@ is pressed and released on a keyboard.
 
 ## 6. P3, the desktop
 
-A sign at the bar's end opens a panel at the bottom of the screen: five rows of keys, at
-least 40 pixels high, and four switches. A tap on a key types it. Shift, Ctrl, Alt and
-Super stay marked for the next key. Modifiers that sticky keys hold are shown in the bar
-also when the panel is closed. The panel lies above the windows. Its arms and mutants
-follow with its code.
+All of it is in the compositor (`user/screenkeys.h`); the kernel gets nothing new.
+
+**The sign** is a small keyboard, 44 x 40, left of the battery (Sovereign), or 60 x 28 at
+the right end of the taskbar (Manual, whose bar is that high). A tap on it opens the panel
+and closes it again; in Manual the open panel covers it, and "Hide" closes it. On an output smaller than 600 x 300 there is neither.
+
+**The panel** lies along the bottom of the first output, over its whole width: a row with
+the four switches and "Hide", then five rows of keys, each 40 pixels high. All rows are 60
+units wide, a letter has 4, so a key is at least 40 pixels wide.
+
+| Row | Cells (units) |
+|---|---|
+| 0 | Sticky, Slow, Bounce, Mouse, Hide (12 each) |
+| 1 | `` ` `` 1 to 0 - = (4 each), Backspace (8) |
+| 2 | Tab (6), q to p [ ] (4 each), \ (6) |
+| 3 | Esc (7), a to l ; ' (4 each), Enter (9) |
+| 4 | Shift (9), z to / (4 each), Up (4), Delete (7) |
+| 5 | Ctrl, Super, Alt (6 each), space (30), Left, Down, Right (4 each) |
+
+- **A key** goes down with the tap and up with its end (`SYS_INPUT_HELP` op 2), wherever
+  the pointer is then. It does not repeat. It goes the way of all keys, so it reaches the
+  window that has the focus, and the desktop's own commands.
+- **Shift, Ctrl, Alt, Super** are marked by a tap and unmarked by a second one. The next
+  key takes all marked ones with it, and the marks are gone. The panel keeps the marks
+  itself, so they do not need sticky keys. A modifier that is marked, or that sticky keys
+  hold, has the accent's color, and with Shift the keys show what they will type.
+- **Switches** turn one help on or off and leave the others as they are: slow keys with
+  500 ms, bounce keys with 300 ms. They show what the kernel says, so five times Shift is
+  seen here too.
+- **In the bar**, also with the panel closed: one box for each modifier that sticky keys
+  hold, left of the sign, with S, C, A or W (Super); a frame if it waits, filled if it stays.
+- **On top.** Sign, boxes and panel are painted in `present()`, after everything else, by
+  whomever it is called, and are asked first for a tap. What is under them gets no click,
+  and the focus stays. They follow the output's size.
+- The kernel's state is asked for every 50 ms; only when it differs is something painted.
+  A tap on the panel paints and shows the panel only, not the whole desktop.
+
+### Gate `smoke-screenkeys`
+
+`screenkeyscheck.py` taps with the tablet, once with a finger, and presses keys on the
+PS/2 keyboard. It has its own copy of the table above and computes the places itself; the
+compositor's lines only say where sign and panel are. The witness for a key is the test
+window that has the focus (`PRADYOS_FOCUS_KEY`) or the terminal, not the panel.
+
+| Arm | Checks |
+|---|---|
+| O1 | nothing is there at first but the sign; a tap opens the panel: every cell is one color at its corners, and the gaps are not |
+| O2 | each key of the rows 1 to 5 that has a sign, and Backspace, Tab, Esc, Enter and space, gives it to the window, but for the desktop's eight letters; with Shift each sign, all letters too, gives the upper one |
+| O3 | Shift and a, then c on the keyboard, then d gives `Acd`; the Shift cell has the accent's color between the first two, and not after |
+| O4 | Shift twice, then a gives `a` |
+| O5 | Ctrl, Alt, t opens a terminal |
+| O6 | each switch turns on its own help, and the others stay: sticky keys: Shift on the keyboard, then b on the panel gives `B`; slow keys: a short press on the keyboard gives nothing, the panel's key comes; bounce keys: two quick presses give one; mouse keys: 5 on the keypad clicks. Then all are off |
+| O7 | with a window's close box under a key, a tap on it types, and the window stays |
+| O8 | a finger types |
+| O9 | sticky Shift with the panel closed: a frame in the bar after one press, filled after two, nothing after three |
+| O10 | after Hide the panel's place is an ordinary click again |
+| O11 | with 800 x 600 the panel is at the new bottom, and a key there types |
+| O12 | in Manual the sign is in the taskbar, and opens the panel |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| KB1 | the panel is painted before the windows | O7 (picture) |
+| KB2 | two neighbours in the table are exchanged | O2 |
+| KB3 | the marks stay after a key | O3 |
+| KB4 | a second tap does not unmark | O4 |
+| KB5 | only the first marked modifier goes along | O5 |
+| KB6 | a switch sends only its own help, the others are 0 | O6 |
+| KB7 | windows are asked before the panel | O7 |
+| KB8 | the bar shows waiting and staying alike | O9 |
+| KB9 | a hidden panel still takes taps | O10 |
+| KB10 | the place is computed once | O11 |
+| KB11 | in Manual the sign is where Sovereign has it | O12 |
+| KB12 | the key goes up only with the next tap | O3 |
+
+**Limits**
+
+- The desktop takes the letters s, m, q, p, z, b, r and k for itself, from every keyboard
+  and whatever window has the focus (since DDR-705). So nobody can type "map" into a
+  window, on the panel or elsewhere. That is older than this and has its own gates; it
+  must be repaired before V1, as an item of its own.
+- No arm sees what the four arrows and Delete send: the windows get no events of keys, only
+  text. Their place is checked.
+- US layout only, like the keyboards. No repeat, no F keys, no Home, End, Page Up or Down.
+- A window under the panel is not moved. The user can drag it or press Hide.
+- Without a virtio GPU the pointer is a painted block, which is seen above the panel only
+  after a tap.
 
 ## 7. Limits of the whole
 
