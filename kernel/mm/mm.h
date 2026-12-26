@@ -30,7 +30,10 @@ struct mm {
                                          * [stack_top - USER_STACK_SIZE, stack_top) */
     uint64_t       mem_limit;           /* L6: 0 -> AETHER_MEM_DEFAULT          */
     uint64_t       mem_used;            /* charged by mmap growth (agents)     */
-    uint32_t       refs;                /* tcbs holding this mm (atomic)       */
+    uint32_t       refs;                /* threads attached, and reclaim while it
+                                         * works on this mm (atomic)           */
+    uint32_t       tcbs;                /* DDR-1230: threads attached, exited ones
+                                         * until their reap; not reclaim (atomic) */
     uint32_t       live;                /* DDR-1181 P1c: threads not yet exited */
     uint32_t       group_set;           /* 1 once the process exit status is fixed */
     int            group_status;        /* what wait4 reports for the process  */
@@ -68,6 +71,15 @@ struct mm *mm_create(uint64_t cr3);
  * frees the object. mm_put(NULL) is a no-op (kernel threads). */
 void mm_get(struct mm *mm);
 void mm_put(struct mm *mm);
+
+/* DDR-1230: a thread joins / is reaped. The reference, counted as a thread as
+ * well: execve refuses while a second one is attached. mm_create's reference is
+ * the first thread's. mm_detach(NULL) is a no-op. */
+void mm_attach(struct mm *mm);
+void mm_detach(struct mm *mm);
+
+/* DDR-1230 §3.1: (met << 32) | waited, since boot (kernel/syscall/sys_exec.c). */
+uint64_t exec_overlaps(void);
 
 /* DDR-1190 A2.3: the clock hand over every live address space. Returns the
  * mm after the hand with a reference taken (drop it with mm_put), and moves
