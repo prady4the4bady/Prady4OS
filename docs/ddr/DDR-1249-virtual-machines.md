@@ -75,7 +75,8 @@ For every entry, with interrupts off:
 | `VMRUN`, `VMLOAD`, `VMSAVE`, `STGI`, `CLGI`, `SKINIT`, `INVLPGA`, `VMMCALL`, `MONITOR`, `MWAIT`, `RDTSCP`, `XSETBV`, `RDPMC` | `#UD` in the guest (`RDPMC`: `#GP`) |
 | `INVD`, `WBINVD` | skipped |
 | `#DB`, `#AC` | intercepted and given back to the guest. Without that a guest can keep the processor inside its microcode for ever (CVE-2015-5307, CVE-2015-8104) |
-| task switch, SMM return | `FAIL` |
+| `RSM` | `#UD` |
+| task switch | `FAIL` |
 | nested page fault inside its memory | a zeroed page |
 
 **State from the monitor is not trusted either.** `SET` copies it, masks `MXCSR` to the bits the processor has (loading others faults in the kernel), keeps `SVME` set and the intercepts out of reach. The rest is checked by `VMRUN` itself, which refuses bad combinations.
@@ -84,14 +85,29 @@ For every entry, with interrupts off:
 
 **An exit in the middle of an interrupt's delivery** (the guest's stack page did not exist yet, for example) is remembered by the processor in `EXITINTINFO`, and has to be put back with the next entry, or that interrupt is lost. Software interrupts are not put back: the guest's instruction pointer still stands on the instruction.
 
+### 5.1 Machines that do not confine a guest without paging
+
+Found on the first boot of the gate (2026-12-26). QEMU 8.2.2 without KVM uses the nested tables only while the *guest* has paging on (`get_physical_address` in `target/i386/tcg/sysemu/excp_helper.c`: with the guest's `CR0.PG` clear it goes to "No translation needed"). A guest in real mode then reads, writes and runs the **host's** physical memory. The first guest here ran PRADYOS's own boot sector, which was still at 0x7C00, instead of its own code. The manual says otherwise (nested paging translates every guest address), so this is the emulator's defect.
+
+A guest that can write the kernel's memory is not acceptable on any machine, so the kernel asks the machine once, before the first guest:
+
+- A guest of two pages starts in real mode at address P. Host page P holds `HLT`; the nested table maps P to another page, which holds `OUT`. Both only end the turn, so the test is harmless whichever runs. `OUT` means that the nested tables were used.
+- If they were not, `INFO` says `paged = 1`, `RUN` refuses a guest whose `CR0.PG` is clear, and the selective `CR0` intercept is on: a guest that changes any `CR0` bit except `TS` and `MP` ends with `FAIL` (code 0x65). So it can never leave paging. A monitor starts its guest with paging on, through `SET`.
+
+Two smaller things. QEMU delivers an interrupt whose class equals the guest's `CR8`; the manual wants it to be higher. The gate uses a class below, where both agree. And QEMU 8.2.2 stops with a failed assertion (`tcg_handle_interrupt` without its lock) when a guest itself lowers `CR8` below an interrupt that waits. The gate lets the monitor lower it, with `GET` and `SET`, which also shows that a waiting interrupt survives them; the guest's own way is not gated.
+
+VT-x without "unrestricted guest" has the same rule for another reason, so P3 can report it in the same way.
+
+**Consequence for the gate:** in CI the guest starts with paging on. The start in real mode is **not gated**; it is tried by hand under Bochs, whose AMD processor models have nested paging.
+
 ## 6. Gate `smoke-guest`
 
-`user/guesttest.c` is the monitor and `user/guest.asm` the guest, a boot sector's worth of real-mode code that goes on to 64-bit mode with its own page tables, interrupt table and a ring 3. Three boots: AMD-V with one processor; `-cpu max` with four, where `XSAVE` is on and the monitor moves between processors; a processor without AMD-V.
+`user/guesttest.c` is the monitor and `user/guest.asm` the guest, a start in real mode that goes on to 64-bit mode with its own page tables, or a start in 64-bit mode with the monitor's (section 5.1), then its own interrupt table and a ring 3. Three boots: AMD-V with one processor; `-cpu max` with four, where `XSAVE` is on and the monitor moves between processors; a processor without AMD-V.
 
 | Arm | Checks |
 |---|---|
 | V1 | kind and limits; an ordinary user gets `-EPERM` for each call; another process's handle is `-EBADF`; bad sizes, pointers and ops |
-| V2 | the guest starts in real mode at 0x7C00, reaches 64-bit mode, and its serial output is exactly the expected text |
+| V2 | the guest starts, its serial output is exactly the expected text, ring 3 and `SYSCALL` work. In QEMU a start in real mode is refused |
 | V3 | 50 timer interrupts, each seen once and in order, first woken from `HLT`, and none while the guest has interrupts off. The first one arrives on a stack page that does not exist yet (section 5) |
 | V4 | the guest writes a pattern over 16 MiB; every page read back by the monitor is right; memory never touched reads as zero, also when the machine's pages held something else before |
 | V5 | an address after the guest's memory ends the turn with exactly that address |
@@ -101,11 +117,14 @@ For every entry, with interrupts off:
 | V9 | a triple fault is `SHUTDOWN`; a state the processor refuses is `FAIL`; reserved `MXCSR` bits are harmless |
 | V10 | a process killed in the middle of `RUN` dies at once, and all its guest's pages come back |
 | V11 | without AMD-V every call is `-ENODEV` |
+| V12 | on a machine as in section 5.1 a guest cannot change `CR0` |
 
-**Mutants**, each on its own arm: GV1 no permission check (V1); GV2 owner not compared (V1); GV3 `EXITINTINFO` dropped (V3); GV4 interrupt delivered without looking at the guest's flag (V3); GV5 pages not zeroed (V4); GV6 nested fault outside the memory gets a page (V5); GV7 no window after an exit (V6); GV8 host FPU state not restored (V7); GV9 `XCR0` left alone (V7, second boot); GV10 MSRs not intercepted (V8); GV11 `VMRUN` family let through to skip (V8); GV12 `MXCSR` not masked (V9: the kernel faults); GV13 pages not given back at exit (V10); GV14 the signal check left out (V10).
+**Mutants**, each on its own arm: GV1 no permission check (V1); GV2 owner not compared (V1); GV3 `EXITINTINFO` dropped (V3); GV4 interrupt delivered without looking at the guest's flag (V3); GV5 the guest's pages not zeroed (V4); GV6 nested fault outside the memory gets a page (V5); GV7 no window after an exit (V6); GV8 host FPU state not restored (V7); GV9 `XCR0` left alone (V7, second boot); GV10 an unknown MSR reads as 0 instead of `#GP` (V8); GV11 `VMRUN` family let through to skip (V8); GV12 `MXCSR` not masked (V9: the kernel faults); GV13 pages not given back at exit (V10); GV14 the signal check left out (V10); GV15 the test's answer turned round to "confined" (V2); GV16 no `CR0` intercept (V12).
 
 ## 7. Limits
 
+- The start in real mode is not gated (section 5.1).
+- The gate's second boot (`XSAVE`, four processors) needs DDR-1250: without it the kernel panics on every such machine, guests or not. That boot found it.
 - One processor per guest, no nested guests, no string port instructions, no devices in the guest's memory space, no PCI.
 - An ordinary operating system needs a firmware, an interrupt controller, a timer and a disk that it knows. Those are device models for the monitor. V1 has a serial port, a timer interrupt and a halt; what runs is a guest written for it.
 - **Not a defence against a hostile guest on real hardware.** Speculation attacks across the guest border (Spectre type 2, L1TF, MDS and their successors) need microcode-dependent steps at each switch that cannot be tested here. Until then guests are for code one would run as root anyway.
