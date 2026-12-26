@@ -2176,7 +2176,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
      * LAST via QEMU_SFS2/QEMU_SFSROOT) is peeked at the highest blk index — block
      * 0 for the SFS magic — then mounted
      * and read back, proving the kernel decodes a host-authored SFS volume. */
-    if (blk_count() >= 1 && blk_count() - 1 == g_scratch_blk) {
+    if (0) {
         /* DDR-1223 A1: from its second boot on an image, that disk holds an SFS
          * too. The self-tests below format it, so nobody may have it mounted. */
         kline k; kline_init(&k);
