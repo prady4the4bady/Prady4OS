@@ -36,7 +36,7 @@ def paint(pic, x0, y0, w, h, seed):
         row = bytearray()
         g = (y * 5 + seed * 53) & 255
         for x in range(x0, x0 + w):
-            row += bytes(((x * 3 + seed * 29) & 255, g, ((x ^ y) + seed * 17) & 255))
+            row += bytes(((x * 3 + seed * 29) & 255, g, ((x ^ y) + (x >> 8) * 41 + seed * 17) & 255))
         at = (y * W + x0) * 3
         pic[at:at + 3 * w] = row
 
@@ -256,7 +256,7 @@ class Monitors:
                 g, z, row = (y * 5 + seed * 53) & 255, seed * 17, bytearray()
                 left, right = max(x0, ax), min(x0 + w, ax + aw)
                 for x in range(left, right):
-                    row += bytes(((x * 3 + seed * 29) & 255, g, ((x ^ y) + z) & 255))
+                    row += bytes(((x * 3 + seed * 29) & 255, g, ((x ^ y) + (x >> 8) * 41 + z) & 255))
                 at = ((y - y0) * w + left - x0) * 3
                 pic[at:at + len(row)] = row
         return bytes(pic)

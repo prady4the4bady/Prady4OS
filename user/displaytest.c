@@ -85,7 +85,7 @@ static void draw(const struct screen *s, struct disp_rect r, unsigned seed) {
     for (unsigned y = r.y; y < r.y + r.h; y++) {
         unsigned char *p = s->at + (unsigned long)y * s->i.stride + r.x * 4UL;
         for (unsigned x = r.x; x < r.x + r.w; x++, p += 4) {
-            p[0] = (unsigned char)((x ^ y) + seed * 17);
+            p[0] = (unsigned char)((x ^ y) + (x >> 8) * 41 + seed * 17);   /* an output may start at 256 * k */
             p[1] = (unsigned char)(y * 5 + seed * 53);
             p[2] = (unsigned char)(x * 3 + seed * 29);
             p[3] = 0xFF;
