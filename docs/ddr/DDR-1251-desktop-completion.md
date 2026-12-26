@@ -298,9 +298,45 @@ that runs the test.
 
 ## 5. P4: the switch
 
-- `animate_toggle` paints eleven frames however long that takes. It becomes 400 ms by the
-  clock, with the frames that fit, and always the exact last one.
-- A window that fills the screen is fitted again to the other mode's free area.
+### 5.1 The movement
+
+`animate_toggle` painted eleven frames however long that took: a blink on a fast machine,
+about two seconds under TCG at 1280 x 800. The accent's pulse (DDR-709) is now a curve
+over **400 ms by the clock**: each frame shows the value of its own moment, so a slow
+machine paints fewer of them, and the last one is always the exact end. The line says
+how it went: `PRADYOS_TOGGLE_ANIM_OK frames= ms= .`
+
+### 5.2 Windows that fill the screen
+
+The free area differs: Sovereign keeps the agents' cards free, Manual the menu bar and the
+taskbar. A window that was maximized in one mode kept its size in the other and covered
+the taskbar there, or left a strip empty. Now each one is fitted to the new mode's area,
+as after a change of the outputs (DDR-1242 section 7). Its own size, to which it goes
+back, stays what it was. Other windows are not touched.
+
+The new size is asked for before the pulse, so that its frames show it as soon as the
+program has painted it.
+
+### 5.3 Gate
+
+`smoke-mode` keeps its boot and gets a second one (four processors, 1280 x 800, NIGHT)
+with `tools/ci/switchcheck.py`. BETA is maximized in Sovereign first: 1024 x 760.
+
+| Arm | Claim |
+|---|---|
+| S1 | in both directions the pulse has at least two frames and takes 400 ms, and at most what two and a half of its frames cost on top: the one that was begun before the end, and the exact last one |
+| S2 | in Manual BETA is asked for 1024 x 720 and says that it has that size, and the taskbar's free part is not covered |
+| S3 | back in Sovereign it is 1024 x 760 again |
+| S4 | ALPHA, which is not maximized, is never fitted, and stays where it was |
+| S5 | the maximize box then gives BETA the size back that it had in the beginning |
+
+| Mutant | Change | Red |
+|---|---|---|
+| SW1 | windows are not fitted | S2 |
+| SW2 | they are fitted to the mode that is left | S2 |
+| SW3 | the pulse takes 2 seconds instead of 400 ms | S1 |
+| SW4 | every window is fitted | S4 |
+| SW5 | the size to go back to is overwritten with the fitted one | S5 |
 
 ## 6. Not in this DDR
 
