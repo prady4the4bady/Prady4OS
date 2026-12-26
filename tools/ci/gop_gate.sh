@@ -58,7 +58,7 @@ timeout "$TIMEOUT_S" qemu-system-x86_64 -M q35 -m 512M \
     -fw_cfg name=opt/org.pradyos/probes,string=gop \
     -fw_cfg name=opt/org.pradyos/testdisks,string=1 \
     -qmp "unix:$SOCK,server,nowait" \
-    -no-reboot -display none -monitor none -serial "file:$LOG" 2>"$OUT/gop.qemu.err" &
+    -rtc base=2026-01-01T00:30:00 -no-reboot -display none -monitor none -serial "file:$LOG" 2>"$OUT/gop.qemu.err" &
 qpid=$!
 
 got=0; ptr=1

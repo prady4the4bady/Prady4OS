@@ -146,7 +146,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Resize from any edge, drag | gated | `smoke-resizeall`, `smoke-drag` | Window management |
 | Sovereign / Manual mode toggle (Super+M, kernel mode) | gated | `smoke-mode`, `smoke-superkey` | Switch who drives the machine |
 | Four ambiances + Regalia/Consort palettes | gated | `smoke-ambiance` | Visual theme |
-| Horizon bands | partial | `smoke-horizon` | Animated mesh not built |
+| Horizon bands, moving DAY mesh | gated | `smoke-horizon` (Z1 to Z5) | DDR-1251 P3 |
 | Alt+Tab, Ctrl+Alt+T terminal window | gated | `smoke-alttab`, `smoke-ctrlaltt` | Switching, terminal |
 | Live agent panel (4 pips, graphs of processor, memory, actions) | gated | `smoke-agentpanel` (G1 to G8), `smoke-agentmetrics` | DDR-1251 P1; memory is only what an agent maps itself |
 | Taskbar with the open windows, tiles grow under the pointer | gated | `smoke-taskbar` (T1 to T7) | DDR-1251 P2 |

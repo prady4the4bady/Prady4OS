@@ -10661,3 +10661,13 @@ QEMU (TCG) only, not verified on real hardware.
   M3: the checker looked for the part of the arrow that is below the screen's edge.
 - `kernel.bin` 1,851,048 B; no warnings. Mutants PO1 to PO6: not run yet.
   OVMF under QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1251 P3 (C6.1): the mesh moves
+
+- DAY's three glows go around their places in 20 seconds, by the clock. A step may use a
+  tenth of the time, and three slow ones in a row end it.
+- `smoke-horizon` gets a second boot, Z1 to Z5, green locally: the picture is compared
+  with what the design says, at 252 places. 21 steps took 1.9 of 20.9 seconds at 800 x 600
+  under TCG.
+- `kernel.bin` stays at 1,851,048 B; no warnings. Mutants ME1 to ME5: not run yet.
+  QEMU (TCG) only, not verified on real hardware.

@@ -332,6 +332,23 @@ static void horizon_band(int cy, int half,
  * frames (not mid-OKLab-lerp — D3's perf guard); announces each ambiance's
  * first settled render and PRADYOS_BACKDROP_OK once all four have been seen. */
 static int g_settled = 1;                 /* cleared during ambiance transitions */
+/* DDR-1251 P3: DAY's glows go around their places by the clock. */
+#define MESH_ROUND_NS 20000000000ull
+static unsigned long long vdso_ns(void);
+static float g_mesh_at;                          /* of a round, in the last whole frame */
+static float wave(float t) {                     /* the sine of t rounds, t >= 0 */
+    static const float up[6] = { 0.0f, 0.3827f, 0.7071f, 0.9239f, 1.0f, 1.0f };
+    int k = (int)(t * 16.0f);
+    float part = t * 16.0f - (float)k, sign = (k & 8) ? -1.0f : 1.0f;
+    k &= 7;
+    if (k >= 4) { k = 7 - k; part = 1.0f - part; }
+    return sign * (up[k] + (up[k + 1] - up[k]) * part);
+}
+static void mesh_glow(int i, unsigned x, unsigned y, unsigned r,
+                      unsigned char cr, unsigned char cg, unsigned char cb, float a) {
+    float t = g_mesh_at + (float)(3 - i) / 3.0f, far = (float)g_fi.width / 16.0f;
+    radial_glow((int)((float)x + far * wave(t + 0.25f)), (int)((float)y + far * wave(t)), (int)r, cr, cg, cb, a);
+}
 static void render_backdrop(void) {
     unsigned w = g_fi.width, h = g_fi.height;
     switch (g_cur_amb) {
@@ -341,9 +358,10 @@ static void render_backdrop(void) {
         horizon_band((int)(h * 62 / 100), 44, 0xFF, 0xA8, 0xC0, 0.18f);
         break;
     case 1:                                        /* DAY: 3-node gradient mesh */
-        radial_glow((int)(w / 4),     (int)(h / 4),     (int)(w * 30 / 100), 0x8F, 0xC8, 0xFF, 0.20f);
-        radial_glow((int)(w / 2),     (int)(h * 2 / 3), (int)(w * 25 / 100), 0xFF, 0xFF, 0xFF, 0.12f);
-        radial_glow((int)(w * 3 / 4), (int)(h / 3),     (int)(w * 28 / 100), 0x1E, 0x50, 0xA0, 0.18f);
+        if (!g_part) g_mesh_at = (float)(vdso_ns() % MESH_ROUND_NS) / (float)MESH_ROUND_NS;
+        mesh_glow(0, w / 4,     h / 4,     w * 30 / 100, 0x8F, 0xC8, 0xFF, 0.20f);
+        mesh_glow(1, w / 2,     h * 2 / 3, w * 25 / 100, 0xFF, 0xFF, 0xFF, 0.12f);
+        mesh_glow(2, w * 3 / 4, h / 3,     w * 28 / 100, 0x1E, 0x50, 0xA0, 0.18f);
         break;
     case 2:                                        /* DUSK: horizon band + sun-bloom */
         /* DDR-1012: the band goes down FIRST, at 88%, so the bloom centred at
@@ -1796,6 +1814,37 @@ static void recompose_scene(void) {
     publish_dock(sf, n);                 /* DDR-1008 §3: latched on g_min_mask */
 }
 
+/* DDR-1251 P3: the backdrop's next step, if it is due. */
+static void mesh_tick(int busy) {
+    static unsigned long long end, cost, round, spent;
+    static unsigned steps, slow, said;
+    unsigned long long now = vdso_ns();
+    if (slow == 3 || busy || g_cur_amb != 1 || !g_settled || !nsi(SYS_GET_MODE, 0, 0, 0)) {
+        round = 0;                               /* a new one begins with the next step */
+        return;
+    }
+    if (now - end < 10 * cost || now - end < 50000000ull)
+        return;
+    if (round && now - round >= MESH_ROUND_NS) {
+        if (said++ < 8) {
+            printf("PRADYOS_MESH steps=%u ms=%llu of=%llu .\n", steps, spent / 1000000, (now - round) / 1000000);
+            fflush(stdout);
+        }
+        round = 0;
+    }
+    if (!round) { round = now; steps = 0; spent = 0; }
+    recompose_scene();
+    end = vdso_ns();
+    cost = end - now;
+    spent += cost;
+    steps++;
+    slow = cost > 250000000ull ? slow + 1 : 0;
+    if (slow == 3) {
+        printf("PRADYOS_MESH still ms=%llu .\n", cost / 1000000);
+        fflush(stdout);
+    }
+}
+
 int main(void) {
     if (nsi(SYS_FB_INFO, (long)&g_fi, 0, 0) != 0) {
         printf("PRADYOS_COMPOSITOR_NODEV\n");
@@ -2518,6 +2567,7 @@ int main(void) {
             prev_btn = ms.buttons;
             tile_grow(ms.x, ms.y, dragging || resizing || g_ask || osk_shown());
         }
+        mesh_tick(dragging || resizing || g_ask || osk_shown());
         /* DDR-998: retire pending close requests. Three outcomes, and the third
          * is the one that needs the generation counter. */
         cp_frames++;

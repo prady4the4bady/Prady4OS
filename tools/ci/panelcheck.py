@@ -55,6 +55,8 @@ def runs(row, ok):
 class Graphs(Panel):
     name = "agentpanel"
 
+    clock = "00:30"                             # NIGHT
+
     def say(self, arm):
         print("[%s] %s ok" % (self.name, arm), flush=True)
 
@@ -193,7 +195,7 @@ def main(kind, config):
     with tempfile.TemporaryDirectory() as tmp:  # a socket path has at most 107 bytes
         sock = os.path.join(tmp, "qmp")
         env = dict(os.environ, QEMU_GATE_QMP=sock, SERIAL_LOG=log, KEEP_SERIAL="1", QEMU_SFSROOT="1",
-                   QEMU_SFSROOT_IMG=ROOT, QEMU_RTC="2026-01-01T00:30:00")
+                   QEMU_SFSROOT_IMG=ROOT, QEMU_RTC="2026-01-01T%s:00" % kind.clock)
         boot = subprocess.Popen(["bash", "tools/qemu_runner/boot_test.sh", sys.argv[1]], env=env)
         try:
             while boot.poll() is None and not os.path.exists(sock):

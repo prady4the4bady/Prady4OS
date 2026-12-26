@@ -6514,7 +6514,7 @@ smoke-actionhypo: $(IMG) fat-image sfs-image
 # different rows would not do: render() lays a per-row vertical gradient
 # (DDR-723), so two rows differ whether or not a band was drawn -- that version
 # of this gate was vacuous and was replaced before it ever ran.
-smoke-horizon: $(IMG) fat-image sfs-image
+smoke-horizon: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	@rm -f build/horizon.log
 	@SERIAL_LOG=build/horizon.log KEEP_SERIAL=1 TIMEOUT_S=90 QEMU_GPU=1 \
 	  EXTRA_SENTINEL="$$(printf 'PRADYOS_HORIZON DAWN\nPRADYOS_HORIZON DUSK\nPRADYOS_HORIZON_OK')" \
@@ -6527,6 +6527,10 @@ smoke-horizon: $(IMG) fat-image sfs-image
 	   test "$$pre" != "$$post" || { echo "[horizon] FAIL — $$a centre pixel unchanged across the band draw; the band is a no-op"; exit 1; }; \
 	 done
 	@echo "[horizon] PASS — DAWN and DUSK bands measured in the framebuffer"
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=300 QEMU_SMP=4 QEMU_GPU=1 QEMU_GPU_SIZE=xres=800,yres=600 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_COMPOSITOR_OK 800x600\nPRADYOS_COMPOSITOR_EXIT')" \
+	    python3 tools/ci/meshcheck.py $(IMG)
 
 # Layer-7 ambiance gate (DDR-709): the compositor demo-cycles the 4 sun-driven
 # ambiances (DAWN/DAY/DUSK/NIGHT) with OKLab colour transitions, then settles on
