@@ -65,6 +65,6 @@ QEMU (TCG) only, not verified on real hardware.
 
 **The cause.** `fs_list` prints an entry with five console writes. Another task can print between two of them. The gate needs the name and the size on one line, so a correct kernel can turn it red. `smoke-fs` has the same line and the same weakness. Both came with this record (#255).
 
-**The change.** `fs_list` builds the line in one buffer, large enough for the longest name, and writes it once. `kwrite` keeps interrupts off for the whole write, so on one CPU, which both gates use, nothing gets in between. Another CPU still could. `kline` is no help here: it holds 256 bytes.
+**The change.** `fs_list` builds the line in one buffer, large enough for the longest name, and writes it once. `kwrite` holds the console lock (`irq_save` in `console.c` takes it) for the whole write, so neither another task nor another CPU gets in between. `kline` is no help here: it holds 256 bytes.
 
 **Not gated.** The split needs another task to print within a few instructions, which no gate can force. LN1 to LN3 still show that both gates see the listing. No assertion changes.
