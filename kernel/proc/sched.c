@@ -11,6 +11,7 @@
 #include "tss.h"
 #include "syscall.h"
 #include "vmm.h"
+#include "pmm.h"               /* PAGE_SIZE */
 #include "string.h"            /* memcpy for the per-thread FPU template (5d) */
 #include "cpu_mitigations.h"   /* cpu_wrmsr + MSR_IA32_FS_BASE (PROC-D) */
 #include "smp.h"               /* rq-3: smp_resched_one (directed wake IPI) */
@@ -90,6 +91,10 @@ static void xsave_enable(uint64_t xcr0) {
 void sched_fpu_reset(void) {
     fpu_restore(fpu_init_template);
 }
+
+_Static_assert(FPU_STATE_MAX <= PAGE_SIZE, "sig_fpu is one page");
+void sched_fpu_store(void *page)      { fpu_save(page); }
+void sched_fpu_load(const void *page) { fpu_restore(page); }
 
 /* The registers of the running program, for its child or new thread. Its saved
  * area is as old as its last switch (DDR-1250 D3). */
@@ -1888,6 +1893,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
         t->sig_info[i].pid = 0; t->sig_info[i].code = 0; t->sig_info[i].status = 0;
     }
     t->sig_active = 0;
+    t->sig_fpu = 0;                /* DDR-1250 A1: kmalloc does not zero */
     t->sig_mask = 0;               /* DDR-1174: nothing blocked */
     t->sig_saved_mask = 0;
     t->fs_base = 0;                /* PROC-D: no thread pointer until SYS_SET_TLS */
@@ -2037,7 +2043,7 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
         t->root_mnt    = parent->root_mnt;
         t->fs_cap      = parent->fs_cap;  /* valid: cap_fork copies the table verbatim */
         t->fs_base     = parent->fs_base; /* PROC-D: child inherits the thread pointer */
-        signal_fork_copy(t, parent);      /* DDR-1174: POSIX fork keeps dispositions + mask */
+        int sig = signal_fork_copy(t, parent);   /* DDR-1174: POSIX fork keeps dispositions + mask */
         /* DDR-1178: the child's AS is a copy of the parent's, so its mapping
          * table must be too. Left empty, the child could not munmap an inherited
          * region, and its first addr==0 mmap reused the inherited VA, missed the
@@ -2071,7 +2077,7 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
         fr->cs = USER_CS_SEL;  fr->ss = USER_SS_SEL;
         /* Replace the fresh (empty) cap + fd tables with copies of the parent's. */
         struct mm *cm = 0;
-        if (cap_fork(parent->caps, t->caps) != 0 || fd_clone(parent, t) != 0 ||
+        if (sig != 0 || cap_fork(parent->caps, t->caps) != 0 || fd_clone(parent, t) != 0 ||
             !(cm = mm_create(child_cr3))) {
             sched_destroy(t);
             t = 0;
@@ -2130,9 +2136,9 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
     t->fs_cap     = parent->fs_cap;
     t->sched_cap  = parent->sched_cap;   /* DDR-1188 A4 S3: one table per process */
     t->agent_depth = parent->agent_depth;
-    signal_fork_copy(t, parent);     /* §3.6: dispositions copied (P4 shares them) */
+    int sig = signal_fork_copy(t, parent);   /* §3.6: dispositions copied (P4 shares them) */
     fpu_copy(t, parent);
-    if (fd_clone(parent, t) != 0) {  /* §3.6: fd table copied (P4 shares it) */
+    if (sig != 0 || fd_clone(parent, t) != 0) {  /* §3.6: fd table copied (P4 shares it) */
         sched_destroy(t);
         return 0;
     }
@@ -2265,6 +2271,7 @@ static uint64_t     g_rcu_defer_n;
 static void sched_tcb_free_mem(struct tcb *t) {
     uint64_t kb = t->kstack_base;
     int idle = t->is_idle;
+    ptnode_free(t->sig_fpu);                /* DDR-1250 A1; 0 without a handler */
 #if RCU_TORTURE
     /* RF: a sweep that still stood on this node would read the poison. */
     memset(t, 0xDD, sizeof *t);

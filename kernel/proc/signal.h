@@ -97,4 +97,4 @@ int  signal_fatal_pending(const struct tcb *t);
 /* Reset caught handlers to default at exec (POSIX); mask and pending survive. */
 void signal_exec_reset(struct tcb *t);
 /* Copy dispositions and mask at fork (POSIX); pending is NOT inherited. */
-void signal_fork_copy(struct tcb *child, const struct tcb *parent);
+int  signal_fork_copy(struct tcb *child, const struct tcb *parent);   /* 0 or -ENOMEM */
