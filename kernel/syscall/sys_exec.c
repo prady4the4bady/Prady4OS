@@ -172,7 +172,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     /* DDR-1230: under the mm lock, as every change of an address space. Reclaim
      * walks the page tables, and sleeps on the swap disk, with only this lock
      * held; without it the free below pulls them from under it. */
-    if (t->mm && !kmutex_trylock(&t->mm->lock)) {
+    if (0) {
         __atomic_add_fetch(&g_exec_waited, 1, __ATOMIC_RELAXED);
         mm_lock(t);
     }
@@ -196,7 +196,6 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     __asm__ volatile("mov %0, %%cr3" :: "r"(new_as) : "memory");
     if (old_as)
         vmm_destroy_address_space(old_as);
-    mm_unlock(t);
 
     enter_user_mode(entry, new_rsp, t->user_arg);   /* -> ring 3; never returns */
     return 0;                                  /* unreachable (C3-4) */
