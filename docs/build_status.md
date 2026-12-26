@@ -9727,6 +9727,21 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` stays at 1,872,464 B; no warnings. QEMU (TCG) only, not verified
   on real hardware.
 
+## 2026-12-24 — DDR-1229: each `execve` has its own argument buffer
+
+- `sys_execve` kept the arguments and the environment in one static buffer for
+  the whole machine while it opened and read the program's interpreter. Two
+  processes that called it at the same moment could start with each other's
+  strings. Since DDR-1032.
+- New test in `smoke-execve-argv`, now with four CPUs: four processes run
+  themselves 20 times through `execve` and check their own strings.
+  `PRADYOS_ARGV_PAR done=1 bad=3` on the unfixed kernel, `done=4 bad=0` with the
+  fix. Mutant EX1 (the buffer is static again).
+- The test is its own interpreter (`/LIB/ARGPAR.SO`): without one, the gap is so
+  short that three boots showed nothing.
+- `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
+  hardware.
+
 ## 2026-12-26 — DDR-1223 A1: the scratch disk is never `/persist`
 
 - **Defect:** on a second boot with the same disk image and no fourth disk, boot
@@ -9736,4 +9751,6 @@ QEMU (TCG) only, not verified on real hardware.
 - **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
   scratch disk, and boot says so.
 - New arm B4 in `smoke-dmount`; mutant DM3 takes the fix away.
+- `argpar` (`smoke-execve-argv`): a chain that cannot be pinned to its CPU now
+  counts as failed (CodeRabbit on #258).
 - QEMU (TCG) only, not verified on real hardware.
