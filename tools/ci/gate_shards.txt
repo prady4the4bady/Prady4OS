@@ -287,3 +287,4 @@
 3	smoke-desktop	120	fast
 8	smoke-battery	150	strict
 2	smoke-touch	90	strict
+2	smoke-keyhelp	90	strict

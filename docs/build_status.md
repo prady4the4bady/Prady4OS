@@ -10491,3 +10491,18 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` is 1,765,032 B; no warnings. No real touch screen was tried: most
   need I2C or USB drivers that do not exist here. QEMU (TCG) only, not verified
   on real hardware.
+
+## 2026-12-26 — DDR-1245 P2: help for hands on the keyboard
+
+- **New** (`kernel/drivers/input/keyhelp.c`): sticky keys (Shift and the others one
+  after the other instead of together), slow keys (a key counts only when held),
+  bounce keys (a second press right after a release does not count) and mouse keys
+  (the keypad moves the pointer and clicks). All off at boot; five times Shift
+  switches sticky keys on and off, until a program has set something.
+- `SYS_INPUT_HELP` (160, root only like the other input calls) reads and sets them,
+  and types a key for an on-screen keyboard.
+- The keypad works, on PS/2 and USB. Before, its keys were thrown away.
+- New gate `smoke-keyhelp` (shard 2, arms H1 to H13), probe `keyhelptest` (pack: 84).
+  Mutants HK1 to HK14: not run yet.
+- `kernel.bin` is 1,769,128 B; no warnings. The settings are not stored, and there is
+  no screen for them yet (P3). QEMU (TCG) only, not verified on real hardware.

@@ -2449,7 +2449,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 user_boot_from_sfs(cap, smnt, "SYSTEST.ELF", systest_elf, systest_elf_end, 0);
                 /* L7 (DDR-703): ring-3 keyboard reader. Polls SYS_INPUT_POLL;
                  * the smoke-input gate injects keys via QEMU sendkey. */
-                user_boot_from_sfs(cap, smnt, "INPUTTST.ELF", inputtest_elf, inputtest_elf_end, 0);
+                if (!probe_enabled("keyhelp"))          /* it would take the keys */
+                    user_boot_from_sfs(cap, smnt, "INPUTTST.ELF", inputtest_elf, inputtest_elf_end, 0);
                 /* L7 (DDR-704): the in-house compositor, spawned with CAP_SOVEREIGN
                  * so it may flip the mode via SYS_SET_MODE. With a GPU it renders
                  * the sovereign desktop and reacts to the keyboard; without one it
@@ -2461,7 +2462,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * desktop-first order is also the natural one. */
                 if (!probe_enabled("display") && !probe_enabled("pointer") &&
                     !probe_enabled("monitors") && !probe_enabled("suspend") &&
-                    !probe_enabled("sususb") && !probe_enabled("touch"))   /* they draw or read keys alone */
+                    !probe_enabled("sususb") && !probe_enabled("touch") &&
+                    !probe_enabled("keyhelp"))   /* they draw or read keys alone */
                     user_boot_from_sfs(cap, smnt, "COMPOSIT.ELF",
                                        compositor_elf, compositor_elf_end,
                                        1 /* CAP_SOVEREIGN before first run */);
@@ -3876,6 +3878,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     } else {
                         tt->is_sovereign = 1;             /* only to suspend */
                         sched_unblock(tt);
+                    }
+                }
+                /* DDR-1245: C4.5, gate smoke-keyhelp. */
+                if (probe_enabled("keyhelp")) {
+                    struct tcb *kt = probe_spawn("keyhelptest", "KEYHTST");
+                    if (!kt) {
+                        kputs("[user] keyhelp probe FAILED to load\r\n");
+                    } else {
+                        kt->is_sovereign = 1;             /* only to suspend */
+                        sched_unblock(kt);
                     }
                 }
                 /* DDR-1244: C4.5, gate smoke-battery. */

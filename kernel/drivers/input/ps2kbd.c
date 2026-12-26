@@ -38,23 +38,32 @@
  * ps2kbd_feed(): the same decode, taking the byte as an argument, which the
  * §3 self-test drives with the exact 2A / 36 / B6 sequence. ps2kbd_isr is now
  * one line and the IRQ path is otherwise unchanged.
+ *
+ * DDR-1245 section 5: ps2kbd_feed puts the bytes of one key together. keyhelp.c
+ * decides what comes of the key and gives it to ps2kbd_key, which knows what it
+ * means. Without any help it does so at once.
  */
 #include "ps2kbd.h"
+#include "keyhelp.h"
 #include "io.h"
 
 /* Scancode set 1, make codes 0x00..0x39 -> ASCII (unshifted / shifted columns).
- * 0 = no printable mapping. Covers the main alphanumeric block + space/enter/tab. */
-static const char map_lower[0x40] = {
+ * 0 = no printable mapping. Covers the main alphanumeric block + space/enter/tab,
+ * and from 0x47 the keypad (DDR-1245). */
+#define KEYS 0x54
+static const char map_lower[KEYS] = {
     0,   27,  '1','2','3','4','5','6','7','8','9','0','-','=', '\b','\t',
     'q','w','e','r','t','y','u','i','o','p','[',']','\n', 0,  'a','s',
     'd','f','g','h','j','k','l',';','\'','`', 0, '\\','z','x','c','v',
     'b','n','m',',','.','/', 0,  '*', 0,  ' ', 0,  0,   0,  0,  0,  0,
+    [0x47] = '7','8','9','-','4','5','6','+','1','2','3','0','.',
 };
-static const char map_upper[0x40] = {
+static const char map_upper[KEYS] = {
     0,   27,  '!','@','#','$','%','^','&','*','(',')','_','+', '\b','\t',
     'Q','W','E','R','T','Y','U','I','O','P','{','}','\n', 0,  'A','S',
     'D','F','G','H','J','K','L',':','"','~', 0,  '|','Z','X','C','V',
     'B','N','M','<','>','?', 0,  '*', 0,  ' ', 0,  0,   0,  0,  0,  0,
+    [0x47] = '7','8','9','-','4','5','6','+','1','2','3','0','.',
 };
 
 #define KBD_RING 256u
@@ -138,6 +147,8 @@ static uint8_t e0_key(uint8_t sc) {
     }
 }
 
+static void typed(int down, char id, char c);
+
 /* Decode one scancode byte. Split out of the ISR so it can be driven directly
  * by the §3 self-test — see the header comment for why sendkey cannot. */
 void ps2kbd_feed(uint8_t sc) {
@@ -146,12 +157,18 @@ void ps2kbd_feed(uint8_t sc) {
      * mistaken for a break (§1). */
     if (sc == 0xE0) { g_e0 = 1; return; }
 
-    int down = !(sc & 0x80);
-    uint8_t base = (uint8_t)(sc & 0x7F);
-    int e0 = g_e0;
+    uint8_t key = (uint8_t)((sc & 0x7F) | (g_e0 ? 0x80 : 0));
     g_e0 = 0;
+    if (key == 0xAA || key == 0xB6)
+        return;                     /* no key: some keyboards wrap E0 2A around arrows */
+    keyhelp_edge(key, !(sc & 0x80));
+}
 
-    if (e0) {
+/* What the key means: `key` is its code, with 0x80 for the prefix E0. */
+void ps2kbd_key(uint8_t key, int down) {
+    uint8_t base = (uint8_t)(key & 0x7F);
+
+    if (key & 0x80) {
         /* Right-hand modifiers arrive here; they share the left-hand base code,
          * which is exactly why the prefix must not be lost. */
         switch (base) {
@@ -168,6 +185,10 @@ void ps2kbd_feed(uint8_t sc) {
         uint8_t k = e0_key(base);
         if (k)
             ev_push(k, (uint8_t)down, 0);
+        else if (base == 0x35)
+            typed(down, '/', '/');              /* the keypad's, and its Enter */
+        else if (base == 0x1C)
+            typed(down, '\n', '\n');
         return;
     }
 
@@ -187,7 +208,7 @@ void ps2kbd_feed(uint8_t sc) {
     if (base == 0x57) { ev_push((uint8_t)(KEY_F1 + 10), (uint8_t)down, 0); return; }
     if (base == 0x58) { ev_push((uint8_t)(KEY_F1 + 11), (uint8_t)down, 0); return; }
 
-    if (base >= 0x40)
+    if (base >= KEYS)
         return;                                  /* nothing else above the map */
 
     /* DDR-993 §4: `code` IDENTIFIES the physical key, `ascii` carries the glyph.
@@ -203,9 +224,11 @@ void ps2kbd_feed(uint8_t sc) {
     if (!id)
         return;
     char c = (g_mods & KMOD_SHIFT) ? map_upper[base] : id;
-    if (!c)
-        return;
+    if (c)
+        typed(down, id, c);
+}
 
+static void typed(int down, char id, char c) {
     ev_push((uint8_t)id, (uint8_t)down, (uint8_t)c);
 
     /* The DDR-703 byte stream carries MAKE codes only, exactly as before — a
@@ -228,6 +251,21 @@ void ps2kbd_feed(uint8_t sc) {
         g_ring[g_head] = c;
         g_head = nh;
     }
+}
+
+/* The key that has this `code` in struct key_ev, or -1. */
+int ps2kbd_find(unsigned code) {
+    static const uint8_t mods[4] = { 0x2A, 0x1D, 0x38, 0xDB };
+    if (!code || code > 0xFF)
+        return -1;
+    if (code >= KEY_SHIFT && code <= KEY_META)
+        return mods[code - KEY_SHIFT];
+    if (code >= KEY_F1 && code <= KEY_F12)
+        return code < KEY_F1 + 10 ? (int)(0x3B + code - KEY_F1) : (int)(0x57 + code - KEY_F1 - 10);
+    for (int i = 0; i < KEYS; i++)
+        if ((uint8_t)map_lower[i] == code || e0_key((uint8_t)i) == code)
+            return (uint8_t)map_lower[i] == code ? i : i | 0x80;
+    return -1;
 }
 
 void ps2kbd_isr(void) {
@@ -259,6 +297,7 @@ void ps2kbd_save(void) {
 }
 
 void ps2kbd_restore(void) {
+    keyhelp_forget();
     g_side = 0;                     /* releases during the sleep were not seen */
     g_mods = 0;
     g_e0 = 0;

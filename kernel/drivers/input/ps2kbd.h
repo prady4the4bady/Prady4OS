@@ -58,6 +58,8 @@ void ps2kbd_isr(void);                 /* IRQ1 handler body: read 0x60, decode *
 void ps2kbd_save(void);                /* DDR-1243: around a suspend, interrupts off */
 void ps2kbd_restore(void);
 void ps2kbd_feed(uint8_t sc);          /* DDR-993 §2: the decode, byte in hand */
+void ps2kbd_key(uint8_t key, int down);    /* DDR-1245: set-1 code, 0x80: prefix E0 */
+int  ps2kbd_find(unsigned code);       /* DDR-1245: the key of a key_ev code, or -1 */
 int  ps2kbd_selftest(void);            /* DDR-993 §3: 0 = pass, else step number */
 int  ps2kbd_pop(char *buf, int max);   /* DDR-703 ASCII stream — UNCHANGED */
 int  ps2kbd_pop_ev(struct key_ev *buf, int max);   /* DDR-991 structured events */

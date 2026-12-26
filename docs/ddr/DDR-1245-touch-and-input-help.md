@@ -158,7 +158,7 @@ prints what came: the text of `SYS_INPUT_POLL` and the events of `SYS_KEY_POLL`.
 | H10 | from the screen: Shift, then a gives `A` at once with sticky and slow keys on; an unknown code is refused |
 | H11 | values outside the ranges are refused, and nothing changes |
 | H12 | a suspend while Shift stays and mouse keys hold the button: neither is there afterwards |
-| H13 | a USB keyboard, plugged in: H1 and H2 again |
+| H13 | first, on a USB keyboard: H1 and H2 together. Then it is pulled, and the PS/2 keyboard has the other arms |
 
 | Mutant | Change | Red on |
 |---|---|---|

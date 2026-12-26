@@ -9,6 +9,7 @@
 #include "errno.h"
 #include "ps2kbd.h"
 #include "pointer.h"
+#include "keyhelp.h"
 
 #define INPUT_MAX 256
 
@@ -101,8 +102,36 @@ static long sys_mouse_poll(long a1, long a2, long a3, long a4, long a5, long a6)
     return 0;
 }
 
+/* DDR-1245 section 5. */
+static long sys_input_help(long op, long a2, long a3, long a4, long a5, long a6) {
+    struct input_help h;
+    (void)a4; (void)a5; (void)a6;
+    if (!cred_is_root())
+        return -EPERM;
+    switch (op) {
+    case INPUT_HELP_GET:
+        if (a3 != (long)sizeof h)
+            return -EINVAL;
+        keyhelp_get(&h);
+        return copyout((void __user *)a2, &h, sizeof h) < 0 ? -EFAULT : 0;
+    case INPUT_HELP_SET:
+        if (a3 != (long)sizeof h)
+            return -EINVAL;
+        if (copyin(&h, (const void __user *)a2, sizeof h) < 0)
+            return -EFAULT;
+        return keyhelp_set(&h);
+    case INPUT_HELP_KEY:
+        if (a2 < 0 || a2 > 0xFF || a3 < 0 || a3 > 1)
+            return -EINVAL;
+        return keyhelp_type((unsigned)a2, (int)a3);
+    default:
+        return -EINVAL;
+    }
+}
+
 void sys_input_register(void) {
     syscall_register(SYS_INPUT_POLL, sys_input_poll);
     syscall_register(SYS_KEY_POLL,   sys_key_poll);      /* DDR-991 */
     syscall_register(SYS_MOUSE_POLL, sys_mouse_poll);
+    syscall_register(SYS_INPUT_HELP, sys_input_help);
 }
