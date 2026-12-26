@@ -188,7 +188,7 @@ int auditlog_init(cap_t cap, int mnt, int periodic) {
         memset(&h, 0, sizeof h);
         h.kind      = AUDITLOG_KIND_HEADER;
         h.action_id = g_alog_f.size / REC;              /* its own index */
-        memcpy(h.chain, g_alog_last, 32);               /* L4: zeros */
+        memset(h.chain, 0, 32); /* MUTANT L4: header chain zeros */
         h.magic     = AUDITLOG_MAGIC;
         rc = alog_write(&h, REC);
     }
