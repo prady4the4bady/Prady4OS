@@ -29,6 +29,10 @@ is asked. All use vector 55 and one handler that looks at each device's queue. F
 its own stop and start around a suspend. Buttons that a touch screen reports are ignored,
 since the contacts say the same.
 
+One touch screen is used. A second is stopped with a line on the console, since the
+contacts of two are not told apart; so is a device that is neither a pointer nor a touch
+screen.
+
 **Contacts:** protocol B: a slot, a tracking number (-1: lifted), a place. Up to ten
 slots; others are ignored. Work is done when the report is complete (`EV_SYN`).
 
@@ -64,15 +68,15 @@ key: presses, their button and place, releases, the last place, wheel steps.
 
 | Arm | Checks |
 |---|---|
-| T1 | a tap: one left click at its place |
-| T2 | a drag whose first report after contact is already 60 pixels away: pressed at the start, released at the end |
-| T3 | two fingers: wheel steps in both directions, no press |
-| T4 | a finger that rests: one right click, before it is lifted, and none after; one that rests 250 ms: a left click |
-| T5 | a finger that trembles by 6 pixels: a left click where it came down |
-| T6 | a second finger during a drag, which stays when the first is lifted: the drag ends properly, and the finger that is left does nothing; the next tap works |
-| T7 | the picture: a mouse moves, it is shown; a finger comes, it is gone; the mouse moves again, it is there (QEMU's trace) |
-| T8 | a mouse next to the touch screen still works: move, click, wheel |
-| T9 | a suspend during a drag: the button is up afterwards, and the next tap works |
+| T1 (step 1) | a tap: one left click at its place |
+| T2 (2) | a drag whose first report after contact is already 60 pixels away: pressed at the start, released at the end |
+| T3 (3, 4) | two fingers: wheel steps in both directions, no press |
+| T4 (5 to 7) | a finger that rests: one right click, before it is lifted, and none after; one that rests 200 ms: a left click |
+| T5 (8) | a finger that trembles by 4 pixels each way: a left click where it came down |
+| T6 (9, 10) | a second finger during a drag, which stays when the first is lifted: the drag ends properly, and the finger that is left does nothing; the next tap works |
+| T7 (12) | the picture: a mouse moves, it is shown; a finger comes, it is gone; the mouse moves again, it is there (QEMU's trace) |
+| T8 (11) | a mouse next to the touch screen still works: move, click, wheel |
+| T9 (13, 14) | a suspend during a drag: the button is up afterwards, and the next tap works |
 
 | Mutant | Change | Red on |
 |---|---|---|
@@ -84,7 +88,7 @@ key: presses, their button and place, releases, the last place, wheel steps.
 | TC6 | the second finger moves the pointer in a drag | T6 |
 | TC7 | a new gesture starts while a finger is still there | T6 |
 | TC8 | the picture stays | T7 |
-| TC9 | only the first device is used | T8 or T1 |
+| TC9 | only the first device is used | the pointer's line, T8 |
 | TC10 | contacts are kept over a suspend | T9 |
 
 ## 5. P2, keys
