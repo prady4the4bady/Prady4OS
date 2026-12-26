@@ -9759,3 +9759,12 @@ QEMU (TCG) only, not verified on real hardware.
 - The corruption itself was not reproduced: the probe only watches.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-26 — DDR-1237 A1: a listing line is one write
+
+- `smoke-fs-ext4` went red once in CI, in a run whose change it does not use
+  (run 52000132007): another program's exit line stood between a file's name and
+  its size. The boot listing printed each entry with five console writes.
+- `fs_list` now builds the line and writes it once. `smoke-fs` had the same
+  weakness. Not gated: nothing can force the split.
+- QEMU (TCG) only, not verified on real hardware.
