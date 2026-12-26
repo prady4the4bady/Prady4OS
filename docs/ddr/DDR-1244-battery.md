@@ -1,0 +1,164 @@
+# DDR-1244: the battery, and an interpreter for the firmware's AML
+
+**Status:** design. **Checklist:** C4.5, "power management, suspend, battery".
+**Builds on:** DDR-746 (ACPI tables), DDR-1243 (`SYS_POWER`).
+QEMU (TCG) only, not verified on real hardware.
+
+## 1. Why an interpreter
+
+A PC has no standard register that says how full its battery is. The firmware
+brings a small program for it, in a byte code (AML) in its ACPI tables: the
+method `_BST` of the battery's device returns the state, `_BIF` or `_BIX` the
+size. On nearly every notebook these methods read an embedded controller. So the
+kernel needs an interpreter for AML and a driver for that controller.
+
+It is written here, not taken over: ACPICA is several times larger than the rest
+of the kernel's size budget, and only a part of AML is needed. What is not known
+ends the one evaluation that needs it, not the kernel.
+
+## 2. Parts
+
+| Part | Content |
+|---|---|
+| P1 | the interpreter, the embedded controller, batteries and mains, `SYS_POWER`'s op 2, gate `smoke-battery` |
+| P2 | `\_PTS` and `\_WAK` around a sleep, the battery on the desktop |
+
+## 3. The interpreter (`kernel/acpi/aml.c`)
+
+**Input** is the DSDT and every SSDT. Each table's checksum must be right.
+
+**One thread** (`acpi`) does all evaluations, one after another. Others give it a
+request and sleep until the answer. So AML never runs with a lock held or with
+interrupts off, may sleep, and its mutexes never have to wait. Its own thread
+also has its own kernel stack.
+
+**Names** form a tree; an object is an integer (32 bits when the DSDT's revision
+is below 2, else 64), string, buffer, package, reference, field, region, method,
+device or mutex. Objects are counted and freed.
+
+**Supported:** all of ACPI 6's arithmetic, logic, comparison, strings, buffers,
+packages, references, `If`, `Else`, `While`, `Break`, `Continue`, `Return`,
+fields (plain, index, bank, buffer fields), `Sleep`, `Stall`, `Timer`, `Acquire`,
+`Release`, `Match`, `Mid`. `Notify` does nothing. **Not supported:** `Load`,
+`LoadTable`, `Unload`, `DataTableRegion`, events that somebody must signal.
+
+**Regions:** system memory, I/O ports, PCI configuration, embedded controller.
+Others (SMBus, GPIO) are an error.
+
+**It is the firmware's program, but with limits:**
+
+- Memory that the memory map calls usable is the kernel's. A region that touches
+  it is an error. The firmware's own data lies in areas marked as reserved.
+- An evaluation ends with an error after 200,000 operations, after 5 s, when it
+  holds more than 256 KiB, when calls are nested deeper than 16, or expressions
+  deeper than the stack allows (measured at each step, not counted).
+- Every length in the byte code is checked against the block that contains it,
+  every index against its object.
+
+**At boot,** after the tables are loaded: `\_SB._INI`, then for each device whose
+`_STA` says present or functioning its `_INI`; then, for each embedded
+controller, `_REG(3, 1)`. `_OSI` says yes to the names of Windows up to
+"Windows 2015", as other systems do, since firmware often leaves out what an
+unknown system could not use.
+
+The kernel's own search for `\_S3_` and `\_S5_` stays: power-off must work on a
+machine whose AML this interpreter cannot read.
+
+## 4. The embedded controller (`kernel/acpi/ec.c`)
+
+Found as the device `PNP0C09`; `_CRS` gives its two ports. A read is: wait until
+the input buffer is empty, command 0x80, wait, address, wait until the output
+buffer is full, read. A write is the same with 0x81. Each wait is at most 500 ms,
+in steps that sleep; then the access is an error. Bytes that lie around from
+before are read away first. No burst mode, no events.
+
+If the controller's `_GLK` is not zero, or a field asks for it, the global lock
+that the firmware shares with the system is taken around the access.
+
+## 5. Batteries and mains (`kernel/acpi/battery.c`)
+
+Devices `PNP0C0A` (at most 4) and `ACPI0003` (mains). `SYS_POWER` gets:
+
+| Op | Call | Result |
+|---|---|---|
+| 2 `POWER_BATTERY` | `(n, struct battery_info *, size)` | 0; `-ENODEV`: there is no battery device `n`; `-EIO`: the firmware's method failed |
+
+```c
+struct battery_info {
+    unsigned int present;       /* 0: the bay is empty */
+    unsigned int mains;         /* 1: plugged in, 0: not, 2: unknown */
+    unsigned int state;         /* bits: 1 discharging, 2 charging, 4 critical */
+    unsigned int percent;       /* 0 to 100, 255: unknown */
+    unsigned int minutes;       /* until empty or full, ~0: unknown */
+    unsigned int unit;          /* 0: mW and mWh, 1: mA and mAh */
+    unsigned int rate, left, full, design;      /* ~0: unknown */
+    unsigned int millivolt;
+};
+```
+
+Anyone may ask, as for op 0. An answer is kept for one second, so that a program
+that asks in a loop cannot keep the controller busy.
+
+`percent` is `left` of the last full charge, or of the design capacity when that
+is not known. The firmware's value 0xFFFFFFFF means "unknown" and stays that.
+
+**During a suspend** (DDR-1243 section 10.1) the thread `acpi` must not stand still
+in the middle of an access: its driver entry says -1 while it works.
+
+## 6. Gate `smoke-battery`
+
+QEMU has no battery. But it adds a table that one gives it (`-acpitable`), and
+AML reads ports. So the gate brings its own table, `tools/ci/battery.asl`, with
+an embedded controller whose data port is that of a serial port (0x2E8) and whose
+status port is the line status of the same serial port (0x2ED). Bit 0 means "a byte
+is there" in both, and bit 1 is zero as long as no byte is lost. The other end of
+the line is the checker: it gets the address and answers with the value. So the
+values come from outside the machine, over the same path as on a notebook.
+**What this cannot show:** that the commands 0x80 and 0x81 are right (nobody
+receives them), and what a real controller does with time.
+
+The compiled table is in the tree as hex text, since the CI machines have no ASL
+compiler. A test program asks; the checker changes the controller's values.
+
+| Arm | Checks |
+|---|---|
+| B0 | an ordinary boot, QEMU's own tables: loaded without an error, the number of names is right, `-ENODEV`, and `\_S3_` in the tree is what DDR-892 found |
+| B1 | the values of a battery that is being used: all fields |
+| B2 | the mains is plugged in: the same call now says charging, and `minutes` until full |
+| B3 | the battery is taken out: `present=0`; it is put in again |
+| B4 | the controller does not answer: `-EIO` in less than 5 s, and the machine lives; it answers again: values |
+| B5 | a method that never ends: `-EIO`, and the next call works |
+| B6 | a method that writes to the kernel's memory: `-EIO`, the memory is unchanged |
+| B7 | a method that calls itself without end, one with a buffer of 1 GiB and one with a wrong length: `-EIO` each |
+| B8 | the self-check: a method of about 100 small calculations; each result that is wrong sets a bit. Intel's own interpreter gives 0 for the same table |
+| B9 | a program without rights gets the same values; wrong sizes and pointers are refused |
+
+**On the build machine,** as part of the same gate: the interpreter is compiled for
+the host with the address and undefined-behaviour sanitizers, and gets QEMU's DSDT and
+the gate's table, each also in 20,000 versions with random bytes changed. It may refuse
+them. It may not touch memory that it does not own, and it has to come to an end.
+
+## 7. Mutants
+
+| Mutant | Change | Red on |
+|---|---|---|
+| BA1 | `left` and `full` exchanged | B1 |
+| BA2 | an answer is kept for ever | B2 |
+| BA3 | `_STA` is not asked | B3 |
+| BA4 | the wait for the controller has no end | B4 |
+| BA5 | operations are not counted, and time is not looked at | B5 |
+| BA6 | a region in usable memory is allowed | B6 |
+| BA7 | the call depth is not limited | B7 |
+| BA8 | a field that crosses a byte loses its upper bits | B8, B1 |
+| BA9 | `While` ends after its first round | B8 |
+| BA10 | a block's length is not checked against the block around it | host test |
+| BA11 | the size of `struct battery_info` is not checked | B9 |
+| BA12 | devices are looked for only in the DSDT | B1 |
+
+## 8. Limits
+
+- Events: a change is seen when somebody asks. No SCI, no `_Qxx` methods. Some
+  firmware updates its values only in those.
+- No action when the battery is nearly empty; that is for a program.
+- `Load` is not there: a table that is loaded by AML is not seen.
+- Everything about real embedded controllers is not verified.
