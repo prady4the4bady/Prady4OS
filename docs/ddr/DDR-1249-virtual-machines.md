@@ -244,6 +244,7 @@ Nothing of VMX stays on between turns, as with `EFER.SVME` in section 4. A proce
 4. `VMLAUNCH`. After the exit the processor has loaded the host's segments, stack, `CR0`, `CR3`, `CR4`, `EFER`, `PAT` and, from a list, `STAR`, `LSTAR`, `CSTAR`, `SFMASK` and `KERNEL_GS_BASE`.
 5. What it does not put back is put back by hand: the limits of `GDTR` and `IDTR` (it sets 0xFFFF), `LDTR`, `DS`, `ES`, `FS` and `GS` selectors, `CR2`.
 6. The exit is handled, then `VMCLEAR`, `VMXOFF`, and `CR4` and `CR0` as before.
+7. Only then is a missing page of the guest's memory made: making one can wait for a disk, and the thread must not sleep in VMX operation. For the same reason the answer to an `IN` is applied at the start of the next turn, or of a `GET`, whichever comes first.
 
 `GET` and `SET` do steps 1 and 6 around their work.
 
@@ -254,7 +255,7 @@ Nothing of VMX stays on between turns, as with `EFER.SVME` in section 4. A proce
 | | AMD-V | VT-x here |
 |---|---|---|
 | `CR0.CD`, `NW` | per guest | the guest's bits would stay set in the processor after the exit. They belong to the host; the guest sees what it wrote |
-| `CR0.NE`, `CR4.VMXE` | free | must be 1; the guest sees its own `NE`, and `VMXE` as 0. Setting `VMXE` is a `#GP` |
+| `CR0.NE`, `CR4.VMXE` | free | must be 1; the guest sees its own `NE`, and `VMXE` as 0. Setting `VMXE` is a `#GP`, and so is every other bit of `CR4` that `CPUID` does not show (`OSXSAVE` among them; AMD-V lets a guest set that one) |
 | `CR8` | the processor keeps it and holds back interrupts | each access ends the turn; the kernel compares classes |
 | waiting interrupt | the processor delivers it when it can | the kernel injects it when flag, shadow and class allow, else asks for an exit as soon as they do |
 | PAE paging without long mode | page-directory pointers read at entry | the kernel reads them, at the first turn after `SET` and when it carries out a write to `CR0` |
@@ -264,10 +265,26 @@ Nothing of VMX stays on between turns, as with `EFER.SVME` in section 4. A proce
 
 An event that was on its way in is kept in `vm_state.event` in AMD-V's format for both, so that the monitor sees one.
 
-`FAIL` carries the processor's own number for the exit. An entry that is refused gives 0x10000 plus the instruction error, or the exit reason 33 or 34.
+`FAIL` carries the processor's own number for the exit. An entry that is refused gives 0x10000 plus the instruction error, or the exit reason 33 or 34. 33 is also given for what the kernel keeps from the processor and has to refuse itself: `CR0.NW` without `CD`, and a bit of `CR4` that a guest may not have. If the firmware has switched VT-x off on the processor the thread runs on, the code is 0x20000.
 
 ### 9.5 Tests
 
 There is no gate: QEMU cannot emulate VT-x without KVM (section 1). By hand, under Bochs 2.7 as a Haswell, a kernel that contains `guesttest` runs arms V1 to V10; and as a Ryzen, for the start in real mode that section 5.1 leaves open. The result goes into this section. `smoke-guest` and `smoke-vmm` run again because the shared part moves.
+
+**Result, by hand on 2026-12-26** (Bochs 2.7 with its legacy BIOS, 256 MiB, one processor; the kernel of this branch with `guesttest` inside the image, since Bochs has no `fw_cfg` for the probe pack):
+
+| Processor | What it stands for | Result |
+|---|---|---|
+| Haswell (i7-4770) | VT-x with "unrestricted guest" | all arms V1 to V10 and V12. The guest starts in real mode as a boot sector does; `V12` turns paging off and goes on |
+| Lynnfield (i5-750) | nested tables without it | `paged=1`; every arm as in the first boot of `smoke-guest`, but for `kind=2` and the refusal's code (33) |
+| Penryn (T9600) | VT-x without nested tables | refused as designed: `V11`, -19 |
+| Ryzen 7 1700 | AMD-V, paging off allowed | `paged=0`; **the start in real mode works**, which QEMU cannot show (5.1). `V3` fails and with it what follows in that guest; `V9` ends the emulator |
+
+Two defects of Bochs 2.7 stood in the way, both read in its source:
+
+- `VMENTER` loads the guest's flags before it notes that a guest runs (`cpu/vmx.cc`, lines 2080 and 3111). A guest entered with interrupts off then keeps the host's interrupts masked until it switches its own on or off. `V6` never ended. For the hand test only, the spinning guest does `sti; nop; cli` in its loop.
+- On AMD-V, an interrupt whose delivery meets a nested page fault is not noted in `EXITINTINFO` (`cpu/svm.cc`: only exceptions and injected events are). The field shows the last exception instead, here the `#GP` of `V2`, and the kernel hands that to the guest. This is `V3` on the Ryzen. In QEMU the same arm passes.
+
+Not tried on VT-x: `VMM.ELF` (Bochs has no virtio disk, and the FAT root is on one), more than one processor, and the flush of the level-1 cache (no model of Bochs asks for it).
 
 **All of VT-x is therefore "not gated", and neither side has run on real hardware.**
