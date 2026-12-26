@@ -7,6 +7,7 @@
  * correct and simple; a per-block state bitmap is the obvious later speedup.
  */
 #include "pmm.h"
+#include "kreloc.h"            /* DDR-1179 A4.4: kaslr_unslide for printed code addresses */
 #include "numa.h"      /* DDR-882 17b: per-node free lists */
 #include "lapic.h"     /* lapic_id() — which node is this CPU on */
 #include "console.h"
@@ -67,6 +68,11 @@ static inline uint64_t block_size(unsigned order) {
  * helpers keep their names so every call site is unchanged. */
 #include "spinlock.h"
 static spinlock_t g_pmm_lock = SPINLOCK_INIT;
+#if LOCKDEP
+#include "lockdep.h"
+/* DDR-1209 arm LA: the documented heap -> PMM order is the gate's witness. */
+spinlock_t *pmm_lockdep_lock(void) { return &g_pmm_lock; }
+#endif
 static inline uint64_t irq_save(void) {
     return spin_lock_irqsave(&g_pmm_lock);
 }
@@ -212,7 +218,7 @@ int pmm_free_pages(uint64_t addr, unsigned order) {
             kputs("[pmm] DOUBLE FREE rejected addr=");
             kputhex(addr);
             kputs(" caller=");
-            kputhex((uint64_t)(uintptr_t)__builtin_return_address(0));
+            kputhex(kaslr_unslide((uint64_t)(uintptr_t)__builtin_return_address(0)));
             kputs("\r\n");
             irq_restore(fl);
             return 0;                   /* DDR-1065: rejected, nothing released */

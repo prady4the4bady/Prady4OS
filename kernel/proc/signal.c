@@ -20,13 +20,14 @@
 #include "errno.h"
 #include "uaccess.h"
 #include "aether.h"     /* DDR-1170: time budget on the ring-3 timer return */
+#include "futex.h"      /* DDR-1181 A1.3: futex_kick */
 
 extern void signal_sigreturn(struct regs *saved);   /* arch/x86_64/usermode.asm */
 
 /* syscall_entry.asm reads these two words on every syscall exit. Its %defines
  * (TCB_SIG_PENDING / TCB_SIG_MASK) must match; a layout change fails here. */
-#define TCB_SIG_PENDING_OFF 5320
-#define TCB_SIG_MASK_OFF    5768
+#define TCB_SIG_PENDING_OFF 4296
+#define TCB_SIG_MASK_OFF    4744
 _Static_assert(offsetof(struct tcb, sig_pending) == TCB_SIG_PENDING_OFF,
                "update TCB_SIG_PENDING in syscall_entry.asm");
 _Static_assert(offsetof(struct tcb, sig_mask) == TCB_SIG_MASK_OFF,
@@ -43,7 +44,12 @@ void sig_raise(struct tcb *t, int sig, int32_t pid, int32_t code, int32_t status
     t->sig_info[sig].code   = code;
     t->sig_info[sig].status = status;
     /* Release: the info above is visible before the bit that announces it. */
-    __atomic_fetch_or(&t->sig_pending, 1ull << sig, __ATOMIC_RELEASE);
+    __atomic_fetch_or(&t->sig_pending, 1ull << sig, __ATOMIC_SEQ_CST);
+    futex_kick(t);       /* DDR-1181 A1.3: a FUTEX_WAIT sleeper must see it */
+}
+
+int signal_kill_pending(const struct tcb *t) {
+    return (__atomic_load_n(&t->sig_pending, __ATOMIC_ACQUIRE) & (1ull << SIGKILL)) != 0;
 }
 
 static uint64_t deliverable(const struct tcb *t) {
@@ -55,6 +61,21 @@ int signal_interruptible(const struct tcb *t) {
     uint64_t d = deliverable(t);
     for (int sig = 1; sig < NSIG; sig++)
         if ((d & (1ull << sig)) && t->sig_handlers[sig])
+            return 1;
+    return 0;
+}
+
+int signal_fatal_pending(const struct tcb *t) {
+    /* DDR-1206 Amendment 1: signal_deliver acts on nothing but SIGKILL while a
+     * handler is active, so such a signal cannot end the thread yet. A wait that ended
+     * for it would return -EINTR to the handler with the signal still
+     * pending, and a retry would spin. */
+    if (t->sig_active)
+        return 0;
+    uint64_t d = deliverable(t);
+    for (int sig = 1; sig < NSIG; sig++)        /* the set signal_deliver ends on */
+        if ((d & (1ull << sig)) && !t->sig_handlers[sig] &&
+            (sig == SIGTERM || sig == SIGPIPE))
             return 1;
     return 0;
 }
@@ -163,10 +184,16 @@ void signal_deliver(struct regs *r) {
      * budget is charged by the dispatcher already; checking again is harmless. */
     if (t->is_user && aether_budget_time(t) < 0)
         sched_exit(137);                         /* never returns */
-    if (!t->is_user || t->sig_active)
+    if (!t->is_user)
         return;
     uint64_t d = deliverable(t);
-    if (!d)
+    /* DDR-1227: before sig_active and before any lower number, or a handler
+     * that never ends keeps its process alive for good. */
+    if (d & (1ull << SIGKILL)) {
+        __atomic_fetch_and(&t->sig_pending, ~(1ull << SIGKILL), __ATOMIC_ACQ_REL);
+        sched_exit(-1);                          /* never returns */
+    }
+    if (!d || t->sig_active)                     /* the rest waits for the handler */
         return;
     for (int sig = 1; sig < NSIG; sig++) {
         uint64_t bit = 1ull << sig;
@@ -174,8 +201,6 @@ void signal_deliver(struct regs *r) {
             continue;
         __atomic_fetch_and(&t->sig_pending, ~bit, __ATOMIC_ACQ_REL);
 
-        if (sig == SIGKILL)
-            sched_exit(-1);                      /* never returns */
         uint64_t h = t->sig_handlers[sig];
         if (!h) {
             /* DDR-805: SIGPIPE joins SIGTERM in the default-terminate set. */

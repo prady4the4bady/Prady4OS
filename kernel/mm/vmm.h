@@ -30,6 +30,27 @@
  * frames are not refcounted and are never freed. Every PTE rebuild that masks
  * flags with 0xFFF must carry it (map_core, vmm_protect_range, the fork walk). */
 #define PTE_SW_SHMEM  (1ull << 52)
+/* DDR-1189 A4: bit 53 marks a user leaf that has been granted write since its
+ * bytes were last read from a file (L1, W^X across time, per page). Set by
+ * vmm_protect_range and vmm_cow_fault, which grant write; carried by every other
+ * rebuild of a user leaf (map_core, vmm_protect_range, the fork walk). mprotect never
+ * adds X to a page that carries it. */
+#define PTE_SW_EVERW  (1ull << 53)
+/* DDR-1190 A1.5, A1.10 point 1: bit 54 marks a NOT-present user leaf that is
+ * a swap entry: the page's flag bits are kept, and the address field holds a
+ * swap slot index, not a frame. Bits 58:52 are ignored by the MMU (Intel SDM
+ * Vol. 3A ch. 4, 4-KByte PTE format; AMD APM Vol. 2 sec. 5.4). Distinct from
+ * PTE_SW_DYING (bit 11). A not-present leaf without it is "never mapped". */
+#define PTE_SW_SWAP   (1ull << 54)
+/* DDR-1190 A5.2: bit 55 marks a present user leaf in the mmap arena that
+ * mlock locked. evict_one refuses it (-EBUSY). Every rebuild of a user leaf
+ * carries it (vmm_cow_fault, vmm_protect_range, map_core); the fork walk
+ * does not copy it to the child (POSIX: locks are not inherited). */
+#define PTE_SW_LOCKED (1ull << 55)
+/* DDR-1228 D2: bit 56, only together with PTE_SW_COW: mprotect took write away
+ * from a page still shared after fork, so vmm_cow_fault must not give it back.
+ * Set by vmm_protect_range; carried by map_core and the fork walk. */
+#define PTE_SW_NOWRITE (1ull << 56)
 
 /* User virtual range = PML4 slot 1 = [512 GiB, 1 TiB) (ADR-021). The ELF loader
  * mirrors these as its own USER_MIN/USER_MAX; any user pointer the kernel copies
@@ -59,6 +80,9 @@ void vmm_enable_nxe_ap(void);
  * rodata R+NX, data/BSS RW+NX) + NX the identity alias. Call once after
  * vmm_init, before any user process. Prints the audit sentinel. */
 void vmm_protect_kernel(void);
+#if PTSPAN_PROBE
+void vmm_ptspan_probe(void);   /* DDR-1183 A2, smoke-ptspan only */
+#endif
 
 /* Map/unmap a single 4 KiB page in the ACTIVE address space. Returns 0 on
  * success, -1 on failure (huge page in the way, or out of frames). */
@@ -72,6 +96,14 @@ uint64_t vmm_new_address_space(void);
 
 /* Map a page into a SPECIFIC address space `pml4_phys` (need not be active). */
 int vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
+/* DDR-1190 A6 (P4b): 2 MiB user leaves for MAP_HUGETLB areas. */
+#define VMM_HUGE_SIZE 0x200000ull
+#define VMM_HUGE_MASK (VMM_HUGE_SIZE - 1)
+int  vmm_map_huge_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags);
+void vmm_unmap_huge(uint64_t pml4_phys, uint64_t virt);
+int  vmm_huge_state(uint64_t pml4_phys, uint64_t virt);
+/* DDR-1203 §4: the smoke-mapguard self-test (QEMU_PROBES=mapguard). */
+void vmm_mapguard_probe(void);
 
 /* ADR-038: user stack layout. Single definition — the ELF loader maps the top
  * page against these and the #PF growth path range-tests against them; two
@@ -79,6 +111,23 @@ int vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags)
 #define USER_STACK_TOP   0x9000000000ull            /* 576 GiB                  */
 #define USER_STACK_SIZE  (8ull * 1024 * 1024)       /* 8 MiB (ADR-021)          */
 #define USER_STACK_BOT   (USER_STACK_TOP - USER_STACK_SIZE)
+/* DDR-1189 A1 P1-2: the stack top is drawn down from USER_STACK_TOP by up to
+ * USER_STACK_ASLR_PAGES - 1 pages, so no PT_LOAD may reach the lowest stack
+ * bottom any draw can give, nor its guard page (Codex on #154). */
+#define USER_STACK_ASLR_PAGES 0x10000ull
+#define USER_STACK_LOWEST_BOT (USER_STACK_BOT - (USER_STACK_ASLR_PAGES - 1) * PAGE_SIZE)
+/* DDR-1189 A2 P2-1: every PT_LOAD, ET_EXEC or ET_DYN after its bias, lies in
+ * [USER_MIN, USER_IMAGE_TOP): below the surface window (SURFACE_VA_BASE), the
+ * framebuffer window and the mmap arena, and so below every stack window too
+ * (CodeRabbit on #154). An ET_DYN base is USER_PIE_BASE plus up to
+ * USER_PIE_ASLR_PAGES - 1 pages (18 bits, L3), and the whole image ends at or
+ * below USER_PIE_TOP. [USER_PIE_TOP, USER_IMAGE_TOP) is left for P3's
+ * interpreter. */
+#define USER_IMAGE_TOP      0x8600000000ull
+#define USER_PIE_BASE       0x8100000000ull
+#define USER_PIE_TOP        0x8400000000ull
+#define USER_PIE_ASLR_PAGES 0x40000ull
+/* The bounds' relations are static assertions in kernel/exec/elf.c. */
 
 /* ADR-038 Option 3: pages eagerly mapped at the TOP of the stack; everything
  * below is demand-paged. This window exists because vmm_user_range_ok (ADR-022)
@@ -98,7 +147,10 @@ int vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags)
  * fault (out of range, or OOM). The guard page at [BOT-PAGE, BOT) is BELOW
  * USER_STACK_BOT and therefore never satisfied here — that is what keeps it a
  * guard rather than decoration. */
-int vmm_stack_fault(uint64_t cr3, uint64_t fault_va);
+/* DDR-1189 A1 P1-3: the stack is [stack_top - USER_STACK_SIZE, stack_top). */
+/* The current thread's stack top (mm.c); USER_STACK_TOP when it has no mm. */
+uint64_t mm_cur_stack_top(void);
+int vmm_stack_fault(uint64_t cr3, uint64_t fault_va, uint64_t stack_top);
 
 /* Free a per-process address space: its private user page tables and the PML4.
  * The shared kernel entries are left intact. */
@@ -124,7 +176,13 @@ int vmm_user_range_ok(uint64_t cr3, uint64_t vaddr, uint64_t len, int writable);
  * Returns 0, -1 if any page in the range is absent or not user-accessible, or
  * -2 if VMM_RW was asked for on a PTE_SW_COW page (see DDR-1031 §3b: the
  * hardware RO bit IS the copy trigger, so granting write there would let one
- * process write a frame another still shares, with no copy and no fault). */
+ * process write a frame another still shares, with no copy and no fault).
+ *
+ * DDR-1202 (#112): -2 also when VMM_RW is asked for on a read-only
+ * PTE_SW_SHARED view (the vDSO page and the like). A read-only PRIVATE page
+ * whose frame someone else still holds (shared as-is by fork) is given its own
+ * copy before write is added; -3 if that copy cannot be allocated, with no
+ * permission changed. PTE_SW_SHMEM pages are never copied. */
 int vmm_protect_range(uint64_t pml4_phys, uint64_t va, uint64_t len, uint64_t flags);
 
 /* DDR-1177: unmap npages at va in the ACTIVE AS `pml4_phys`, shoot down every
@@ -137,3 +195,14 @@ void vmm_unmap_range_flush(uint64_t pml4_phys, uint64_t va, uint64_t npages,
  * at `cr3` (4 KiB leaf), or 0 if not present. Used by sys_munmap to find the
  * frame to free after clearing the PTE. */
 uint64_t vmm_resolve(uint64_t cr3, uint64_t virt);
+/* DDR-1178 A4.4: the hardware dirty bit (bit 6) of a user leaf PTE. See
+ * vmm.c. Returns 1 dirty, 0 clean, -1 when no user page is mapped there. */
+#define VMM_DIRTY        0x40ull
+#define VMM_DIRTY_TEST   0
+#define VMM_DIRTY_CLEAR  1
+#define VMM_DIRTY_SET    2
+int vmm_dirty_op(uint64_t cr3, uint64_t virt, int op);
+/* DDR-1181 A1.2: the whole leaf PTE (flags included) for `virt`, or 0. */
+uint64_t vmm_resolve_pte(uint64_t cr3, uint64_t virt);
+/* DDR-1190 A6.8: as vmm_resolve_pte, but a 2 MiB PS leaf too; *span = its size. */
+uint64_t vmm_resolve_leaf(uint64_t cr3, uint64_t virt, uint64_t *span);

@@ -71,6 +71,7 @@ void percpu_init_bsp(void) {
         g_percpu[ridx] = g_percpu[0];
         g_percpu[ridx].self = &g_percpu[ridx];
         g_percpu[0].present = 0;
+        g_percpu[0].is_bsp  = 0;   /* DDR-1188 A8 M6.4: the AP that reuses slot 0 is not the BSP */
         gs_base_set(&g_percpu[ridx]);
         /* DDR-SMP-3c-cap-1 D4: the BSP LTR'd TSS[0] (selector 0x28) at boot; now
          * that its cpu_idx is ridx, re-home TR onto TSS[ridx] so tss_set_rsp0

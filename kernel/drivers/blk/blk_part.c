@@ -58,6 +58,17 @@ static int part_flush(struct blk_device *bd) {
     return p->parent->flush(p->parent);
 }
 
+/* DDR-1219 §3.1: a discard is forwarded with the partition's start added, as
+ * read and write are, and refused past the partition's end. */
+static long part_discard(struct blk_device *bd, uint64_t lba, uint32_t count) {
+    struct blk_part *p = (struct blk_part *)bd->drv;
+    if (!in_range(bd->capacity_sectors, lba, count))
+        return -EINVAL;
+    if (!p->parent->discard)
+        return -ENOSYS;
+    return p->parent->discard(p->parent, p->start + lba, count);
+}
+
 int blk_part_create(unsigned parent, uint64_t start, uint64_t sectors) {
     struct blk_device *pd = blk_get(parent);
     if (!pd || !pd->read || !pd->write)
@@ -75,6 +86,7 @@ int blk_part_create(unsigned parent, uint64_t start, uint64_t sectors) {
     p->bd.read             = part_read;
     p->bd.write            = part_write;
     p->bd.flush            = part_flush;
+    p->bd.discard          = part_discard;
     p->bd.drv              = p;
 
     unsigned before = blk_count();

@@ -16,7 +16,7 @@ CLAUDE.md (invariants, history, old backlog tables) is preserved at
 
 ## Authority and work order
 
-- Issue #45 owner comments are the standing authorization (6177490081, 6177525415, 6195615129, 6199670683, 6199872798, 6200777349, 6201120568, 6201467383, 6201619419, 6229808666, 6233854639, 6256077528, 6256365961).
+- Issue #45 owner comments are the standing authorization (6177490081, 6177525415, 6195615129, 6199670683, 6199872798, 6200777349, 6201120568, 6201467383, 6201619419, 6229808666, 6233854639, 6256077528, 6256365961, 6282431738, 6301435736, 6594914166, 6618228303, 6647074754, 6655226539, 6761846242, 6983608675, 6993979920). 6993979920 (Nov 19) is the standing instruction for the rest of V1: build every chunk in checklist order and merge each PR yourself under the five conditions of 6594914166; it lists what still waits for the operator.
 - Work order is `docs/V1_MASTER_CHECKLIST.md`. C11.1 (Rust and build system) stays **last** in build order.
 - Before each step and before each merge, re-check #45 for new owner comments and follow them first.
 - Never idle while an unblocked item exists. Stack the next item while CI runs.
@@ -53,7 +53,7 @@ CLAUDE.md (invariants, history, old backlog tables) is preserved at
 9. **`GLOBAL_FORBIDDEN` (in `tools/qemu_runner/boot_test.sh`) is append-only.**
    - Insert new entries BEFORE the final list line.
    - Never put a comment inside its `printf`.
-   - Verify after any edit with `source <(sed -n '/^GLOBAL_FORBIDDEN=/,/current FAIL.)"$/p' tools/qemu_runner/boot_test.sh)`; the count must be **77**.
+   - Verify after any edit with `source <(sed -n '/^GLOBAL_FORBIDDEN=/,/current FAIL.)"$/p' tools/qemu_runner/boot_test.sh)`; the count must be **79** (DDR-1215 P1 added the 79th, `[probe] REFUSED`).
 10. **DDR numbers.** Before allocating, confirm the number is unused in BOTH `docs/ddr/` and `docs/decisions/` (`ls docs/ddr docs/decisions | grep DDR-<N>`). Free range: **DDR-1178+**.
 11. **`kmalloc` does not zero.** Every new `struct tcb` field needs an explicit initialiser in `sched_create_state`.
 12. **One QEMU at a time.** Pre-flight check: `pgrep -f "[q]emu-system-x86_64"`.
@@ -64,14 +64,14 @@ CLAUDE.md (invariants, history, old backlog tables) is preserved at
 ## Hard-won facts (full list in the archive, §INV)
 
 - **Build:**
-  - `make image` does not always rebuild after a `-D` flag or a `.c` change: remove the `.o` and verify by **hash**, never by size.
+  - `build/kernel.bin` depends on the sources, not on the `.o` files or `KCFLAGS` (`Makefile:490`): a `-D` flag alone does not rebuild it, and removing `.o` files does not either. Touch a kernel source first, then verify by **hash**, never by size (CodeRabbit on #124).
   - `TIMEOUT_S=<n> make smoke-x` is ignored; use `make TIMEOUT_S=<n> smoke-x`.
   - `kputhex` already prints `0x`; `kprintf` does not exist.
-- **Size:** `kernel.bin` is **1,532,298 B** against the 1,572,864 B size gate — **40,566 B of headroom**. `ci-docstate-check` reads this line; keep size and headroom updated together. The basis for the gate is being recorded in its own DDR (operator item 5).
-- **NSI:** max defined 107, next free 108 (verify against `kernel/syscall/syscall.h`).
-- **Boot:** PT_HI is implemented twice, in `boot/stage2/stage2.asm` and `boot/uefi/loader.c`; change both together.
+- **Size:** `kernel.bin` is **1,868,368 B** against the 1,900,544 B size gate — **32,176 B of headroom** in the default build (DDR-1183 Amendment 6: 58 stage-2 chunks; A2's 4 MiB kernel window, ceiling phys 0x800000, is unchanged). Printed by CI on `10515cf`, the head merged as `5bdb053` (#251, DDR-1188 A11), run [51680438922](https://github.com/prady4the4bady/Prady4OS/actions/runs/51680438922): `kernel: build/kernel.bin (1868368 bytes)`. **The `LOCKDEP=1` build binds:** 1,888,848 B in the same run (`flag-gates (smoke-lockdep)`) — **11,696 B of headroom**. `RCU_TORTURE=1` is 1,884,752 B (`flag-gates (smoke-rcu)`); `ZANCHOR_TEST=1` is 1,872,464 B (`flag-gates (smoke-zanchor)`). The flag builds run the same `-le 1900544` check in `make image`.
+- **NSI:** max defined 137 on this branch (137 `SYS_FSTRIM`, DDR-1219 P1, #238; 136 `SYS_MKDIR`, DDR-1218 A10, #228; 135 `SYS_FCHMOD`, DDR-1216 P2, #212; 133 `SYS_FLOCK`, 134 `SYS_FCNTL`, DDR-1216 P1, #209; 132 `SYS_LINK`, DDR-1213 P5, #207; 130 `SYS_MLOCK`, 131 `SYS_MUNLOCK`, DDR-1190 A5, C2.1 P4a; 129 `SYS_MEM_SOFTLIMIT`, DDR-1190 A4.4, C2.1 P3; 128 `SYS_PCACHE_PROBE`, 126 `SYS_FSYNC`, 127 `SYS_SYNC`, DDR-1190 Amendment 3, C2.1 P2; 125 `SYS_SWAP_PROBE`, DDR-1190 A1.12; 124 `SYS_PSI`, DDR-1188 Amendment 6; 122 `SYS_SCHED_SETSCHED`, 123 `SYS_SCHED_GRANT`, DDR-1188 Amendment 4; 120 `SYS_CLOCK_GETTIME`, 121 `SYS_NANOSLEEP`, DDR-1188 P1 and Amendment 1); 119 is `SYS_MSYNC` (DDR-1178 A4), 112–115 are DDR-1178 A2 SysV (#78), 116 `SYS_SHM_OPEN` is DDR-1178 A3 (#80), 117 `SYS_FUTEX`, 118 `SYS_SCHED_CPU`, so next free is 138 (verify against `kernel/syscall/syscall.h`). `MAX_SYSCALLS` is 192 (DDR-1190 A3.12).
+- **Boot:** PT_HI is implemented twice, in `boot/stage2/stage2.asm` and `boot/uefi/loader.c`; change both together. Since DDR-1183 A2 it is two PT pages (a 4 MiB window, 0x400000..0x800000), and `vmm_protect_kernel` (`kernel/mm/vmm.c`) and `kimg_base_ok` (`kernel/kimg.c`) encode the same span.
 - **`[apfreeze]`** has at least five producers. Resolve its RIP before naming a cause.
-- **Container limits:** this container has no `mkfs.fat`, so most smoke gates cannot boot locally. CI is the evidence.
+- **Container limits:** `mkfs.fat` and QEMU are not preinstalled. `apt-get update && apt-get install -y dosfstools mtools qemu-system-x86` makes smoke gates boot locally (done 2026-11-13; `smoke-rcu` booted). Local runs screen; CI is the evidence.
 
 ## Open defects (do not claim closed)
 

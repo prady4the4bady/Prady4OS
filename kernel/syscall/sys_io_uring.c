@@ -10,16 +10,20 @@
 #include "sys_io_uring.h"
 #include "syscall.h"
 #include "sched.h"
+#include "string.h"
+#include "mm.h"           /* DDR-1181 */
 #include "fd.h"
 #include "pipe.h"
 #include "vfs.h"
 #include "vmm.h"
+#include "swap.h"       /* DDR-1190 A1.4 */
 #include "kheap.h"
 #include "pmm.h"
 #include "uaccess.h"
 #include "console.h"
 #include "errno.h"
 #include "aether.h"     /* DDR-1170: per-task byte budget */
+#include "shm.h"        /* DDR-1178 A4.8 */
 
 #define IORING_ENTRIES   8
 #define IORING_OP_READ   0
@@ -51,12 +55,12 @@ struct io_ring {
 };
 _Static_assert(sizeof(struct io_ring) <= 4096, "io_ring must fit one page");
 
-static long sys_io_uring_setup(long a_entries, long a2, long a3, long a4, long a5, long a6) {
+static long sys_io_uring_setup_locked(long a_entries, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a_entries; (void)a2; (void)a3; (void)a4;
     struct tcb *t = current_thread;
 
-    uint64_t va = t->mmap_next;
+    uint64_t va = t->mm->mmap_next;
     if (va < VMM_MMAP_BASE || va + PAGE_SIZE > VMM_MMAP_TOP)
         return -ENOMEM;
     void *frame = ptnode_alloc();                 /* zeroed shared ring page */
@@ -68,7 +72,7 @@ static long sys_io_uring_setup(long a_entries, long a2, long a3, long a4, long a
     }
     struct io_ring *r = (struct io_ring *)frame;  /* kernel identity view */
     r->entries = IORING_ENTRIES;
-    t->mmap_next = va + PAGE_SIZE;
+    t->mm->mmap_next = va + PAGE_SIZE;
     return (long)va;
 }
 
@@ -83,6 +87,9 @@ static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
     char kbuf[256];
 
     if (s->opcode == IORING_OP_WRITE) {
+        if (e->kind == FD_VFS && e->ofd && !fd_can_write(e))
+            return -EBADF;           /* DDR-1182: O_RDONLY; refused before the
+                                      * budget charge, so it costs nothing */
         /* DDR-1170: an SQE write emits without fd_write_user, so it charges the
          * byte budget itself; otherwise io_uring is a budget bypass. */
         if (aether_budget_charge(t, TASK_BUDGET_BYTES, len) < 0)
@@ -91,11 +98,18 @@ static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
             return -EFAULT;
         if (e->kind == FD_PIPE)
             return (e->flags == PIPE_WRITE_END) ? (int)pipe_write(e->pipe, kbuf, len) : -EBADF;
-        if (e->kind == FD_VFS && e->file) {
+        if (e->kind == FD_VFS && e->ofd) {
             if (e->flags & FD_RB_RO)
                 return -EPERM;       /* DDR-1171: rollback task, existing file */
-            int n = vfs_write(e->cap, e->file, e->off, kbuf, len);
-            if (n > 0) e->off += (uint64_t)n;
+            struct vfs_ofd *o = e->ofd;  /* DDR-1213 P1: shared offset */
+            vfs_ofd_lock(o);
+            int n;
+            if (shm_vfs_grow_refused(o->file, o->off, len))
+                n = -EBUSY;          /* DDR-1178 A4.8: a mapped file may not grow */
+            else
+                n = vfs_write(e->cap, o->file, o->off, kbuf, len);
+            if (n > 0) o->off += (uint64_t)n;
+            vfs_ofd_unlock(o);
             return n;
         }
         if (e->kind == FD_CONSOLE) {
@@ -109,9 +123,13 @@ static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
         if (e->kind == FD_PIPE) {
             if (e->flags == PIPE_WRITE_END) return -EBADF;
             n = (int)pipe_read(e->pipe, kbuf, len);
-        } else if (e->kind == FD_VFS && e->file) {
-            n = vfs_read(e->cap, e->file, e->off, kbuf, len);
-            if (n > 0) e->off += (uint64_t)n;
+        } else if (e->kind == FD_VFS && e->ofd) {
+            if (!fd_can_read(e)) return -EBADF;   /* DDR-1182: O_WRONLY */
+            struct vfs_ofd *o = e->ofd;           /* DDR-1213 P1 */
+            vfs_ofd_lock(o);
+            n = vfs_read(e->cap, o->file, o->off, kbuf, len);
+            if (n > 0) o->off += (uint64_t)n;
+            vfs_ofd_unlock(o);
         } else {
             return -EBADF;
         }
@@ -122,6 +140,18 @@ static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
         return n;
     }
     return -EINVAL;
+}
+
+/* The ring's kernel view: the whole page validated user-RW, then its frame.
+ * NULL if the page is not (or no longer) a user-RW mapping. Caller holds the
+ * mm lock. */
+static struct io_ring *ring_frame(struct tcb *t, uint64_t va) {
+    /* DDR-1190 A1.4: swap the ring page in first; the mm lock the caller
+     * holds keeps reclaim off it until the CQEs are written back. */
+    if (!swap_user_range_ok_locked(t->mm, t->cr3, va, PAGE_SIZE, 1))
+        return 0;
+    uint64_t phys = vmm_resolve(t->cr3, va);
+    return phys ? (struct io_ring *)(uintptr_t)phys : 0;   /* va is aligned */
 }
 
 static long sys_io_uring_enter(long a_ring, long a_submit, long a3, long a4, long a5, long a6) {
@@ -153,23 +183,47 @@ static long sys_io_uring_enter(long a_ring, long a_submit, long a3, long a4, lon
     if (va & 0xFFFull)
         return -EINVAL;
 
-    /* Validate the whole ring page is user-RW, then reach it via the frame. */
-    if (!vmm_user_range_ok(t->cr3, va, PAGE_SIZE, 1))
+    /* DDR-1181 §3.3: the ring is reached through its FRAME, not its VA, so a
+     * sibling thread that munmapped it would leave this writing a freed page.
+     * The SQEs are therefore copied out under the mm lock, run WITHOUT it (an
+     * SQE can block in pipe_read or a disk read, and the lock must not be held
+     * across that), and the CQEs are written back under the lock after the
+     * ring is validated and resolved a second time. */
+    struct io_uring_sqe sq[IORING_ENTRIES];
+    mm_lock(t);
+    struct io_ring *r = ring_frame(t, va);
+    if (!r) {
+        mm_unlock(t);
         return -EFAULT;
-    uint64_t phys = vmm_resolve(t->cr3, va);
-    if (!phys)
-        return -EFAULT;
-    struct io_ring *r = (struct io_ring *)(uintptr_t)phys;   /* va is aligned */
-
-    int done = 0;
-    for (int i = 0; i < to_submit; i++) {
-        int res = run_sqe(t, &r->sqes[i]);
-        r->cqes[i].user_data = r->sqes[i].user_data;
-        r->cqes[i].res = res;
-        done++;
     }
-    r->cq_tail = (uint32_t)done;
-    return done;
+    memcpy(sq, r->sqes, sizeof(struct io_uring_sqe) * (size_t)to_submit);
+    mm_unlock(t);
+
+    int res[IORING_ENTRIES];
+    for (int i = 0; i < to_submit; i++)
+        res[i] = run_sqe(t, &sq[i]);
+
+    mm_lock(t);
+    r = ring_frame(t, va);
+    if (!r) {
+        mm_unlock(t);
+        return -EFAULT;               /* the ring was unmapped while SQEs ran */
+    }
+    for (int i = 0; i < to_submit; i++) {
+        r->cqes[i].user_data = sq[i].user_data;
+        r->cqes[i].res = res[i];
+    }
+    r->cq_tail = (uint32_t)to_submit;
+    mm_unlock(t);
+    return to_submit;
+}
+
+static long sys_io_uring_setup(long a1, long a2, long a3, long a4, long a5, long a6) {
+    struct tcb *t = current_thread;
+    mm_lock(t);                       /* DDR-1181 §3.3: maps a page, moves mmap_next */
+    long rc = sys_io_uring_setup_locked(a1, a2, a3, a4, a5, a6);
+    mm_unlock(t);
+    return rc;
 }
 
 void sys_io_uring_register(void) {

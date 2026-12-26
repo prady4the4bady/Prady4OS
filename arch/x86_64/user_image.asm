@@ -210,36 +210,6 @@ egressaudittest_elf:
 egressaudittest_elf_end:
 
 ; DDR-800 (R1): sovereign-egress audit probe.
-global hkdftest_elf
-global hkdftest_elf_end
-hkdftest_elf:
-    incbin "build/hkdftest.elf"
-hkdftest_elf_end:
-
-global x25519test_elf
-global x25519test_elf_end
-x25519test_elf:
-    incbin "build/x25519test.elf"
-x25519test_elf_end:
-
-global sha512test_elf
-global sha512test_elf_end
-sha512test_elf:
-    incbin "build/sha512test.elf"
-sha512test_elf_end:
-
-global aeadtest_elf
-global aeadtest_elf_end
-aeadtest_elf:
-    incbin "build/aeadtest.elf"
-aeadtest_elf_end:
-
-global ed25519test_elf
-global ed25519test_elf_end
-ed25519test_elf:
-    incbin "build/ed25519test.elf"
-ed25519test_elf_end:
-
 global acctest_elf
 global acctest_elf_end
 acctest_elf:
@@ -312,6 +282,14 @@ global mprotecttest_elf_end
 mprotecttest_elf:
     incbin "build/mprotecttest.elf"
 mprotecttest_elf_end:
+
+; DDR-1189 Amendment 1 (C1.6 P1): user ASLR probe; its children exec
+; /DYNTEST.ELF from the FAT image.
+global dyntest_elf
+global dyntest_elf_end
+dyntest_elf:
+    incbin "build/dyntest.elf"
+dyntest_elf_end:
 
 ; DDR-1032: SYS_EXECVE argv/envp launcher. Its target /ARGTEST.ELF lives on the
 ; FAT volume (execve resolves against the process root), not in this image.
@@ -390,27 +368,9 @@ lockboxtest_elf:
     incbin "build/lockboxtest.elf"
 lockboxtest_elf_end:
 
-global sha256test_elf
-global sha256test_elf_end
-sha256test_elf:
-    incbin "build/sha256test.elf"
-sha256test_elf_end:
-
-; DDR-1052: FIPS 202 SHA-3/SHAKE known-answer probe. Keccak is the prerequisite
-; for ML-KEM and ML-DSA, both of which are built on SHAKE128/256.
-global shaketest_elf
-global shaketest_elf_end
-shaketest_elf:
-    incbin "build/shaketest.elf"
-shaketest_elf_end:
-
-; DDR-1054: FIPS 204 ML-DSA-44 keyGen, against NIST's own ACVP vectors.
-global mldsatest_elf
-global mldsatest_elf_end
-mldsatest_elf:
-    incbin "build/mldsatest.elf"
-mldsatest_elf_end:
-
+; DDR-1215 P1: the crypto-vector probes (hkdf, x25519, sha512, aead, ed25519,
+; sha256, shake, mldsa) are no longer embedded. They travel in build/probes.pack
+; over fw_cfg and are checked against pins in kernel.bin (kernel/probe/).
 global sigpipetest_elf
 global sigpipetest_elf_end
 sigpipetest_elf:
@@ -566,6 +526,26 @@ global shmtest_elf_end
 shmtest_elf:
     incbin "build/shmtest.elf"
 shmtest_elf_end:
+global threadtest_elf
+global threadtest_elf_end
+threadtest_elf:
+    incbin "build/threadtest.elf"
+threadtest_elf_end:
+global schedtest_elf
+global schedtest_elf_end
+schedtest_elf:
+    incbin "build/schedtest.elf"
+schedtest_elf_end:
+global schedagt_elf
+global schedagt_elf_end
+schedagt_elf:
+    incbin "build/schedagt.elf"     ; DDR-1188 A4: arm H's agent copy
+schedagt_elf_end:
+global accmodetest_elf
+global accmodetest_elf_end
+accmodetest_elf:
+    incbin "build/accmodetest.elf"
+accmodetest_elf_end:
 
 global disktest_elf
 global disktest_elf_end
@@ -582,3 +562,25 @@ global ledgertest_elf_end
 ledgertest_elf:
     incbin "build/ledgertest.elf"
 ledgertest_elf_end:
+global swaptest_elf
+global swaptest_elf_end
+swaptest_elf:
+    incbin "build/swaptest.elf"     ; DDR-1190 A1.11: smoke-swapent
+swaptest_elf_end:
+global memtest_elf
+global memtest_elf_end
+memtest_elf:
+    incbin "build/memtest.elf"      ; DDR-1190 A2: smoke-mempressure
+memtest_elf_end:
+
+global pcachetest_elf
+global pcachetest_elf_end
+pcachetest_elf:
+    incbin "build/pcachetest.elf"   ; DDR-1190 A3: smoke-pagecache
+pcachetest_elf_end:
+
+global vfstest_elf
+global vfstest_elf_end
+vfstest_elf:
+    incbin "build/vfstest.elf"      ; DDR-1213 P1: smoke-vfs
+vfstest_elf_end:

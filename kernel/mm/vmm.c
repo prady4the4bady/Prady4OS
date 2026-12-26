@@ -10,6 +10,9 @@
 #include "kheap.h"
 #include "console.h"           /* kputs for the DDR-757 W^X audit sentinel */
 #include "tlb.h"               /* DDR-1177: cross-CPU shootdown */
+#include "string.h"            /* DDR-1202: memcpy for the copy before write is added */
+#include "kreloc.h"            /* DDR-1179 A2: kaslr_slide for the W^X walk */
+#include "swap.h"              /* DDR-1190 A1.6: swap entries in the walkers */
 
 #define PTE_PRESENT  0x1ull
 #define PTE_PS       0x80ull
@@ -75,34 +78,41 @@ uint64_t vmm_kernel_cr3(void) {
 
 /* ---- DDR-757: kernel-self W^X ---------------------------------------------
  * Stage2 maps the kernel image (KERNEL_VBASE -> 0x400000, 4 KiB PT_HI pages,
- * 2 MiB span) present+RW with no NX. Re-stamp each PTE by section: text RX,
+ * 4 MiB span in two PTs since DDR-1183 A2) present+RW with no NX. Re-stamp each PTE by section: text RX,
  * rodata R+NX, data/BSS/spare RW+NX; and NX the 2 MiB identity-map alias PDE at
  * 0x400000 (execute-via-alias). Per-process ASes share the kernel top-level
  * entries, so this single pass hardens every AS. NX bits gate on g_nx_ok
  * (identical to user W^X); text RW-clearing is unconditional. */
-#define KERNEL_VBASE_WX 0xFFFFFFFF80000000ull
 extern char __text_end[], __rodata_end[];      /* page-aligned (kernel.ld) */
+extern char __kimg_lo[];                       /* DDR-1179 A2: running base */
 static uint64_t *table_at(uint64_t phys);      /* defined below */
 
 void vmm_protect_kernel(void) {
-    /* Master walk: PML4[511] -> PDPT[510] -> PD[0] -> PT (the PT_HI page). */
+    /* Master walk: PML4[511] -> PDPT[510] -> PD[slot] and PD[slot+1] -> the
+     * two PT pages of the 4 MiB kernel window (DDR-1183 A2). DDR-1179 A2/A4.2:
+     * the slot is the slide in 2 MiB steps (0 until step 4). */
+    unsigned slot = (unsigned)(kaslr_slide >> 21);
+    uint64_t kbase = (uint64_t)(uintptr_t)__kimg_lo;
     uint64_t *pml4 = table_at(g_kernel_pml4);
     uint64_t pdpt = pml4[511] & PTE_ADDR;
     if (!pdpt) { kputs("[wx] kernel W^X FAIL: no PML4[511]\r\n"); return; }
     uint64_t pd = table_at(pdpt)[510] & PTE_ADDR;
     if (!pd)   { kputs("[wx] kernel W^X FAIL: no PDPT[510]\r\n"); return; }
-    uint64_t pt = table_at(pd)[0] & PTE_ADDR;
-    if (!pt)   { kputs("[wx] kernel W^X FAIL: no PD[0]\r\n"); return; }
+    uint64_t pt = table_at(pd)[slot] & PTE_ADDR;
+    if (!pt)   { kputs("[wx] kernel W^X FAIL: no PD[slot]\r\n"); return; }
+    uint64_t pt2 = table_at(pd)[slot + 1] & PTE_ADDR;
+    if (!pt2)  { kputs("[wx] kernel W^X FAIL: no PD[slot+1]\r\n"); return; }
 
     uint64_t alias_pte  = 0;   /* DDR-1046: the identity-alias PD entry, read back */
-    uint64_t *ptes      = table_at(pt);
+    uint64_t *ptp[2]    = { table_at(pt), table_at(pt2) };
     uint64_t text_end   = (uint64_t)(uintptr_t)__text_end;
     uint64_t rodata_end = (uint64_t)(uintptr_t)__rodata_end;
-    for (unsigned i = 0; i < 512; i++) {
-        uint64_t e = ptes[i];
+    for (unsigned i = 0; i < 1024; i++) {
+        uint64_t *ptes = ptp[i >> 9];
+        uint64_t e = ptes[i & 511];
         if (!(e & PTE_PRESENT))
             continue;
-        uint64_t va = KERNEL_VBASE_WX + (uint64_t)i * 4096ull;
+        uint64_t va = kbase + (uint64_t)i * 4096ull;
         if (va < text_end) {
             e &= ~VMM_RW;                       /* text: RX */
         } else if (va < rodata_end) {
@@ -111,7 +121,7 @@ void vmm_protect_kernel(void) {
         } else {
             if (g_nx_ok) e |= VMM_NX;           /* data/BSS/spare: RW, no-exec */
         }
-        ptes[i] = e;
+        ptes[i & 511] = e;
     }
 
     /* DDR-1046 — THE IDENTITY ALIAS, and the residue DDR-757 documented.
@@ -138,14 +148,20 @@ void vmm_protect_kernel(void) {
      * clear" are different claims, and a measurement showing only that nothing
      * crashed cannot tell them apart. */
     {
+        /* DDR-1183 A2: the window is 4 MiB, so the alias is two 2 MiB PD
+         * entries, PD[2] (0x400000) and PD[3] (0x600000). The verdict folds
+         * them: present only if both are, RW if either is, NX only if both. */
         uint64_t lo_pdpt = pml4[0] & PTE_ADDR;
         if (lo_pdpt) {
             uint64_t lo_pd = table_at(lo_pdpt)[0] & PTE_ADDR;
-            if (lo_pd && (table_at(lo_pd)[2] & PTE_PRESENT)) {
-                if (g_nx_ok)
-                    table_at(lo_pd)[2] |= VMM_NX;      /* no execute-via-alias */
-                table_at(lo_pd)[2] &= ~VMM_RW;         /* no write-via-alias   */
-                alias_pte = table_at(lo_pd)[2];        /* read BACK, audited below */
+            if (lo_pd && (table_at(lo_pd)[2] & PTE_PRESENT) && (table_at(lo_pd)[3] & PTE_PRESENT)) {
+                for (unsigned k = 2; k <= 3; k++) {
+                    if (g_nx_ok)
+                        table_at(lo_pd)[k] |= VMM_NX;  /* no execute-via-alias */
+                    table_at(lo_pd)[k] &= ~VMM_RW;     /* no write-via-alias   */
+                }
+                uint64_t a2 = table_at(lo_pd)[2], a3 = table_at(lo_pd)[3];   /* read BACK */
+                alias_pte = (a2 & a3 & (PTE_PRESENT | VMM_NX)) | ((a2 | a3) & VMM_RW);
             }
         }
     }
@@ -169,11 +185,11 @@ void vmm_protect_kernel(void) {
     if (!(alias_pte & PTE_PRESENT))      ok = 0;   /* the alias must still exist */
     if (alias_pte & VMM_RW)              ok = 0;   /* writable kernel image      */
     if (g_nx_ok && !(alias_pte & VMM_NX)) ok = 0;  /* executable kernel image    */
-    for (unsigned i = 0; i < 512; i++) {
-        uint64_t e = ptes[i];
+    for (unsigned i = 0; i < 1024; i++) {
+        uint64_t e = ptp[i >> 9][i & 511];
         if (!(e & PTE_PRESENT))
             continue;
-        uint64_t va = KERNEL_VBASE_WX + (uint64_t)i * 4096ull;
+        uint64_t va = kbase + (uint64_t)i * 4096ull;
         if (va < text_end) {
             if (e & VMM_RW) ok = 0;             /* writable text = FAIL */
         } else {
@@ -183,6 +199,45 @@ void vmm_protect_kernel(void) {
     }
     kputs(ok ? "[wx] kernel W^X OK\r\n" : "[wx] kernel W^X FAIL\r\n");
 }
+
+#if PTSPAN_PROBE
+/* DDR-1183 A2, gate smoke-ptspan: a 1 MiB BSS pad that puts __bss_end past
+ * 0x600000, so the kernel window's second PT page is in use. Written and read
+ * back at both ends after vmm_protect_kernel; the last page's PTE must be
+ * present, RW and NX. Never built into a shipped kernel. */
+extern char __bss_end[];
+static uint8_t g_ptspan_pad[1u << 20];       /* no page alignment: kernel.ld places .bss unaligned */
+
+void vmm_ptspan_probe(void) {
+    volatile uint8_t *p = g_ptspan_pad;
+    uint32_t n = (uint32_t)sizeof g_ptspan_pad;
+    p[0] = 0xA5;
+    p[n - 1] = 0x5A;
+    int rw_ok = p[0] == 0xA5 && p[n - 1] == 0x5A;
+    uint64_t last = (uint64_t)(uintptr_t)&g_ptspan_pad[n - 1];
+    uint64_t pte = vmm_resolve_pte(g_kernel_pml4, last);
+    /* DDR-1179 A4.3: physical = VA - the RUNNING base + 0x400000. The link
+     * constant would add the slide, and hi= would then hold for any image. */
+    uint64_t kbase = (uint64_t)(uintptr_t)__kimg_lo;
+    uint64_t end = (uint64_t)(uintptr_t)__bss_end - kbase + 0x400000ull;
+    int hi = end > 0x600000ull && last - kbase + 0x400000ull >= 0x600000ull;
+    int rw = (pte & VMM_RW) ? 1 : 0;
+    int nx = (!g_nx_ok || (pte & VMM_NX)) ? 1 : 0;
+    kline k; kline_init(&k);
+    kline_s(&k, "PRADYOS_PTSPAN end=");
+    kline_x(&k, end);
+    kline_s(&k, " hi=");
+    kline_d(&k, (unsigned)hi);
+    kline_s(&k, " rw=");
+    kline_d(&k, (unsigned)rw);
+    kline_s(&k, " nx=");
+    kline_d(&k, (unsigned)nx);
+    kline_s(&k, " ok=");
+    kline_d(&k, (unsigned)(rw_ok && hi && rw && nx && (pte & PTE_PRESENT)));
+    kline_s(&k, "\r\n");
+    kline_emit(&k);
+}
+#endif
 
 /* A table's physical address is directly usable through the identity map. */
 static uint64_t *table_at(uint64_t phys) {
@@ -229,10 +284,44 @@ static int table_empty(const uint64_t *t) {
  * Low 12 flag bits (RW/USER/PWT/PCD/...) and the NX bit (63) are both honored;
  * everything else is derived. Intermediate tables never carry NX, so an X leaf
  * under a user-walkable path can still execute. */
+/* DDR-1203: a user leaf may not go under a top-level entry the kernel master
+ * populates (those subtrees are shared by every address space), nor into the
+ * master itself (a new subtree there would be shared by every later process).
+ * Refused before any descend, so nothing is promoted or allocated. */
+static uint32_t g_vmm_user_guard_hits;      /* refusals, expected or not   */
+static int      g_vmm_user_guard_reported;  /* once-flag: unexpected only   */
+static int      g_vmm_user_guard_expect;    /* probe-only latch (§4)        */
+
+static int user_guard_refuses(uint64_t pml4_phys, uint64_t virt) {
+    if (!g_kernel_pml4)
+        return 0;                                    /* D3: no master yet */
+    unsigned slot = idx(virt, 4);
+    if (pml4_phys != g_kernel_pml4 &&
+        !(table_at(g_kernel_pml4)[slot] & PTE_PRESENT))
+        return 0;
+    __atomic_add_fetch(&g_vmm_user_guard_hits, 1, __ATOMIC_RELAXED);
+    kline k; kline_init(&k);
+    if (__atomic_load_n(&g_vmm_user_guard_expect, __ATOMIC_ACQUIRE)) {
+        kline_s(&k, "[vmm] guard refused (expected) va=");
+    } else {
+        if (__atomic_exchange_n(&g_vmm_user_guard_reported, 1, __ATOMIC_ACQ_REL))
+            return 1;                                /* D2: report once */
+        kline_s(&k, "[vmm] FAIL: user leaf under a kernel-shared top-level entry va=");
+    }
+    kline_x(&k, virt);
+    kline_s(&k, " slot=");
+    kline_d(&k, slot);
+    kline_s(&k, "\r\n");
+    kline_emit(&k);
+    return 1;
+}
+
 static int map_core(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags) {
     uint64_t *pml4 = table_at(pml4_phys);
     int user = (flags & VMM_USER) ? 1 : 0;
 
+    if (user && user_guard_refuses(pml4_phys, virt))
+        return -1;                                   /* DDR-1203 D1 */
     uint64_t pdpt = descend(pml4, idx(virt, 4), 1, user);
     if (!pdpt) return -1;
     uint64_t pd = descend(table_at(pdpt), idx(virt, 3), 1, user);
@@ -242,7 +331,8 @@ static int map_core(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t f
 
     uint64_t nx = g_nx_ok ? (flags & VMM_NX) : 0;   /* drop NX if unsupported */
     table_at(pt)[idx(virt, 1)] =
-        (phys & PTE_ADDR) | (flags & (0xFFF | PTE_SW_SHMEM)) | nx | PTE_PRESENT;
+        (phys & PTE_ADDR) | (flags & (0xFFF | PTE_SW_SHMEM | PTE_SW_EVERW | PTE_SW_LOCKED |
+                                   PTE_SW_NOWRITE)) | nx | PTE_PRESENT;
     invlpg(virt);
     return 0;
 }
@@ -253,6 +343,74 @@ int vmm_map(uint64_t virt, uint64_t phys, uint64_t flags) {
 
 int vmm_map_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags) {
     return map_core(pml4_phys & PTE_ADDR, virt, phys, flags);
+}
+
+/* DDR-1190 A6.2: one 2 MiB user leaf (PS) at the PD level. `virt` and `phys`
+ * are 2 MiB aligned. An empty page table left in the slot is freed after a
+ * shootdown (point 8); a non-empty one, or a present leaf, refuses. */
+int vmm_map_huge_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t flags) {
+    pml4_phys &= PTE_ADDR;
+    if (((virt | phys) & VMM_HUGE_MASK) || user_guard_refuses(pml4_phys, virt))
+        return -1;
+    uint64_t pdpt = descend(table_at(pml4_phys), idx(virt, 4), 1, 1);
+    if (!pdpt) return -1;
+    uint64_t pd = descend(table_at(pdpt), idx(virt, 3), 1, 1);
+    if (!pd) return -1;
+    uint64_t *e = &table_at(pd)[idx(virt, 2)];
+    if (*e & PTE_PRESENT) {
+        if ((*e & PTE_PS) || !table_empty(table_at(*e & PTE_ADDR)))
+            return -1;
+        uint64_t pt = *e & PTE_ADDR;
+        *e = 0;
+        tlb_shoot(pml4_phys, virt, VMM_HUGE_SIZE >> 12);
+        ptnode_free((void *)(uintptr_t)pt);
+    } else if (*e) {
+        return -1;                                   /* a non-present entry in use */
+    }
+    uint64_t nx = g_nx_ok ? (flags & VMM_NX) : 0;
+    *e = phys | (flags & 0xFFFull & ~PTE_PS) | nx | PTE_PS | PTE_PRESENT;
+    return 0;
+}
+
+/* DDR-1190 A6.3: drop the 2 MiB leaf at `virt`, shoot down, then free the
+ * order-9 block (after the ack, DDR-1177) and any table that empties. */
+void vmm_unmap_huge(uint64_t pml4_phys, uint64_t virt) {
+    pml4_phys &= PTE_ADDR;
+    uint64_t *pml4 = table_at(pml4_phys);
+    uint64_t pdpt_p = descend(pml4, idx(virt, 4), 0, 0);
+    if (!pdpt_p) return;
+    uint64_t *pdpt = table_at(pdpt_p);
+    uint64_t pd_p = descend(pdpt, idx(virt, 3), 0, 0);
+    if (!pd_p) return;
+    uint64_t *pd = table_at(pd_p);
+    uint64_t e = pd[idx(virt, 2)];
+    if (!(e & PTE_PRESENT) || !(e & PTE_PS)) return;
+    pd[idx(virt, 2)] = 0;
+    invlpg(virt);
+    tlb_shoot(pml4_phys, virt, VMM_HUGE_SIZE >> 12);
+    pmm_free_pages(e & PTE_ADDR & ~VMM_HUGE_MASK, 9);
+    if (table_empty(pd)) {
+        ptnode_free(pd);
+        pdpt[idx(virt, 3)] = 0;
+        if (table_empty(pdpt)) {
+            ptnode_free(pdpt);
+            pml4[idx(virt, 4)] = 0;
+        }
+    }
+}
+
+/* DDR-1190 A6.3 (SWAP_PROBE_HUGE): 2 a PS leaf on an aligned block, 3 a
+ * misaligned one, 1 a page-table pointer, 0 absent. Caller holds the mm lock. */
+int vmm_huge_state(uint64_t pml4_phys, uint64_t virt) {
+    uint64_t *pml4 = table_at(pml4_phys & PTE_ADDR);
+    uint64_t pdpt = descend(pml4, idx(virt, 4), 0, 0);
+    if (!pdpt) return 0;
+    uint64_t pd = descend(table_at(pdpt), idx(virt, 3), 0, 0);
+    if (!pd) return 0;
+    uint64_t e = table_at(pd)[idx(virt, 2)];
+    if (!(e & PTE_PRESENT)) return 0;
+    if (!(e & PTE_PS)) return 1;
+    return (e & PTE_ADDR & VMM_HUGE_MASK) ? 3 : 2;
 }
 
 /* DDR-1031: locate the leaf PTE for `virt` without creating anything. Returns a
@@ -280,28 +438,85 @@ int vmm_protect_range(uint64_t pml4_phys, uint64_t va, uint64_t len, uint64_t fl
         uint64_t *pte = leaf_pte(pml4_phys, p);
         if (!pte) return -1;
         uint64_t e = *pte;
-        if (!(e & PTE_PRESENT) || !(e & VMM_USER))
+        /* DDR-1190 A1.6, A1.12 point 4: a swap entry is a user page too; its
+         * kept flags are rewritten below and it stays swapped out. */
+        int swapped = !(e & PTE_PRESENT) && (e & PTE_SW_SWAP);
+        if ((!(e & PTE_PRESENT) && !swapped) || !(e & VMM_USER))
             return -1;
         /* DDR-1031 §3b: the hardware RO bit IS copy-on-write's trigger. Granting
          * write on a COW page would not make it writable -- it would let this
          * process write a frame another still shares, with no copy and no fault.
-         * Removing write from a COW page is harmless and stays allowed. */
+         * Removing write from a COW page is allowed; PASS 2 marks the page, so
+         * that the next store does not get it back (DDR-1228 D2). */
         if ((flags & VMM_RW) && (e & PTE_SW_COW))
             return -2;
+        /* DDR-1202: a PTE_SW_SHARED page is a VIEW of a frame this address
+         * space does not own (the vDSO page, the metric page, a surface, the
+         * framebuffer). If the kernel mapped it read-only, write is not this
+         * process's to add: the same frame is mapped in every other process. */
+        if ((flags & VMM_RW) && !(e & VMM_RW) && (e & PTE_SW_SHARED))
+            return -2;
+    }
+
+    /* PASS 1b -- DDR-1202 (#112): COPY BEFORE ADDING WRITE.
+     *
+     * fork shares a read-only private page as it is: same frame, no PTE_SW_COW,
+     * one more reference (vmm_cow.c, "share as-is"). Read-only was the only
+     * thing keeping the two processes apart, so granting write on that PTE
+     * would let this process write a frame the other still maps.
+     *
+     * So a private page that gains write gets its own frame first, whenever
+     * anyone else still holds the old one. Not a PTE_SW_SHMEM page: there the
+     * sharing is the point (MAP_SHARED, SysV shm), and it must survive.
+     *
+     * Only the frame changes here; the permissions do not. If an allocation
+     * fails part-way, the pages already done hold the same bytes with the same
+     * permissions as before, so nothing the caller can see is half-applied. */
+    if (flags & VMM_RW) {
+        for (uint64_t p = start; p < end; p += 0x1000ull) {
+            uint64_t *pte = leaf_pte(pml4_phys, p);
+            uint64_t e = *pte;
+            if (!(e & PTE_PRESENT))
+                continue;                   /* DDR-1190: a swap entry has no frame to share */
+            if (e & (VMM_RW | PTE_SW_SHMEM | PTE_SW_SHARED))
+                continue;                   /* no write is added, or a shared mapping */
+            uint64_t frame = e & PTE_ADDR;
+            if (pmm_refcount_get(frame) <= 1)
+                continue;                   /* sole owner: write is safe to grant */
+            void *copy = ptnode_alloc();
+            if (!copy)
+                return -3;
+            memcpy(copy, (const void *)(uintptr_t)frame, 0x1000);
+            *pte = (e & ~PTE_ADDR) | ((uint64_t)(uintptr_t)copy & PTE_ADDR);
+            invlpg(p);
+            /* Every CPU running this address space must stop using the old
+             * frame BEFORE our reference to it is dropped: after that the last
+             * other holder may free it and it may be handed out again. */
+            tlb_shoot(pml4_phys, p, 1);
+            pmm_free_page(frame);
+        }
     }
 
     /* PASS 2 -- apply. The frame, both SOFTWARE bits and the cache attributes are
      * carried over verbatim; only the permission bits are replaced. Rebuilding
      * the PTE as `frame | flags` would clear PTE_SW_SHARED (breaking DDR-1003's
      * invariant) and PTE_SW_COW (making vmm_cow_fault return early at
-     * vmm_cow.c:115, so the page is never copied). */
+     * vmm_cow.c:115, so the page is never copied). DDR-1189 A4: PTE_SW_EVERW is
+     * carried too, and set on every page this call makes writable. */
     uint64_t nx = g_nx_ok ? (flags & VMM_NX) : 0;
+    uint64_t everw = (flags & VMM_RW) ? PTE_SW_EVERW : 0;
     for (uint64_t p = start; p < end; p += 0x1000ull) {
         uint64_t *pte = leaf_pte(pml4_phys, p);
         uint64_t e = *pte;
+        /* DDR-1190 A1.12 point 4: a swap entry keeps its slot and its marker
+         * and stays not present; only its kept permission bits change. */
+        uint64_t live = (e & PTE_PRESENT) ? PTE_PRESENT : (e & PTE_SW_SWAP);
         *pte = (e & PTE_ADDR)
-             | (e & (PTE_SW_COW | PTE_SW_SHARED | PTE_SW_SHMEM | VMM_PWT | VMM_PCD))
-             | PTE_PRESENT | VMM_USER
+             | (e & (PTE_SW_COW | PTE_SW_SHARED | PTE_SW_SHMEM | PTE_SW_EVERW | VMM_PWT | VMM_PCD))
+             | (e & PTE_SW_LOCKED)            /* DDR-1190 A5.2 (M8e) */
+             | ((e & PTE_SW_COW) ? PTE_SW_NOWRITE : 0)  /* DDR-1228 D2: PASS 1 let no RW through */
+             | everw
+             | live | VMM_USER
              | (flags & VMM_RW)
              | nx;
         invlpg(p);
@@ -325,6 +540,13 @@ void vmm_unmap_range_flush(uint64_t pml4_phys, uint64_t va, uint64_t npages,
     for (uint64_t i = 0; i < npages; i++) {
         uint64_t p = va + i * 0x1000ull;
         uint64_t *pte = leaf_pte(pml4_phys, p);
+        if (pte && !(*pte & PTE_PRESENT) && (*pte & PTE_SW_SWAP)) {
+            /* DDR-1190 A1.12 point 3: free the slot now; pass 2 clears the
+             * leaf after the ack. Address 0: nothing for free_fn. */
+            swap_entry_release(*pte);
+            *pte = PTE_SW_DYING;
+            continue;
+        }
         if (!pte || !(*pte & PTE_PRESENT))
             continue;
         *pte = (*pte & ~PTE_PRESENT) | PTE_SW_DYING;
@@ -398,6 +620,14 @@ static void free_subtree(uint64_t table_phys, int level) {
     uint64_t *t = table_at(table_phys);
     for (unsigned i = 0; i < 512; i++) {
         uint64_t e = t[i];
+        if (level == 1 && !(e & PTE_PRESENT) && (e & PTE_SW_SWAP)) {
+            swap_entry_release(e);          /* DDR-1190 A1.6: teardown frees the slot */
+            continue;
+        }
+        if (level == 2 && (e & PTE_PRESENT) && (e & PTE_PS)) {
+            pmm_free_pages(e & PTE_ADDR & ~VMM_HUGE_MASK, 9);   /* A6.3: 2 MiB leaf (M24e) */
+            continue;
+        }
         if (!(e & PTE_PRESENT) || (e & PTE_PS))
             continue;
         if (level > 1)
@@ -422,6 +652,7 @@ void vmm_destroy_address_space(uint64_t pml4_phys) {
         if ((e & PTE_PRESENT) && e != kp[i])
             free_subtree(e & PTE_ADDR, 3);
     }
+    swap_as_gone(pml4_phys);                /* DDR-1190 A1.12 point 9 */
     ptnode_free((void *)(uintptr_t)pml4_phys);
 }
 
@@ -442,12 +673,13 @@ void vmm_destroy_address_space(uint64_t pml4_phys) {
  * Prints only when a NEW maximum is seen — a handful of lines per boot. Volume
  * discipline is deliberate: an earlier instrument (cur= in the timer ISR) was
  * heavy enough to move the failure rate it was measuring. */
-static volatile uint64_t g_stk_np_deepest;   /* bytes below USER_STACK_TOP */
+static volatile uint64_t g_stk_np_deepest;   /* bytes below the stack top */
 
 static void stk_note_not_present(uint64_t va) {
-    if (va < USER_STACK_BOT || va >= USER_STACK_TOP)
+    uint64_t top = mm_cur_stack_top();       /* DDR-1189 A1 P1-3: this process's */
+    if (va < top - USER_STACK_SIZE || va >= top)
         return;                              /* not a stack address */
-    uint64_t off = USER_STACK_TOP - va;
+    uint64_t off = top - va;
     if (off <= __atomic_load_n(&g_stk_np_deepest, __ATOMIC_RELAXED))
         return;                              /* not a new maximum */
     __atomic_store_n(&g_stk_np_deepest, off, __ATOMIC_RELAXED);
@@ -478,8 +710,9 @@ int vmm_user_range_ok(uint64_t cr3, uint64_t vaddr, uint64_t len, int writable) 
         e = table_at(e & PTE_ADDR)[idx(va, 3)];
         if (!(e & PTE_PRESENT) || (e & PTE_PS) || !(e & VMM_USER)) return 0;
         e = table_at(e & PTE_ADDR)[idx(va, 2)];
-        if (!(e & PTE_PRESENT) || (e & PTE_PS) || !(e & VMM_USER)) return 0;
-        e = table_at(e & PTE_ADDR)[idx(va, 1)];       /* leaf PTE (4 KiB) */
+        if (!(e & PTE_PRESENT) || !(e & VMM_USER)) return 0;
+        if (!(e & PTE_PS))                            /* DDR-1190 A6.3: else a 2 MiB leaf (M24b) */
+            e = table_at(e & PTE_ADDR)[idx(va, 1)];   /* leaf PTE (4 KiB) */
         if (!(e & PTE_PRESENT) || !(e & VMM_USER)) {
             if (!(e & PTE_PRESENT))
                 stk_note_not_present(va);             /* ADR-038 Step 1-A */
@@ -490,6 +723,51 @@ int vmm_user_range_ok(uint64_t cr3, uint64_t vaddr, uint64_t len, int writable) 
     return 1;
 }
 
+/* DDR-1178 A4.4: the hardware dirty bit of the user leaf PTE for `virt`.
+ * VMM_DIRTY_TEST reads it, VMM_DIRTY_CLEAR clears it and returns what it was,
+ * VMM_DIRTY_SET sets it again (a failed write-back keeps the page dirty).
+ * Atomic, because the MMU sets D with a locked update on another CPU. A clear
+ * in the ACTIVE address space also drops this CPU's TLB entry: a cached
+ * writable entry would let a later store skip setting D. The caller shoots
+ * down the other CPUs (tlb_shoot). Returns 1 dirty, 0 clean, -1 no user page. */
+int vmm_dirty_op(uint64_t cr3, uint64_t virt, int op) {
+    uint64_t *pte = leaf_pte(cr3 & PTE_ADDR, virt);
+    if (!pte || !(*pte & PTE_PRESENT) || !(*pte & VMM_USER))
+        return -1;
+    uint64_t old;
+    if (op == VMM_DIRTY_CLEAR) {
+        old = __atomic_fetch_and(pte, ~VMM_DIRTY, __ATOMIC_SEQ_CST);
+        if ((old & VMM_DIRTY) && (read_cr3() & PTE_ADDR) == (cr3 & PTE_ADDR))
+            invlpg(virt);
+    } else if (op == VMM_DIRTY_SET) {
+        old = __atomic_fetch_or(pte, VMM_DIRTY, __ATOMIC_SEQ_CST);
+    } else {
+        old = __atomic_load_n(pte, __ATOMIC_SEQ_CST);
+    }
+    return (old & VMM_DIRTY) ? 1 : 0;
+}
+
+uint64_t vmm_resolve_pte(uint64_t cr3, uint64_t virt) {
+    uint64_t *pte = leaf_pte(cr3 & PTE_ADDR, virt);
+    return pte ? *pte : 0;
+}
+
+/* DDR-1190 A6.8: the leaf entry for `virt` and the span it maps: a 4 KiB PTE,
+ * or a PS entry at the PD level (2 MiB). 0 if neither is there. */
+uint64_t vmm_resolve_leaf(uint64_t cr3, uint64_t virt, uint64_t *span) {
+    *span = PAGE_SIZE;
+    uint64_t *pte = leaf_pte(cr3 & PTE_ADDR, virt);
+    if (pte)
+        return *pte;
+    uint64_t pdpt = descend(table_at(cr3 & PTE_ADDR), idx(virt, 4), 0, 0);
+    uint64_t pd = pdpt ? descend(table_at(pdpt), idx(virt, 3), 0, 0) : 0;
+    uint64_t e = pd ? table_at(pd)[idx(virt, 2)] : 0;
+    if (!(e & PTE_PRESENT) || !(e & PTE_PS))
+        return 0;                                /* M24k: return 0 here always */
+    *span = 1ull << 21;
+    return e;
+}
+
 uint64_t vmm_resolve(uint64_t cr3, uint64_t virt) {
     uint64_t *pml4 = table_at(cr3 & PTE_ADDR);
     uint64_t e = pml4[idx(virt, 4)];
@@ -497,8 +775,108 @@ uint64_t vmm_resolve(uint64_t cr3, uint64_t virt) {
     e = table_at(e & PTE_ADDR)[idx(virt, 3)];
     if (!(e & PTE_PRESENT) || (e & PTE_PS)) return 0;
     e = table_at(e & PTE_ADDR)[idx(virt, 2)];
-    if (!(e & PTE_PRESENT) || (e & PTE_PS)) return 0;
+    if (!(e & PTE_PRESENT)) return 0;
+    if (e & PTE_PS)                                   /* DDR-1190 A6.3: 2 MiB leaf */
+        return (e & PTE_ADDR & ~VMM_HUGE_MASK) + (virt & VMM_HUGE_MASK & ~0xFFFull);
     e = table_at(e & PTE_ADDR)[idx(virt, 1)];
     if (!(e & PTE_PRESENT)) return 0;
     return e & PTE_ADDR;
+}
+
+/* ---- DDR-1203 §4: probe `mapguard` (smoke-mapguard) ------------------------
+ * Every arm works on a fresh address space or snapshots and restores what it
+ * could change, so an unguarded tree (a mutant) is red without breaking the
+ * rest of the boot more than it must. Three refusals are tripped on purpose,
+ * under the expect latch, so they print the expected line, not the forbidden
+ * one, and leave the once-flag clear. */
+#define MG_VA_SLOT511 0xFFFFFF8000000000ull   /* start of the kernel's slot 511 */
+/* Slot 0 (the low identity map) is always present in the master. 0x7F00000000
+ * is PDPT index 508, far above the identity-mapped range, so an unguarded map
+ * there would really succeed. Slot 256 (DDR-1203 §4) is not used: vmm_unmap
+ * frees emptied tables up to the top level, so vmm_test leaves it empty. */
+#define MG_VA_SLOT0   0x0000007F00000000ull
+#define MG_VA_SLOT1   0x0000008000200000ull   /* the user range                 */
+
+/* Map a user leaf at a kernel-shared slot of a fresh address space; 1 when
+ * refused with the master's top-level entry and the entry below it unchanged,
+ * and the address space's own top-level entry still equal to the master's. */
+static int mg_shared_slot(uint64_t as, uint64_t va) {
+    unsigned s4 = idx(va, 4), s3 = idx(va, 3);
+    uint64_t *kp = table_at(g_kernel_pml4);
+    uint64_t top = kp[s4];
+    if (!(top & PTE_PRESENT) || (top & PTE_PS))
+        return 0;                                    /* precondition: shared slot */
+    uint64_t *pdpt = table_at(top & PTE_ADDR);
+    uint64_t below = pdpt[s3];
+    void *f = ptnode_alloc();
+    if (!f)
+        return 0;
+    int rc = vmm_map_in(as, va, (uint64_t)(uintptr_t)f, VMM_USER | VMM_RW);
+    int clean = kp[s4] == top && pdpt[s3] == below && table_at(as)[s4] == top;
+    int ok = rc == -1 && clean && !(kp[s4] & VMM_USER);
+    if (clean && rc == -1) {
+        ptnode_free(f);                              /* nothing points at it */
+    } else {                                         /* undo; the frame leaks */
+        kp[s4] = top;
+        pdpt[s3] = below;
+        table_at(as)[s4] = top;
+        invlpg(va);
+    }
+    return ok;
+}
+
+void vmm_mapguard_probe(void) {
+    if (!g_kernel_pml4) {
+        kputs("PRADYOS_MAPGUARD FAIL: no master root\r\n");
+        return;
+    }
+    uint32_t h0 = __atomic_load_n(&g_vmm_user_guard_hits, __ATOMIC_RELAXED);
+    uint64_t as = vmm_new_address_space();
+    if (!as) {
+        kputs("PRADYOS_MAPGUARD FAIL: no address space\r\n");
+        return;
+    }
+    __atomic_store_n(&g_vmm_user_guard_expect, 1, __ATOMIC_RELEASE);
+    int a = mg_shared_slot(as, MG_VA_SLOT511);       /* G-A */
+    int b = mg_shared_slot(as, MG_VA_SLOT0);         /* G-B */
+    /* G-C: a user leaf into the master itself, in its empty user slot. */
+    uint64_t *kp = table_at(g_kernel_pml4);
+    unsigned s1 = idx(MG_VA_SLOT1, 4);
+    int c = 0;
+    if (!(kp[s1] & PTE_PRESENT)) {
+        void *f = ptnode_alloc();
+        if (f) {
+            int rc = vmm_map_in(g_kernel_pml4, MG_VA_SLOT1, (uint64_t)(uintptr_t)f,
+                                VMM_USER | VMM_RW);
+            int clean = !(kp[s1] & PTE_PRESENT);
+            c = rc == -1 && clean;
+            if (clean && rc == -1) {
+                ptnode_free(f);
+            } else {
+                kp[s1] = 0;                          /* undo: leaks the tables */
+                invlpg(MG_VA_SLOT1);
+            }
+        }
+    }
+    __atomic_store_n(&g_vmm_user_guard_expect, 0, __ATOMIC_RELEASE);
+    uint32_t hits = __atomic_load_n(&g_vmm_user_guard_hits, __ATOMIC_RELAXED) - h0;
+    /* G-D (control): a legal user map in the private slot still works. */
+    int d = 0;
+    void *fd = ptnode_alloc();
+    if (fd) {
+        int rc = vmm_map_in(as, MG_VA_SLOT1, (uint64_t)(uintptr_t)fd, VMM_USER | VMM_RW);
+        uint64_t *pte = rc == 0 ? leaf_pte(as, MG_VA_SLOT1) : 0;
+        d = pte && (*pte & PTE_PRESENT) && (*pte & PTE_ADDR) == (uint64_t)(uintptr_t)fd;
+        if (rc != 0)
+            ptnode_free(fd);                         /* else destroy frees it */
+    }
+    vmm_destroy_address_space(as);
+    kline k; kline_init(&k);
+    kline_s(&k, "PRADYOS_MAPGUARD a="); kline_d(&k, (uint64_t)a);
+    kline_s(&k, " b=");    kline_d(&k, (uint64_t)b);
+    kline_s(&k, " c=");    kline_d(&k, (uint64_t)c);
+    kline_s(&k, " d=");    kline_d(&k, (uint64_t)d);
+    kline_s(&k, " hits="); kline_d(&k, hits);
+    kline_s(&k, "\r\n");
+    kline_emit(&k);
 }

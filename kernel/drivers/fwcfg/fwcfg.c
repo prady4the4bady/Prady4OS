@@ -25,9 +25,15 @@
 #define FWCFG_NAME_LEN       56u     /* fixed field; NOT assumed NUL-terminated */
 
 #define PROBE_FILE_NAME "opt/org.pradyos/probes"
+#define PACK_FILE_NAME  "opt/org.pradyos/probepack"   /* DDR-1215 A1.2 */
+#define DISKS_FILE_NAME "opt/org.pradyos/testdisks"   /* DDR-1224 */
 
 static char     g_probes[FWCFG_PROBES_MAX + 1];   /* always NUL-terminated */
 static unsigned g_probes_len;
+/* DDR-1215 A1.2: the probe pack, found in the same directory walk. */
+static uint16_t g_pack_sel;
+static uint32_t g_pack_size;
+static int      g_testdisks;                  /* DDR-1224 */
 
 static void fwcfg_select(uint16_t key) { outw(FWCFG_PORT_SEL, key); }
 
@@ -63,6 +69,9 @@ static int name_matches(const uint8_t *field, const char *want) {
 void fwcfg_init(void) {
     g_probes[0] = 0;
     g_probes_len = 0;
+    g_pack_sel = 0;
+    g_pack_size = 0;
+    g_testdisks = 0;
 
     /* Fail closed on anything that is not a fw_cfg device answering as QEMU. */
     uint8_t sig[4];
@@ -82,6 +91,8 @@ void fwcfg_init(void) {
      * directory must be walked in order — a matching entry cannot be seeked to. */
     uint16_t sel = 0;
     uint32_t size = 0;
+    uint16_t dsel = 0;                   /* DDR-1224: the test-disk marker */
+    uint32_t dsize = 0;
     for (uint32_t i = 0; i < count; i++) {
         uint8_t ent[4 + 2 + 2 + FWCFG_NAME_LEN];
         fwcfg_read(ent, sizeof ent);
@@ -91,6 +102,20 @@ void fwcfg_init(void) {
             /* Keep reading: the stream must be drained in order, and stopping
              * early would leave the device mid-directory for any later reader. */
         }
+        if (!g_pack_sel && name_matches(ent + 8, PACK_FILE_NAME)) {
+            g_pack_size = be32(ent);
+            g_pack_sel  = be16(ent + 4);
+        }
+        if (!dsel && name_matches(ent + 8, DISKS_FILE_NAME)) {
+            dsize = be32(ent);
+            dsel  = be16(ent + 4);
+        }
+    }
+    if (dsel && dsize == 1) {            /* DDR-1224: exactly "1", nothing else */
+        uint8_t v = 0;
+        fwcfg_select(dsel);
+        fwcfg_read(&v, 1);
+        g_testdisks = v == '1';          /* UD6: 1 */
     }
     if (!sel)
         return;                          /* file absent: no probes selected */
@@ -109,6 +134,8 @@ void fwcfg_init(void) {
     kputdec(g_probes_len);
     kputs("\r\n");
 }
+
+int testdisks(void) { return g_testdisks; }
 
 int probe_enabled(const char *name) {
     if (!g_probes_len || !name || !name[0])
@@ -130,4 +157,24 @@ int probe_enabled(const char *name) {
             i++;                         /* step over the comma */
     }
     return 0;
+}
+
+/* DDR-1215 A1.2. */
+int fwcfg_pack_file(uint16_t *sel, uint32_t *size) {
+    if (!g_pack_sel)
+        return 0;
+    *sel = g_pack_sel;
+    *size = g_pack_size;
+    return 1;
+}
+
+/* The legacy data port streams from offset 0 after a select, so reaching `off`
+ * means reading and discarding `off` bytes. Callers bound off + len by the file
+ * size first; past the end the device returns zeros, which the caller's hash
+ * check then refuses. Called only from the boot thread (DDR-1215 A1.2). */
+void fwcfg_file_read(uint16_t sel, uint32_t off, void *buf, uint32_t len) {
+    fwcfg_select(sel);
+    for (uint32_t i = 0; i < off; i++)
+        (void)inb(FWCFG_PORT_DATA);
+    fwcfg_read(buf, len);
 }

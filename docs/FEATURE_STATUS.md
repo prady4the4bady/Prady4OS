@@ -7,6 +7,8 @@ AND is assigned in `tools/ci/gate_shards.txt`. `make ci-shard-check` reads
 **188 gates, 10 shards, 6 excluded**. `kernel.bin` = `d8d48f39c25e0ff9`, 1,483,146 B,
 warning-clean at `-Werror` after a clean rebuild.
 
+**Added 2026-11-12 (DDR-1201, DDR-1200; CodeRabbit on #123): a second way to be gated.** A gate that rebuilds the kernel with a test flag cannot run in a shard, because every shard asserts that `kernel.bin` did not change while its gates ran. Such a gate counts as **gated** when its `smoke-*` target exists in the `Makefile`, it is in `.github/workflows/ci.yml`'s `flag-gates` matrix, and `tools/ci/shard_check.sh` excludes it from the shards with that reason. Three gates use this path: `smoke-zanchor`, `smoke-rcu` and `smoke-lockdep` (DDR-1209).
+
 **Re-measured 2026-10-15 on the combined tree `d201c2c`** (after #43, #44, #46,
 #47 merged without a combined-tree run): `make ci-shard-check` reads **193 gates,
 10 shards, 6 excluded**; `kernel.bin` = `7d429743e211a591`, **1,503,626 B**
@@ -38,13 +40,17 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | NUMA topology / alloc / steal | gated | `smoke-numa`, `smoke-numa-alloc`, `smoke-numa-steal` | Node-local memory and scheduling |
 | COW fork, shared-PTE accounting | gated | `smoke-cowfork`, `smoke-sharedpte` | Cheap fork |
 | Demand-paged user stack | gated | `smoke-stack-demand` | Stacks grow on use; guard page kills overflow |
+| Swap: swap entries, an encrypted disk swap store (AEAD per page), clock reclaim under memory pressure (DDR-1190 A1 and A2, C2.1 P1a #174, P1b #175) | gated (emulated-verified; not verified on real hardware) | `smoke-swapent`, `smoke-mempressure` A–M | A failing swap device is not gated (A2.18); no mutant shows arm C (at-rest scan), D or K red |
+| Page cache with dirty-page write-back, `fsync` (126), `sync` (127) (DDR-1190 A3, C2.1 P2 #177) | gated (emulated-verified; not verified on real hardware) | `smoke-pagecache` | Writes are deferred on every filesystem (A3.17); a write the buffer cannot take (over 64 KiB, table full, a partial last page) goes through. ext4 is read-only. No VFS open-file references (A3.16, accepted; C2.2) |
+| Working-set control: a per-process soft resident limit, `SYS_MEM_SOFTLIMIT` (129), reclaimed first; fork entry snapshot (DDR-1190 A4, DDR-1212, C2.1 P3 #181) | gated (emulated-verified; not verified on real hardware) | `smoke-mempressure` G, G0, J, FS | Own process only (another process's limit waits for C2.2 capabilities); counts mmap-arena pages only; repayment (A4.10) and A4.11 are not gated |
+| Memory locking: `mlock`/`munlock` (130, 131) on whole pages of one private mmap area; locked pages are never evicted; 16 pages per process; shared areas refused (DDR-1190 A5, C2.1 P4a #183) | gated (emulated-verified; not verified on real hardware) | `smoke-mempressure` H0, H, H1, H2, H5, H4, H3 | No `mlockall`, `MCL_FUTURE` or `mlock2`; fork does not copy the lock; agents' `-EPERM` and the prefault's error path are not gated |
 | Kernel W^X + CR0.WP | gated | `smoke-wxkernel` | Kernel text is not writable, even from ring 0 |
 | SMEP / SMAP | gated | `smoke-smep`, `smoke-smap` | Kernel cannot execute or read user pages by accident |
 | Spectre/Meltdown mitigations, exposure line | gated | `smoke-mitigations`, `smoke-cpuexposure` | States whether this CPU is exposed |
 | Machine check (#MC) | gated | `smoke-mce` | A hardware fault reports instead of triple-faulting |
 | KASAN UAF regression | gated (seyp3n) | `smoke-kasan-uaf` | Freed memory read is caught |
 | CPU model matrix | partial | `smoke-chipset` (4 QEMU models) | Runtime CPUID dispatch exists for ERMS (memcpy/memset) and NX/SMEP/SMAP/MCE; no per-microarchitecture code paths beyond that. Log path fixed in DDR-1166 §3. |
-| KASLR | deferred (DDR-1051) | none | — |
+| KASLR (kernel image, 510 slots of 2 MiB) | gated | `smoke-kaslr`; build-time `kreloc.py --verify` and `--slide-check` | The kernel address varies between boots (DDR-1179, C1.7): about 9 bits, and two boots can draw the same slot; a TSC-sourced slot is labelled `weak`. QEMU only, not verified on real hardware |
 
 ## Scheduler, SMP, IPC
 
@@ -52,13 +58,28 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 |---|---|---|---|
 | SMP bring-up, per-CPU runqueues, stealing, resched IPI | gated | `smoke-smp`, `smoke-smpsched`, `smoke-smppreempt`, `smoke-percpu-sched`, `smoke-resched`, `smoke-rqstress`, `smoke-rqstress-liveness`, `smoke-crosswake` | Multicore scheduling |
 | TCB freed-while-queued fix | gated | `smoke-rqfree` | Reaper cannot free a queued thread |
+| Tick sweep ends when the current thread is off the ring (#115, DDR-1201) | gated in a test build with the window held open (emulated-verified; not verified on real hardware) | `smoke-zanchor` A, B | A timer tick cannot loop forever on a thread that is exiting |
+| Kernel RCU grace periods: IF-off read sections, tick-counter grace periods; first user, the timer-tick timed-wake sweep (DDR-1200, C1.4 P5a and P5b) | gated in a test build (emulated-verified; not verified on real hardware) | `smoke-rcu` RA, RB, RC, RD, RE, RF | Kernel code can read shared structures without a lock and free them only when no reader can still see them. The timer tick now times out waits without taking the scheduler lock, and a thread's memory is freed only after a grace period |
+| Clocks and sleep: `CLOCK_MONOTONIC` and `CLOCK_REALTIME` on the TSC through the vDSO, `SYS_CLOCK_GETTIME` (120), `SYS_NANOSLEEP` (121) (C1.5 P1, DDR-1188) | gated (emulated-verified; not verified on real hardware) | `smoke-schedclass` A, B, B2, B3 | Time that never goes back; a sleep that never ends early and can be interrupted |
+| One-shot LAPIC timers: a sleep can end between ticks, also beside a busy ordinary thread, and while threads start on the same CPU (C1.5 P2, DDR-1188 A3, A11 and A12, #251) | gated (emulated-verified; not verified on real hardware) | `smoke-schedclass` C, C3, C4, C5, M | Sub-tick wake-ups, with a per-thread budget |
+| `SYS_THREAD_CREATE` and `SYS_FORK` wait, for at most 1 s, while 128 or more ended threads are not freed yet (DDR-1238). Not gated: that a `SIGKILL` ends the wait | gated (emulated-verified; not verified on real hardware) | `smoke-schedclass` C6 | A loop that starts threads cannot fill the kernel's table of large blocks |
+| `SCHED_FIFO` and `SCHED_RR`, the 19-of-20-tick RT throttle, `RES_SCHED` refusals, one-level `kmutex` priority inheritance (C1.5 P3, DDR-1188 A4). Not gated: a successful `RES_SCHED` grant and its spread to threads (Amendment 4) | gated (emulated-verified; not verified on real hardware) | `smoke-schedclass` D, E, F, G, H, HA, N, P | Real-time threads ahead of the fair class, without starving it |
+| `SCHED_DEADLINE`: EDF with a constant-bandwidth server, admission at 0.90 per CPU, pinned threads (C1.5 P4, DDR-1188 A5) | gated (emulated-verified; not verified on real hardware) | `smoke-schedclass` I, J, Q | Periodic work with a guaranteed budget |
+| Pressure stall information `some`, per CPU and for virtio-blk reads, `SYS_PSI` (124) (C1.5 P5, DDR-1188 A6); system-wide memory, `SYS_PSI` `res` 2 (C1.5, DDR-1188 A8, #185) | gated (emulated-verified; not verified on real hardware) | `smoke-schedclass` K, K0, O; `smoke-mempressure` Y, Y0 | Tell whether a CPU, the disk or memory is the bottleneck |
+| Tickless idle on the APs: an idle AP stops its tick, a sleeper on it still wakes at its deadline, and RCU treats it as quiescent; the BSP never stops (C1.5 P6, DDR-1188 A7). Not gated: the 1 s bound as a backstop and the "CPU frequency" CPUID report (Amendment 7) | gated (emulated-verified; not verified on real hardware) | `smoke-schedclass` L, L1, L2 | An idle AP takes no timer interrupts; a sleeper on it still wakes between ticks |
+| Lock-order checking for kernel spinlocks: deadlock detection (DDR-1209, C1.4, #152). The shipped kernel checks nothing; the checking build is `LOCKDEP=1`. The checker freezes at about 240 s, and locks taken after that are not checked | gated in a test build (emulated-verified; not verified on real hardware) | `smoke-lockdep` LA, LB, LC, LD, LE | A lock-order inversion is reported the first time the second order runs, whether the two paths ever met or not. Two locks of one annotated class taken in opposite orders are counted as same-class nesting (D5). The first such event per class prints a `[lockdep] nest` report, and none is reported as an inversion. The gate also runs the thread probe under the checker and requires no inversion in the real kernel |
+| `mprotect` cannot add write to a frame another process maps (#112, DDR-1202) | gated (emulated-verified; not verified on real hardware) | `smoke-mprotect` F, G, H | One process cannot change another's private memory, or the shared vDSO page |
+| The running thread is read in one instruction, so a kernel thread that is moved to another CPU never gets another one's record (DDR-1188 A13) | gated (emulated-verified; not verified on real hardware) | `smoke-schedclass` C7 | Kernel threads can move between CPUs at any point |
 | OPEN-2 double dispatch (DDR-1139) | gated (fix confirmed) | `[schedcheck]` in GLOBAL_FORBIDDEN | One thread on one CPU at a time |
 | Capability IPC, ring-3 door | gated | `smoke-sendipc` | Agent-to-agent messages |
-| Signals (4), SIGKILL from blocked waits | gated | `smoke-syssignal`, `smoke-kill`, `smoke-killblock`, `smoke-sigpipe` | Stop a runaway process |
+| Signals (4), SIGKILL from blocked waits and inside the thread's own handler (#249, DDR-1227) | gated | `smoke-syssignal`, `smoke-kill`, `smoke-killblock`, `smoke-sigpipe`, `smoke-sigsem` G, H | Stop a runaway process |
 | POSIX signal semantics: mask, SA_SIGINFO, SIGCHLD, EINTR, SA_RESTART, syscall-exit delivery | gated (emulated-verified; not verified on real hardware) | `smoke-sigsem` | Programs can block, inspect and safely restart around signals |
 | `sigprocmask`, `SA_SIGINFO`, `SIGCHLD`, `SA_RESTART` | not started | none | DDR-1090: no EINTR, no mask |
-| pthreads / `CLONE_VM` | not started | none | Blocked on a cross-CPU TLB shootdown that does not exist (DDR-1075, DDR-1077 tripwire) |
-| futex | not started | none | Blocked on shared memory (DDR-1038) |
+| `CLONE_VM` threads, TLS, thread groups (DDR-1181) | gated (emulated-verified; not verified on real hardware) | `smoke-thread` A, B, C, F | Several threads of one program share memory; #76 `3358b35` |
+| `pthr.h`, a native pthreads subset on `psync.h` (DDR-1197) | gated (emulated-verified; not verified on real hardware) | `smoke-thread` PA, PJ, PR, PD, PG, PK, PO | Create, join, detach and reap, guard page, keys, once; freestanding programs only; #111 `2a508d5`. Not gated: a fork during create, a self-detach |
+| Cross-CPU TLB coherence for threads, CPU pinning (DDR-1177, DDR-1186) | gated, QEMU only (not verified on real hardware) | `smoke-thread` P, D, E, M, G | `mprotect`/`munmap` on one CPU is seen by a thread on another; #91 `f0e1bb6` |
+| User mutex, semaphore, condition variable, barrier on futex (`psync.h`, DDR-1193) | gated (emulated-verified; not verified on real hardware) | `smoke-thread` SA, SW, SB, SC, SH, SD | Threads in one program can lock, signal and meet at barriers; #101 `9306963`. SA catches a non-atomic acquire only probabilistically; no timed waits yet |
+| futex: WAIT/WAKE, private and shared keys, timeout, signal wake, CLEARTID wake (DDR-1181 A1) | gated (emulated-verified; not verified on real hardware) | `smoke-thread` FA-FJ | Threads can sleep on a memory word instead of spinning; #81 `cc99745`. Limit: a default-terminate signal other than SIGKILL, with no handler, does not end a FUTEX_WAIT (DDR-1181 A1.3) |
 
 ## Syscalls, files, storage
 
@@ -68,10 +89,14 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | File-backed `MAP_PRIVATE` mmap | gated | `smoke-sysmmap` | Map a file read-only/private |
 | io_uring (read/write, aligned ring) | partial | `smoke-sysiouring` | Batched I/O; no FSYNC/OPENAT/eventfd/chaining, index fields inert |
 | FAT32 r/w | gated | `smoke-fs`, `smoke-fs-rw`, `smoke-fat32-multicluster` | Boot volume, user binaries |
-| SFS (B+tree, dirs, unlink, GC, persistence, LZ4, journal) | gated | `smoke-sfs-*`, `smoke-fs-sfs-rw`, `smoke-mkfs-sfs` | Native filesystem and root |
-| SFS large files (>16 KiB from ring 3) | not started | none | DDR-1100: blocked on staging chunk and `inline_extents[4]` |
-| ext4 read / write | partial | `smoke-fs-ext4` (read) | Read Linux disks; write not started |
+| SFS (B+tree, dirs, unlink, GC, persistence, LZ4, journal) | gated | `smoke-sfs-*`, `smoke-fs-sfs-rw`, `smoke-mkfs-sfs`, `smoke-vfs` D5S | Native filesystem and root; a directory cannot be moved into itself (#246, DDR-1226) |
+| SFS large files (past four extents) | gated | `smoke-vfs-bigwrite`, `smoke-fs-sfs-rw` | #214, DDR-1217 P1; the on-disk free tree (P2) waits for the operator |
+| TRIM on SFS (`SYS_FSTRIM`, virtio-blk discard) | gated | `smoke-trim`, `smoke-fs-sfs-rw` | #238, DDR-1219 P1; gives freed space back to the disk |
+| virtio-blk I/O scheduler: when a disk is full of requests, a freed slot wakes the waiting reader with the highest priority, equals in order of arrival, and one that has watched four grants before any other | gated | `smoke-blkslot` I0 to I2 | #244, DDR-1219 P2; acts only when all 8 request slots of a disk are taken, and a new request can still take the slot before the woken reader does; NVMe and AHCI have no waiting list |
+| Boot leaves other people's disks alone | gated | `smoke-ownerdisk`, `smoke-dmount` | #242, DDR-1224: without the test-disk marker, disks PRADYOS did not install to are not mounted or written, and the root is a RAM disk (a launcher that passes the marker as `1` lets the boot self-tests write); #241, DDR-1223: the boot's ext4 mount and `/persist` reuse a disk's live mount (a plain `vfs_mount` still makes a new context). AHCI disks and an installed disk beside others are not gated |
+| ext4 read / write (journaled) | partial | `smoke-fs-ext4` (read), `smoke-fs-ext4w` (write) | Read and write Linux disks; DDR-1218 §12.4 is open, BIGALLOC volumes stay read-only |
 | virtio-blk multi-queue, MSI-X, integrity | gated | `smoke-blkmq`, `smoke-blk-integrity`, `smoke-msixap` | Disk I/O |
+| virtio-blk: a timed-out request keeps its memory with the device (per-slot bounce buffers; a timed-out slot is held until its late completion) (DDR-1208) | gated (emulated-verified; not verified on real hardware) | `smoke-vblklate` Q, B | A caller may free its buffer after `-EIO`; a late completion cannot write into reused memory |
 | AHCI, NVMe (poll mode) | gated | `smoke-ahci`, `smoke-nvme` | Real SATA / NVMe disks; NVMe completion IRQ deferred |
 | Partitions (MBR) | gated | `smoke-part` | Installed-disk layout |
 
@@ -96,7 +121,11 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | musl libc programs | gated | `smoke-user`, `smoke-smpuser` | Ported C programs |
 | init + service manager | gated | `smoke-init` | Start/supervise services |
 | PRISM shell (pipes, redirection, quoting, erase, jobs, `wait`, `source`, `audit`) | gated | `smoke-shell` | Interactive shell |
-| Dynamic linking | not started | none | — |
+| User-space ASLR: stack top, mmap base and `ET_DYN` image base drawn per exec (DDR-1189 A1 and A2, C1.6 P1 #154, P2 #156) | gated (emulated-verified; not verified on real hardware) | `smoke-dynlink` A, B, C2 | 16 bits for the stack top and 18 each for the mmap base and the PIE base (DDR-1189 L3), fewer than Linux. `ET_EXEC` images stay at their link addresses. The gate runs with virtio-rng; without a hardware source the TSC path runs, which is weak and not called secure |
+| Static PIE: `ET_DYN` without `PT_INTERP`, `R_X86_64_RELATIVE` applied by the loader after a writable-target check, `AT_PHDR`/`AT_ENTRY` for `ET_DYN` (DDR-1189 A2, C1.6 P2, #156) | gated (emulated-verified; not verified on real hardware) | `smoke-dynlink` C1–C5 | `PT_GNU_RELRO` is not enforced; a musl `rcrt1` static PIE is untested; the entry check, the shared-page rule and the other P2-2 refusals are not gated |
+| Kernel half of dynamic linking: `PT_INTERP` loaded by the kernel (`AT_BASE`, no kernel relocation), L1 W^X across time in `mmap`/`mprotect`, `MAP_FIXED` over the caller's own private areas (DDR-1189 A3, C1.6 P3a, #158); the write history per page (`PTE_SW_EVERW`) and `x_ok` from a whole-area replacement (DDR-1189 A4, #162) | gated (emulated-verified; not verified on real hardware) | `smoke-dynlink` F0–F6, M0–M7, D0a–D0c, D0r, F7, F8a–F8c, M8, M8p, M8r, M8w, M8n | Only a freestanding test interpreter (`/LIB/LDTEST.SO`) is exercised; musl `ld.so` is P3b. `x_ok` stays per area: a partial read-only replacement does not set it. An interpreter path that is relative or unterminated, a non-`ET_DYN` interpreter, a second `PT_INTERP` and an `ET_EXEC` with `PT_INTERP` ending above `USER_PIE_TOP` (an `ET_EXEC` without one may end at `USER_IMAGE_TOP`) are refused but not gated |
+| Shared libraries: musl's own `ld.so`/`libc.so` loads a dynamically linked program and its `DT_NEEDED` libraries; a `DT_TEXTREL` library is refused (DDR-1189 A5, C1.6 P3b, #166) | gated (emulated-verified; not verified on real hardware) | `smoke-dynlink` arms D, E, G, F9 | [45450942178](https://github.com/prady4the4bady/Prady4OS/actions/runs/45450942178) |
+| Shared text pages: one kernel cache of immutable frames per file, shared by the interpreter mapping, `mmap` and `MAP_FIXED` replacement under the A3 `x_ok` condition (DDR-1189 A6 and A6.8, C1.6 P4, #216) | gated (emulated-verified; not verified on real hardware) | `smoke-dynlink` arms H1–H5 | [50446382843](https://github.com/prady4the4bady/Prady4OS/actions/runs/50446382843) |
 
 ## Desktop (compositor)
 
@@ -121,7 +150,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Agent executes its approved write (reads it back) | gated | `smoke-aether` | Agent does the work it was approved for |
 | Audit chain, tamper detection, cursor drain | gated | `smoke-auditchain`, `smoke-auditchain-tamper`, `smoke-shell` (audit) | Tamper-evident record |
 | Signed audit head (ML-DSA-44, per-install key) | gated | `smoke-ledger`, `smoke-install` | Off-box verification |
-| Durable on-disk audit log | not started | none | Blocked on the SFS large-file ceiling |
+| Durable on-disk audit log | not started | none | DDR-1221 on branch `c23-auditlog-p1`, not merged |
 | Signed goals (AGS, Ed25519) | gated | `smoke-ags` | Goal integrity |
 | Capabilities incl. CAP_OCR/SCENE/NET_BROWSE at submission | gated | `smoke-domcap`, `smoke-invariants` | Least privilege |
 | Egress allowlist, privacy mode (connect + I/O), egress audit | gated | `smoke-netallow`, `smoke-capnet`, `smoke-privacy-netfilter`, `smoke-egress-audit`, `smoke-sovereign-egress` | Agents reach only approved hosts |
@@ -149,4 +178,5 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 
 aarch64 / riscv64 beyond boot, Apple Silicon, quantum, Rust rewrites, cloud
 bridge activation, CMake/Makefile hybrid, SFS on-disk free tree, NVMe completion
-IRQ, KASLR.
+IRQ. (KASLR left this list when the operator put it in scope as C1.7; it is gated
+since #170, DDR-1179.)

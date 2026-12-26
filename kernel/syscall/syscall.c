@@ -16,15 +16,19 @@
 #include "pipe.h"      /* SYS_PIPE / SYS_DUP2 handlers (PROC-A) */
 #include "epoll.h"     /* SYS_EPOLL_* handlers (PROC-B) */
 #include "signal.h"    /* SYS_SIGACTION / _KILL / _SIGRETURN (PROC-C) */
+#include "futex.h"     /* SYS_FUTEX (DDR-1181 A1) */
 #include "sys_io_uring.h" /* SYS_IO_URING_* handlers (PROC-E) */
 #include "aether.h"       /* AETHER syscalls + per-agent rate limit (Layer 6) */
 #include "percpu.h"       /* DDR-SMP-3a: %gs:0 probe from syscall context */
+#include "swap.h"         /* DDR-1190 A4.10: swap_wset_repay */
 
 void sys_aether_register(void);   /* kernel/syscall/sys_aether.c */
 void sys_socket_register(void);   /* kernel/syscall/sys_socket.c (ADR-027) */
 void sys_disk_register(void);     /* kernel/syscall/sys_disk.c (DDR-1143) */
 void sys_install_register(void);  /* kernel/install/install.c (DDR-1143) */
 void sys_ledger_register(void);   /* kernel/syscall/sys_ledger.c (DDR-1150) */
+void sys_thread_register(void);   /* kernel/syscall/sys_thread.c (DDR-1181) */
+void swap_register(void);         /* kernel/mm/swap.c (DDR-1190 A1.12) */
 void sys_fb_register(void);       /* kernel/syscall/sys_fb.c (DDR-702) */
 void sys_input_register(void);    /* kernel/syscall/sys_input.c (DDR-703) */
 void sys_surface_register(void);  /* kernel/syscall/sys_surface.c (DDR-706) */
@@ -37,12 +41,15 @@ void sys_rewrite_register(void);  /* kernel/syscall/sys_rewrite.c (DDR-842) */
 void sys_experiment_register(void); /* kernel/syscall/sys_experiment.c (DDR-1034) */
 void sys_audit_register(void);    /* kernel/syscall/sys_audit.c (DDR-842) */
 
-#define MAX_SYSCALLS 128  /* NSI-v2 table size (ADR-022). Raised 80->128 in the
+#define MAX_SYSCALLS 192  /* NSI-v2 table size (ADR-022). Raised 80->128 in the
                            * DDR-823 audit: NSI 77-87 are already sequenced and
                            * 80+ would have registered into the void. 128 is
                            * headroom, not a prediction — syscall_register()
                            * now panics rather than dropping silently, so the
-                           * next overflow announces itself at boot. */
+                           * next overflow announces itself at boot.
+                           * DDR-1190 A3.12: 128 -> 192, for NSI 128
+                           * (SYS_PCACHE_PROBE); the panic above fired at boot.
+                           * NSI 129 (SYS_MEM_SOFTLIMIT, A4.4) fits too. */
 
 static syscall_fn table[MAX_SYSCALLS];
 /* syscall_kstack_top moved into the percpu area at [gs:16] (DDR-SMP-3b); the
@@ -140,6 +147,10 @@ long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
     if (num < 0 || num >= MAX_SYSCALLS || !table[num])
         return -ENOSYS;
     gs_discipline_check(num);                    /* DDR-1010: before any deref */
+    /* DDR-1212: fork's copy of the entry registers, taken here while IF is
+     * still clear (SFMASK) and before anything below can wait. */
+    if (num == SYS_FORK && current_thread)
+        sched_fork_snap_take(current_thread);
     /* AETHER rate limit (ADR-026 D7): agent processes get 60 syscalls / 1 s; an
      * over-budget agent is cleanly killed here and never reaches the handler.
      * Non-agents (init, PRISM, kernel) are exempt, so existing gates are intact.
@@ -167,6 +178,7 @@ long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
      * in a loop because a spurious wake must not resume a frozen agent. */
     while (current_thread && current_thread->checkpointed)
         sched_block();
+    swap_wset_repay();                           /* DDR-1190 A4.10 */
     return table[num](a1, a2, a3, a4, a5, a6);
 }
 
@@ -202,7 +214,7 @@ static long sys_getpid(long a1, long a2, long a3, long a4, long a5, long a6) {
         else
             kputs("[percpu] current FAIL (syscall ctx)\r\n");
     }
-    return (long)current_thread->pid;
+    return (long)current_thread->tgid;   /* DDR-1181 P1c: the process id */
 }
 
 static long sys_yield(long a1, long a2, long a3, long a4, long a5, long a6) {
@@ -254,6 +266,9 @@ void syscall_init(void) {
     sys_mmap_register();                  /* SYS_MMAP / SYS_MUNMAP (slice 6) */
     sys_exec_register();                  /* SYS_EXECVE (slice 7) */
     sys_fork_register();                  /* SYS_FORK (slice 8) */
+    sys_thread_register();                /* SYS_THREAD_CREATE/EXIT (DDR-1181) */
+    swap_register();                      /* SYS_SWAP_PROBE (DDR-1190 A1.12) */
+    futex_register();                     /* SYS_FUTEX (DDR-1181 A1) */
     sys_wait_register();                  /* SYS_WAIT4 (slice 9) */
     pipe_register();                      /* SYS_PIPE / SYS_DUP2 (PROC-A) */
     epoll_register();                     /* SYS_EPOLL_* (PROC-B) */

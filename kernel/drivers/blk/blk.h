@@ -17,6 +17,10 @@ struct blk_device {
      * is reported by blk_flush() as -ENOSYS, never as success, so a driver
      * that has a cache but forgot the op cannot look flushed. */
     int (*flush)(struct blk_device *bd);
+    /* DDR-1219 §3.1: tell the device [lba, lba + count) holds no data. Optional
+     * and advisory; NULL (every driver is static, so zeroed) means no discard,
+     * which blk_discard() reports as -ENOSYS. */
+    long (*discard)(struct blk_device *bd, uint64_t lba, uint32_t count);  /* sectors sent | -errno (§3.7) */
     void *drv;                 /* driver-private */
 };
 
@@ -27,6 +31,7 @@ struct blk_device *blk_get(unsigned i);
 int blk_read(unsigned dev, uint64_t lba, void *buf, uint32_t count);
 int blk_write(unsigned dev, uint64_t lba, const void *buf, uint32_t count);
 int blk_flush(unsigned dev);               /* -ENOSYS if the op is absent */
+long blk_discard(unsigned dev, uint64_t lba, uint32_t count);  /* DDR-1219 */
 
 /* DDR-1143 §4.1 — partitions (blk_part.c). */
 struct mbr_part {

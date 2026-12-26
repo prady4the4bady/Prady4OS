@@ -41,11 +41,20 @@ expect="${4:-}"
 # stale-target behaviour DDR-1036 exists to prevent. Left as-is rather than made
 # fatal: other gates may depend on the fall-through, and changing it days from a
 # release is a wider blast radius than this DDR is taking. Recorded, not fixed.
+#
+# DDR-1036 §10.1: READY_FAIL_CLOSED=1 is the opt-in exception. On expiry the
+# injector does NOT click; it says so and exits 1. Only callers that set it are
+# affected; every other gate keeps the fall-through above.
 ready_iters=$(( ${READY_TIMEOUT_S:-60} * 10 ))
+ready=0
 for _ in $(seq 1 "$ready_iters"); do
-    grep -q "$sentinel" "$log" 2>/dev/null && break
+    grep -q "$sentinel" "$log" 2>/dev/null && { ready=1; break; }
     sleep 0.1
 done
+if [ "$ready" = 0 ] && [ "${READY_FAIL_CLOSED:-0}" = 1 ]; then
+    echo "[inject] '$sentinel' not seen in ${READY_TIMEOUT_S:-60} s; READY_FAIL_CLOSED, no click"
+    exit 1
+fi
 
 SOCK="$sock" LOGFILE="$log" EXPECT="$expect" \
 GEOM_TITLE="${GEOM_TITLE:-}" GEOM_FIELD="${GEOM_FIELD:-close}" \

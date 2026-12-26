@@ -437,6 +437,12 @@ that `sfs_freelist_save` writes its block on both paths.
 | AHCI self-test | `rc=0` | `[ahci] flush rc=0` (smoke-ahci; `flush FAIL` forbidden) |
 | NVMe self-test | OK | `PRADYOS_NVME_FLUSH_OK` (smoke-nvme; `…_FAIL` forbidden) |
 
+**Later change (DDR-1213 P2a.4).** The transaction pin is now `LFJFSF`. Since
+DDR-1213 P2a the journal record names the free-list block, so the list is
+saved and flushed before the record. A write is also labelled `L` when its
+block starts with the list magic, because the list alternates between two
+blocks.
+
 **Mutants.** Each changes one thing, is built to its own recorded hash, and is
 run on `smoke-part`. The revert returns `df4d7d6d472f4fe7` bit-for-bit, verified
 by rebuild.

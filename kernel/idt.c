@@ -7,6 +7,7 @@
  * kernel panic — it prints the component, the fault, a full register dump, CR2
  * for page faults, and a frame-pointer backtrace, then halts cleanly.
  */
+#include "kreloc.h"     /* DDR-1179 A2: kaslr_unslide for printed RIPs */
 #include "console.h"
 #include "io.h"
 #include "irq.h"
@@ -14,7 +15,9 @@
 #include "vdso_page.h"
 #include "vmm_cow.h"
 #include "vmm.h"          /* ADR-038: vmm_stack_fault + USER_STACK_* range */
+#include "swap.h"         /* DDR-1190: the swap-in fault */
 #include "uaccess.h"    /* copyin — dump the bytes actually executing at a fault */
+#include "mm.h"         /* DDR-1181 §3.3: mm_lock in the fault resolvers */
 #include "regs.h"
 #include "signal.h"
 #include "ps2kbd.h"
@@ -229,7 +232,7 @@ static void ap_freeze_probe(void) {
         uint64_t fl = console_line_lock();
         kputs("[apfreeze] cpu=");   kputdec(i);
         kputs(" ticks=");           kputdec(pc->ticks);
-        kputs(" rip=");             kputhex(pc->d_rip);
+        kputs(" rip=");             kputhex(kaslr_unslide(pc->d_rip));   /* DDR-1179 A2 */
         kputs(" cs=");              kputhex(pc->d_cs);
         kputs(" rflags=");          kputhex(pc->d_rflags);
         kputs(" if=");              kputdec((pc->d_rflags >> 9) & 1u);
@@ -247,7 +250,7 @@ static void ap_freeze_probe(void) {
         kputs(" bt=");
         for (unsigned k = 0; k < pc->d_btn; k++) {
             if (k) kputs(",");
-            kputhex(pc->d_bt[k]);
+            kputhex(kaslr_unslide(pc->d_bt[k]));   /* DDR-1179 A4.4: link-time, like rip= */
         }
         /* DDR-1123: WHO ELSE IS FROZEN. This line is a LATCH, not a census --
          * s_victim below pins the FIRST frozen CPU and `continue`s every later
@@ -372,6 +375,7 @@ static void timer_tick(struct regs *r) {
         vdso_data->seq++;              /* odd = write in progress */
         vdso_data->wall_time_ns += 10000000ull;   /* 10 ms per tick @100 Hz */
         vdso_data->seq++;              /* even = write complete  */
+        vdso_time_update();            /* DDR-1188 K7: TSC clock rebase */
     }
     sched_tick();
     /* DDR-1167 §4: BSP-only by construction (timer_tick runs on the BSP), the
@@ -472,7 +476,7 @@ static void timer_tick(struct regs *r) {
               kputs(" panic_stage="); kputdec(g_panic_stage);
               kputs(" loser_cpu=");   kputdec(g_panic_loser_cpu);
               kputs(" loser_vec=");   kputdec(g_panic_loser_vec);
-              kputs(" loser_rip=");   kputhex(g_panic_loser_rip); } } }
+              kputs(" loser_rip=");   kputhex(kaslr_unslide(g_panic_loser_rip)); } } }
         /* DDR-890: how much did switch_wait_offcpu_sched spin in this window?
          * spins is the total across CPUs; max/cpu name the busiest one. This is
          * the data that decides whether the DDR-887 preemption-suppression
@@ -640,6 +644,7 @@ static void timer_tick(struct regs *r) {
  * See kernel/fault_expect.h for why every limit here is deliberate. All state
  * is static, hence BSS, hence zero — no initialiser is owed anywhere. */
 static volatile uint64_t g_fe_lo, g_fe_hi, g_fe_resume;
+static volatile uint64_t g_fe_rip;     /* DDR-1179 A3: where the expected fault hit */
 static volatile uint32_t g_fe_armed, g_fe_hit, g_fe_vec, g_fe_err;
 
 unsigned smp_online(void);      /* kernel/apic/smp.c */
@@ -670,6 +675,10 @@ int fault_expect_arm(uint64_t lo, uint64_t hi, uint64_t resume) {
     return 1;
 }
 
+uint64_t fault_expect_rip(void) {
+    return g_fe_rip;
+}
+
 int fault_expect_taken(uint32_t *vec_out, uint32_t *err_out) {
     __atomic_store_n(&g_fe_armed, 0, __ATOMIC_SEQ_CST);
     if (vec_out) *vec_out = g_fe_vec;
@@ -688,10 +697,65 @@ static int fault_expect_consume(struct regs *r) {
         return 0;
     g_fe_vec = (uint32_t)r->vector;
     g_fe_err = (uint32_t)r->err_code;
+    g_fe_rip = r->rip;
     g_fe_hit = 1;
     __atomic_store_n(&g_fe_armed, 0, __ATOMIC_SEQ_CST);  /* one shot */
     r->rip = g_fe_resume;
     return 1;
+}
+
+
+/* DDR-1210: the user-trap report's buffer and appenders. The formats match
+ * kputs, kputdec and kputhex ("0x" + 16 upper-case hex digits) byte for byte;
+ * the report is then written by one kwrite. */
+struct trap_line {
+    char     b[512];
+    unsigned n;
+};
+
+static void tl_c(struct trap_line *t, char c) {
+    if (t->n < sizeof t->b)
+        t->b[t->n++] = c;
+}
+
+static void tl_s(struct trap_line *t, const char *s) {
+    if (!s)
+        s = "(null)";
+    while (*s)
+        tl_c(t, *s++);
+}
+
+static void tl_d(struct trap_line *t, uint64_t v) {
+    char d[20];
+    int i = 0;
+    if (v == 0) {
+        tl_c(t, '0');
+        return;
+    }
+    while (v) {
+        d[i++] = (char)('0' + (v % 10));
+        v /= 10;
+    }
+    while (i)
+        tl_c(t, d[--i]);
+}
+
+static void tl_x(struct trap_line *t, uint64_t v) {
+    static const char digits[] = "0123456789ABCDEF";
+    tl_c(t, '0');
+    tl_c(t, 'x');
+    for (int shift = 60; shift >= 0; shift -= 4)
+        tl_c(t, digits[(v >> shift) & 0xF]);
+}
+
+/* "HH " per byte, as the old per-byte kputc loop printed. */
+static void tl_bytes(struct trap_line *t, const unsigned char *p, unsigned n) {
+    static const char hexd[] = "0123456789ABCDEF";
+    for (unsigned i = 0; i < n; i++) {
+        tl_c(t, hexd[(p[i] >> 4) & 0xF]);
+        tl_c(t, hexd[p[i] & 0xF]);
+        tl_c(t, ' ');
+    }
 }
 
 void isr_dispatch(struct regs *r) {
@@ -774,6 +838,17 @@ void isr_dispatch(struct regs *r) {
      * threads run on APs, cap-4.) */
     if (r->vector == LAPIC_TIMER_VECTOR) {
         lapic_eoi();                           /* EOI first: sched_tick may switch away */
+        {
+            struct percpu *tp = this_cpu();    /* DDR-1188 A7 T7: arm L counts these */
+            if (tp)
+                __atomic_fetch_add(&tp->tirq, 1, __ATOMIC_RELAXED);
+        }
+        int hr = hrt_irq();
+        if (hr != HRT_TICK) {                  /* DDR-1188 A3: an early one-shot is */
+            if (hr == HRT_WOKE)                /* not a tick: no tick work at all.  */
+                sched_oneshot_preempt();       /* A11: but its sleeper runs now     */
+            return;
+        }
         struct percpu *pc = this_cpu();
         if (pc && !pc->is_bsp) {
             sched_tick();                      /* AP: preemption only (no global tick) */
@@ -818,6 +893,18 @@ void isr_dispatch(struct regs *r) {
     if (r->vector < 32 && fault_expect_consume(r))
         return;
 
+    /* DDR-1181 §3.7: a ring-0 #PF on the user-copy instruction is a range a
+     * sibling thread unmapped or write-protected after copyin/copyout checked
+     * it. Resume at the fixup, which returns -EFAULT to the copy's caller.
+     * Only that one instruction is covered; every other ring-0 fault still
+     * reaches the panic path below. */
+    if (r->vector == 14 && (r->cs & 3) == 0 &&
+        r->rip >= (uint64_t)(uintptr_t)uaccess_copy_insn &&
+        r->rip <  (uint64_t)(uintptr_t)uaccess_copy_insn_end) {
+        r->rip = (uint64_t)(uintptr_t)uaccess_copy_fault;
+        return;
+    }
+
     const char *name = (r->vector < 32) ? exc_name[r->vector] : "unknown";
 
     /* Fault originating in ring 3 (CPL in the saved CS == 3): a user program
@@ -831,9 +918,25 @@ void isr_dispatch(struct regs *r) {
     /* IMP-D: a ring-3 write to a present read-only page (error 0x7) on a COW page
      * is resolved by copy-on-write — resume the instruction. Non-COW pages return
      * -1 and fall through to the kill path, preserving W^X enforcement. */
-    if (r->vector == 14 && (r->cs & 3) == 3 && (r->err_code & 0x7) == 0x7 &&
-        current_thread && vmm_cow_fault(current_thread->cr3, read_cr2()) == 0)
-        return;
+    /* DDR-1181 §3.3: both fault resolvers below change the address space, so
+     * they run under the mm lock. A ring-3 fault holds no kernel lock, so it
+     * may sleep on it; CR2 is read BEFORE the lock, because a sleep lets other
+     * faults on this CPU overwrite it. */
+    /* DDR-1190 A1.12 point 13: CR2 is read ONCE, here, before any resolver
+     * below can sleep on the mm lock; every resolver and the trap report use
+     * this value. A sleep lets another fault on this CPU overwrite CR2. */
+    uint64_t pf_cr2 = (r->vector == 14) ? read_cr2() : 0;
+    /* DDR-1228 D4: 0xF, not 0x7. A reserved bit in the entry (bit 3) is not a
+     * write to a read-only page, and trying that store again would loop. */
+    if (r->vector == 14 && (r->cs & 3) == 3 && (r->err_code & 0xF) == 0x7 &&
+        current_thread) {
+        uint64_t cr2 = pf_cr2;
+        mm_lock(current_thread);
+        int cow = vmm_cow_fault(current_thread->cr3, cr2);
+        mm_unlock(current_thread);
+        if (cow == 0)
+            return;
+    }
 
     /* ADR-038: a ring-3 NOT-PRESENT fault (err bit0 == 0) inside the user stack
      * range grows the stack by one zeroed page. Note the COW arm above requires
@@ -842,9 +945,34 @@ void isr_dispatch(struct regs *r) {
      * and OOM both return -1 and fall through to the kill path below, so the
      * guard stays a guard and an allocation failure kills one thread rather
      * than panicking (S2). */
+    /* DDR-1190 A1.5, A1.12 point 7: a not-present fault on a swap entry
+     * brings the page back. A tag or slot failure, or no frame, ends the
+     * process here (the call SIGKILL's delivery makes): returning would only
+     * re-fault on the same entry. */
+    /* ADR-038 + DDR-1190: one hold of the mm lock for every not-present
+     * resolver. Point 13: a leaf another thread made present while this one
+     * waited for the lock (a concurrent swap-in) is retried, not killed. */
     if (r->vector == 14 && (r->cs & 3) == 3 && !(r->err_code & 0x1) &&
-        current_thread && vmm_stack_fault(current_thread->cr3, read_cr2()) == 0)
-        return;
+        current_thread) {
+        uint64_t cr2 = pf_cr2;
+        struct mm *fmm = current_thread->mm;
+        mm_lock(current_thread);
+        int sw = fmm ? swap_in_locked(fmm, cr2) : 0;
+        if (sw == 0 && fmm) {
+            uint64_t pte = vmm_resolve_pte(current_thread->cr3, cr2);
+            if ((pte & VMM_PRESENT) && (pte & VMM_USER))
+                sw = 1;                         /* resolved by another thread */
+        }
+        int grown = -1;
+        if (sw == 0)
+            grown = fmm ?                       /* DDR-1189 A1 P1-3: its own stack */
+                vmm_stack_fault(current_thread->cr3, cr2, fmm->stack_top) : -1;
+        mm_unlock(current_thread);
+        if (sw > 0 || grown == 0)
+            return;
+        if (sw < 0)
+            sched_exit(-1);                     /* never returns */
+    }
 
     if (r->vector < 32 && (r->cs & 3) == 3) {
         /* DDR-963 §5: try, never block. This runs in EXCEPTION context, and a
@@ -852,62 +980,68 @@ void isr_dispatch(struct regs *r) {
          * deadlock a blocking acquire — turning a diagnosable trap into a hang,
          * which is strictly worse than the splice being fixed. On a failed
          * acquire we print anyway and accept the spliced line. */
+        /* DDR-1190 A1.12 point 12: the user bytes are read BEFORE the line
+         * lock. A plain copyin may take the mm lock and sleep (to swap a page
+         * in), which is never allowed under a spinlock. A ring-3 fault holds no
+         * kernel lock, so sleeping here is fine (the COW branch above does). */
+        unsigned char ib[16], pb[16];
+        int ib_ok = copyin(ib, (const void __user *)(uintptr_t)r->rip, sizeof ib) ==
+                    (ssize_t)sizeof ib;
+        uint64_t pbase = r->rip & ~0xFFFull;
+        int pb_ok = copyin(pb, (const void __user *)(uintptr_t)pbase, sizeof pb) ==
+                    (ssize_t)sizeof pb;
         uint64_t trfl = 0;
         int trheld = console_line_trylock(&trfl);
-        kputs("[trap] user ");
-        kputs(name);
-        kputs(" pid=");
-        kputdec(current_thread ? current_thread->pid : 0);
+        /* DDR-1210: the whole report is assembled here and written by ONE
+         * kwrite, which holds g_console_lock for the buffer. It used to be
+         * written in pieces, the hex dumps with bare kputc (which takes no
+         * lock), so a fault reported on one CPU spliced its bytes into another
+         * CPU's locked kline: `[user] EL 0F l0 8oaded0 0 (embedded);0 0 n0 et
+         * hammer spawned=2/2` failed smoke-nethammer (CI run 45011208867).
+         * The bytes are unchanged. Every field is bounded, so 512 cannot
+         * overflow (the report is about 300 bytes). */
+        struct trap_line tl;
+        tl.n = 0;
+        tl_s(&tl, "[trap] user ");
+        tl_s(&tl, name);
+        tl_s(&tl, " pid=");
+        tl_d(&tl, current_thread ? current_thread->pid : 0);
         /* Every probe ELF is linked at the same base, so a faulting rip alone does
          * NOT identify which binary faulted — four probes share entry 0x...b0.
          * Print the thread name elf_load already assigned, or three sessions get
          * spent disassembling the wrong ELF. */
-        kputs(" name=");
-        kputs(current_thread ? current_thread->name : "?");
-        kputs(" rip=");
-        kputhex(r->rip);
-        kputs(" err=");                  /* #GP's selector is as diagnostic as #PF's flags */
-        kputhex(r->err_code);
+        tl_s(&tl, " name=");
+        tl_s(&tl, current_thread ? current_thread->name : "?");
+        tl_s(&tl, " rip=");
+        tl_x(&tl, r->rip);
+        tl_s(&tl, " err=");              /* #GP's selector is as diagnostic as #PF's flags */
+        tl_x(&tl, r->err_code);
         if (r->vector == 14) {
-            kputs(" cr2=");
-            kputhex(read_cr2());
+            tl_s(&tl, " cr2=");
+            tl_x(&tl, pf_cr2);                  /* DDR-1190 A1.12 point 13 */
         }
         /* The bytes actually executing. A fault on an instruction that provably
          * cannot fault (e.g. #GP on `and $-16,%rsp`) means the loaded text is not
          * the linked text — this line is what distinguishes the two, and nothing
          * else in the log can. Read through the faulting thread's own mapping. */
         {
-            unsigned char ib[16];
-            if (copyin(ib, (const void __user *)(uintptr_t)r->rip, sizeof ib) ==
-                (ssize_t)sizeof ib) {
-                static const char hexd[] = "0123456789ABCDEF";
-                kputs(" bytes@rip=");
-                for (unsigned i = 0; i < sizeof ib; i++) {
-                    kputc(hexd[(ib[i] >> 4) & 0xF]);
-                    kputc(hexd[ib[i] & 0xF]);
-                    kputc(' ');
-                }
+            if (ib_ok) {
+                tl_s(&tl, " bytes@rip=");
+                tl_bytes(&tl, ib, sizeof ib);
             } else {
-                kputs(" bytes@rip=<unreadable>");
+                tl_s(&tl, " bytes@rip=<unreadable>");
             }
             /* Also dump the start of the containing page. If the text has been
              * overwritten by a data pattern, where index 0 of that pattern lands
              * tells us whether the writer was page-aligned (a reused frame) or
              * offset (a stray copy), and those have different root causes. */
-            unsigned char pb[16];
-            uint64_t base = r->rip & ~0xFFFull;
-            if (copyin(pb, (const void __user *)(uintptr_t)base, sizeof pb) ==
-                (ssize_t)sizeof pb) {
-                static const char hexd2[] = "0123456789ABCDEF";
-                kputs(" page+0=");
-                for (unsigned i = 0; i < sizeof pb; i++) {
-                    kputc(hexd2[(pb[i] >> 4) & 0xF]);
-                    kputc(hexd2[pb[i] & 0xF]);
-                    kputc(' ');
-                }
+            if (pb_ok) {
+                tl_s(&tl, " page+0=");
+                tl_bytes(&tl, pb, sizeof pb);
             }
         }
-        kputs(" — killing process\r\n");
+        tl_s(&tl, " — killing process\r\n");
+        kwrite(tl.b, tl.n);
         /* Release BEFORE sched_exit: it never returns, so an unlock placed
          * after it would strand the lock held forever and hang every later
          * printer on every CPU. */
@@ -917,7 +1051,7 @@ void isr_dispatch(struct regs *r) {
 
     if (r->vector == 3) {                /* recoverable self-test */
         kputs("[#BP] breakpoint at RIP=");
-        kputhex(r->rip);
+        kputhex(kaslr_unslide(r->rip));   /* DDR-1179 A4.4: link-time */
         kputs(" — IDT works, resuming\r\n");
         return;
     }
@@ -1023,7 +1157,7 @@ void isr_dispatch(struct regs *r) {
     }
 
     g_panic_stage = 3;                      /* exception identified */
-    dump_line("RIP=", r->rip);
+    dump_line("RIP=", kaslr_unslide(r->rip));   /* DDR-1179 A2: link-time, for sym_at.sh */
     dump_line("CS =", r->cs);
     dump_line("RFLAGS=", r->rflags);
     dump_line("RSP=", r->rsp);
@@ -1088,7 +1222,7 @@ void isr_dispatch(struct regs *r) {
             }
             const uint64_t *f = (const uint64_t *)(uintptr_t)fp;
             kputs("  ");
-            kputhex(f[1]);              /* saved return address */
+            kputhex(kaslr_unslide(f[1]));   /* saved return address, link-time */
             kputs("\r\n");
             printed++;
             uint64_t nfp = f[0];

@@ -183,8 +183,15 @@ echo "[smoke] booting $IMG (timeout ${TIMEOUT_S}s, sentinel: '$SENTINEL')..."
 # Optional FAT32 data disk (disk1) for the VFS self-test, and a blank disk
 # (disk2) the kernel formats+mounts as SFS — each attached only if present.
 FATDISK=()
-if [ -f build/fat.img ]; then
-    FATDISK=(-drive if=none,format=raw,file=build/fat.img,id=disk1
+# DDR-1223: QEMU_FAT_IMG names another image for this slot (smoke-dmount's blank
+# one), as QEMU_EXT4_IMG does below. Unset, the slot is build/fat.img as before.
+FAT_IMG_PATH="${QEMU_FAT_IMG:-build/fat.img}"
+if [ -n "${QEMU_FAT_IMG:-}" ] && [ ! -f "$FAT_IMG_PATH" ]; then
+    echo "[smoke] FAIL — QEMU_FAT_IMG=$FAT_IMG_PATH does not exist."
+    exit 1
+fi
+if [ -f "$FAT_IMG_PATH" ]; then
+    FATDISK=(-drive if=none,format=raw,file="${FAT_IMG_PATH//,/,,}",id=disk1
              -device virtio-blk-pci,drive=disk1)
 fi
 SFSDISK=()
@@ -196,8 +203,16 @@ EXT4DISK=()
 # QEMU_NO_EXT4 suppresses the ext4 disk even if build/ext4.img exists — the
 # virtio-blk driver caps at VBLK_MAX=4 instances, so a gate that needs its own
 # extra disk (smoke-sfs-persist's mkfs image) drops ext4 to stay within the cap.
-if [ -f build/ext4.img ] && [ -z "${QEMU_NO_EXT4:-}" ]; then
-    EXT4DISK=(-drive if=none,format=raw,file=build/ext4.img,id=disk3
+# DDR-1218 §3.1: QEMU_EXT4_IMG names another image for the ext4 slot (the
+# writable build/ext4w.img of smoke-fs-ext4w). Unset, the slot is
+# build/ext4.img as before; a named image that does not exist is an error.
+EXT4_IMG_PATH="${QEMU_EXT4_IMG:-build/ext4.img}"
+if [ -n "${QEMU_EXT4_IMG:-}" ] && [ ! -f "$EXT4_IMG_PATH" ]; then
+    echo "[smoke] FAIL — QEMU_EXT4_IMG=$EXT4_IMG_PATH does not exist."
+    exit 1
+fi
+if [ -f "$EXT4_IMG_PATH" ] && [ -z "${QEMU_NO_EXT4:-}" ]; then
+    EXT4DISK=(-drive if=none,format=raw,file="${EXT4_IMG_PATH//,/,,}",id=disk3
               -device virtio-blk-pci,drive=disk3)
 fi
 
@@ -300,9 +315,23 @@ fi
 # highest blk index) only when QEMU_SFS2 is set. The smoke-sfs-persist gate uses
 # it to prove the kernel reads a file the host mkfs.sfs wrote; every other gate
 # omits it.
+# DDR-1219 §3.3: QEMU_SFS2_IMG names another image for this slot (smoke-trim's
+# build/trim_sfs.img), as QEMU_EXT4_IMG does for ext4; a named image that does
+# not exist is an error. QEMU_SFS2_DISCARD=1 adds discard=unmap to this drive
+# only, so the guest's discards reach the host file. Unset, both leave the
+# slot exactly as before.
+SFS2_IMG_PATH="${QEMU_SFS2_IMG:-build/mkfs_sfs.img}"
+if [ -n "${QEMU_SFS2_IMG:-}" ] && [ ! -f "$SFS2_IMG_PATH" ]; then
+    echo "[smoke] FAIL — QEMU_SFS2_IMG=$SFS2_IMG_PATH does not exist."
+    exit 1
+fi
+SFS2_DISCARD=""
+if [ -n "${QEMU_SFS2_DISCARD:-}" ]; then
+    SFS2_DISCARD=",discard=unmap"
+fi
 SFS2DISK=()
-if [ -n "${QEMU_SFS2:-}" ] && [ -f build/mkfs_sfs.img ]; then
-    SFS2DISK=(-drive if=none,format=raw,file=build/mkfs_sfs.img,id=sfs2
+if [ -n "${QEMU_SFS2:-}" ] && [ -f "$SFS2_IMG_PATH" ]; then
+    SFS2DISK=(-drive if=none,format=raw,file="${SFS2_IMG_PATH//,/,,}",id=sfs2${SFS2_DISCARD}
               -device virtio-blk-pci,drive=sfs2)
 fi
 # Optional host-provisioned SFS ROOT disk (DDR-770) — a mkfs.sfs image carrying a
@@ -320,6 +349,14 @@ fi
 if [ -n "${QEMU_BLKSCRATCH:-}" ] && [ -f build/blkslot.img ]; then
     SFS2DISK=(-drive if=none,format=raw,file=build/blkslot.img,id=blkscr
               -device virtio-blk-pci,drive=blkscr)
+fi
+
+# DDR-1190 A2.7: the swap disk, attached LAST when QEMU_SWAPDISK is set. Its MBR
+# has one type-0x82 entry (tools/ci/mkswapimg.py); nothing is mounted from it,
+# and the kernel reads it only when the mem probe asks for SWAPON (A2.5).
+if [ -n "${QEMU_SWAPDISK:-}" ] && [ -f build/swap.img ]; then
+    SFS2DISK=(-drive if=none,format=raw,file=build/swap.img,id=swapd
+              -device virtio-blk-pci,drive=swapd)
 fi
 
 # Optional NVMe controller (DDR-765) — attached only when QEMU_NVME is set, so
@@ -477,8 +514,31 @@ GLOBAL_FORBIDDEN="$(printf '%s\n' \
     '[kline] TRUNC' \
     '[uline] TRUNC' \
     '[schedcheck]' \
+    '[vmm] FAIL: user leaf under a kernel-shared top-level entry' \
+    '[probe] REFUSED' \
     '[percpu] gs FAIL' '[percpu] current FAIL')"
 [ -n "${SKIP_GLOBAL_FORBIDDEN:-}" ] && GLOBAL_FORBIDDEN=""
+
+# DDR-1215 A1.5: drop named entries from the global list for THIS run only.
+# smoke-probepack's PX/PX2 arms print '[probe] REFUSED' on purpose and require
+# the exact `REFUSED <name> why=` line in EXTRA_SENTINEL, so the one entry they
+# need gone is asserted, not ignored -- while the other 78 still apply, unlike
+# SKIP_GLOBAL_FORBIDDEN. Each name must equal an existing entry exactly, or the
+# run fails before booting: a typo must not silently allow nothing (or the
+# wrong thing). Unset -- every other gate -- the list is unchanged.
+if [ -n "${GLOBAL_FORBIDDEN_ALLOW:-}" ]; then
+    while IFS= read -r __al; do
+        [ -z "$__al" ] && continue
+        if ! printf '%s\n' "$GLOBAL_FORBIDDEN" | grep -qxF -- "$__al"; then
+            echo "[smoke] FAIL — GLOBAL_FORBIDDEN_ALLOW names '$__al', which is not a GLOBAL_FORBIDDEN entry."
+            exit 1
+        fi
+        GLOBAL_FORBIDDEN="$(printf '%s\n' "$GLOBAL_FORBIDDEN" | grep -vxF -- "$__al")"
+        echo "[smoke] GLOBAL_FORBIDDEN_ALLOW: '$__al' is not forbidden for this run (DDR-1215 A1.5)"
+    done <<EOF
+$GLOBAL_FORBIDDEN_ALLOW
+EOF
+fi
 
 # Fails the run when any probe reported a failure, whichever gate is running.
 #
@@ -605,7 +665,9 @@ EOF
 # DDR-804: per-boot probe selection. Empty unless a gate asks for it, and
 # the kernel fails closed when the string is absent, so every gate that does
 # not set QEMU_PROBES boots exactly as before.
-FWCFG=()
+# DDR-1224: every disk this runner attaches is a test fixture. Without this
+# marker the kernel never mounts or writes them (smoke-ownerdisk).
+FWCFG=(-fw_cfg name=opt/org.pradyos/testdisks,string=1)
 if [ -n "${QEMU_PROBES:-}" ]; then
     # DDR-842: a comma is QEMU's own option separator, so a multi-probe list
     # like "auditchain,audittamper" truncated the option and QEMU refused to
@@ -614,7 +676,20 @@ if [ -n "${QEMU_PROBES:-}" ]; then
     # single comma. This path had never been exercised: every gate before now
     # passed exactly one probe.
     _probes_escaped="${QEMU_PROBES//,/,,}"
-    FWCFG=(-fw_cfg name=opt/org.pradyos/probes,string="${_probes_escaped}")
+    FWCFG+=(-fw_cfg name=opt/org.pradyos/probes,string="${_probes_escaped}")
+fi
+# DDR-1215 A1.2/A1.3: the probe pack (gate-only probe ELFs, out of kernel.bin),
+# passed as one fw_cfg file. Attached whenever it exists; the kernel reads it
+# only when a selected probe needs it. QEMU_PROBEPACK=none boots without it.
+QEMU_PROBEPACK="${QEMU_PROBEPACK:-build/probes.pack}"
+if [ "$QEMU_PROBEPACK" != "none" ]; then
+    if [ -f "$QEMU_PROBEPACK" ]; then
+        # DDR-1215 A2.2: QEMU splits options at single commas; double them.
+        FWCFG+=(-fw_cfg "name=opt/org.pradyos/probepack,file=${QEMU_PROBEPACK//,/,,}")
+    elif [ "$QEMU_PROBEPACK" != "build/probes.pack" ]; then
+        echo "[smoke] FAIL — QEMU_PROBEPACK=$QEMU_PROBEPACK does not exist."
+        exit 1
+    fi
 fi
 
 # DDR-841: machine/CPU are overridable so smoke-chipset can drive the SAME

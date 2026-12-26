@@ -1,6 +1,7 @@
 # ADR-039 — the stage-2 load window and the PT_HI ceiling are a contract
 
-**Status:** ACCEPTED (binding). Supersedes nothing; **records** as a standing
+**Status:** SUPERSEDED by ADR-040 (2026-12-05), which records the contract at
+57 chunks and the 4 MiB kernel window. Was: ACCEPTED (binding). Supersedes nothing; **records** as a standing
 contract what DDR-733, DDR-827 and DDR-960 each decided ad hoc.
 **Date:** 2026-08-21
 

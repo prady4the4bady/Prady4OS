@@ -20,8 +20,30 @@
 #include "kheap.h"
 #include "string.h"
 #include "aether.h"     /* DDR-1171: rollback-task refusals + create log */
+#include "shm.h"        /* DDR-1178 A3: ftruncate/fstat of an FD_SHM */
 
 #define PATH_MAX 256
+
+/* DDR-1178 A4.2: a file with a live shared mapping (a FILE object) is busy.
+ * Shrinking, removing or renaming it would leave its write-back aimed at freed
+ * clusters or a freed directory entry (fat32_write rewrites the entry, A4.1).
+ * Not atomic against an mmap racing this check; a single CPU cannot reach that
+ * window from one thread (recorded in A4.6). */
+static int file_busy(const struct vfs_file *f) {
+    uint64_t id;
+    if (!shm_file_any(f->mnt) || vfs_ident(f, &id) != 0)
+        return 0;
+    return shm_file_busy(f->mnt, id);
+}
+
+static int path_busy(struct tcb *t, const char *path) {
+    /* DDR-1213 P4.1: a path may resolve on another mount (/sfs/...), so the
+     * test is file_busy's, on the opened file's own mount, not the root's. */
+    struct vfs_file tmp;
+    if (vfs_open(t->fs_cap, t->root_mnt, path, &tmp) != 0)
+        return 0;                              /* absent: nothing maps it */
+    return file_busy(&tmp);
+}
 
 static long sys_open(long upath, long flags, long mode, long a4, long a5, long a6) {
     (void)a5; (void)a6;
@@ -29,6 +51,13 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
     struct tcb *t = current_thread;
     if (t->root_mnt < 0)
         return -ENOENT;                       /* no filesystem available */
+    /* DDR-1182: the access mode is enforced. Mode 3 has no meaning; and a
+     * read-only open never modifies the file, so O_TRUNC with it is refused
+     * before anything is looked up (POSIX leaves this case unspecified). */
+    if ((flags & FD_ACC_MASK) == FD_ACC_MASK)
+        return -EINVAL;
+    if ((flags & FD_ACC_MASK) == O_RDONLY && (flags & O_TRUNC))
+        return -EACCES;
 
     char path[PATH_MAX];
     if (copyinstr(path, (const void __user *)(uintptr_t)upath, sizeof path, 0) < 0)
@@ -38,46 +67,45 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
     if (fd < 0)
         return -EMFILE;
 
-    struct vfs_file *f = (struct vfs_file *)kmalloc(sizeof(struct vfs_file));
-    if (!f)
-        return -ENOMEM;
+    /* DDR-1213 P1: the open file description is made by the lookup itself;
+     * P2b binds it to the file's inode in the same mount-lock hold. Every
+     * failure below drops it (vfs_ofd_put frees it). */
+    struct vfs_ofd *o = 0;
 
     /* DDR-744: create-if-absent. Try the plain open first; only on failure with
      * O_CREAT set do we create (needs CAP_FS_WRITE, which vfs_create enforces). */
-    int existed = (vfs_open(t->fs_cap, t->root_mnt, path, f) == 0);
+    int existed = (vfs_open_desc(t->fs_cap, t->root_mnt, path, 0, &o) == 0);
     /* DDR-1171: a rollback task may only do what can be undone. O_TRUNC on an
      * existing file destroys data, and a create needs a log slot BEFORE it
      * happens -- an untracked create is worse than a refused one. */
     if (t->rb_log) {
         if (existed && (flags & O_TRUNC)) {
-            kfree(f);
+            vfs_ofd_put(o);
             return -EPERM;
         }
         if (!existed && (flags & O_CREAT)) {
             int rr = aether_rb_room(t, path);
-            if (rr) {
-                kfree(f);
+            if (rr)
                 return rr;
-            }
         }
     }
     if (!existed &&
         (!(flags & O_CREAT) ||
-         vfs_create(t->fs_cap, t->root_mnt, path, f) != 0)) {
-        kfree(f);                             /* fd_alloc doesn't claim the slot
+         vfs_open_desc(t->fs_cap, t->root_mnt, path, 1, &o) != 0))
+        return -ENOENT;                       /* fd_alloc doesn't claim the slot
                                                * until e->kind is set below */
-        return -ENOENT;
-    }
 
-    /* DDR-782: O_TRUNC. vfs_fs_ops has no truncate op — no FS driver can shorten
-     * a file — so truncation-to-zero is unlink + create, the only primitives that
-     * exist, and exactly what a shell '>' needs. A freshly created file is already
-     * empty, so only an existing one is re-created. CAP_FS_WRITE is enforced by
-     * vfs_unlink/vfs_create, so a read-only opener cannot truncate. */
+    /* DDR-1213 P2b: O_TRUNC truncates the file every description of it
+     * shares, not the name (POSIX). CAP_FS_WRITE is enforced by vfs_truncate,
+     * so a read-only opener cannot truncate; a driver without truncate
+     * (ext4) refuses. */
     if (existed && (flags & O_TRUNC)) {
-        if (vfs_unlink(t->fs_cap, t->root_mnt, path) != 0 ||
-            vfs_create(t->fs_cap, t->root_mnt, path, f) != 0) {
-            kfree(f);
+        if (file_busy(o->file)) {              /* DDR-1178 A4.2 */
+            vfs_ofd_put(o);
+            return -EBUSY;
+        }
+        if (vfs_truncate(t->fs_cap, o->file, 0) != 0) {
+            vfs_ofd_put(o);
             return -EIO;
         }
     }
@@ -96,8 +124,8 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
 
     struct fd_entry *e = &t->fdt.e[fd];
     e->kind  = FD_VFS;
-    e->file  = f;
-    e->off   = 0;
+    e->ofd   = o;
+    e->off   = 0;                             /* unused for FD_VFS (o->off) */
     e->mnt   = t->root_mnt;
     e->cap   = t->fs_cap;
     e->flags = (int)flags | rb_ro;
@@ -109,7 +137,7 @@ static long sys_close(long fd, long a2, long a3, long a4, long a5, long a6) {
     (void)a2; (void)a3; (void)a4;
     if (!fd_get(current_thread, (int)fd))
         return -EBADF;
-    fd_free(current_thread, (int)fd);         /* frees the kmalloc'd vfs_file */
+    fd_free(current_thread, (int)fd);         /* drops the fd's description */
     return 0;
 }
 
@@ -122,12 +150,28 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
 
     struct stat st;
     memset(&st, 0, sizeof st);
-    if (e->kind == FD_VFS && e->file) {
-        st.st_size    = (int64_t)e->file->size;
-        st.st_mode    = S_IFREG | 0644;
-        st.st_nlink   = 1;
+    if (e->kind == FD_VFS && e->ofd) {
+        st.st_size    = (int64_t)e->ofd->file->size;
+        /* DDR-1189 A5 P3b-3: a file identity, because musl's ld.so takes a
+         * library whose st_dev/st_ino match a loaded one as already loaded.
+         * Both 0 (as before) made every library match ld.so's own entry. Never
+         * 0 here; a mount with no ident op keeps 0/0 (none exists today). */
+        uint64_t id;
+        if (vfs_ident(e->ofd->file, &id) == 0) {
+            st.st_dev = (uint64_t)e->ofd->file->mnt + 1;
+            st.st_ino = id + 1;
+        }
+        uint32_t md, uid, gid;                 /* DDR-1216 P2 */
+        vfs_getattr(e->ofd->file, &md, &uid, &gid);
+        st.st_mode    = S_IFREG | md;
+        st.st_uid     = uid;
+        st.st_gid     = gid;
+        st.st_nlink   = (uint64_t)vfs_links(e->ofd->file);   /* DDR-1213 P5.1 */
         st.st_blksize = 4096;
-        st.st_blocks  = (int64_t)((e->file->size + 511) / 512);
+        st.st_blocks  = (int64_t)((e->ofd->file->size + 511) / 512);
+    } else if (e->kind == FD_SHM) {
+        st.st_size = (int64_t)shm_obj_npages(e->mnt) * 4096;   /* DDR-1178 A3.2 */
+        st.st_mode = S_IFREG | 0600;
     } else {
         st.st_mode = S_IFREG | 0644;          /* console / other: size 0 */
     }
@@ -135,6 +179,23 @@ static long sys_fstat(long fd, long ustat, long a3, long a4, long a5, long a6) {
     if (copyout((void __user *)(uintptr_t)ustat, &st, sizeof st) < 0)
         return -EFAULT;
     return 0;
+}
+
+/* DDR-1216 P2.1 item 6: fchmod(fd, mode), permission bits only. No owner
+ * check (no accounts before C3.1); the fd's capability must allow writing.
+ * Refused under a rollback log (DDR-1171), which does not record a mode. */
+static long sys_fchmod(long fd, long mode, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct fd_entry *e = fd_get(current_thread, (int)fd);
+    if (!e || e->kind != FD_VFS || !e->ofd)
+        return -EBADF;
+    if (current_thread->rb_log)
+        return -EPERM;
+    struct vfs_ofd *o = e->ofd;
+    vfs_ofd_lock(o);
+    int r = vfs_setmode(e->cap, o->file, (uint32_t)mode & 07777);
+    vfs_ofd_unlock(o);
+    return r;
 }
 
 /* DDR-866 (item 20): ftruncate(fd, len).
@@ -153,16 +214,31 @@ static long sys_ftruncate(long fd, long len, long a3, long a4, long a5, long a6)
     struct fd_entry *e = fd_get(current_thread, (int)fd);
     if (!e)
         return -EBADF;
-    if (e->kind != FD_VFS || !e->file)
+    if (e->kind == FD_SHM) {
+        /* DDR-1178 A3.2: sizes a shm_open object exactly once. Frames an
+         * agent's memory cap does not see, so an agent may not (A2.2). */
+        if (current_thread->is_agent)
+            return -EPERM;
+        if (len == 0 || (uint64_t)len > (uint64_t)SHM_MAX_PAGES * 4096)
+            return -EINVAL;
+        return shm_obj_size(e->mnt, (uint32_t)(((uint64_t)len + 4095) / 4096));
+    }
+    if (e->kind != FD_VFS || !e->ofd)
         return -EINVAL;            /* console/pipe: no length to set */
+    if (!fd_can_write(e))
+        return -EINVAL;            /* DDR-1182: opened O_RDONLY (Linux's errno) */
+    if (file_busy(e->ofd->file))
+        return -EBUSY;             /* DDR-1178 A4.2: a mapped file keeps its size */
+    struct vfs_ofd *o = e->ofd;    /* DDR-1213 P1: sharers' I/O waits for this */
 
     /* e->cap, not the thread's caps: the capability is the one captured when
      * this fd was OPENED, so a descriptor opened read-only cannot be
      * truncated later merely because the thread holds CAP_FS_WRITE for
      * something else. Same convention as vfs_write in sys_io.c. */
-    if (vfs_truncate(e->cap, e->file, (uint64_t)len) != 0)
-        return -EIO;
-    return 0;
+    vfs_ofd_lock(o);
+    int r = vfs_truncate(e->cap, o->file, (uint64_t)len);
+    vfs_ofd_unlock(o);
+    return r != 0 ? -EIO : 0;
 }
 
 /* DDR-742: enumerate a directory one entry at a time. Resolves `path` against
@@ -180,12 +256,12 @@ static long sys_getdents(long upath, long index, long ubuf, long a4, long a5, lo
     char path[PATH_MAX];
     if (copyinstr(path, (const void __user *)(uintptr_t)upath, sizeof path, 0) < 0)
         return -EFAULT;
-    char name[256];
+    char name[VFS_NAME_MAX + 1];
     uint32_t sz = 0;
     if (vfs_readdir(t->fs_cap, t->root_mnt, path, (int)index, name, &sz) != 0)
         return 0;                              /* no entry at this index = end of dir */
     int len = 0;
-    while (len < 255 && name[len]) len++;
+    while (len < VFS_NAME_MAX && name[len]) len++;
     if (copyout((void __user *)(uintptr_t)ubuf, name, (size_t)len + 1) < 0)
         return -EFAULT;
     return len;
@@ -206,14 +282,17 @@ static long sys_unlink(long upath, long a2, long a3, long a4, long a5, long a6) 
     char path[PATH_MAX];
     if (copyinstr(path, (const void __user *)(uintptr_t)upath, sizeof path, 0) < 0)
         return -EFAULT;
+    if (path_busy(t, path))
+        return -EBUSY;                        /* DDR-1178 A4.2 */
     int r = vfs_unlink(t->fs_cap, t->root_mnt, path);
     return (r == 0) ? 0 : -ENOENT;            /* backend rc collapses to -ENOENT */
 }
 
 /* DDR-956: rename(old, new) within the caller's root mount.
  *
- * Modelled on sys_unlink directly above: same t->root_mnt (there is no
- * path->mount resolution in this kernel), same copyinstr of every user pointer,
+ * Modelled on sys_unlink directly above: same t->root_mnt (DDR-1213 P4.1:
+ * the VFS routes /fat, /sfs, /ext4 and /persist on the system root, and a
+ * rename across two mounts is -EXDEV), same copyinstr of every user pointer,
  * same capability handed to the VFS. Two PATH_MAX buffers is 512 bytes of
  * syscall stack, matching what sys_exec already spends.
  *
@@ -233,13 +312,174 @@ static long sys_rename(long uold, long unew, long a3, long a4, long a5, long a6)
         return -EFAULT;
     if (copyinstr(newp, (const void __user *)(uintptr_t)unew, sizeof newp, 0) < 0)
         return -EFAULT;
+    if (path_busy(t, oldp) || path_busy(t, newp))
+        return -EBUSY;             /* DDR-1178 A4.2: either end may be mapped */
     int r = vfs_rename(t->fs_cap, t->root_mnt, oldp, newp);
     if (r == 0)
         return 0;
     return (r < -1) ? r : -ENOENT;
 }
 
+/* DDR-1213 P5.1: link(old, new) within the caller's root (the VFS routes
+ * mount prefixes and refuses a cross-mount link with -EXDEV). A rollback task
+ * may not add a name it cannot undo, as for rename. Every result passes
+ * through: -EPERM is -1 here, and sfs_link returns -ENOENT itself. */
+static long sys_link(long uold, long unew, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (t->rb_log)
+        return -EPERM;
+    if (t->root_mnt < 0)
+        return -ENOENT;
+    char oldp[PATH_MAX], newp[PATH_MAX];
+    if (copyinstr(oldp, (const void __user *)(uintptr_t)uold, sizeof oldp, 0) < 0)
+        return -EFAULT;
+    if (copyinstr(newp, (const void __user *)(uintptr_t)unew, sizeof newp, 0) < 0)
+        return -EFAULT;
+    return vfs_link(t->fs_cap, t->root_mnt, oldp, newp);
+}
+
+/* DDR-1218 A10 (§17.1): mkdir(path, mode) within the caller's root. Every
+ * result passes through, as for link; a rollback task may not add a name
+ * it cannot undo. -ENOSYS on a filesystem without a mkdir op. */
+static long sys_mkdir(long upath, long mode, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (t->rb_log)
+        return -EPERM;
+    if (t->root_mnt < 0)
+        return -ENOENT;
+    char path[PATH_MAX];
+    if (copyinstr(path, (const void __user *)(uintptr_t)upath, sizeof path, 0) < 0)
+        return -EFAULT;
+    return vfs_mkdir(t->fs_cap, t->root_mnt, path, (uint32_t)mode & 07777u);
+}
+
+/* DDR-1219 §3.2: discard a mount's free space. A rollback task may not. */
+static long sys_fstrim(long upath, long a2, long a3, long a4, long a5, long a6) {
+    (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+    struct tcb *t = current_thread;
+    if (t->rb_log)
+        return -EPERM;
+    if (t->root_mnt < 0)
+        return -ENOENT;
+    char p[PATH_MAX];
+    if (copyinstr(p, (const void __user *)(uintptr_t)upath, sizeof p, 0) < 0)
+        return -EFAULT;
+    return vfs_trim(t->fs_cap, t->root_mnt, p);
+}
+
+/* ---- DDR-1216 P1: flock and fcntl record locks ---------------------- */
+struct k_flock {                       /* x86_64 Linux layout (musl's)     */
+    int16_t l_type, l_whence;
+    int64_t l_start, l_len;
+    int32_t l_pid;
+};
+#define K_F_GETLK  5
+#define K_F_SETLK  6
+#define K_F_SETLKW 7
+#define K_F_RDLCK  0
+#define K_F_WRLCK  1
+#define K_F_UNLCK  2
+
+static struct fd_entry *lk_fd(long fd) {
+    struct fd_entry *e = fd_get(current_thread, (int)fd);
+    return e && e->kind == FD_VFS && e->ofd ? e : 0;
+}
+
+static long sys_flock(long fd, long op, long a3, long a4, long a5, long a6) {
+    (void)a3; (void)a4; (void)a5; (void)a6;
+    struct fd_entry *any = fd_get(current_thread, (int)fd);
+    if (!any)
+        return -EBADF;
+    struct fd_entry *e = lk_fd(fd);
+    if (!e)
+        return -EINVAL;                /* §2.2: only FD_VFS fds lock       */
+    return vfs_flock(e->ofd, (int)op);
+}
+
+static long sys_fcntl(long fd, long cmd, long arg, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    struct fd_entry *any = fd_get(current_thread, (int)fd);
+    if (!any)
+        return -EBADF;
+    if (cmd != K_F_GETLK && cmd != K_F_SETLK && cmd != K_F_SETLKW)
+        return -EINVAL;
+    struct fd_entry *e = lk_fd(fd);
+    if (!e)
+        return -EINVAL;
+    struct k_flock f;
+    if (copyin(&f, (const void __user *)(uintptr_t)arg, sizeof f) < 0)
+        return -EFAULT;
+    uint8_t type = f.l_type == K_F_RDLCK ? VFS_LK_SH : f.l_type == K_F_WRLCK ? VFS_LK_EX
+                 : f.l_type == K_F_UNLCK ? 0 : 0xff;
+    if (type == 0xff)
+        return -EINVAL;
+    if (cmd != K_F_GETLK) {            /* §2.3: the fd's access mode       */
+        if (type == VFS_LK_SH && !fd_can_read(e))  return -EBADF;
+        if (type == VFS_LK_EX && !fd_can_write(e)) return -EBADF;
+    }
+    if (f.l_whence != 0 && f.l_whence != 1 && f.l_whence != 2)
+        return -EINVAL;
+    /* P1.9.1: the shared offset and the size are read under the description
+     * lock, as sys_lseek does; it is dropped before any lock wait. */
+    struct vfs_ofd *o = e->ofd;
+    vfs_ofd_lock(o);
+    int64_t base = f.l_whence == 0 ? 0
+                 : f.l_whence == 1 ? (int64_t)o->off
+                 :                   (int64_t)o->file->size;
+    vfs_ofd_unlock(o);
+    int64_t s = base + f.l_start;
+    if ((f.l_start > 0 && s < base) || (f.l_start < 0 && s > base) || s < 0)
+        return -EINVAL;
+    uint64_t start, end;
+    if (f.l_len > 0) {
+        int64_t en = s + f.l_len;
+        if (en < s)
+            return -EINVAL;            /* overflow */
+        start = (uint64_t)s;
+        end = (uint64_t)en;
+    } else if (f.l_len == 0) {
+        start = (uint64_t)s;
+        end = UINT64_MAX;              /* to end of file */
+    } else {
+        int64_t st = s + f.l_len;      /* POSIX: backwards */
+        if (st < 0)
+            return -EINVAL;
+        start = (uint64_t)st;
+        end = (uint64_t)s;
+    }
+    int pid = (int)current_thread->tgid;
+    if (cmd == K_F_GETLK) {
+        if (!type)
+            return -EINVAL;
+        struct vfs_lock_info li;
+        long r = vfs_posix_getlk(e->ofd, pid, start, end, type, &li);
+        if (r)
+            return r;
+        if (li.found) {
+            f.l_type = li.type == VFS_LK_EX ? K_F_WRLCK : K_F_RDLCK;
+            f.l_whence = 0;
+            f.l_start = (int64_t)li.start;
+            f.l_len = li.end == UINT64_MAX ? 0 : (int64_t)(li.end - li.start);
+            f.l_pid = li.pid;
+        } else {
+            f.l_type = K_F_UNLCK;
+        }
+        if (copyout((void __user *)(uintptr_t)arg, &f, sizeof f) < 0)
+            return -EFAULT;
+        return 0;
+    }
+    return vfs_posix_lock(e->ofd, pid, start, end, type, cmd == K_F_SETLKW);
+}
+
 void sys_file_register(void) {
+    syscall_register(SYS_FLOCK, sys_flock);         /* DDR-1216 P1 */
+    syscall_register(SYS_FCNTL, sys_fcntl);
+    syscall_register(SYS_FCHMOD, sys_fchmod);       /* DDR-1216 P2 */
+    syscall_register(SYS_LINK, sys_link);           /* DDR-1213 P5.1 */
+    syscall_register(SYS_MKDIR, sys_mkdir);         /* DDR-1218 A10 */
+    syscall_register(SYS_FSTRIM, sys_fstrim);       /* DDR-1219 §3.2 */
     syscall_register(SYS_OPEN,  sys_open);
     syscall_register(SYS_CLOSE, sys_close);
     syscall_register(SYS_FSTAT, sys_fstat);

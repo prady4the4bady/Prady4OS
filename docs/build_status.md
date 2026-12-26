@@ -41,7 +41,9 @@ W^X negative regression (write to RX text → #PF err=0x7 → clean kill, kernel
 survives) is asserted. New gate `smoke-user` PASS; all 5 prior FS gates still
 green. Next: 5b (~50 POSIX syscalls). Build is warning-clean and `-Werror`
 enforced (C + NASM). Deferred: 3-lane NAS, APIC, kernel-self W^X, COW fork,
-process reaping/AS-teardown on exit, dynamic linking, SFS free-space-tree/GC,
+process reaping/AS-teardown on exit, dynamic linking (since built in kernel
+part: static PIE, then PT_INTERP loading, DDR-1189 A2 and A3; see the
+2026-11-22 entry at the end), SFS free-space-tree/GC,
 ext4 write (see DEFERRED). Architecture confirmed against the user's Layer 1–6
 boards; realistic perf targets adopted (context switch ≤ 1.5 µs, syscall ≤ 250 ns).
 **5b design recorded (ADR-022 = DDR-5b):** validated user-pointer copy contract
@@ -2192,7 +2194,7 @@ without them; each has a concrete "build before" trigger so it is not forgotten.
 | **Kernel-self W^X** (kernel text RX, kernel data NX) | bootloader maps the kernel image RWX; user W^X is fully enforced | kernel-hardening pass (remap kernel sections after boot) |
 | **COW fork** | none yet (fork lands in 5b as copy-all-pages; COW after) | memory-heavy fork workloads |
 | **Process reaping / AS teardown on exit** | `vmm_destroy_address_space` exists + used on load-failure paths; an exited user process leaks its AS + kernel stack until a reaper | PID-1 orphan reaper (5d) |
-| **Dynamic linking** (`ld-pradyos.so`) | static ELF only | shared libraries |
+| **Dynamic linking** | musl's `ld.so`/`libc.so` loads a dynamically linked program with `DT_NEEDED` libraries (C1.6 P3b, DDR-1189 A5, #166; `smoke-dynlink` arms D, E, G); before it, static PIE and `PT_INTERP` loading (A2, A3); shared text pages (C1.6 P4, DDR-1189 A6, #216; arms H1–H5) | `dlopen` after start-up, `pread`, `$ORIGIN` |
 | **UEFI / OVMF boot path** | legacy BIOS/MBR path complete | ARM64 / RISC-V variants (Layer 1) |
 | **AVX-512 asm + IPC zero-copy (VMOVDQU)** | scalar paths | performance-hardening pass |
 | **Larger/relocating kernel loader** | Stage 2 loads 256 KiB (8×64 sectors) to 0x10000 | kernel exceeds ~256 KiB, or moving the kernel off low memory |
@@ -7325,6 +7327,2438 @@ already declares a `FORBIDDEN_SENTINEL` and burns its full window.
 - **Fork now copies `vma[]` and `mmap_next` into the child.** Before this, a child could not `munmap` an inherited region, and its first `addr==0` mmap could overwrite an inherited PTE.
 - **Gate `smoke-shm` (shard 0), arms A-F.** Each arm has a mutant: M1→A, M2→B, M4→C, M5→D, M6→E, M7→F. M3 also lands on A, because the parent reads a frame that was freed and reused (`shared=0x23`; not the poison value). All seven were shown red in CI on `80889fd`, and the run links are in DDR-1178 §4 (#45/6281909361). Correct code is green in run 39186711736.
 - `kernel.bin` 1,540,490 B. Emulated (QEMU TCG) only; not verified on real hardware.
+
+## 2026-11-22 — DDR-1189 A3, C1.6 P3a (kernel half of dynamic linking, PR #158)
+
+The C1.6 P3a code commits shipped **without updating this file**, which breaks
+the same-commit tracker rule (AGENTS.md L43-44):
+
+- `3c4481e`, `da0d663` and `247f9fd` (`kernel/syscall/sys_mmap.c`);
+- `5b7b684` (`kernel/exec/elf.c`).
+
+This entry was added after them, in a docs-only commit, by operator decision
+on #158 (comment 7086434729). It is recorded here rather than rewritten, as for
+DDR-846: the history is not amended (no force-push), and nothing enforces the
+rule mechanically.
+
+- **`PT_INTERP` is loaded by the kernel.**
+  - `execve` opens the interpreter with the caller's filesystem capability.
+  - The interpreter must be an x86-64 `ET_DYN` with no `PT_INTERP` of its own.
+  - It is mapped page by page from the file at a base drawn with 18 bits in
+    `[USER_PIE_TOP, USER_IMAGE_TOP)`.
+  - The kernel then relocates nothing. `AT_BASE` is the interpreter's bias,
+    the other auxv entries describe the program, and the entry point is the
+    interpreter's.
+  - A kernel spawn (`elf_load`) refuses `PT_INTERP`.
+- **L1 (W^X across time) in `mmap` and `mprotect`.**
+  - `PROT_EXEC` only for a `MAP_PRIVATE` mapping of a read-only fd, never with
+    `PROT_WRITE`.
+  - `mprotect` adds X only to a page that is already executable, or that lies
+    in an area from a read-only file that was never writable.
+  - This closes a pre-existing gap: memory could be made executable after it
+    had been written.
+- **`MAP_FIXED` over the caller's own private areas.**
+  - Pages are replaced in place, with one shootdown, and the old frames are
+    freed after the ack.
+  - A range that is partly free, any shared page, the stack, the image, and
+    `MAP_FIXED` at address 0 are `-EINVAL`.
+  - Wholly free arena space keeps its earlier behaviour.
+- **Gate `smoke-dynlink`:** arms F0–F6 (L1), M0–M7 (`MAP_FIXED`, M6 the frame
+  balance), D0a–D0c and D0r (`PT_INTERP` through the freestanding interpreter
+  `user/ldtest.c` at `/LIB/LDTEST.SO`; interpreter recursion refused).
+- **Mutants:** 15, all red in CI, runs #2521 to #2536. Each run fails only
+  shard 8 (`smoke-dynlink`), and the other 18 jobs pass. The arms each one
+  turns red:
+  - one arm each:
+    - D6 on F3;
+    - D6b on F1;
+    - D7c on F5;
+    - D7e on F6;
+    - D9 on M1;
+    - D9b on M2;
+    - D9d on M4;
+    - D9e on M6 (leak 256);
+    - D9f on M7;
+    - D4'' on D0;
+    - D4c on D0r;
+  - more than one arm, because the mutated check guards several:
+    - D7 on F4, M4 and F6;
+    - D7b on F2 and F6;
+    - D4' on C4 and D0r (the `PT_INTERP` images ran);
+  - U (the tree before P3a-2) dies at M6, so no M line is printed.
+- **Known conservative limits.** Both are recorded in DDR-1189 A3 and planned
+  as a follow-up PR. Each refuses a safe request and never permits
+  write-then-execute.
+  - `ever_w` is per area, not per page.
+  - A `MAP_FIXED` replacement never sets `x_ok`.
+- QEMU only, not verified on real hardware.
+
+## 2026-11-23 — DDR-1189 A4, the C1.6 P3a follow-up (PR from `c16-p3a-fu`)
+
+Operator decision on #158 (comment 7086434729). Both conservative limits of
+the 2026-11-22 entry are lifted.
+
+- **The write history is per page.** A software PTE bit, `PTE_SW_EVERW`
+  (bit 53), replaces `vm_area.ever_w`.
+  - It is set when write is granted: `vmm_protect_range` and `vmm_cow_fault`.
+  - It is carried by every other rebuild of a user leaf: `map_core`,
+    `vmm_protect_range`, and both private branches of the fork walk.
+  - `mprotect` adds X to a page in an `x_ok` area only if that page lacks it.
+  - A bitmap per area and splitting areas were both rejected: an area has no
+    size bound, and `munmap` frees one area found by its exact base (DDR-1189
+    A4.2).
+- **A replacement sets `x_ok`** on each area it covers whole, when it meets L1
+  (`MAP_PRIVATE`, a read-only fd, no `PROT_WRITE`), after every page is refilled.
+- **Gate `smoke-dynlink`:** new arms F7 (per page), F8a–F8c (the record survives
+  fork and the COW fault), M8 (whole-area replacement), and M8p, M8r, M8w, M8n
+  (a part cover, a read-write fd, `PROT_WRITE`, no `MAP_PRIVATE`: none sets
+  `x_ok`).
+- **Mutants:** U (the kernel of `8442c87`) and D7f–D7l, D9g–D9k, run in CI; the
+  run links are in the PR.
+- QEMU only, not verified on real hardware.
+
+## 2026-11-23 — DDR-1210: the user-trap report as one `kwrite` (PR #160)
+
+- **The fix.** `kernel/idt.c` writes the `[trap] user ...` report from a
+  512-byte local buffer with one locked `kwrite`.
+  - Its `bytes@rip=` and `page+0=` dumps used bare `kputc`, which takes no lock.
+  - So the report could splice into another CPU's line. It did, in
+    `smoke-nethammer` on #158's CI run 45011208867.
+- **The bytes printed are unchanged.** The `smoke-user` sentinel and
+  `probe_rodata_check.sh` read the same text.
+- **Recorded, not changed.** Two other bare `kputc` callers,
+  `sys_io_uring.c:107` and `syscall.c:184`. No failing artefact implicates
+  either.
+- **Not gated.** The race has no deterministic arm (DDR-1210).
+- **Process.** The DDR and the code share commit `c86485a`, and this file
+  was not updated in that commit. The operator accepted the single commit and
+  waived the DDR-first split (#45 comment 7111929379, item 4). This entry was
+  added later, in a docs-only commit, as for DDR-1189 A3 on #158. History is
+  not rewritten.
+- QEMU only, not verified on real hardware.
+
+## 2026-11-23 — DDR-1183 A2: 54 stage-2 chunks and a 4 MiB kernel window (operator 7111929379 item 2)
+
+- **The read window** is 54 chunks: `mov cx, 54`, `KIMG_SIZE`, `KIMG_WINDOW`
+  0x1B0000, and the size gate 1,769,472 B.
+- **The kernel window** is 0x400000..0x800000, in two PT pages: stage 2's
+  PT_HI2 at 0x306000, and the UEFI loader's `pt_hi2`. The Makefile ceiling is
+  `__bss_end <= 0x800000`.
+- **The UEFI loader** claims the whole 4 MiB window. Before, it claimed only the
+  file, so the BSS above it stayed free in the firmware's map.
+- **`vmm_protect_kernel`** re-stamps and audits both PT pages, and makes both
+  identity-alias PD entries (`PD[2]`, `PD[3]`) NX and read-only.
+- **`kimg.c`** keeps the UEFI copy clear of the kernel window 0x400000..0x800000.
+  - The old bound also refused 0x300000..0x400000, where stage 2's page tables
+    sit on the BIOS path only.
+  - With the window claimed, OVMF puts the copy just below 0x400000 (measured:
+    base 0x25C000). The old bound refused it, and `smoke-uefi` failed with
+    `[kimg] refused reason=base` until the bound was fixed.
+- **New flag gate `smoke-ptspan`** (`PTSPAN_PROBE=1`): a 1 MiB BSS pad puts
+  `__bss_end` at phys 0x6EEB00. The flagged kernel boots on BIOS and on UEFI.
+  Both boots must print `PRADYOS_PTSPAN hi=1 rw=1 nx=1 ok=1` and pass the W^X
+  audit.
+- **Sizes are unchanged:** 1,716,626 B default, and 1,733,010 B for the
+  `RCU_TORTURE=1` and `LOCKDEP=1` builds. Headroom is now 52,846 B and
+  36,462 B.
+- Mutants W1-W5 and S1' are in the PR. QEMU (SeaBIOS, OVMF) only, not
+  verified on real hardware.
+
+## 2026-11-24 — DDR-1189 A5, C1.6 P3b (musl's `ld.so` and `libc.so`, PR #166)
+
+- **`tools/build_musl_so.sh`** builds musl's shared `libc.so`, which is also
+  its `ld.so`, with musl's own `configure` and `make`, against the NSI.
+  - It is 848,080 B and installed on the FAT image as
+    `/LIB/ld-musl-x86_64.so.1`; it is not embedded in `kernel.bin`.
+  - The static `libc.a` is unchanged: the new syscall overrides are read only
+    by the `.so` build.
+- **One kernel change:** `fstat` reports `st_dev` (mount + 1) and `st_ino`
+  (`vfs_ident` + 1), where both were 0. musl's `ld.so` took a later library for
+  an already-loaded one when they matched (mutant D10).
+- **`smoke-dynlink` arms D, E and G:**
+  - D: a musl program calls `libtest.so` and `libc.so`;
+  - E: GOT and symbolic relocations resolve;
+  - G: a `DT_TEXTREL` library is refused by the kernel's `-EACCES`.
+  - C4 now names an absent interpreter.
+- **Sizes are unchanged:** `kernel.bin` 1,716,626 B, and 1,733,010 B for
+  `RCU_TORTURE=1`.
+- QEMU only, not verified on real hardware.
+
+## 2026-11-25 — DDR-1179 A1/A4, C1.7 step 2 (the KASLR relocation table, PR #168)
+
+- **`.kreloc`:** the kernel is linked with `--emit-relocs`, and
+  `tools/kreloc/kreloc.py` encodes every `R_X86_64_64`/`32S` field into a fixed
+  8,192 B section (`kernel/mm/kreloc.c`), written in by `llvm-objcopy` and read
+  back by `kreloc.py --verify`.
+  - Measured: 3,864 fields (3,475 `32S`, 389 `64`), 0 absolute; the table is
+    4,994 B.
+  - The build fails on an unknown relocation type, an over-full table, a
+    section-size mismatch, a count that disagrees with `llvm-readelf`, or a
+    section that does not decode back to the link.
+- **No behaviour change:** nothing reads the table yet, and the kernel runs at
+  slot 0. The applier is step 3; slot choice is step 4.
+- **Sizes** (CI, run 45561773398): `kernel.bin` 1,724,824 B (44,648 B under the
+  1,769,472 B gate); the `RCU_TORTURE=1`/`LOCKDEP=1` build 1,741,208 B.
+- **Gate:** the build itself. Mutants K2-1 to K2-4 each failed the build at
+  their own check in CI.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-25 — DDR-1179 A2/A4.7, C1.7 step 3 (the KASLR applier, still slot 0)
+
+- **Applier:** `arch/x86_64/boot.asm` computes the slide from `__kimg_lo` and
+  applies `.kreloc` before `.bss` is cleared; at slot 0 it decodes every entry
+  and adds 0.
+- **Checks:**
+  - `kreloc_selfcheck` (in `kmain`) prints `[kaslr] table ok entries=N` or
+    `[kaslr] table FAIL`;
+  - the build links a second image at +2 MiB and requires
+    `kreloc.py --slide-check` to reproduce it byte for byte.
+- **Slide-aware users:**
+  - the W^X walk (`PD_HI[slot]`, `PD_HI[slot+1]`), `kimg.c` and
+    `vmm_ptspan_probe` compute from `__kimg_lo`;
+  - every kernel code-address printer goes through `kaslr_unslide`.
+- **Gate:** `smoke-wxkernel` requires `[kaslr] table ok` and forbids
+  `[kaslr] table FAIL`. Mutants K3-1 to K3-4.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-25 — DDR-1179 A3/A4.8, C1.7 step 4 (KASLR slot choice in both loaders)
+
+- **Slot choice:** both loaders draw `s` in `[1, 510]` from RDSEED, then
+  RDRAND, then the TSC (`weak`). They map `PD_HI[s]` and `PD_HI[s+1]`, and
+  enter the kernel at `KERNEL_VIRT + s·2 MiB`. The source is passed in RSI.
+- **The kernel:**
+  - it applies the slide (step 3);
+  - prints the slot on the serial console only (K1);
+  - names only the source in the ring-visible `PRADYOS_KASLR_B` line.
+- **Gate `smoke-kaslr`:** 3 boots with RDRAND and RDSEED, arms A to E:
+  - A: relocated `64` and `32S` fields;
+  - B: applied, from a hardware source;
+  - C: at least 2 distinct slots;
+  - D: a deliberate fault's RIP resolves, unslid, to `probe_kaslr_fault`;
+  - E: W^X under a slide.
+
+  Mutants M1 to M5.
+- **Every other gate boots slid**, with a weak TSC slot under TCG's default
+  CPU.
+- About 9 bits of entropy. A probabilistic hurdle, not a secret, and a
+  TSC-sourced slot is not counted as protection.
+- QEMU (TCG) only, not verified on real hardware.
+- **Review fixes (DDR-1179 A4.9, Codex on #170):**
+  - the UEFI handoff binds RDI, RSI and RAX by asm constraint;
+  - `kheap.c`'s `freed_by=`/`now_by=`, `lockdep.c`'s `at=`/`held_at=` and
+    `sched.c`'s `ret=` unslide.
+  - `.DELETE_ON_ERROR:` removes `kernel.bin` when any later step of its
+    recipe fails (CodeRabbit on #170).
+
+  These printer lines are not gated.
+
+## 2026-11-28 — DDR-1211, the AEAD tag in a stream (no length bound)
+
+- **The defect:** `aead_tag` built the Poly1305 input in a 1 KiB buffer and
+  gave a longer input an all-zero tag. `aead_seal` and `aead_open` both did
+  this, so any ciphertext above about 1 KiB verified. No shipped caller
+  reaches the bound (ACC at most 512 B, vault at most 272 B). C2.1 P1a's
+  4 KiB swap pages were the first, and `smoke-swapent` caught it on the P1a
+  branch: a corrupted sealed page was swapped in.
+- **The fix:** Poly1305 has an incremental form (`init`, `update`, `final`)
+  using the same arithmetic, and `aead_tag` streams its five pieces through
+  it. `poly1305_mac` is a wrapper, so the RFC 8439 section 2.5.2 vector still
+  tests it.
+- **Gate:** `smoke-aead` arms L1 to L4: a 4,096-byte known answer from an
+  independent implementation (`tools/ci/aead_long_kat.py`), its round-trip, a
+  byte flipped at offset 4000, and a changed AAD. Mutants A1 to A3.
+  - On the unfixed code, L1, L3 and L4 fail locally (vacuity checked).
+  - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-28 — DDR-1190 A1.10, C2.1 P1a step 1 (the user-copy pin)
+
+- **What it adds:**
+  - `uaccess_pin(u, n, writable)`, which runs under the mm lock (or under the
+    caller's own hold of it). It swaps the range in, checks it with
+    `vmm_user_range_ok`, and raises `mm->uaccess_active` and
+    `t->uaccess_pins`. `uaccess_unpin` lowers both.
+  - `copyin_pinned` and `copyout_pinned` take no lock and never sleep. They
+    refuse unless this thread holds a pin and the range is present.
+  - The swap-in hook `swap_prefault_locked` (`kernel/mm/swap.h`) is a stub
+    that succeeds. No swap entry exists yet, so behaviour does not change.
+- **Converted callers:**
+  - `copyin`, `copyout` and `copyinstr` (one pin per page) pin, copy, then
+    unpin.
+  - `ledger_sign` pins its output buffer before `g_ledger_lock` and copies
+    with `copyout_pinned` under it.
+- **Step 1b:** `ring_frame` (io_uring, under the mm lock) and the three
+  `sys_thread` checks (now under one hold of the mm lock) swap in before they
+  check, through `swap_user_range_ok_locked`. `smoke-thread`,
+  `smoke-sysiouring` and `smoke-ledger` pass locally.
+- **Steps 3 to 8 (DDR-1190 A1.5, A1.6, A1.12):**
+  - `PTE_SW_SWAP` (bit 54) and the 32-slot RAM store in `kernel/mm/swap.c`,
+    sealed with the AEAD under the trusted `swap_ctr[]`;
+  - swap-in on a ring-3 not-present fault; a failure ends the process;
+  - the fork pre-pass (`sys_fork.c`), slot freeing in unmap and teardown, and
+    `mprotect` on a swap entry (`vmm.c`);
+  - the futex site (`fx_key`, A1.12 point 1);
+  - pins released at thread exit;
+  - `SYS_SWAP_PROBE` (NSI 125, ops 0 to 7);
+  - the `LOCKDEP=1` copy-under-spinlock detector in `uaccess.c`.
+
+  `kernel.bin` is 1,737,112 B (+8,192 B). smoke-shell 5/5, and smoke-thread,
+  smoke-ledger, smoke-mprotect, smoke-cowfork, smoke-sigsem, smoke-kill and
+  smoke-mapguard pass locally. These show only that nothing existing broke:
+  no swap-out happens until the probe runs.
+- **The gate (A1.12 point 11):** `smoke-swapent`, in shard 5. The probe
+  `user/swaptest.c` runs one process per role:
+  - MAIN runs arms N, N2, O, P and U;
+  - TAMPER, REPLAY and C2 must each be ended by `[swap] integrity FAIL` for
+    their own pid (`tools/ci/swapent_check.py`);
+  - LEDGER is sovereign and runs arm N3.
+
+  N3's `LOCKDEP=1` half runs in `smoke-lockdep`, which now also boots the swap
+  probes with `QEMU_RNG=1`.
+- **Found by the gate:** DDR-1211, the AEAD zero-tag fail-open, fixed in #173
+  `a93197d` before this PR. On the tree without the fix, TAMPER, REPLAY and C2
+  survived.
+- **Review fixes on #174 (DDR-1190 A1.12 point 12):**
+  - The ring-3 trap report (`idt.c`) now reads the bytes at `rip` before it
+    takes the console line lock. `smoke-lockdep` caught the copy under the
+    spinlock, 72 times on `c616f6b`.
+  - `swap_prefault_locked` walks only the mmap arena part of a range, and
+    does not walk a wrapping or out-of-range span. Before, `va=0` with
+    `len=SIZE_MAX` looped forever. New arm N4.
+- **Size:** the window is DDR-1183 A3's (the entry below).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-29 — DDR-1183 A3, the stage-2 read window 54 -> 55 chunks
+
+- **Why:** C2.1 P1a's `RCU_TORTURE=1` build is 1,769,880 B, 408 B over the
+  1,769,472 B gate. DDR-1190 A1.7 recorded this remedy in advance. The new
+  probe is smallest at `-O0`, so squeezing it does not apply.
+- **The change:**
+  - `mov cx, 55` and `KIMG_SIZE 55 * 0x8000` (`stage2.asm`);
+  - `KIMG_WINDOW` 0x1B8000 (`boot_info.h`);
+  - the size gate `-le 1802240`;
+  - `status_report.sh`, `CLAUDE.md` and `PRE_LAUNCH_CHECKLIST.md`, which the
+    docstate pairings read.
+
+  The 4 MiB kernel window (A2) is unchanged.
+- **Measured locally:**
+  - default 1,753,496 B (48,744 B under the new gate);
+  - `RCU_TORTURE=1` and `LOCKDEP=1` 1,769,880 B (32,360 B under);
+  - the RCU build's `__bss_end` at phys 0x600440, under the 0x800000 ceiling.
+- **Mutant S1'':** `mov cx, 54` with the rest at 55 fails the build with the
+  coupling message.
+- **Gates:** `smoke-shell` 5/5, `smoke-uefi`, `smoke-iso-x86` and
+  `smoke-swapent` pass locally. `smoke-rcu` in CI is the first boot whose
+  kernel bytes reach the 55th chunk.
+- QEMU (SeaBIOS and OVMF) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 Amendment 2, C2.1 P1b step 1 (store, ring, reclaim)
+
+- **What it adds:**
+  - `kmutex_trylock` (`kernel/proc/kmutex.c`): takes the mutex only if it is
+    free. It never queues, never blocks and never donates priority.
+  - The reclaim ring (`kernel/mm/mm.c`, A2.3). Every mm is linked from
+    `mm_create` and unlinked by its destroying `mm_put`. `mm_ring_next`
+    returns a referenced mm (get-unless-zero) and moves the clock hand.
+  - The disk store (`kernel/mm/swap.c`, A2.4, A2.5, A2.9). It sits behind
+    P1a's store and is switched on by `SWAP_PROBE_SWAPON` (op 8, sovereign,
+    once per boot): eight aligned sectors per slot, with the counter and tag
+    in memory. There are new ops INUSE (9) and WATCH (10).
+  - Reclaim (A2.2, A2.3). `swap_reclaim(own)` frees up to 32 frames:
+    - it is clock with second chance on the accessed bit;
+    - the caller's own mm is scanned under its held lock, and every other mm
+      is try-locked;
+    - a pinned mm or one with a hold (`rc_hold`) is skipped.
+
+    `swap_frame_alloc` wraps it at the five user-data-frame sites: anonymous
+    and file-backed `mmap`, COW, stack growth, and swap-in.
+  - The multi-page swap-in walk holds its mm against its own reclaim (A2.2).
+- **Not yet built:** the `memtest` probe and the `smoke-mempressure` gate, so
+  reclaim has not yet run. Without SWAPON the RAM store is unchanged and
+  reclaim does nothing.
+- **Gates:** zero warnings at `-Werror`. `kernel.bin` is 1,757,640 B
+  (default build, measured locally). `smoke-shell` and `smoke-swapent` pass
+  locally. A rotating slot hint on the RAM store failed `smoke-swapent`
+  (REPLAY `restore=-11`); it was fixed before this commit (A2.9 point 4).
+- QEMU only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.7, A2.10, C2.1 P1b step 2 (the watermark and the gate, arms A and B)
+
+- **What it adds:**
+  - The low watermark (A2.10). Below 2,048 free frames, user-frame allocation
+    reclaims first, up to 3,072, so the allocations that cannot reclaim still
+    find frames.
+  - `user/memtest.c`. MAIN is sovereign:
+    - it switches swap on;
+    - arm A runs in a child, which maps (free + 16 MiB), writes every page
+      and reads every page back;
+    - arm B: slots are in use while the child lives and at 0 once it is
+      reaped.
+  - `tools/ci/mkswapimg.py`, a 48 MiB image with one type-`0x82` entry, and
+    `QEMU_SWAPDISK` in `boot_test.sh`. It is attached in the slot the other
+    optional disks use.
+  - `smoke-mempressure` (shard 7, 600 s, strict), with probe `mem`.
+- **Found while building:** without the watermark, arm A passed but
+  `pmmfree` stayed at 0 to 28 frames. The boot's SFS and scheduler selftests,
+  the pdrive workspace and an agent spawn all failed, and `GLOBAL_FORBIDDEN`
+  turned the gate red (A2.10).
+- **Gates, locally:** zero warnings; `kernel.bin` 1,769,928 B (default
+  build).
+  - `smoke-mempressure` passes: A `pages=31373 inuse=6771 bad=0`, then B
+    `inuse_after=0`, with no FAIL line from any other probe.
+  - `smoke-shell` and `smoke-swapent` pass.
+- **Not yet built:** arms C (at rest), D, J, K and M and their mutants.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.11 to A2.13, C2.1 P1b step 3 (swap full: arms C and J)
+
+- **What it adds:**
+  - **The floor** (A2.11). With the disk store on, a user-frame allocation
+    fails below 512 free frames when reclaim cannot free one.
+  - **A full store stops reclaim** (A2.12). "Full" is an O(1) check in
+    `swap_reclaim`, in `evict_one` before its slot scan, and in
+    `reclaim_scan`, which stops at its first `-ENOSPC`.
+  - **Arm C at rest.** `tools/ci/mempressure_check.py` checks the raw image:
+    no probe marker, and at least 1,000 slots written.
+  - **Arm J as rebuilt** (A2.13). The child fills memory with 8 MiB, 1 MiB,
+    64 KiB and 4 KiB mappings and must stop short of 64 regions
+    (`memref=1`). It reports that every slot is live (`full=1`), then touches
+    256 KiB of stack and must be killed. Then slots return to 0, and a second
+    child maps, writes and reads 1 MiB.
+- **Found while building:**
+  1. **A wedge once swap filled** (A2.12). Measured with temporary,
+     uncommitted instrumentation: output, heartbeats included, stopped at
+     `swap full live=12032`.
+  2. **A child that could not be killed** (A2.13). The refused `mmap` gave
+     its pages back, so J survived.
+  3. **A false "memory full"** (A2.13). The fill stopped at `VM_AREA_MAX`,
+     not at memory.
+- **Gates, locally:** zero warnings; hygiene 11/11.
+  - **`smoke-mempressure` passes:**
+    - A: `pages=31360 inuse=6688 bad=0`.
+    - B: `inuse_after=0`.
+    - C: `marker hits=0 written slots=12032`.
+    - J: `regions=43 last=-12 full=1 memref=1`, then
+      `killed=1 inuse_after=0 second=1`. J's kill came from a write fault on
+      a present stack page (`err=0x7`): the COW copy of a page the child
+      shares with its parent. That is a fault-time allocation the full store
+      and the floor cannot satisfy.
+  - **Timing.** MAIN finished at t≈41,700, about 420 s, so the window is
+    720 s (shard 7).
+  - `smoke-shell` and `smoke-swapent` pass.
+- **Not yet built:** arms D, K and M, and the P1b mutants.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.14, DDR-1183 A4, C2.1 P1b step 4 (arms D, K, M; window 56 chunks)
+
+- **DDR-1183 A4** (commit `6881774`): the stage-2 read window goes from 55
+  to 56 chunks, so the gate is 1,835,008 B and `KIMG_WINDOW` is 0x1C0000.
+  - **Why.** The binding `RCU_TORTURE=1` build reached 1,802,696 B, 456 B
+    over the old gate.
+  - **Mutant S1'''** fails the build at the coupling assertion.
+  - **Locally,** `smoke-shell` and `smoke-rcu` pass.
+- **Arms D, K and M** (`user/memtest.c`, A2.14):
+  - **D and K.** Children forked before arm A wait, idle, on an shm flag.
+    D: an `IPC_PRIVATE` segment keeps cross-process writes through the
+    pressure. K: the vDSO clock still advances.
+  - **M.** On two CPUs (`QEMU_SMP=2`), a reader pinned to CPU 1 never reads
+    the P2 pattern written into frames freed by evictions on CPU 0.
+- **Gates, locally,** on the 56-chunk tree:
+  - **Sizes:** default 1,786,312 B; `RCU_TORTURE=1` 1,802,696 B; `LOCKDEP=1`
+    1,802,704 B. All have zero warnings.
+  - **`smoke-mempressure` passes, all seven arms:**
+    - A: `pages=31380 inuse=6795 bad=0`;
+    - B: `inuse_after=0`;
+    - C: `hits=0`, with 12,032 slots written;
+    - J: `regions=35 full=1 memref=1`, then `killed=1 second=1`;
+    - D: `seen=1`;
+    - K: `status=0`;
+    - M: `stale=0 evicts=49 count=49 reads=15788568`.
+  - **Timing.** MAIN finished at about 250 s on 2 CPUs; the window is 720 s.
+  - `smoke-shell` and `smoke-swapent` pass.
+- **Mutants M1, M2, M3, M4, M10, M11 and M13:** to be run in CI.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.15, A2.16: review fixes on #175
+
+- **One flush per reclaim pass** (Codex P2, A2.15). `reclaim_scan`
+  invalidates each address whose accessed bit it clears on this CPU, and
+  ends a pass that cleared any with one `tlb_shoot(cr3, 0, TLB_FULL)`.
+- **The COW and stack-growth sites are NULL-safe** (CodeRabbit Major, A2.16).
+  During `cow_selftest()`, before `sched_init`, they read
+  `current_thread->mm` off a NULL `current_thread`. They now pass NULL when
+  there is no thread.
+- **Arm M requires `active=1`** (CodeRabbit Minor, A2.16): the reader became
+  ready, made reads and finished.
+- **The D and K wait is 650 s** (A2.16). With the A2.15 flush in place, a
+  local run set the flag at about 312 s, past the old 300 s bound.
+- **Locally:** zero warnings; `smoke-shell` and `smoke-swapent` pass.
+  `smoke-mempressure` passes all seven arms; M reads
+  `stale=0 active=1 evicts=43 count=43`.
+- **CI** on the head before these fixes (`2be8708`) is green: run 46434377807.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-11-30 — DDR-1190 A2.16: arm C covers J's slots; arm M counts reads during the evictions (CodeRabbit on #175)
+
+- **Arm J marks every page it maps** (A2.16, arm C correction). Before this,
+  J mapped its fill but wrote nothing to it, and its swapped-out pages were
+  zero pages. Arm C's at-rest scan reads J's slots, so it covered no page
+  that held the marker: a store that wrote plaintext would have passed.
+  CodeRabbit found it; my earlier reply on the thread said J wrote the
+  marker, and that was wrong.
+- **Arm M's `active=1` means reads during the eviction loop** (A2.16
+  follow-up). The loop runs only if the reader was ready before it, and
+  `active` needs reads counted between its start and its end. Reads made
+  before or after the loop no longer count.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,312 B.
+  `smoke-shell`, `smoke-swapent` and `smoke-mempressure` pass. Arm C reads
+  `marker hits=0 written slots=12032`; J `regions=31 pages=38482 full=1`;
+  M `stale=0 active=1 evicts=46 count=46`.
+- **Mutant M3** (plaintext into the I/O buffer) on this tree goes red at
+  arm B: plaintext on disk fails its tag on swap-in, so A's child dies. Arm
+  C's scan does not run after a boot failure, so M3 does not show arm C red
+  on its own.
+- CI on `1ee5b38` (before this fix) is green, 20 of 20: run 46447327770.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.17: arm C2, a slot scan between arms A and J (CodeRabbit on #175)
+
+- **The gap.** The at-rest scan runs after J, and J rewrites every slot, so
+  nothing A left on the disk reached it. Swap-in writing the plaintext back
+  to its slot passed every arm. CodeRabbit kept the thread open on this.
+- **`SWAP_PROBE_SCAN` (op 11).** Sovereign only, disk store only. It reads
+  every slot under the I/O mutex, one slot at a time, and returns
+  `(hits << 32) | written`. A hit is a slot whose first 16 bytes are the
+  caller's pattern.
+- **Arm C2.** MAIN scans right after the B line and prints
+  `PRADYOS_MEM_C hits=H written_ok=W1 written=W`. The gate requires
+  `hits=0 written_ok=1` (at least 1,000 slots written).
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,312 B.
+  `smoke-mempressure` passes with `PRADYOS_MEM_C hits=0 written_ok=1
+  written=12032`. The image is created fresh by every run, so those are A's
+  slots, not an older boot's.
+- **Mutant M3b** (swap-in writes the opened page back to its slot): A, B and
+  J pass; C2 is red with `hits=5022`, the gate's only failure.
+- **Mutant M3** (A2.16 correction): red at arm B, so it never reaches either
+  scan. It stays in the set; it is not counted as evidence for arm C.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.18: a failed swap write ends the reclaim pass (CodeRabbit on #175)
+
+- **The finding.** `reclaim_scan` stopped early only on `-ENOSPC`. On a swap
+  device that fails every write, each eligible page cost one failed
+  synchronous write while the faulting thread held its mm lock.
+- **The fix.** The pass also breaks on `-EIO`, so it costs at most one failed
+  write per mm. `evict_one` still maps the failed page back whole. Not done:
+  latching the store off after repeated failures (it would need a way back on).
+- **Also:** `user/memtest.c`'s header now describes arms C2, J, D, K and M as
+  implemented (CodeRabbit nit).
+- **Not gated.** No arm makes the device fail. The change touches no line a
+  P1b mutant edits.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,312 B.
+  `smoke-shell`, `smoke-swapent` and `smoke-mempressure` pass (C2
+  `hits=0 written=12032`; M `stale=0 active=1 evicts=41`).
+- `dev/phase1` (`9c38e95`, #174) is merged in; the PR now targets it.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.19: arm J measures the floor (mutant M10 survived in CI)
+
+- **What CI showed.** The P1b mutants on `97593a1`: seven red, and M10
+  (`below_floor` returns 0) green in run 46577622433. A2.11's prediction
+  that the boot's allocations would starve did not hold: nothing in the
+  kernel allocates while J drains the reserve.
+- **The measurement.** `swap_frame_alloc` and swap-in record the lowest
+  free-frame count a successful user-frame allocation leaves (`g_minfree`).
+  `SWAP_PROBE_MINFREE` (op 12, sovereign) returns it and resets it. MAIN
+  reads it around J's child and prints
+  `PRADYOS_MEM_J floor_ok=F minfree=N`, with `F` = `256 <= N < 2048`. The
+  gate requires `floor_ok=1`.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,786,328 B.
+  `smoke-shell`, `smoke-swapent` and `smoke-mempressure` pass; J reads
+  `floor_ok=1 minfree=511`.
+- **M10 locally:** `floor_ok=0 minfree=0`, the gate's only failure; every
+  other arm passes.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A2.20: arm J's floor bound is the floor less 16 frames (CodeRabbit on #175)
+
+- **The finding.** A2.19 accepted any low-water mark from 256, so a floor that
+  regressed from 512 to 384 frames would still print `floor_ok=1`.
+- **The bound.** `floor_ok` is 1 when `496 <= minfree < 2048`: the 512-frame
+  floor less 16 frames for kernel allocations on the second CPU between one
+  user allocation's check and its record. A floor below 497 now fails.
+- **Locally:** zero warnings; `kernel.bin` 1,786,328 B. `smoke-shell` and
+  `smoke-mempressure` pass; J reads `floor_ok=1 minfree=511`. M10 left 0, so
+  it fails this bound as it failed the old one.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 Amendment 3, C2.1 P2: the page cache, write-back, fsync and sync
+
+- **The cache** (A3.2, `kernel/fs/vfs/vfs.c`): above the filesystems, keyed
+  `(mount, ident, page)`, at most 1/16 of the PMM's frames, allocated on first
+  use. A hit calls no filesystem op. Copies to and from cached frames run under
+  the cache lock, so evicting another mount's clean page cannot free a frame in
+  use.
+- **What is deferred** (A3.3, A3.11): only an overwrite inside the file's size
+  on an in-place filesystem (FAT32, pdrive). Extending writes, SFS (append-only)
+  and every other write go through, then update the cached page.
+- **Write-back** (A3.4): a kernel thread (`pcwb`) writes back pages dirty for
+  5 s; `SYS_FSYNC` (126) and `SYS_SYNC` (127) write back and flush the device;
+  unmount writes back first. A page stays dirty during its write and is cleared
+  only if no write came in meanwhile.
+- **Invalidation** (A3.11): `unlink` discards the file's pages; `rename` and
+  `truncate` write back, then drop; a transaction on the mount bypasses the
+  cache; `msync`'s write-back updates the cached pages.
+- **Memory** (A3.6): `swap_frame_alloc` drops clean cache pages below the low
+  watermark, before user pages are reclaimed.
+- **The syscall table** (A3.12): `MAX_SYSCALLS` 128 to 192; NSI 128 panicked at
+  boot.
+- **Gate `smoke-pagecache`** (shard 7, 300 s, strict; `user/pcachetest.c`,
+  sovereign, FAT32): E `first=1 second=0 same=1`; E2 `seen=1`; F0 `deferred=1`;
+  F `fsync=0 kept=1`; F2 `kept=1`; S `sync=0`. Arm G (SFS write-through) is not
+  gated (A3.12).
+- **Locally:** zero warnings; `kernel.bin` 1,802,712 B (32,296 B under
+  1,835,008 B). `smoke-shell`, `smoke-pagecache`, `smoke-fs`, `smoke-fs-rw`,
+  `smoke-fs-sfs-rw` and `smoke-fs-ext4` pass. One local boot reached the
+  proofs stamp at t=3064 against t=2700 on the P1b tree; one run each under
+  TCG, not verified as a regression.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A3.13 to A3.16: review fixes to the C2.1 P2 page cache (#177)
+
+- **Unmount** (A3.13, Codex P1): a write-back error keeps the mount and its
+  cache and is returned; teardown runs only after a successful write-back.
+- **Reads** (A3.14, Codex P2 and CodeRabbit): only whole 4 KiB pages are
+  cached; the cache serves only bytes inside the reader's `f->size`, and
+  anything past it goes to the filesystem's own size rule.
+- **Unlink** (A3.14): pages are dropped only after `fs->unlink` succeeds.
+- **Write-back size** (A3.14): the write-back handle keeps the largest size of
+  any deferred writer.
+- **Thread** (A3.14): checks `m->fs` under the mount lock.
+- **pdrive** (A3.14): a write through updates the cache whatever the file's
+  `ident`, including 0.
+- **Deferred writes** (A3.15) are all or nothing and at most 16 pages. Every
+  page is held first. The copy runs under one hold of the cache lock, so a
+  write that falls back to the filesystem and fails leaves no cached byte
+  changed. The partial write-back fallback is gone.
+- **Gate** (A3.15):
+  - arm S now checks persistence (`PRADYOS_PC_S sync=0 kept=1`; new mutant
+    M6c);
+  - arm F2 polls a new probe op, `VFS_PC_DIRTY` (2), for at most 20 s,
+    instead of a fixed 7 s sleep;
+  - M5b moves to the new copy.
+- **Write-back size** (A3.16): a write through raises the write-back handle's
+  size. Before this, a FAT32 write-back after an overwrite and an append wrote
+  the old size into the directory entry and hid the append. New arm X
+  (`PRADYOS_PC_X grown=1`), mutant M7.
+- **Reads past `f->size`** (A3.16): the file's dirty pages in that range are
+  written back before the filesystem is read. This matters for pdrive, which
+  reads to the current size. Not gated.
+- **FAT32 unlink** (A3.16): tombstones the entry before freeing the chain. Not
+  gated, since it needs a write error.
+- **Locally:** zero warnings; `kernel.bin` 1,806,808 B (28,200 B under
+  1,835,008 B). `smoke-shell`, `smoke-pagecache` (all eight sentinels),
+  `smoke-fs`, `smoke-fs-rw`, `smoke-fs-sfs-rw` and `smoke-fs-ext4` pass.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-01 — DDR-1190 A3.17 and A3.18: every filesystem's writes are deferred (#177, operator decision 7324165408)
+
+- **Append buffers** (A3.17, `kernel/fs/vfs/vfs.c`):
+  - an append on FAT32, pdrive or SFS waits in the file's buffer: up to
+    64 KiB, 16 files;
+  - reads and new opens see it (A3.18);
+  - write-back writes the buffer first, then the pages.
+- **SFS crash order:** each buffered SFS write is written back as its own
+  `sfs_write` (one extent each), so the driver's order holds: data, inode,
+  B+tree, barrier, superblock.
+- **Write-time errors** (`defer_reserve`):
+  - SFS refuses what `sfs_write` would (`-EPERM`, `-ENOSYS`, `-EFBIG`,
+    counting buffered writes as extents);
+  - FAT32 reserves clusters against a free count kept since mount;
+  - pdrive reserves bytes against its volume budget.
+- **Transactions:** `txn_begin` writes deferred data back instead of dropping
+  it (an A3.2 defect, harmless until SFS deferred).
+- **FAT32 unlink** tombstones before freeing (A3.16).
+- **Partial last page** (A3.18): on FAT32 and pdrive, an overwrite inside the
+  file's partial last page opens the buffer at that page, filled from the
+  device, so it is deferred too.
+- **A3.18 fixes:**
+  - new opens see buffered bytes;
+  - a write the buffer cannot take writes it back first;
+  - a full table writes back the mount's oldest buffer.
+- **Gate:**
+  - new FAT32 arms A, A2, T and T2;
+  - SFS arms G and G2, on a second, SFS-rooted probe instance (`smnt_pid[6]`);
+  - mutants M7 (moved), M8, M9, M9b and M10.
+- **SFS free-space GC self-test:** `vfs_fsync` before each unlink (A3.18), so
+  reclaim is still exercised; neither assertion changed.
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B (15,912 B under
+  1,835,008 B).
+  - `smoke-pagecache` prints all 15 sentinels.
+  - 17 more gates pass: `smoke-shell`, `smoke-fs`, `smoke-fs-rw`,
+    `smoke-fs-sfs-rw`, `smoke-fs-ext4`, `smoke-sfs-persist`,
+    `smoke-sfs-btree`, `smoke-sfs-unlink`, `smoke-sfs-dirs`,
+    `smoke-rename-sfs`, `smoke-vfs-bigwrite`, `smoke-ftruncate`,
+    `smoke-accmode`, `smoke-sfsroot`, `smoke-fsrm`, `smoke-sfs-gc`,
+    `smoke-aether-sfsroot`.
+  - Each mutant is red on its own arm: M5 (E), M5b (E2), M5c (F0), M6 (F),
+    M6b (F2), M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-05 — DDR-1190 A3.22 corrected, A3.23, A3.24: the partial last page, stale handle sizes, the FAT32 free count (#177)
+
+- **Mechanisms:**
+  - A3.22 corrected (CodeRabbit 4776118534): a write ending inside the size
+    but touching the partial last page was still written through, because
+    the page cache holds only whole pages (A3.14). The split condition is
+    now `off < P && off + len > P`.
+  - A3.23 (CodeRabbit 4776165808): a hole buffer filled zeros from the
+    handle's copy of the size, over bytes another handle had written and
+    synced. New optional op `cur_size` (FAT32: the directory entry; pdrive:
+    the table entry) refreshes the size before a hole buffer opens. Without
+    it, the hole goes to `fs->write`.
+  - A3.24: A3.17's FAT32 free count read the FAT one sector per request
+    (1,009 requests on the test volume). It added about 2 s of guest time
+    and 10 s of wall time to every boot, which pushed `smoke-perrestore`
+    past its injector's 60 s wait (runs 46894374464, 46971233710). The FAT
+    is now read in runs of 64 sectors.
+  - Design first, on its own, in `552dea2`.
+- **Gate:** `smoke-pagecache` gains T7, T8, R0 and R, and goes from 24 to 28
+  sentinels.
+- **Vacuity and mutants, local (QEMU TCG), each run read from its own failure
+  capture:**
+  - V7 (the old span condition): only T7 is red (`deferred=0`).
+  - M21 (the split disabled): T3, T5 and T7 are red.
+  - M21b (the hole buffer disabled): H0 and R0 are red.
+  - M22 (the refreshed size not applied): only R is red (`kept=0`).
+- **Locally:** zero warnings; `kernel.bin` 1,827,288 B, hash `340eea3d`.
+  - `smoke-pagecache` prints all 28 sentinels.
+  - Boot time:
+    - `smoke-syswait` 18 s, against 37-39 s on `d647a44` and 27 s on `212ffa6`;
+    - `probe-block-begin` at 1,664 ms in `smoke-pagecache`.
+  - `smoke-perrestore` passes: BETA minimized, then `DOCK n=2`, then BETA restored.
+  - The A3.22 list of FS gates passes, with `smoke-rename` and
+    `smoke-syswait`. `smoke-aether-sfsroot` passes when the ext4 disk is
+    attached (it needs `blk4`).
+  - `smoke-shell` passes 5/5.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-02 — DDR-1190 A3.22: writes across the end of a FAT32 file are deferred (#177)
+
+- **Mechanism** (CodeRabbit 4772601064): on an in-place filesystem, the
+  append buffer took writes from the last page's start `P` on, and the page
+  cache took writes ending inside the size. Two kinds went to `fs->write`:
+  - a write from below `P` to past the end;
+  - a write past the end.
+- **Fix:**
+  - The first is split at `P`. The page cache takes `[off, P)`; the append
+    buffer takes `[P, end)`.
+  - The second opens a buffer at the end, zero-filled up to the write.
+  - Design first, on its own, in `d3fb072`.
+- **Gate:** `smoke-pagecache` gains arms T3, T4, T5, T6, H0 and H, and goes
+  from 18 to 24 sentinels.
+- **Mutants, local (QEMU TCG):**
+  - M21 (the split disabled): T3 and T5 print `deferred=0`, and the gate
+    fails.
+  - M21b (the hole buffer disabled): H0 prints `deferred=0`, and the gate
+    fails.
+- **Locally:** zero warnings; `kernel.bin` 1,823,192 B, hash `259ba4f3`.
+  - `smoke-pagecache` prints all 24 sentinels.
+  - `smoke-rename` passes 2/2.
+  - The 17 other FS gates from A3.20 pass: `smoke-fs`, `smoke-fs-rw`,
+    `smoke-fs-sfs-rw`, `smoke-fat32-multicluster`, `smoke-ftruncate`,
+    `smoke-fsrm`, `smoke-sfs-persist`, `smoke-sfs-gc`, `smoke-sfs-unlink`,
+    `smoke-sfs-dirs`, `smoke-rename-sfs`, `smoke-sfsroot`,
+    `smoke-aether-sfsroot`, `smoke-vfs-bigwrite`, `smoke-shm`,
+    `smoke-fs-budget` and `smoke-fs-liveness`.
+  - `smoke-shell` passes 5/5.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-02 — DDR-1190 A3.21: the FAT32 cluster count can no longer wrap (#177)
+
+- **Mechanism** (CodeRabbit 4770477789): `fat32_mount` counted clusters in
+  32 bits. With `reserved = 0`, one 1-sector FAT, `spc = 1` and
+  `total_sec = 0xFFFFFFFF`, the count wrapped to 0, the FAT-size check
+  passed, and the free scan was skipped.
+- **Fix:**
+  - `reserved == 0` refuses the mount.
+  - The count is computed in 64 bits and refused above `0x0FFFFFF7` or above
+    the FAT's entries, before it is stored.
+- Not gated, for A3.20's reasons (no second FAT disk to mount a malformed
+  image).
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B, hash `36e146db`.
+  - `smoke-rename` passes 2/2.
+  - `smoke-pagecache` prints all 18 sentinels.
+  - The 17 other FS gates from A3.20 pass.
+  - `smoke-shell` passes 5/5.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-02 — DDR-1190 A3.20: FAT32 long-name checksum, read past the buffer, FAT32 geometry (#177)
+
+- **`smoke-rename` red on `968e949`** (shard 6, run
+  [46857436995](https://github.com/prady4the4bady/Prady4OS/actions/runs/46857436995/job/143378038501)):
+  - Locally it failed 2 of 3 runs. A run that created a file after the
+    `mv` showed the old long name opening the new file.
+  - Mechanism: a renamed or unlinked file's VFAT fragments stay on disk,
+    and `dir_scan` attached them to the next 8.3 record created in the
+    freed slot. It never checked the fragment checksum.
+  - Pre-existing since DDR-958; this PR's deferred writes changed when
+    `AETHER.TXT` is created, which exposed it.
+  - Fix: `dir_scan` checks the VFAT checksum against the 8.3 name; a
+    fragment with another checksum starts a new run.
+  - New arm 8 in `smoke-rename`: a file created after the `mv` must not
+    answer to the old long name.
+- **`vfs_read` with `off >= b1`** (CodeRabbit 4767977535, Major): the buffer
+  path now requires `off < b1`, so a read past the buffer cannot count
+  negative or write before the caller's buffer. New arms A0 (FAT32) and G0
+  (SFS).
+- **FAT32 mount** (CodeRabbit 4767867822): `num_fats == 0` and a volume
+  larger than its device are refused. Not gated; the reason is in A3.20.
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B, hash `504ace1c`.
+  - `smoke-rename` passes 5/5.
+  - `smoke-pagecache` prints all 18 sentinels.
+  - 17 more gates pass (the A3.19 list).
+  - `smoke-shell` passes 5/5.
+  - All 14 mutants are red: M5 to M11 as in A3.19, M19 (`smoke-rename`; in
+    this run the failing check was arm 6's, because `AETHER.TXT` took the
+    freed slot before the `cat`), and M20 (A0 and G0).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-02 — DDR-1190 A3.19: review fixes on `883fe37` (#177, CodeRabbit review 6146292604 and 4766064159)
+
+- **Reservations count growth only and are given back exactly:**
+  - `defer_reserve` returns the units it reserved, and each buffer keeps
+    their sum;
+  - `defer_unreserve(units)` releases exactly that sum;
+  - a buffer opens with `old_end` at the device's end, so a tail overwrite
+    that does not grow the file reserves nothing, and 0 units are never
+    refused;
+  - pdrive counts only bytes past the file's capacity.
+- **Coherence:**
+  - a tail buffer writes the file back before filling over a dirty cached
+    page;
+  - buffer write-back updates cached pages;
+  - `vfs_read` looks the buffer up again after the read below it, and reads
+    past the buffer's end;
+  - `pc_drop` matches slots under `g_pc_lk`;
+  - `VFS_PC_DIRTY` counts only `[sent, len)`.
+- **FAT32 mount:**
+  - geometry checks (`spc`, data start, FAT size against the cluster count);
+  - a checked free-cluster scan;
+  - a refused mount frees its pages.
+- **Gate:**
+  - new arm T0 (a tail overwrite's buffer holds 0 units) and probe op
+    `VFS_PC_RESV`;
+  - new mutant M11;
+  - the probe's seed is fsynced before the first DISCARD.
+- **Answered as limits:** the `O_APPEND` offset race in `sys_write`, and
+  FAT32's ignored FAT write/read results at run time. Both are pre-existing
+  and carried to the handoff.
+- **Locally:** zero warnings; `kernel.bin` 1,819,096 B, unchanged, hash
+  `42fbeccb`.
+  - `smoke-pagecache` prints all 16 sentinels.
+  - 17 more gates pass: `smoke-fs`, `smoke-fs-rw`, `smoke-fs-sfs-rw`,
+    `smoke-fat32-multicluster`, `smoke-ftruncate`, `smoke-fsrm`,
+    `smoke-sfs-persist`, `smoke-sfs-gc`, `smoke-sfs-unlink`,
+    `smoke-sfs-dirs`, `smoke-rename-sfs`, `smoke-sfsroot`,
+    `smoke-aether-sfsroot`, `smoke-vfs-bigwrite`, `smoke-shm`,
+    `smoke-fs-budget`, `smoke-fs-liveness`.
+  - `smoke-shell` passes 5/5.
+  - All 12 mutants are red: M5 (E), M5b (E2), M5c (F0), M6 (F), M6b (F2),
+    M6c (S), M7 (X), M8 (G), M9 (A), M9b (A2), M10 (T, T0), M11 (T0 only).
+- CI is blocked by the boot window (#45 7337959595).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-05 — DDR-1036 §10.1: the dependent perrestore injectors fail closed
+
+- **The gap** (Codex on #179). The injectors start before QEMU, and 140 s is
+  shorter than QEMU's `timeout 150`. A `DOCK n=2` that first appeared late
+  would still have let the tile injector fall through and click stale
+  geometry.
+- **The change.** `mouse_inject.sh` gains an opt-in, `READY_FAIL_CLOSED=1`:
+  when the readiness wait expires, the injector prints one line, exits 1 and
+  does not click. The two dependent `smoke-perrestore` injectors set it. Every
+  other caller keeps the fall-through, and no assertion, sentinel or timeout
+  changes.
+- **Checked without QEMU:** with an empty log and `READY_TIMEOUT_S=1`, the flag
+  gives exit 1 and the `no click` line. Without the flag, the injector still
+  falls through to the click path. The three local `smoke-perrestore` runs and
+  CI on the PR head are reported in the PR. QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-05 — DDR-1036 §10: `smoke-perrestore`'s dependent injectors wait for their sentinel
+
+- **The race** (#177 `41fcd1a`, job 143507179040). Each injector waited at most
+  60 s, counted from the gate's start. BETA minimized 64 s in. The tile
+  injector had already fallen through and clicked BETA's single-tile position,
+  which restored BETA before ALPHA was minimized, so `DOCK n=2` never appeared.
+- **The change.** The ALPHA-minimize and BETA-tile injectors get
+  `READY_TIMEOUT_S=140`, inside the boot's own `timeout 150`. The first
+  injector, every assertion, every sentinel and the QEMU timeout are
+  unchanged. Approved by the operator, #45 7444821313 item 2.
+- **Evidence:** three local runs and CI on the PR head, reported in the PR.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-05 — DDR-1183 Amendment 5: stage-2 window 56 -> 57 chunks
+
+- **Authorised by** the operator, #45 7444821313 item 1. `KRELOC_RESERVE` is
+  unchanged.
+- **Why.** C2.1 P2 (#177, `a27a46c`) is over the 1,835,008 B gate in its flag
+  builds, measured locally:
+  - `LOCKDEP=1`: 1,847,768 B, 12,760 B over;
+  - `RCU_TORTURE=1`: 1,843,672 B, 8,664 B over.
+- **The change:**
+  - `mov cx, 57` and `KIMG_SIZE equ 57 * 0x8000`;
+  - the size gate `-le 1867776`, in `Makefile` and
+    `tools/ci/status_report.sh`;
+  - `KIMG_WINDOW` 0x1C8000.
+
+  The live size and headroom pairings in `CLAUDE.md`, `SESSION_HANDOFF.md`
+  and `docs/PRE_LAUNCH_CHECKLIST.md` are recomputed against 1,867,776 B. The
+  kernel sizes are unchanged.
+- **The 4 MiB kernel-window check** (image plus BSS ≤ 0x800000) passes for
+  every build measured, on this tree and on #177. The worst case is a full
+  window plus #177's `LOCKDEP=1` BSS, which is 1,991,960 B under (DDR-1183 A5
+  table).
+- **Locally:**
+  - `make image` builds with zero warnings;
+  - `kernel.bin` is 1,786,328 B (sha256 `92d0d9a9…`) and passes the coupling
+    assertion;
+  - mutant S1'''' (`mov cx, 56`, with `KIMG_SIZE` and the gate at 57) fails
+    the build with the coupling message.
+- **Not exercised by this PR:** the window's new tail, 1,835,008 to
+  1,867,776 B. Its first evidence is #177 on this base.
+- QEMU (SeaBIOS and OVMF) only, not verified on real hardware. The operator
+  merges.
+
+## 2026-12-05 — C2.1 P2 on the 57-chunk base; the stale-handle read comes from storage; A3.16 limit recorded
+
+- **Base.** DDR-1183 Amendment 5 (#178, 57 chunks) is merged into this branch
+  with a merge commit. Measured locally on that tree:
+  - default: 1,827,288 B;
+  - `LOCKDEP=1`: 1,847,768 B;
+  - `RCU_TORTURE=1`: 1,843,672 B.
+
+  All three now pass the 1,867,776 B gate, and image plus BSS is at least
+  2,011,968 B under 0x800000.
+- **`pcachetest` (CodeRabbit Minor 4813020368).** After the `fsync`, the probe
+  now discards the cached page (`PC_DISCARD`) before closing, so the read that
+  follows comes from storage, as the arm intends, and not from the cache.
+- **Recorded, per the operator (#45 7444821313 item 3).** DDR-1190 A3.16's
+  `O_TRUNC` unlink-plus-create stale-handle limit is accepted as a recorded
+  limit for C2.1 P2. VFS open-file references become a tracked item under C2.2
+  (checklist, handoff), with a new DDR after C2.1.
+- The mutants and CI evidence are rerun on this base and reported on #177.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — C2.1 P3: working-set control (DDR-1190 Amendment 4)
+
+- **What it adds.** A per-process soft limit on resident pages in the mmap
+  arena (`wset_resident` counts only `VMM_MMAP_BASE..VMM_MMAP_TOP`; stack
+  and image pages do not count toward it), `SYS_MEM_SOFTLIMIT` (NSI 129; own process only, `pid != 0` is `-EPERM`).
+  Reclaim's first phase takes from over-limit processes before the clock
+  ring. When it cannot lock an over-limit mm, it marks it owed, and the
+  process tries to repay its whole excess at its next valid syscall
+  (`swap_wset_repay()`, called from `syscall_dispatch`), under its own mm
+  lock, in `SWAP_RECLAIM_BATCH` batches (A4.10). The repayment can stop
+  early: a full store (`-ENOSPC`) leaves excess resident and the debt set
+  for the next syscall; a device error (`-EIO`) also stops it but clears
+  the debt. `fork` copies the limit.
+- **Why the repayment.** `kmutex_unlock` hands the lock to the woken waiter
+  before it runs, and reclaim only trylocks, so a woken process could own its
+  lock while READY and be skipped: arm G flipped across seven runs (A4.10).
+- **Gate.** `smoke-mempressure` gains arms G (`s1 >= 672`, `s2 * 2 < s1`) and
+  G0 (`-EPERM` for another pid); arm J's stack page is touched before the
+  floor test (A4.9).
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B
+  (`LOCKDEP=1` and `RCU_TORTURE=1` 1,810,904 B). Four runs, all pass,
+  G `over=901 under=256`, J `floor_ok=1 minfree=511`. Arms A–M match a P1b
+  run. Mutants: M23 red on G only, M23b red on G0 only, M23c red 1 of 3 (not
+  gated: timing-dependent). `smoke-shell` passes.
+- **Limit:** a thread that never makes a syscall is not made to repay.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — DDR-1212: fork reads its entry registers from the thread
+
+- **Defect** (CodeRabbit on #181). `sys_fork` built the child's frame from
+  the CPU's syscall-entry slots after it may have slept (mm lock, swap-in from
+  the disk store, and P3's repayment). Any syscall entered on that CPU
+  meanwhile rewrote them, so the child could start at another thread's
+  return point. Artefact: on the unfixed tree, arm FS's child faulted at a
+  RIP inside memtest's string data.
+- **Fix.** `struct tcb` gains `fork_snap` (after `psi_yld`; zeroed in
+  `sched_create_state`). `syscall_dispatch` copies the entry slots into it for
+  `SYS_FORK` right after `gs_discipline_check`, before anything can wait;
+  `sched_create_user_clone` takes that copy instead of reading `this_cpu()`.
+- **Gate.** `smoke-mempressure` arm FS: one syscall spinner per CPU, eight
+  pages evicted to disk, then a fork; the child checks its stack canary and
+  the pages.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B (hash
+  changed). Three runs, all pass: FS `child ok=1 ... status=0`, G
+  `over=901 under=256`, J `floor_ok=1 minfree=511`. Mutant F1
+  (`sys_fork` retakes the snapshot from `this_cpu()` after its sleeps, the
+  old per-CPU read in effect) red on FS only (child `#GP`). FS gates that
+  read, not where the take sits: a take after the checkpoint loop or the
+  repayment still passes FS (DDR-1212, not gated). `smoke-shell` passes.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — DDR-1190 A4.10: a store that fills during repayment keeps the debt
+
+- **Finding** (CodeRabbit on #181, review 6209896552). `swap_wset_repay`
+  cleared `wset_owed` even when `reclaim_scan` stopped on `-ENOSPC` with
+  excess still resident, so the debt was dropped although the entry test
+  keeps it for a full store.
+- **Fix.** `reclaim_scan` reports why it stopped (an out-parameter). The
+  flag stays set when the walk stopped on `-ENOSPC` with excess left; it is
+  decided by that stop reason, not by re-checking the store afterwards,
+  which another CPU's swap-in can change first (CodeRabbit 4816807413). A
+  device error (`-EIO`, A2.18) still clears it and ends the loop, so a
+  failing device costs one failed write, not one per syscall.
+- **Not gated:** no arm fills the store during a repayment or makes the
+  device fail.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,794,520 B (sha256
+  4115f4a01e4621d7, stop-reason build). `smoke-mempressure` passes: G `over=901 under=256`, G0
+  `eperm=1`, J `floor_ok=1 minfree=511`, FS `child ok=1 ... status=0`.
+  `smoke-shell` passes.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-06 — DDR-1190 A4.11: a stopped first phase ends the reclaim pass
+
+- **What changed.** `reclaim_over_limit` now passes its scan's stop reason
+  out, and `swap_reclaim` ends the pass when the first phase stopped
+  (`-EIO` or `-ENOSPC`), keeping what it freed. Before, the ring loop could
+  write the same failed page of a limited mm a second time in one pass,
+  against A2.18's bound of one failed write (CodeRabbit 4818286895).
+- **Not gated:** no arm makes the device fail or fills the store during
+  arm G. When every write succeeds `stop` is 0 and the code runs as before;
+  mutant M23 removes the whole first phase, so it is unaffected.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,839,576 B (sha256
+  29465b94630e1335, on the P2 merge). `smoke-mempressure` and `smoke-shell`
+  pass.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-07 — C2.1 P4a: mlock and munlock (DDR-1190 Amendment 5)
+
+- **What it adds.** `SYS_MLOCK` (NSI 130) and `SYS_MUNLOCK` (131). A lock is
+  `PTE_SW_LOCKED` (bit 55) on each leaf; `evict_one` refuses it with
+  `-EBUSY`, after the candidate rule and the reference-count check. `mlock`
+  takes a page-aligned range inside one private mmap area (`-EINVAL`,
+  `-ENOMEM` otherwise; private means `shm == 0` and no `PTE_SW_SHMEM` leaf,
+  because anonymous `MAP_SHARED` leaves `shm` at 0, CodeRabbit 4826552720), refuses agents (`-EPERM`), and caps each process at
+  16 pages (64 KiB, `-ENOMEM`, no override: an override needs a capability
+  bit, which is the operator's). It swaps the range back in first
+  (`swap_fault_in_locked`, which returns the error instead of raising
+  `SIGKILL`) and sets the bit only if that succeeds, all under the mm lock.
+  The locked count is a walk (`leaf_count`, which `wset_resident` now uses
+  too), not a counter. The bit survives `mprotect` and a COW break; fork does
+  not copy it to the child. No `mlockall`, `MCL_FUTURE` or `mlock2`.
+- **Gate.** `smoke-mempressure` arms H0, H, H1, H2, H5, H4, H3 (in that
+  order, A5.4), in a holder with an 8-page soft limit; MAIN supplies the pressure.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,847,768 B (sha256
+  06572d67d99c073e, with the A5.3 shared-leaf check), `LOCKDEP=1` 1,864,152 B
+  (3,624 B under the gate; measured before that check, CI re-measures),
+  `RCU_TORTURE=1` 1,860,056 B. `smoke-mempressure` passes: H
+  `h0=1 h=1 h1=1 h2=1 h5=1 h4=1 h3=1`, `uout=16 lout=0`, `m5=-12`,
+  `e3=-22/-16`; G
+  `over=901 under=256`, J `floor_ok=1 minfree=511`, FS `child ok=1`.
+  `smoke-shell` passes. Mutants M8, M8b–M8f run in CI.
+- **Not gated:** agents' `-EPERM`; the prefault's error path.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-08 — C1.5: memory pressure stall information (DDR-1188 Amendment 8)
+
+- **What it adds.** A system-wide memory window beside A6's I/O one,
+  sampled by CPU 0's tick. A tick is stalled while some thread is in
+  `swap_reclaim` or swapping its own page back in (`swap_in_locked` on a
+  real swap entry; a fault on a never-swapped page is not counted). The
+  counter `g_psi_mem_wait` is raised and lowered around both. `SYS_PSI`
+  (NSI 124) takes `res` 2 for memory; no new NSI.
+- **Gate.** `smoke-mempressure` arms Y (a sampler child reads memory
+  `some` every 10 ms during arm A's pressure; the peak is above 0) and Y0
+  (2 s after, the value is 0 to 5). Mutants C18 (never raised) and C18b
+  (`swap_reclaim` never lowers it) run in CI.
+- **Locally:** zero warnings at `-Werror`; `kernel.bin` 1,847,768 B (sha256
+  651bfd22fb61bfc9, unchanged in size: +416 B of `.text` inside the last page),
+  `LOCKDEP=1` 1,864,152 B (`.text` has 665 B left before its next
+  page). `smoke-mempressure` passes: Y `peak=100`, Y0 `after=0`, every
+  earlier arm unchanged (G `over=901 under=256`, J `floor_ok=1 minfree=511`,
+  H all 1). `smoke-shell` passes.
+- **Not gated:** the swap-in half alone, the `mlock` fault-in, `res` 3's
+  `-EINVAL`.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-09 — C1.5 memory PSI: review fixes (DDR-1188 A8 M6)
+
+- **M6.1** (Codex on #185): `swap_wset_repay` counts its `reclaim_scan` loop as a memory wait.
+- **M6.2** (CodeRabbit on #185): each thread keeps its depth in `tcb.psi_mem` (set to 0 in `sched_create_state`); `psi_mem_enter`/`psi_mem_leave` change it with the global count, and `sched_exit_common` releases what a thread killed in `yield()` inside reclaim still holds.
+- **M6.3** (CodeRabbit on #185): the I/O and memory windows are sampled by the BSP's tick (`is_bsp`), not by roster index 0.
+- **Locally:** zero warnings; default `kernel.bin` 1,847,768 B (sha256 `d7ada9b7986e10da…`), `LOCKDEP=1` 1,864,152 B: no size change, the code fits the existing page slack. `smoke-mempressure` PASS (Y `psi_ok=1 peak=100`, Y0 `idle_ok=1 after=0`, all earlier arms unchanged); `smoke-shell` PASS (78 forbidden patterns clean).
+- **Not gated** (A8 M6, stated): the repay path, the exit release, a BSP at another roster index.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-09 — C1.5 memory PSI: one BSP flag (DDR-1188 A8 M6.4)
+
+- `percpu_init_bsp` now clears slot 0's `is_bsp` when it migrates the early claim to the BSP's roster slot. Before, the AP that reused slot 0 kept the flag, so two CPUs passed every `is_bsp` test. That made M6.3's PSI writer two CPUs, and it already misled `sched_nohz_enter`, the SMP resched and lockdep scans and virtio-blk.
+- Not gated: on QEMU the BSP is roster index 0 and the migration branch does not run. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C1.5 memory PSI: Y0 reads while arm A's reclaimer is alive (DDR-1188 A8 M6.5)
+
+- C18b survived on `6105ce2` (run 48415561582). Arm A's child, the thread that reclaims, was reaped before Y0 read, and M6.2's exit release repaid the depth the mutant leaked.
+- `user/memtest.c`: arm A's child now writes shm word 4 after its report and waits for word 5 (at most 30 s). MAIN reads Y and Y0 while the child is alive, then releases and reaps it. B's line prints after the reap, as before. The kernel is unchanged; `kernel.bin` changes only through the embedded `memtest` image.
+- Gate: smoke-mempressure arms Y and Y0, unchanged assertions. Mutants C18 and C18b are re-run in CI on this head. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C1.5 memory PSI: Y0 requires the held child; a failed fork ends the poll (DDR-1188 A8 M6.6)
+
+- CodeRabbit on #185 (4866630043, 4866630058), both on `5977dca`.
+- `user/memtest.c`: arm A's child writes shm word 6 when its 30 s hold times out, before it exits. Y0's `idle_ok` now also needs word 6 = 0 and word 4 = 1 after the sample, and the line prints `held=`. MAIN polls word 4 only for a positive pid, and leaves the poll on the pid or on a `SYS_WAIT4` error other than `-EAGAIN` (still running), so a failed fork is red on B instead of a 720 s timeout.
+- Kernel unchanged. Gate: smoke-mempressure Y0. Mutants C18 and C18b are re-run in CI on this head; the M6.5 runs were cancelled. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-09 — DDR-1183 Amendment 6: stage-2 window 57 -> 58 chunks
+
+- **Authorised by** the operator, #45 7517538153 item 2, option (a).
+  `KRELOC_RESERVE` and KASLR are unchanged.
+- **Why.** C2.1 P4b (huge pages) is over the 1,867,776 B gate in its
+  `LOCKDEP=1` build: 1,868,248 B, 472 B over, measured locally on the P4b
+  prototype over `72468c0` (#45 7506022488).
+- **The change:**
+  - `mov cx, 58` and `KIMG_SIZE equ 58 * 0x8000`;
+  - the size gate `-le 1900544`, in `Makefile` and
+    `tools/ci/status_report.sh`;
+  - `KIMG_WINDOW` 0x1D0000.
+
+  The live size and headroom pairings in `CLAUDE.md`, `SESSION_HANDOFF.md`,
+  `docs/PRE_LAUNCH_CHECKLIST.md` and ADR-040's table are recomputed against
+  1,900,544 B. The kernel sizes are unchanged.
+- **The 4 MiB kernel-window check** (`__bss_end` ≤ 0x800000, the window's end address: image plus BSS ≤ 0x400000 bytes) passes for
+  every build measured, on this tree and on the P4b prototype. The worst case
+  is a full 58-chunk window plus the largest BSS (335,272 B, `RCU_TORTURE=1`),
+  which is 1,958,488 B under (DDR-1183 A6 table).
+- **Locally:**
+  - zero warnings in the default, `LOCKDEP=1` and `RCU_TORTURE=1` builds;
+  - default `kernel.bin` 1,847,768 B (sha256 `32b2df2f0cf2bc65…`), passing the
+    coupling assertion; `LOCKDEP=1` 1,864,152 B; `RCU_TORTURE=1` 1,860,056 B;
+  - mutant S1''''' (`mov cx, 57`, with `KIMG_SIZE` and the gate at 58) fails
+    the build with the coupling message.
+- **Not exercised by this PR:** the window's new tail, 1,867,776 to
+  1,900,544 B. Its first evidence is P4b on this base.
+- **The pattern** (DDR-1183 A6.2): six raises since 2026-11-19; five chunks
+  remain before the 2 MiB disk image binds at 63. A6.3 proposes moving the
+  gate-only probe ELFs out of `kernel.bin`, for the operator to decide.
+
+QEMU (SeaBIOS and OVMF) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: 2 MiB huge pages, `MAP_HUGETLB` (DDR-1190 Amendment 6)
+
+- `kernel/syscall/sys_mmap.c`: `MAP_HUGETLB` (0x40000) maps private anonymous memory now, one order-9 block per 2 MiB, as PS leaves at the PD level. `MAP_SHARED`, an fd, an offset, `MAP_FIXED` and `PROT_EXEC` are refused with `-EINVAL`; a failed block is `-ENOMEM`, with no 4 KiB fallback. `mprotect` and `MAP_FIXED` over a huge area are refused with `-EINVAL`; `munmap` drops whole leaves. `vm_area.huge` is cleared on every slot reuse.
+- `kernel/mm/vmm.c`: `vmm_map_huge_in`, `vmm_unmap_huge`, `vmm_huge_state`. `free_subtree` frees a PS leaf as one order-9 block; `vmm_user_range_ok` and `vmm_resolve` accept a PS leaf. `kernel/mm/vmm_cow.c`: fork copies a 2 MiB leaf into a block of the child's own (never COW). Reclaim and swap-in walkers already skip PS leaves.
+- `SWAP_PROBE_HUGE` (13): 2 for an aligned PS leaf at the address.
+- Gate: smoke-mempressure arm I (I0 to I5 in a child before arm A; I6 in arm A's child). Mutants M24 to M24h (DDR-1190 A6.4).
+- Size (local, all four builds, no warnings; CI prints the evidence): default 1,851,864 B, `LOCKDEP=1` 1,872,344 B, `RCU_TORTURE=1` 1,868,248 B, `ZANCHOR_TEST=1` 1,855,960 B, against the 1,900,544 B gate of DDR-1183 A6.
+- Not gated: a fork's 2 MiB copy is not charged to the child's memory budget, as fork's COW pages are not.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: `mlock` on a huge area returns 0 (DDR-1190 A6.7; Codex and CodeRabbit on #188)
+
+- `kernel/syscall/sys_mmap.c`: `mlock_range` reports when the one area holding the range is a huge one. `mlock` returns 0 for it after the agent check and before the 16-page count; `munlock` returns 0 for it. Before, every `mlock` on a huge area was `-ENOMEM`: a 2 MiB range at the count, a smaller one in `swap_leaf_mark_locked`, whose `sw_leaf` returns 0 on a PS entry.
+- Gate: smoke-mempressure arm I7 (`mlock` of a whole huge area and of one page, then `munlock`, all 0), between I4 and I5. Mutant M24i removes the early return.
+- Kept as is: the soft limit counts present 4 KiB leaves only, locked ones included, and never a huge page (A6.7 records why; wording corrected in A6.8).
+- Size, measured on `4b219be`, before memory PSI (#185) was merged into this branch: unchanged in all four builds (default 1,851,864 B, `LOCKDEP=1` 1,872,344 B, `RCU_TORTURE=1` 1,868,248 B, `ZANCHOR_TEST=1` 1,855,960 B), no warnings. After the merge, see DDR-1190 A6.5 and the A6.8 entry below.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: huge probe confined to the arena; futex on a huge page (DDR-1190 A6.8; CodeRabbit on #188)
+
+- `kernel/mm/swap.c`: `SWAP_PROBE_HUGE` (13) returns `-EINVAL` outside `VMM_MMAP_BASE`..`VMM_MMAP_TOP`. Before, it walked the caller's PML4 for any address, and the upper half is the kernel's, so an unprivileged process could find the KASLR slide 2 MiB slot by slot.
+- `kernel/mm/vmm.c`: `vmm_resolve_leaf` returns a 4 KiB PTE or a 2 MiB PS entry, with its span. `kernel/proc/futex.c`: `fx_key` uses it, so a futex word in a huge area resolves; before, every futex there was `-EFAULT`.
+- Gate: smoke-mempressure arms I8 (514 addresses outside the arena, all `-EINVAL`) and I9 (`FUTEX_WAIT` on a mismatched value is `-EAGAIN`, `FUTEX_WAKE` is 0, on a word in a 2 MiB leaf), between I7 and I5. Mutants M24j and M24k.
+- Size (local, no warnings): default 1,860,056 B, `LOCKDEP=1` 1,876,440 B, `RCU_TORTURE=1` 1,876,440 B (+4,096 B), `ZANCHOR_TEST=1` 1,860,056 B, against the 1,900,544 B gate.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-10 — C2.1 P4b: arm I6 can now see M24h (DDR-1190 A6.9)
+
+- Mutant M24h (the reclaim walker's PD-level PS skip removed) went green in CI (run 48520199647). Mechanism: without the skip, `reclaim_scan` reads page 0 of the 2 MiB block as a page table and can only clear bit 5 of words that look like present, user, accessed PTEs. I6 wrote word 1 of each page only, and page 0's word has bit 0 clear, so nothing changed.
+- `user/memtest.c`: I6 fills page 0 of its huge page with `word(0, j) | 0x25` (bits 0, 2, 5) and checks all 512 words, plus word 1 of pages 1 to 511. No kernel change.
+- Local check (not CI evidence): smoke-mempressure passed on the fixed tree (`PRADYOS_MEM_I6 mapped=1 state=2 bad=0`); with M24h applied it failed on I6 only (`bad=512`), every other arm passing. The CI mutant run on the new head is the evidence.
+- Size: unchanged (default 1,860,056 B, no warnings).
+
+## 2026-12-10 — C2.2 P1: open file descriptions (DDR-1213 P1, P1.1)
+
+- New `struct vfs_ofd` (`kernel/fs/vfs/vfs.h`): the shared `struct vfs_file`, the offset, a reference count and a sleeping lock. `sys_open` makes one; `fd_clone` (fork, thread create) and `sys_dup2` take a reference instead of copying; `fd_free` drops one and the last drop frees it.
+- FD_VFS entries hold `ofd` in place of `file`. The offset lives in the description; read, write, the io_uring read and write, lseek, ftruncate and fsync hold its lock. The access mode and capability stay in each entry (fixed at open).
+- Fixes DDR-1213 §1.1: after `fork` or `dup2`, both fds now share one offset (POSIX), and a FAT32 file grown through one fd reads in full through its dup.
+- Gate: new `smoke-vfs` (shard 4, 180 s, strict; `user/vfstest.c`), arms O1 (dup2), O2 (fork), O3 (FAT32 size), O4 (close keeps the other's description). Mutants V1, V2, V3 run in CI before merge.
+- **Locally:** zero warnings; after merging `5caa9e2` (#189), default `kernel.bin` 1,868,248 B (sha256 `0bed7d7a383c49c2…`, +8,192 B for the embedded probe), `LOCKDEP=1` 1,884,632 B and `RCU_TORTURE=1` 1,884,632 B (15,912 B under the 1,900,544 B gate), `ZANCHOR_TEST=1` 1,868,248 B. `smoke-vfs` PASS; on the tree before P1, O1, O2 and O3 fail and O4 passes. `smoke-shell` PASS.
+- **Not gated:** two threads reading one description at once (disjoint ranges under the lock); the io_uring, lseek-race and ftruncate paths under sharing.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P1.2: `writev` holds the description lock across its vectors (Codex on #191)
+
+- `kernel/syscall/sys_io.c`: an FD_VFS `writev` takes the description's lock once and writes every vector with `vfs_fd_write_locked`. Before, each vector went through `fd_write_user`, which took and dropped the lock per call, so a sharer could advance the shared offset between two vectors of one `writev`.
+- **Locally:** zero warnings; default `kernel.bin` unchanged at 1,868,248 B. `smoke-vfs` PASS, `smoke-shell` PASS.
+- **Not gated:** two threads racing inside one `writev`.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P1.3: `writev` mode check and budget charge; a killed thread releases its description lock (CodeRabbit on #191)
+
+- `kernel/syscall/sys_io.c`: the FD_VFS `writev` branch now makes the two checks `fd_write_user` makes, in the same order. First the access mode (an `O_RDONLY` description returns `-EBADF`, so a refused write costs no budget), then the DDR-1170 lifetime-budget charge before each vector's bytes move. When the charge fails, the lock is released before `sched_exit(137)`. P1.2 had skipped both.
+- `kernel/fs/vfs/vfs.{c,h}`: `vfs_ofd_lock`/`vfs_ofd_unlock` record the held description in a new thread field, `ofd_held`. `vfs_ofd_exit_release` releases it if this thread still owns the lock. All eight description-lock sites (`sys_file.c`, `sys_io.c`, `sys_io_uring.c`, `sys_proc.c`) use them; none nests.
+- `kernel/proc/sched.{c,h}`: `ofd_held` is initialised in `sched_create_state` (kmalloc does not zero), and `sched_exit` calls `vfs_ofd_exit_release` after the mm-lock release. Before, a thread SIGKILLed inside `yield()` while holding a description lock exited still owning it, and a sharer in another process slept on it forever.
+- **Locally:** zero warnings in all four builds. Sizes: default `kernel.bin` 1,868,248 B (unchanged); `LOCKDEP=1` 1,888,728 B (11,816 B under the 1,900,544 B gate); `RCU_TORTURE=1` 1,884,632 B; `ZANCHOR_TEST=1` 1,872,344 B. `smoke-vfs` PASS (O1–O4), `smoke-shell` PASS.
+- **Not gated:** the `writev` mode check, the per-vector budget charge, and the release on a kill while holding the lock.
+
+## 2026-12-11 — C2.2 P2a: SFS free-list safety (DDR-1213 P2, amendments A and B)
+
+- `kernel/fs/sfs/sfs.c`: `free_run` queues to a new `pending_runs` list; the runs join `free_runs` only after the superblock write succeeds, and `sfs_txn_abort` drops them. Before, a run freed in a transaction could be reused in it and then named again by the root the abort restored, and a run freed outside one could be reused before the superblock was written.
+- The free list is copy-on-write: two blocks, `free_extent_tree` and the new `free_list_alt`. The one save per commit writes the block the published superblock does not name, then swaps the names; `sfs_write_super` no longer saves the list. Before, the one block was rewritten in place, so a crash between the list and superblock writes paired a root with the wrong list (DDR-889's in-place write, closed here).
+- The journal record gains a second area (`"SJX1"`, its own CRC over 272 bytes) naming the list block; replay loads that list with the replayed root. The first CRC's 40-byte span is unchanged, so records from before P2 replay as before.
+- `wr_block` and `sfs_barrier` return the device result. One publication path (`sfs_publish`) checks the list write, the barrier, the journal write and the superblock write; a failure returns `-EIO` and sets `c->failed`, after which every change on that mount returns `-EIO`.
+- `sfs_unlink` queues its frees only after the tombstone insert succeeds.
+- `kernel/fs/sfs/sfs.h`: the superblock takes `free_list_alt`, `orphan_count`, a pad and `orphans[32]` from `reserved` (3,736 B to 3,464 B). P2a always writes `orphan_count` 0; P2c fills it.
+- Gate: `sfs_selftest_journal` steps (4) to (7), arms I8 (`[sfs] txnfree a_ok=1`), I9 (`[sfs] cowlist crash ok=1`), I10 (`[sfs] cowlist replay ok=1`), I10b (`[sfs] cowlist commit ok=1`), sentinels in `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-liveness`. Mutants V4g, V4h, V4i, V4k run in CI before merge.
+- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,876,440 B (sha256 `ac99cd965949254c…`), `LOCKDEP=1` 1,896,920 B (3,624 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,888,728 B, `ZANCHOR_TEST=1` 1,876,440 B, measured on the tree merged with P1.3 (f675e2b). `smoke-fs-sfs-rw` PASS with the four new lines; `smoke-vfs` PASS; `smoke-shell` PASS.
+- **Not gated:** a failed allocation, device write or flush on the publication path (no harness injects one); a failed tombstone insert in `sfs_unlink`. A torn superblock is still not detected (`checksum` is never set or checked): an open defect, older than P2.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.1: a failed SFS mount answers `-EIO` on create (Codex on #192)
+
+- `kernel/fs/sfs/sfs.c`: `sfs_create` returns `-EIO` when `c->failed` is set, before walking; `-EIO` when the walk fails because an intermediate directory's publish failed; and passes `sfs_do_create`'s `-EIO` through. Before, those surfaced as `-ENOSPC` or `-ENOENT`. Other failures keep their codes.
+- **Locally:** zero warnings in all four builds; sizes unchanged (default 1,876,440 B, sha256 `d5d1ec46383a40cf…`; `LOCKDEP=1` 1,896,920 B). `smoke-fs-sfs-rw` PASS, `smoke-shell` PASS.
+- **Not gated:** no harness fails a device write.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.2: CodeRabbit review 6292463573 on #192 (DDR-1213 P2a.2)
+
+- `kernel/fs/sfs/sfs.c`: the context keeps the last published root and counters (`pub_root`, `pub_next_free`, `pub_next_inode`), set at mount (after any replay) and after each successful superblock write. Every failure in `sfs_publish` restores them and drops the pending runs, so a failed mount serves only state that is on disk. Before, reads after a failed publish saw the unpublished root. `sfs_snapshot` also drops its new entry when the publish fails.
+- Replay: a journal record whose `SJX1` magic is present but whose second area fails its CRC or names an invalid list block is not replayed; the superblock's root and list stand. Before, such a record was treated as pre-P2 and its root was installed with the superblock's list. A record without the magic replays as before.
+- A failed replay checkpoint keeps the mount (readable; writes return `-EIO`) and now prints `[sfs] replay checkpoint failed: writes return -EIO until remount`.
+- Self-tests: I8 requires the begin, unlink, 16-block write and abort to succeed (`txnfree FAIL reason=steps` otherwise); I9 requires the unlink, A9's run freed in memory and the crash-point publish to return 0 (`cowlist crash FAIL reason=steps`); I10 and I10b free D (32 KiB, one 8-block run) first and require the loaded list to hold D's run. New mutant V4r (a loader that loads nothing), expected red on I10 and I10b.
+- Gate names corrected: the P2a sentinels are in `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-liveness`.
+- Declined: retrying buffered writes after a failure. The failed state stays fail-stop until remount; `fsync`, `sync` and unmount return the error, unmount keeps the mount (A3.13), and only an explicit `vfs_txn_abort` discards buffers.
+- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,876,440 B (sha256 `08fd13048bddd16c…`), `LOCKDEP=1` 1,896,920 B (3,624 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,896,920 B (+8,192 B, one page), `ZANCHOR_TEST=1` 1,876,440 B. `smoke-fs-sfs-rw`, `smoke-fs-liveness`, `smoke-fs` and `smoke-shell` PASS; the four arms print `=1`.
+- **Not gated:** the publish-failure restore, the damaged-`SJX1` rule and the checkpoint line (no harness fails a device write or damages a record).
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.3: a journal record without a valid `SJX1` area replays with no free list (CodeRabbit 4882882397 on #192)
+
+- `kernel/fs/sfs/sfs.c`: `ext_magic` lies outside both CRCs, so damage to it alone made a P2 record look pre-P2, and that path replayed the root with the superblock's list (which can name runs the root uses). Now any record with a valid base CRC but no valid second area (magic absent or damaged, area CRC bad, list block invalid) replays root and counters with the in-memory list emptied and `free_list_blk` 0, so the checkpoint names no list: a leak, never a reuse. Replaces P2a.2's "not replayed" rule. The mount prints `[sfs] journal record has no valid free-list area: replayed with no free list`.
+- Self-test: steps (6) I10 and (8) I10c share one loop and one setup helper (`st_reuse_setup`); I10c damages the record's `ext_magic` on disk (`st_damage_magic`) before the remount and requires B intact, B's run and inode block not listed, and no list named by the superblock. Sentinel `[sfs] cowlist nomagic ok=1` added to `smoke-fs-sfs-rw`, `smoke-fs` and `smoke-fs-liveness`. New mutant V4s (the no-area path keeps the superblock's list), expected red on I10c only.
+- **Size:** the first draft put `LOCKDEP=1` at 1,901,016 B, 472 B over the gate (`.text` crossed a 4 KiB boundary by 823 B). Sharing the I10/I10c code brought it back: `LOCKDEP=1` 1,896,920 B, 57 B of `.text` slack before the next boundary.
+- **Locally:** zero warnings in all four builds; default `kernel.bin` 1,876,440 B (sha256 `450173f4557bf851…`), `LOCKDEP=1` 1,896,920 B, `RCU_TORTURE=1` 1,896,920 B, `ZANCHOR_TEST=1` 1,876,440 B. `smoke-fs-sfs-rw`, `smoke-fs-liveness`, `smoke-fs` and `smoke-shell` PASS; all five arms print `=1`.
+- **Not gated:** a damaged area CRC or list block with the magic intact (same path as I10c).
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.4: `smoke-part` trace pins follow the copy-on-write free list (CI run 48710334442 on #192)
+
+- CI run 48710334442, shard 2, failed `smoke-part` on `7496cfa`: `[part] trace plain=DDDDFSF txn=LFJFSF`, pins `plain=DDDLFSF txn=FJLFSF`. The failure was present since P2a's first code commit. I had not run `smoke-part` locally.
+- `kernel/main.c`: the trace device labels a write `L` when it lands in the recorded list block or when the block starts with `SFS_FREELIST_MAGIC`. The list alternates between two blocks and the superblock names one. `SFS_FREELIST_MAGIC` moved from `sfs.c` to `sfs.h`.
+- `Makefile` (`smoke-part`): transaction pin `txn=FJLFSF` → `txn=LFJFSF`. P2a saves and flushes the list before the record that names it. `plain=DDDLFSF` is unchanged.
+- New mutant V4t (no barrier before the journal record), expected `txn=LJFSF`, red on `smoke-part` only. V4i is now also expected red on `smoke-part`.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — C2.2 P2a.5: a failed SFS mount refuses buffered appends (CodeRabbit 6293026893 on #192)
+
+- `kernel/fs/sfs/sfs.c`: `sfs_defer_reserve` returns `-EIO` first when `c->failed` is set. Before, a failed mount still let the VFS take an append at EOF into its append buffer, so `write` returned success for data the mount could not persist (the later `fsync` reported `-EIO` and kept the buffer). Now the VFS does not buffer, and the write reaches `sfs_write`, which answers `-EIO`. Healthy mounts are unchanged.
+- **Size:** the check put `LOCKDEP=1` 23 B past a 4 KiB `.text` boundary (1,901,016 B). `sfs_selftest_journal` (self-test only) is now compiled with `__attribute__((minsize))`: 54 B smaller, `LOCKDEP=1` back to 1,896,920 B with 25 B of `.text` slack.
+- **Not gated:** no harness fails a device write (the same limit as P2a.1).
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-11 — DDR-1214: the ADR-032 budget proof gives the init thread its bucket back
+
+- `kernel/main.c`: the ADR-032 token-bucket proof moves out of `fs_test_thread` into `fs_budget_proof` (`noinline, minsize`). It saves `fs_write_budget` and `fs_budget_tick` before its two writes and restores both after. `PRADYOS_FS_BUDGET_OK` now also requires the restore.
+- **Why:** the proof's refused write stamps `fs_budget_tick` with the current tick and left the bucket at 0. Every later write of the init thread in that tick then returned `-EAGAIN`. On the ISO that failed the SFS 64 KiB and hier-dirs self-tests and the placement of the boot ELFs; when `COMPOSIT.ELF` and `SURFTEST.ELF` were not written, `smoke-iso-userspace` went red on `surface lifecycle` (CI run 48716326820, shard 0). Locally, `afe92a2` failed the 64 KiB test in 6 of 6 ISO boots; with this change, 0 of 9 (6 raw boots and 3 gate runs).
+- `fs_test_thread` is compiled with `minsize` (27,839 B to 26,937 B, the moved proof included), so the change shrinks `.text` instead of growing it. End of the last `.text` symbol in `LOCKDEP=1`: `0x...891b7` to `0x...89147` (−112 B).
+- `Makefile` `smoke-iso-userspace`, arm I: requires `byte-exact OK` and `[sfs] hier dirs OK`, and fails on any `[user] SFS write failed`.
+- **Locally:** zero warnings in all four builds. Sizes unchanged at page granularity: default `kernel.bin` 1,868,248 B; `LOCKDEP=1` 1,888,728 B; `RCU_TORTURE=1` 1,884,632 B; `ZANCHOR_TEST=1` 1,872,344 B. `smoke-fs-budget`, `smoke-iso-userspace` (×4), `smoke-sfs-dirs`, `smoke-fs-sfs-rw` and `smoke-shell` PASS.
+- **Gated:** arm B (`smoke-fs-budget`), mutant B1; arm I (`smoke-iso-userspace`), mutant B2.
+- DDR-1199 §3 (the original `surface lifecycle` failure, run 40230621123) has no artifact. This mechanism is consistent with it but not proven to be it, and that record stays open.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-14 — DDR-1215 P1: gate-only crypto probes out of `kernel.bin` (fw_cfg probe pack)
+
+- `tools/probepack.py`: builds `build/probes.pack` (header `PRDYPRB1`, a table of `{name, offset, length}`, 512-aligned ELFs) and `build/gen/probe_pins.h` (each probe's length and SHA-256) from the same ELFs, inside the `$(KERNEL_BIN)` recipe. It also builds the gate's two broken packs: `probes_px.pack` (one byte of `hkdftest` flipped) and `probes_px2.pack` (`hkdftest`'s table length one sector over its pin).
+- `kernel/drivers/fwcfg/fwcfg.c`: the directory walk also records `opt/org.pradyos/probepack`; `fwcfg_file_read` reads a byte range through the legacy data port.
+- `kernel/probe/probepack.c`: `probe_get` checks, in order, header (`why=pack`), one table entry (`why=missing`), table length against the pin before any read (`why=len`), range (`why=range`), SHA-256 against the pin (`why=hash`). Prints `[probe] pack ok`, `pack absent`, `skip NAME`, `REFUSED NAME why=...` and `ok NAME off= bytes= ms=`.
+- `kernel/main.c`: `probe_spawn` replaces the eight embedded loads (`hkdf`, `x25519`, `sha512`, `aead`, `ed25519`, `sha256`, `shake`, `mldsa`); a failed load prints `[probe] LOADFAIL NAME rc=` (five of the eight sites printed nothing before). `arch/x86_64/user_image.asm`: their eight `incbin` blocks removed.
+- `tools/qemu_runner/boot_test.sh`: attaches the pack over fw_cfg (`QEMU_PROBEPACK`, `none` to omit); `GLOBAL_FORBIDDEN` entry 79 `[probe] REFUSED`; `GLOBAL_FORBIDDEN_ALLOW` drops named entries for one run (exact entries only, else the run fails before booting).
+- Gate `smoke-probepack` (shard 3), arms P, PX, PX2, PA (DDR-1215 A1.6).
+- **Locally:** zero warnings in all four builds. Default `kernel.bin` 1,712,600 B (was 1,876,440 B; sha256 `d209cbf2f3a2f684…`), `LOCKDEP=1` 1,733,080 B (was 1,896,920 B; 167,464 B under the 1,900,544 B gate), `RCU_TORTURE=1` 1,728,984 B, `ZANCHOR_TEST=1` 1,716,696 B. `smoke-probepack` PASS (all four arms), `smoke-mldsa` PASS (`[probe] ok mldsatest off=95744 bytes=72536 ms=82`, the farthest probe in the pack), `smoke-shell` PASS (79 patterns).
+- **Not gated:** `why=pack`, `why=missing`, `why=range`; the `-ENOMEM` path.
+
+## 2026-12-14 — C2.2 P2b: the inode table and orphans (DDR-1213 P2b, P2b.1)
+
+- `kernel/fs/vfs`: `struct vfs_inode`, one per file open through a description, on a per-mount list under `g_ino_lk`. `vfs_open_desc` looks the file up and finds or inserts its inode in one mount-lock hold; every description of a file reads, writes and truncates through the inode's one handle. `struct vfs_file` gains the page-cache `key`, `keyed` and `gone`; every cache call takes the key from `fkey`.
+- Unlink of a file held open: the driver removes the name only (`unlink(..., name_only)`), the inode takes a private key and `gone`, its pages and buffers move with it (`pc_rekey`), and the last close drops its pages and calls the new `release` op. Rename moves a held FAT32 inode to its new entry and key, and orphans a held destination first. Unmount detaches open inodes (an open orphan's storage then leaks, recorded).
+- `sys_open`: `O_TRUNC` truncates the shared inode through `vfs_truncate`; the unlink-plus-create path is gone.
+- FAT32: `truncate` (length 0 only), `release`, `free_units`; `fat32_write`, `fat32_truncate` and `fat32_cur_size` respect `gone`. SFS: `sfs_unlink(..., name_only)` queues no free; `sfs_release` queues the runs and commits. pdrive keeps freeing at unlink.
+- `SYS_PCACHE_PROBE` ops `VFS_PC_FSKIND` and `VFS_PC_FREE` (read-only). The vfs probe is sovereign and spawned twice (FAT32 and SFS roots; the SFS one in `smnt_pid`).
+- Gate `smoke-vfs`: FAT32 arms I1, I2F, I3, I4, I4B, I7, I11, I13, I14; SFS arms I1B, I2S, I5. All pass locally on this tree (TCG). Mutants V4, V4b, V5, V4c, V4d, V4f, V4j, V4n, V4o, V4p, V4q, one per target arm.
+- **Locally, on `57f4efa` (DDR-1215 P1) merged in:** zero warnings in all four builds. `kernel.bin` default 1,728,984 B, `LOCKDEP=1` 1,749,464 B, `RCU_TORTURE=1` 1,745,368 B, `ZANCHOR_TEST=1` 1,728,984 B (P1 alone: 1,712,600 B and 1,733,080 B; +16,384 B each). CI prints the sizes of record.
+- **P2b.2 (smoke-pagecache arm R0, red in CI run 49191172812 shard 7):** `pc_drop` now lowers the shared inode's size to the device's, `max(dend, base + sent)`, when it drops an append buffer (`ino_shrink`, under `g_ino_lk`, after `g_pc_lk`; never raises, no I/O). A first draft used `base + sent` and turned arm T red locally (an A3.18 tail buffer starts below `dend`); fixed before push. Locally: smoke-pagecache PASS (R0 `deferred=1`, R `kept=1`, T `deferred=1`), smoke-vfs PASS, smoke-shell PASS; zero warnings in all four builds; sizes unchanged (default 1,728,984 B, `LOCKDEP=1` 1,749,464 B, `RCU_TORTURE=1` 1,745,368 B, `ZANCHOR_TEST=1` 1,728,984 B). Gated by R0 (the unfixed tree is its red) and T (the tail case).
+- **P2b.3 (Codex on #197):** `fat32_truncate` updates the directory entry before it frees the chain (a failure leaves the file whole; an interruption leaks the chain). New driver flag `rename_keeps_dst` (SFS): `vfs_rename` no longer unlinks a held SFS destination in a separate commit; it orphans the held inode after `sfs_rename`'s single commit, so a failed rename changes nothing. FAT32 keeps the unlink-first step (its rename frees the destination's chain; DDR-958 §6). `st_ino` unchanged by design (P2b.3 item 3). Not gated: both failure paths need write-failure injection.
+- **P2b.4 (CodeRabbit on #197):** `vfs_rename` writes back and drops the mount's cache before it touches a held destination, so a failed write-back renames and unlinks nothing; `ino_shrink` matches the key exactly, orphans included; while a transaction is open, `vfs_unlink` of a held file and `vfs_rename` over a held destination return `-EBUSY`; SFS `sfs_truncate` queues the old extents and inode block after the new inode's `bt_insert` (P2c.1's code, moved here). Not gated in P2b (the truncate reclaim is gated by arm I6 when P2c lands). Locally, with P2b.3 and P2b.4: smoke-vfs, smoke-pagecache, smoke-fs and smoke-shell PASS; zero warnings in all four builds; default `kernel.bin` 1,728,984 B (unchanged).
+- **P2b.5 (CodeRabbit 4908451420):** `sfs_rename` saves `root_btree` and `next_free` before its first `bt_insert` and restores both if either insert fails, so a failed second insert no longer leaves the inode under two names in memory for the next commit to publish (DDR-956's code). Not gated (no gate makes `bt_insert` fail). Locally: smoke-vfs, smoke-fs, smoke-shell PASS; zero warnings (default and `LOCKDEP=1`); sizes unchanged.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-14 — C2.2 P2c: SFS truncate reclaim and the orphan list (DDR-1213 P2c.1, P2c.2)
+
+- `sfs_truncate` queues the old data extents and the old inode block with `free_run` once the new inode's key is inserted; nothing is queued before that. Ends the DDR-866 `ftruncate` leak.
+- SFS orphan list: `sfs_unlink(..., name_only)` adds the inode number before its commit; `sfs_release` removes it in the commit that queues its runs. Three copies in `struct sfs_ctx` (current, published, saved at `sfs_txn_begin`); a failed publication and a transaction abort restore them. `sfs_write_super` and the journal's second area carry the list (`ext_crc32` covers it). A full list (32) prints `[sfs] orphan list full` once per mount (not gated).
+- Mount: the list comes from the superblock, or from the replayed record when its second area is valid (none otherwise). A count over 32 or inode 0 is dropped. The orphan pass frees each listed inode's runs, empties the list, commits once and prints `[sfs] orphan pass n=<count>`.
+- SFS `free_units` (blocks above `next_free` plus `free_runs`) for `VFS_PC_FREE`.
+- Arms: I6 (`smoke-vfs`, bound 330, P2c.2); I12 `[sfs] orphan pass ok=1` and I12b `[sfs] orphan replay ok=1` (`sfs_selftest_journal` bits 256 and 512; sentinels in `smoke-fs`, `smoke-fs-sfs-rw`, `smoke-fs-liveness`).
+- **Locally:** zero warnings in all four builds. `kernel.bin` default 1,728,984 B, `LOCKDEP=1` 1,749,464 B, `RCU_TORTURE=1` 1,745,368 B, `ZANCHOR_TEST=1` 1,733,080 B (unchanged from P2b at page granularity). `smoke-fs`, `smoke-fs-sfs-rw`, `smoke-vfs`, `smoke-shell` pass (TCG). I6 drift 282 on three runs; V4e 377.
+- **Open, not fixed here:** `sfs_write` never queues the inode block and B-tree nodes it replaces (about 14 blocks per I6 cycle; P2c.2).
+- **P2c.3 (review findings on #200):** the `rename` op takes P5.1's `dst_held` now; `sfs_rename` puts a held replaced file on the orphan list in its one commit (Codex 4928853363), through the new `sfs_orphan_add` that `sfs_unlink` also uses. `sfs_inode_runs` returns -1 when it gets no page; the mount's orphan pass keeps such entries and `sfs_release` leaves them listed (CodeRabbit 4928910179; not gated). I6 counts a failed `fsync` in `bad` (CodeRabbit 4928910189). New arm I12c `[sfs] orphan rename ok=1` (`sfs_selftest_journal` bit 1024; sentinels in `smoke-fs`, `smoke-fs-sfs-rw`, `smoke-fs-liveness`); mutant V4r. Locally: zero warnings in all four builds; `kernel.bin` default 1,733,080 B, `LOCKDEP=1` 1,753,560 B, `RCU_TORTURE=1` 1,749,464 B, `ZANCHOR_TEST=1` 1,733,080 B; smoke-fs (I12c `ok=1`), smoke-vfs (I6 `bad=0 drift=282`), smoke-fs-sfs-rw, smoke-pagecache and smoke-shell PASS (TCG).
+- **P2c.4 (CodeRabbit 4929222622 on #200):** `bt_search_root` returns `-ENOMEM` when it gets no page (-1 stays "absent"; every other caller tests `!= 0`). `sfs_inode_runs` looks the inode up itself and returns -1 on `-ENOMEM`, so an orphan is kept for the next pass instead of dropped. Not gated (the gate cannot make that allocation fail).
+- **C2.2 P3 (DDR-1213 P3.1), name cache:** per mount, 32 direct-mapped slots of (parent ident, name up to 40 bytes) to (child ident, is-dir) or a negative entry, used only under the mount lock. New optional driver ops `lookup` and `open_ident` (SFS and FAT32); SFS drops exact entries (`nc_exact`), FAT32 clears the whole table on any name change (case folding, 8.3 aliases). `txn_abort`, mount and unmount clear the table. An open that hits takes a held inode from P2's table with no driver call. New errnos `ENOTDIR` 20, `EISDIR` 21. Probe ops `VFS_PC_NCWATCH` 6, `NCLOOK` 7, `NCHIT` 8. Arms D1/D2/D3 (FAT32) and D1S/D2S/D3S (SFS) in `smoke-vfs`; mutants V6 (create drops nothing; D2/D2S), V7 (rename keeps `new_path`; D3S), V8 (never fills; D1/D1S).
+- **Locally:** zero warnings. `kernel.bin` default 1,741,272 B. smoke-vfs PASS (D1 and D1S `looks=0 hits=100`; no DDR-967 expiry). This code was first written Dec 16, lost unpushed in a container change, and rebuilt from DDR-1213 P3.1 on Dec 17.
+- **P3.3 (CodeRabbit on #202):** FAT32 `ident_entry` checks its read and `fat32_lookup`/`fat32_open_ident` return `-EIO` on a failed one; `sfs_do_lookup` and `sfs_lookup` pass `-ENOMEM` on instead of a cached `-ENOENT`; `sfs_lookup` takes the type from the new `sfs_kind` (`-ENOMEM` distinct from "not a directory"); `vfs_rename` drops both names again after a successful rename. Not gated (P3.3). Locally: zero warnings, `kernel.bin` 1,741,272 B; smoke-vfs, smoke-shell, smoke-fs PASS (TCG).
+- **P3.3 item 5 (CodeRabbit review summary on #202):** `sfs_rename` refuses with `-EEXIST` when the destination key holds a live record with a different spelling (it overwrote that file's only name), and `okey == nkey` is a no-op only for the same spelling. Arm D4S `PRADYOS_VFS_D4S r=-17 keep=1` (`/HAM0P9` and `/HA1C4B` share an FNV-1a hash); mutant V7c. Locally: zero warnings; smoke-vfs, smoke-shell, smoke-fs PASS (TCG).
+- **P3.4 (CodeRabbit 4957656278 on #202):** `dir_scan` reads its directory sectors and next-cluster FAT entries with checked reads (`rd_data_chk`, `fat_next_chk`) and returns `-EIO` when one fails; `fat32_lookup` passes that `-EIO` on, so `nc_step` caches no hit or miss taken from a stale buffer. Other `dir_scan` callers read `-EIO` as "not found", as before. **Not gated** (no block-device fault injection). QEMU (TCG) only, not verified on real hardware.
+- **P3.5 (CodeRabbit 4957999734 and 4957999741 on #202):** FAT32 `fat32_create` and `fat32_rename` return `-EIO` when their existence scan fails instead of reading it as "absent" (P3.4 had made that path). SFS: `rd_block_chk` returns the device's result; `bt_search_root` and `sfs_kind` return `-EIO` on a failed node or inode read; `sfs_do_lookup` and `sfs_lookup` pass it on uncached; `sfs_do_create` and `sfs_rename` abort on `-EIO` or `-ENOMEM` from their "is it absent" checks. **Not gated** (no block-device fault injection). QEMU (TCG) only, not verified on real hardware.
+- **P3.6 (CodeRabbit 4958186361 on #202):** `sfs_inode_runs` returns -1 when its inode search gives `-EIO` or its inode-block read fails (`rd_block_chk`), so `sfs_release` and the mount orphan pass keep the orphan for the next mount instead of dropping it, and no stale bytes are freed as extents. **Not gated** (no block-device fault injection). QEMU (TCG) only, not verified on real hardware.
+- **P3.7 (CodeRabbit 4958849927 on #202):** `sfs_unlink` and `sfs_rename` take the type of the name they remove or replace from `sfs_kind`, not `sfs_is_dir`, and return a failed search or inode read before any tombstone or name change, so a read error no longer lets a non-empty directory be removed or replaced. The FAT32 finding (4958849917) is the limit P2b records; not changed. Not gated (no block-device fault injection).
+- **C2.2 P4 (DDR-1213 P4.1 to P4.3), mount points:** `/fat`, `/sfs`, `/ext4`, `/persist` (operator 7600369636 Q2), seen only by paths resolved against the system root; a process rooted elsewhere is not routed. A four-entry table bound by blk index (newest mount wins, unbound at unmount); `vfs_route` runs first in `vfs_open`, `vfs_create`, `vfs_open_desc`, `vfs_unlink`, `vfs_rename` and `vfs_readdir`; `..` at a child's root returns to the system root; a cross-mount rename is `-EXDEV` (18, new). `path_busy` tests the opened file's own mount. Arms M1 to M3 in a third, non-sovereign `VFSTEST3` (in `smnt_pid`), M4 in the SFS-rooted run; mutants V9, V10, V9b, V9c.
+- **Locally:** zero warnings; `kernel.bin` default 1,745,440 B. smoke-vfs PASS three times (M1 `ok=1 sfs=1 fat=1`, M2 `r=-18 kept=1`, M3 `ok=1 up=1 over=1`, M4 `r=-2`; no DDR-967 expiry), smoke-shell PASS. Two earlier boots failed M2/M3 (`kept=0`): the SFS run's sovereign DISCARD dropped M1's unwritten append (P4.3); M1 now `fsync`s. In all three passing boots the M run came after the SFS run, so the interleaving that failed was not reproduced locally; the fix rests on the mechanism, not on a reproduced pass.
+- **P4.4 (Codex on #203):** a second `..` past a child's root was handed to the system root as `/../X`, which neither FAT32 nor SFS resolves; leading `.` and `..` components of a router-built remainder are now dropped. Arm M3B (`/sfs/../../HELLO.TXT`), mutant V9d. Locally: zero warnings, `kernel.bin` 1,749,536 B; smoke-vfs (M3B `up2=1`) and smoke-shell PASS; V9d red on M3B alone (`up2=0`, M1 to M4 green).
+- **P4.5, P4.6 (CodeRabbit on #203):** mount points route only for sovereign callers until C3.1 (the prefixes otherwise let any program with the file grant rewrite AETHER's boot policy on `/sfs` or `/persist`, reach the scratch volume boot reformats, and reach a second SFS context of the persistence image); a prefix binds only to its own filesystem (`/ext4` cannot name an SFS image; not gated); the four-hop bound is gone and doubled separators are skipped; M1 writes, `fsync`s and reads back until durable (at most 8 rounds). VFSTEST3 is sovereign with `argv[1]` "M"; VFSTEST4, not sovereign, `argv[1]` "N", runs M5 (`open("/sfs/FILE0")` is `-ENOENT`; P4.6: `getdents` reports errors as end of directory, so it could not be the test) and joins `smnt_pid` (ten entries). Arms M3C, M5; mutants V9e (M3C `hops=0`), V9f (M3C `dbl=0`), V9g (M5 `r=0`), each red on its own arm alone locally. Locally: zero warnings, `kernel.bin` 1,753,664 B; smoke-vfs, smoke-shell PASS on the final tree; smoke-fs, smoke-sfs-persist PASS on P4.5 (P4.6 changed only the M5 probe and `smnt_pid`).
+- **C2.2 P5 (DDR-1213 P5.1, P5.2), hard links:** `SYS_LINK` 132 (`sys_link` passes the driver's result through; `-EPERM` is -1). SFS keeps a file's extra names in `sfs_inode.reserved0` (links less one, raised by `sfs_link`, CoW of the inode block); `sfs_unlink` of a name with extras leaves a tombstone and lowers the count in one commit and returns 1 ("a name remains"); `sfs_rename` over a name with extras lowers the replaced inode's count instead of freeing its runs, and a rename onto another name of the same inode is a no-op. `vfs_unlink`/`vfs_rename` treat 1 as success and keep the open-file inode. FAT32 and pdrive give `-EPERM` (they have `create`), ext4 `-EROFS`. `fstat` reports `st_nlink`. New errnos `EROFS` 30, `EMLINK` 31.
+- Arms (`smoke-vfs`): L4 (FAT32 run) and L1 L2 L3 L5 L6 L7 L8 L9 (SFS run). P5.2: L1/L7 append (SFS appends only), L3/L8 use one 16 KiB file and `freed` is `delta >= 2` (measured 3 on the fixed tree).
+- **Locally:** zero warnings; `kernel.bin` default 1,753,632 B. smoke-vfs PASS three times, smoke-shell PASS, smoke-fs PASS (TCG). Rebuilt Dec 17 from DDR-1213 P5.1 after the container change.
+- **P5.3:** `sfs_unlink`'s extra-names branch uses P3.7's `kind` instead of a second `sfs_is_dir`, and `sfs_link` takes the type from `sfs_kind` and returns a failed read before any change, so a read error cannot link a directory. Not gated (no block-device fault injection).
+
+## 2026-12-17 — C2.2 locks: flock and fcntl record locks (DDR-1216 §2, P1.1 to P1.6)
+
+- `SYS_FLOCK` 133 and `SYS_FCNTL` 134 (`F_GETLK`/`F_SETLK`/`F_SETLKW`); `EDEADLK` 35, `ENOLCK` 37. A static pool of 256 lock records and 64 waiters in `vfs.c` under the leaf spinlock `g_lk_lk`, keyed by the inode-table entry (DDR-1213 P2b). `flock` locks belong to the open file description and go at its last close; POSIX locks belong to the thread group and go at any close of the file by that group (`fd_free_ex(.., 1)`), and at the group's last exit (`vfs_lock_exit`). The deadlock walk stops after 16 steps (`-EDEADLK`). Waiters sleep in `sched_block_timeout` and are woken by an unlock or a signal (`-EINTR`).
+- Exit: an `exiting` flag on the tcb keeps `sched_yield` from re-entering exit on a pending SIGKILL; the exit fd drop runs before `CLEARTID` and does not apply the POSIX close rule (P1.3). A POSIX set holds two inode references across the pool update (P1.5). `[vfs] locks left on free` is printed if an inode is freed with records on it. The DDR-967 boot wait is 2000 ticks (P1.4).
+- Arms (`smoke-vfs`): FL1F (FAT32 run) and FL1 to FL15 (SFS run).
+- **Locally:** zero warnings; `kernel.bin` default 1,774,112 B (`LOCKDEP=1` not built locally; CI checks it). smoke-vfs, smoke-shell, smoke-fs, smoke-pagecache PASS (TCG); no DDR-967 expiry. Rebuilt Dec 17 from DDR-1216 after the container change.
+
+## 2026-12-17 — C2.2 owner and mode on disk (DDR-1216 §3, P2.1, P2.2)
+
+- SFS: `sfs_inode.reserved1` is `mode` (permission bits, `SFS_MODE_SET` = bit 15), `reserved2` is `gid`, and the old tag's last 4 bytes are `uid` (the tag is 3956 bytes; `_Static_assert`s pin the size and `offsetof(uid)` 4092). No version bump: an inode written before this reads 0644 (0755 for a directory), uid 0, gid 0. New files, directories and the format's root store `SFS_MODE_SET | 0644` or `0755`, uid 0, gid 0.
+- Ops `getattr` and `setmode` (`vfs_getattr`, `vfs_setmode`). SFS `setmode` rewrites the inode block copy-on-write and commits once; a snapshot handle reports the defaults and refuses with `-EROFS`. FAT32 reports 0755 (directory), 0444 (read-only attribute) or 0644, and refuses with `-EPERM`. ext4 reports its own `i_mode`, `i_uid`, `i_gid` and refuses with `-EROFS`.
+- `SYS_FCHMOD` 135 (`fd, mode & 07777`): `-EBADF` for a non-VFS fd, `-EPERM` without `CAP_FS_WRITE` in the fd's capability or under a rollback log (DDR-1171). `fstat` fills `st_mode`, `st_uid`, `st_gid`. No permission is enforced (C3.1).
+- Arms: W1, W2 (`smoke-vfs`, SFS run), W5 (system-rooted VFSTEST3, through `/ext4`, so `smoke-vfs` builds `ext4-image`), W4 (FAT32 run), W3k `[sfs] oldmode ok=1` (`sfs_selftest_journal` bit 2048; `smoke-fs`, `smoke-fs-sfs-rw`, `smoke-fs-liveness`).
+- **Not gated:** the stored uid and gid (nothing can set a value other than 0 before C3.1); FAT32's 0444 and 0755; ext4's reported mode; the snapshot defaults.
+- **Locally:** zero warnings (kernel and the host `mkfs.sfs`, `sfs_readback`); `kernel.bin` default 1,778,208 B. smoke-vfs (W1 `mode=0100644 uid=0 gid=0`, W2 `r=0 mode=0100600`, W4 `r=-1 mode=0100644`, W5 `r=-30`), smoke-fs, smoke-fs-sfs-rw, smoke-fs-liveness (`[sfs] oldmode ok=1`), smoke-shell, smoke-pagecache, smoke-fs-ext4 PASS (TCG).
+
+## 2026-12-17 — DDR-1215 Amendment 2: probe-pack allocation retry and comma escape (#196 review)
+
+- **A2.1:** `pack_init` allocates its table page before leaving `PK_UNINIT`, so a failed allocation is retried at the next fetch and reported as `[probe] LOADFAIL <name> rc=-12` instead of `REFUSED why=pack` for the rest of the boot; a bad header gives the page back. Not gated (no PMM fault injection).
+- **A2.2:** `boot_test.sh` doubles commas in `QEMU_PROBEPACK`. Checked locally: arm P booted from `build/gatelogs/pp,c.pack` passes with the fix; the old runner stops with QEMU's `Invalid parameter 'c.pack'`. Not gated.
+- Local (QEMU, TCG): zero warnings; `kernel.bin` 1,745,368 B; `smoke-probepack` (P, PX, PX2, PA) and `smoke-shell` PASS.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-17 — C2.2 P5.4: checked link-count reads (#207 review)
+
+- `sfs_extra` and `sfs_set_extra` read the inode through `sfs_inode_chk` (checked B+ tree search and `rd_block_chk`). A failed read returns `-ENOMEM`/`-EIO`; it no longer reads as "no other name" (Codex P1) or lets `sfs_set_extra` copy a stale inode (CodeRabbit Major). `sfs_unlink` and `sfs_rename` return that result before any change. Not gated (no block-device fault injection).
+- `say` in `user/vfstest.c` ends each line with ` .`, and the nine L sentinels end with it, so `r=-1` no longer matches `r=-17` (CodeRabbit Minor). Other sentinels in the runner keep the prefix exposure (recorded in DDR-1213 P5.4).
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-17 — C1.6 P4: shared text pages (DDR-1189 Amendment 6)
+
+- `kernel/fs/vfs/textcache.c`: at most 4 entries of immutable frames, each one whole file of at most 256 pages, keyed (mount, ident) and recorded with the file's size. Mapped from at three sites under the A3 `x_ok` condition: the kernel's interpreter mapping (`elf_map_loads`; whole file-backed pages of a segment without `PF_W`, `p_offset` congruent to `p_vaddr`), `mmap`, and `MAP_FIXED` replacement. A shared page is the entry's frame with one more reference, never `VMM_RW`, never `PTE_SW_SHMEM`/`PTE_SW_SHARED`. A hit first reads one byte through the mapper's capability (refused: `-EIO`). Everything else copies as before.
+- Drops (A6.3), each after the change and under the mount lock: `vfs_write`, `vfs_write_prepaid`, `vfs_truncate` (the file); `unlink_r` and `rename_r` after success, `vfs_unmount`, `vfs_mount`, `vfs_txn_begin`/`commit`/`abort`, `VFS_PC_DISCARD` (the mount). A fill in flight is registered as pending and is not published if its key was dropped meanwhile; `swap_frame_alloc` drops the LRU entry below the low watermark.
+- Probe op `SWAP_PROBE_SAMEFRAME` (14), `-EPERM` unless the boot selected the `dynlink` probe. New probe `/DYNSHARE.ELF` (dynamic musl), run by DYNTEST: arms H1 to H5 in `smoke-dynlink`, `PRADYOS_DYN_HR rc=0`.
+- Design changes before code: a raced fill is discarded (bbfc034), and H5 renames onto a cached file instead of unlinking and re-creating it, whose `write(2)` drop masked D9e (e0bdeb9).
+- **Locally:** zero warnings; `kernel.bin` default 1,757,760 B. smoke-dynlink PASS (H1 `shared=208 of=208`, H2 `same=1`, H3 `before=1 after=0 other=ok mp=0`, H4 `before=1 new=ok old=ok after=0`, H5 `before=1 id=same new=ok rn=0`), smoke-shell PASS.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-17 — DDR-1216 P1.9: offset base under the description lock; full deadlock walk (#209 review)
+
+- `sys_fcntl` reads the `SEEK_CUR` offset and the `SEEK_END` size under
+  `vfs_ofd_lock`, as `sys_lseek` does (P1.9.1; not gated: an aligned load
+  returns old or new, and QEMU cannot tell them apart).
+- `lk_deadlock` visits every owner and every waiter breadth-first, not the
+  first blocking record (P1.9.2). `VFS_LK_DLSTEPS` is gone.
+- New `smoke-vfs` arm FL16 (two lock orders): `dl1=-35 dl2=-35`. Mutant V24e
+  (first blocking record only) targets it.
+- Local (QEMU only, not verified on real hardware): zero warnings,
+  `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL16
+  `dl1=-35 dl2=-35`); smoke-shell PASS.
+
+## 2026-12-17 — DDR-1216 P1.10: reference count across a sleep (#209 review)
+
+- `lk_set` counts the process's POSIX records on the inode immediately
+  before and after `lk_posix_apply`, in one hold of `g_lk_lk`; `d` is that
+  difference, and 0 on every path that applies nothing. A close by another
+  thread while `F_SETLKW` slept no longer counts as this call's change
+  (CodeRabbit major). Not gated: the early free it caused is not observable
+  deterministically here (P1.10.1).
+- A flock grant removes the description's own flock records on the inode
+  first, so a successful call leaves one mode (P1.10.2; not gated).
+- The 32-record limit is stated as POSIX-only; unmount and the
+  signal-versus-grant order are recorded (P1.10.3 to P1.10.5).
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,782,336 B; smoke-vfs PASS (FL9 `dl=-35`, FL15
+  `held=-11 after=0`, FL16 `dl1=-35 dl2=-35`); smoke-shell PASS.
+
+## 2026-12-18 — DDR-1216 P2.3: checked inode reads and the mode write (#212 review)
+
+- `sfs_put_mode` and `sfs_attr` read the inode with `sfs_inode_chk`, so a
+  failed device read fails `fchmod` (`-EIO`, or `-ENOMEM`) and makes `fstat`
+  fall back to the defaults, instead of using the scratch page (Codex P1, P2).
+- `sfs_put_mode` returns `-EIO` when the new inode block's write fails, before
+  `bt_insert`; `sfs_setmode` restores `root_btree` and `next_free` on any
+  failure, as `sfs_link` does (Codex P1).
+- Not gated: no boot test fails one SFS block read or write on demand
+  (as DDR-1213 P5.4). `sfs_set_extra`'s unchecked write predates this PR and
+  is a recorded follow-up.
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,782,336 B; smoke-vfs, smoke-fs-sfs-rw (`[sfs] oldmode ok=1`)
+  and smoke-shell PASS.
+
+## 2026-12-18 — DDR-1216 P2.4: mount lock order and ext4 read errors (#212 review)
+
+- `vfs_getattr` and `vfs_setmode` take `mnt_lock_live` before reading
+  `m->fs`; `vfs_unmount` clears it under that lock (CodeRabbit major). The
+  same order in `link_r`, `vfs_links`, `readdir_r` and `vfs_txn_begin`
+  predates this PR and is a recorded follow-up.
+- `e4_read_block` returns the device result and `e4_read_inode` fails when
+  either read fails, so ext4 `fstat` keeps the defaults instead of another
+  inode's bytes (CodeRabbit minor).
+- Unchecked SFS B+ tree node writes (CodeRabbit architecture finding)
+  predate this PR (DDR-1213 P2a) and are put to the operator (P2.4 item 3).
+- Not gated (no unmount race or on-demand read fault in the boot tests).
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,782,336 B; smoke-vfs, smoke-fs-ext4, smoke-fs-sfs-rw and
+  smoke-shell PASS.
+
+## 2026-12-17 — DDR-1217 P1: SFS files past four extents (C2.3)
+
+- Extents past the fourth go to B+ tree overflow records
+  (`SFS_KEY_EXTENT|(ino<<20)|(4+i)`, value `{ref, fpos}`); the inode keeps
+  `extent_count` as the inline count (at most 4) and a new `xext_count` at
+  offset 4088 (the tag shrinks from 3956 to 3952 B). Feature bit
+  `SFS_FEAT_XEXT`; no version bump. Reads binary-search `fpos`; unlink,
+  release, rename-over, orphan reclaim and truncate tombstone the records and
+  queue their runs.
+- Gates: `smoke-vfs-bigwrite` arm B re-pointed to `ext5=4096`, new arms X1
+  (`n=64 rd=262144 ok=1`) and X2 (`ok=3`); `smoke-fs-sfs-rw` self-test arms X3
+  (`tomb=8 runs=13 n=12`), X4 (`rd=1 cnt=8 feat=1`), X5 (`size=6000 ok=1
+  runs=13`), X6 (`ok=3`, DDR-1217 §2.9: unaligned reads straight from
+  `sfs_read`, since ring-3 reads arrive page-aligned and could not see a
+  late search). Mutants V30 to V35; V32 targets X6.
+- DDR-1217 §2.8: the BIGWRITE probe is spawned after the free-space GC check.
+  With X1 running inside the GC window the check read `grew=491` (threshold
+  170, unchanged); moved, it reads `grew=92`.
+- Local (QEMU, TCG): zero warnings; `kernel.bin` 1,790,528 B, `LOCKDEP=1`
+  1,811,008 B before X6 (89,536 B under the 1,900,544 B gate). smoke-vfs
+  (`grew=92`), smoke-pagecache, smoke-vfs-bigwrite, smoke-mkfs-sfs and
+  smoke-shell PASS on the §2.8 build, smoke-fs on the build before it;
+  smoke-fs-sfs-rw (X6 `ok=3`) and smoke-shell PASS with X6.
+
+QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-18 — DDR-1217 §2.10: review fixes before merge (#214, CodeRabbit on 578fa99)
+
+- `ext_copy` accepts only the extent shapes `write_extent` makes: raw
+  `block_count == ceil(logical_len/4096)`, LZ4 `block_count ==
+  ceil(comp_len/4096)`, the run inside the volume. It reads inline and
+  overflow extents alike, so the out-of-bounds write it closes predates P1
+  (CodeRabbit major, security). Not gated (no crafted-image boot test).
+- `sfs_write` returns `-ENOSPC` before allocating anything unless the data's
+  raw blocks plus the worst-case metadata at the current tree depth fit below
+  `total_blocks` (CodeRabbit major; the unbounded `alloc_run` predates P1).
+  Conservative: free-list runs are not counted. Not gated.
+- Stale overflow records left by an older kernel's truncate are refused:
+  an append needs the last record to end at `size`, a read needs the first to
+  start where the inline extents end (`-EIO` otherwise; CodeRabbit major,
+  architecture). Not gated (no gate boots an older kernel).
+- `SFS_FEAT_XEXT` is documented as advisory (CodeRabbit minor).
+- DDR-1217 §2.10 E: `order_for` takes 64 bits, and its three callers compute
+  their byte counts in 64 bits, so a crafted `logical_len` near 4 GiB cannot
+  wrap to a one-page copy buffer; an oversized order fails in
+  `pmm_alloc_pages` and the read returns `-1` (CodeRabbit follow-up on A,
+  security). Not gated (no crafted-image boot test).
+- DDR-1217 §2.10 F: `ext_copy` reads every block through `rd_block_chk` and
+  returns `-1` on a failed read, so a block past the device (the superblock's
+  `total_blocks` is not checked against the device) or any other read
+  failure cannot hand stale memory to the reader (CodeRabbit, security). The
+  mount-time bound is a recorded follow-up. Not gated.
+- DDR-1217 §2.10 G: an append to a file with overflow records checks both
+  ends of the chain, as the read does: the first record starts at the end of
+  the inline extents, the last ends at `size`; otherwise `-EIO` (CodeRabbit
+  major). Not gated.
+- DDR-1217 §2.10 H: `ext_copy` refuses a zero-length extent before the
+  overlap test, so it is never silently skipped (CodeRabbit minor). Not gated.
+- DDR-1217 §2.10 I: `sfs_defer_reserve` applies the same space rule to the
+  pending buffered writes and the one being admitted, and refuses with
+  `-ENOSPC`; before this, a nearly full volume admitted a buffered append
+  whose every flush then failed (CodeRabbit major). Not gated.
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,794,624 B; smoke-fs-sfs-rw (X3-X6), smoke-vfs-bigwrite (X1
+  `n=64 rd=262144 ok=1`), smoke-vfs and smoke-shell PASS.
+
+## 2026-12-19 — DDR-1189 A6.8: text-cache review fixes (#216, CodeRabbit on 1631a79)
+
+- A6.8 item 1: every drop raises a global sequence number; `tc_open` records
+  it before reading the file's key and returns `-EAGAIN` (copied) if any drop
+  ran before its lookup. Before this, a rename finishing between the key read
+  and the pending registration let a fill publish the renamed file's bytes
+  under its old key (CodeRabbit major). Not gated.
+- A6.8 items 2 and 3: a fill read must return exactly the bytes asked for; a
+  short or failed read frees the fill and returns `-EAGAIN`, a fallback, not
+  `-EIO` (CodeRabbit minor, twice). Not gated.
+- A6.8 item 4: `unlink_r`, `rename_r` (including its early return after
+  removing a held destination) and `link_r` drop the mount's entries whatever
+  the driver returned (CodeRabbit architecture, minor). Not gated.
+- Local (QEMU only, not verified on real hardware): zero warnings;
+  `kernel.bin` 1,798,720 B; smoke-dynlink (H1 `shared=208 of=208`, H2-H5),
+  smoke-vfs and smoke-shell PASS.
+
+## 2026-12-18 — DDR-1218 P1: ext4 journaled write (C2.3 item 2)
+
+- A `metadata_csum` ext4 volume that passes the §2.1 policy mounts writable;
+  any other volume stays read-only and prints one `[ext4] read-only: <reason>`
+  line (A1). `fchmod` and an in-place overwrite (`-EFBIG` past the end, on a
+  hole or on an uninitialised extent) are each one JBD2 transaction with
+  checksum v3: data and flush, descriptor + copy + commit (each flushed),
+  checkpoint, then the journal superblock closed.
+- Mount replays a committed journal in three passes (scan, revokes, replay),
+  and switches the journal to checksum v3 (+ revoke, + 64-bit) on the first
+  writable mount, as Linux does.
+- The journal is mapped through inode 8's in-line extent list, 1 to 4
+  extents (A1: the 16 MiB gate image's journal is three extents).
+- `build/ext4.img` is made without `metadata_csum`, so it stays read-only and
+  smoke-vfs W5 keeps `-30`; `smoke-fs-ext4w` uses its own
+  `build/ext4w.img`, attached through the new runner variable
+  `QEMU_EXT4_IMG` (§3.1).
+- Test-only crash hook: `SYS_PCACHE_PROBE` op 9, `-EPERM` unless the boot
+  selected `ext4w`. Probe `E4WTEST` (two builds) is in the probe pack, so
+  smoke-probepack arm P reads `n=10` (A1).
+- New gate `smoke-fs-ext4w` (shard 5): three boots and host checks with
+  e2fsprogs (E1 E2 E2X C1 J1 E3 E4 J2 E6 E5 J3).
+- Local (QEMU only, not verified on real hardware; e2fsprogs 1.47.0): zero
+  warnings; `kernel.bin` 1,794,624 B; smoke-fs-ext4w PASS (all 11 arms; J2
+  `[ext4] replay txns=1 blocks=1 revoked=0 ok`, J3 `txns=3 blocks=1
+  revoked=1 ok`, `w1=E w2=B`).
+
+## 2026-12-19 — DDR-1218 Amendment 3 (review of #218)
+
+- Any I/O failure inside `e4j_commit` now aborts the journal
+  (`c->j.abort`): one `[ext4] journal aborted: read-only until remount`
+  line, then `-EROFS` for `fchmod` and writes. Nothing more is written, so
+  the next mount's replay recovers a transaction whose commit block reached
+  disk. Before, the mount stayed writable and the next transaction
+  overwrote the only recovery copy (Codex, #218).
+- `smoke-fs-ext4w` forbids `[ext4] journal aborted` in all three boots.
+- Not gated: the abort itself (QEMU cannot fail a block write on request).
+
+## 2026-12-19 — DDR-1218 Amendment 4 (my own review of #218)
+
+- `e4j_replay` reads block 0 back into `c->j.sbpg` after writing the
+  replayed blocks, before `e4j_close` rewrites block 0. Before, a journal
+  that logged block 0 (Linux logs the superblock) had its replayed
+  superblock overwritten by the copy read at mount.
+- `smoke-fs-ext4w`: J3's `debugfs` journal also logs a block 0 labelled
+  `PRADYJ4` (boot 3's replay line `txns=4 blocks=2 revoked=1`), and the new
+  host arm J4 checks the label and `e2fsck -fn` after boot 3. Mutant W19
+  (re-read removed) targets J4.
+
+## 2026-12-19 — DDR-1218 Amendment 5 (CodeRabbit on #218)
+
+- Revoke order uses JBD2's wrap-aware `tid_geq`. J3's setup first sets the
+  journal to sequence `0xFFFFFFFE` (new host helper
+  `tools/ci/jsb_setseq.py`), so its revoke in sequence 0 cancels a block
+  logged in `0xFFFFFFFF`.
+- A second ext4 mount of a device already held writable stays read-only
+  (`[ext4] read-only: already writable`). Not gated.
+- `fchmod` and writes also write the extra field (epoch, nanoseconds 0) of
+  each time. New host arm E7: `/W1.TXT` is given epoch 1 before boot 1, and
+  its ctime and mtime must read before 2100 afterwards.
+- The cache-after-failed-write finding is recorded in §12.4, not changed.
+
+## 2026-12-19 — DDR-1218 Amendment 6 (CodeRabbit thread 4986938251 on #218)
+
+- `e4j_init` refuses a journal whose `s_first` is 0, at or past `s_maxlen`, or leaves fewer than `E4J_MAX + 2` blocks (`s_maxlen - s_first`, no 32-bit wrap), and a nonzero `s_start` outside `[s_first, s_maxlen)`. Refusal line `[ext4] read-only: journal geometry`.
+- New arm E8 (boot 4 of `smoke-fs-ext4w`): `s_first = 0xFFFFFFF0` with a valid v3 checksum must be refused. `tools/ci/jsb_setseq.py` takes an optional `FIRST`. Mutant W22 aims at E8.
+- The `s_start` refusal is not gated (DDR-1218 §6). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 P2a (ext4 block allocation, Amendment 7)
+
+- ext4 files can grow and shrink. `ext4_write` past the end allocates
+  blocks from the inode's group bitmap (goal: the end of the last extent,
+  else the end of the group's inode table), adds them to the inode's
+  in-inode extents (at most four; a fifth returns `-EFBIG`), and journals
+  the bitmap, the group descriptor (free count, bitmap and descriptor
+  checksums), block 0 (superblock free count) and the inode in one
+  transaction. `ftruncate` frees whole blocks past the new size and zeroes
+  the tail of the last block. The superblock count is applied in memory
+  only after a durable commit.
+- New VFS probe op 10 (`VFS_PC_E4EXT`, extent count; refused outside the
+  `ext4w` and `ext4w3` probes). New probe program `e4wtest3` in the probe
+  pack (`n=11`).
+- `smoke-fs-ext4w` arms G1 to G5 and E2X in boot 1, host arms H1 to H6
+  after it (`e2fsck -fn` fault strings, file size and SHA-256), boots 5 and
+  6 for a crash after commit of a growing write (R1), and R2 (`e2fsck -fn`
+  clean after the replay). Mutants W8 to W18 aim at these arms.
+- `kernel.bin` 1,819,200 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 P2a review fix (Codex on #220)
+
+- `e4_eh_ok` refused only an uninitialised *last* extent. A truncate on a
+  file with an uninitialised extent earlier in its list read that extent's
+  raw `ee_len` (32768 plus the length) and would have freed up to 32768
+  blocks the file does not own. It now refuses any uninitialised extent
+  (`-EFBIG`), as DDR-1218 §14.2 now states. Not gated (§14.5): the gate
+  image has no uninitialised extents.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 P2b (ext4 create, unlink, orphan list; Amendment 8)
+
+- ext4 gains `create`, `unlink`, `release` and `links` (DDR-1218 §15.1).
+  A create takes the first free inode at or after `s_first_ino`, lowers the
+  group and superblock free-inode counts, keeps `bg_itable_unused` true,
+  recomputes the inode bitmap checksum, writes a zeroed 256-byte inode and
+  adds a directory entry with the block's tail checksum. A full directory
+  gets one more block. An unlink removes the entry and frees the inode in
+  the same transaction, or, while a description holds the file, puts it on
+  ext4's orphan list (`s_last_orphan` through `i_dtime`); `release` takes it
+  off and frees it at the last close.
+- Mount frees every listed orphan after the replay, one transaction each,
+  and prints `[ext4] orphans freed=<n>`; a damaged list keeps the volume
+  read-only (`[ext4] read-only: orphan list`). A volume with `orphan_file`
+  stays read-only (`features`).
+- Block 0's journaled copy is now made once per transaction and carries
+  three pending values (free blocks, free inodes, orphan head), which the
+  in-memory superblock takes after a durable commit (§14.1, §15.1).
+- New probe program `e4wtest4` in the probe pack (`n=12`); `smoke-probepack`
+  arm P requires `n=12`.
+- `smoke-fs-ext4w`: guest arms N1 to N4 in boot 1; host arms N5, H7 to H13
+  and N6; boots 7 and 8 with O1, O2 and O3 (a held unlink crashed after its
+  commit, then the orphan freed at mount). Mutants W23 to W32 aim at these
+  arms (§15.5).
+- `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-19 — DDR-1218 P3a (ext4 link and rename; Amendment 9)
+
+- ext4 gains `link` and `rename` of regular files, each one JBD2 transaction
+  (DDR-1218 §16.1). `link` adds a directory entry (P2b's insert, growth
+  included) and raises `i_links_count`; an existing name is `-EEXIST`, a
+  directory `-EPERM`, 65000 links `-EMLINK`. `rename` within the mount, in
+  one directory or across two: with no destination the entry is inserted,
+  then the old one removed; over a regular file the destination entry keeps
+  its place and takes the source inode, and the replaced inode loses a link,
+  then is freed, or put on the orphan list while an open description holds
+  it (`rename_keeps_dst` 1). Directories are `-EISDIR` until P3b.
+- `smoke-fs-ext4w`: guest arms K1 to K3 and Q1 to Q4 in boot 1, host string
+  H14 (`ref count is`) on J1's output, R2 and O3; host arm K4 on the replayed
+  copy. Mutants W33 to W38 aim at these arms (§16.3).
+- `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not verified on
+
+## 2026-12-19 — DDR-1218 §15.8 (review findings on #222)
+
+- Path lookup no longer scans a stale scratch block after a failed
+  directory read: the lookup records the read error, and the parent lookup
+  of a create, unlink and the later name operations returns `-EIO` before
+  any transaction opens. Not gated (no block-device fault injection).
+- The mount walks the whole orphan list (two cursors) before freeing
+  anything. A cycle prints `[ext4] orphan list cycle ino=<n>`, frees
+  nothing, and leaves the volume read-only (`orphan list`).
+- `smoke-fs-ext4w` boot 8b: the host makes `/CY.TXT` an orphan whose link
+  names itself; guest arm O4 (the cycle line and `read-only: orphan list`,
+  no `orphans freed`) and host arm O5 (the inode is still in use and still
+  the first orphan). Mutant W32b skips the walk (written as W33, renamed;
+  see DDR-1218 §15.8).
+- `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-19 — DDR-1218 P3b (ext4 directories; Amendment 10)
+
+- New system call `SYS_MKDIR` (136) and an optional VFS `mkdir` op; FAT32,
+  SFS and pdrive have none (`-ENOSYS`). New errno `ENOTEMPTY` (39).
+- ext4 `mkdir` (DDR-1218 §17.2): a new inode (`S_IFDIR`, links 2), one
+  directory block with `.` and `..` and the tail checksum,
+  `bg_used_dirs_count` raised, the parent's link count raised and its entry
+  (file type 2). One transaction. A parent already at 65000 links refuses
+  with `-EMLINK` (corrected after #228's review; see the DDR-1218 §17.7
+  entry below).
+- ext4 `unlink` of a directory: an empty directory is removed (its blocks
+  and inode freed, `bg_used_dirs_count` and the parent's link count lowered);
+  for a non-empty one the ext4 backend returns `-ENOTEMPTY`, and `SYS_UNLINK`
+  (DDR-744) returns `-ENOENT`, because `sys_unlink` maps every nonzero
+  VFS (`unlink_r`) result to `-ENOENT`; the VFS turns the backend's
+  positive link-removed result into 0 (corrected after #228's and #234's
+  reviews). No revoke record (§17.2: each transaction is checkpointed
+  before the next).
+- `smoke-fs-ext4w`: guest arms M1, M2, M3, M3B, M4; host strings H15
+  (`Directories count wrong for group`) and H16 (`'..' in `), also in R2's
+  and O3's lists; host arm K5. Mutants W39 to W44 aim at these arms (§17.4).
+- `kernel.bin` 1,835,584 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-19 — DDR-1218 P3c (ext4 depth-1 extent trees; Amendment 11)
+
+- ext4 reads files whose extent tree has depth 1 (up to four index entries,
+  each a leaf block), and writes files with one leaf (DDR-1218 §18.1). A
+  write or grow that needs a fifth extent converts the inode: one leaf block
+  (goal one past the new data block) takes the four extents and the new one,
+  and the inode holds one index entry. Appends go into the leaf, whose tail
+  checksum is recomputed; a full leaf (340 extents at 4 KiB) is `-EFBIG`.
+  Truncate and unlink trim the leaf, and at four extents or fewer move them
+  back into the inode and free the leaf. Every change to a file with more
+  than one leaf, or a deeper tree, is `-EFBIG`; directories keep depth 0.
+- `VFS_PC_E4EXT` (test-only) now returns `(depth << 16) | extents`.
+- `smoke-fs-ext4w`: the gate image gains a host-made `/XB.TXT` with one full
+  leaf of 340 one-block extents, and `/XN.TXT`, which holds the block after
+  its last extent. Guest
+  arms X1, X1B, X2, X3, X4 in boot 1; E2X keeps its line and now aims at
+  the full-leaf refusal on `/XB.TXT`; host string H17 (`checksum does not
+  match extent`), also in R2's and O3's lists; host arm K6. Mutants W45 to
+  W52 aim at these arms (§18.4). X2 runs before X1 (after G1), so a mutant
+  that stops the descent (W50) reds X2 itself, not X1B (§18.3 correction).
+- `kernel.bin` 1,839,680 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-19 — DDR-1218 P3d (ext4 read-side checksum checks; Amendment 12)
+
+- With `metadata_csum` set, ext4 now checks the checksum of every inode,
+  directory block (when it has a tail), extent leaf, block bitmap and inode
+  bitmap it reads from disk (DDR-1218 §19). A mismatch prints
+  `[ext4] checksum mismatch <inode|dir|leaf|bitmap|ibitmap> <n>` and the
+  call fails with `-EIO`; inside a transaction it also aborts the journal.
+  An inode is checked once per transaction (newly allocated inodes are not
+  checked). Bitmaps marked BLOCK_UNINIT or INODE_UNINIT are skipped. The
+  seed is `s_checksum_seed` when CSUM_SEED is set, else crc32c of the UUID.
+- `sys_open` reports every failed open as `-2`, so V1 and V2 expect `r=-2`;
+  the kernel line names the real cause (§19 correction).
+- `smoke-fs-ext4w` boot 9 (phase 5, probe `e4wtest5`): host faults on
+  `/V1.TXT` (inode), `/VD` (directory block tail), `/XB.TXT` (leaf tail) and
+  the group-0 block bitmap checksum, each confirmed by `e2fsck -fn`; guest
+  arms V0, V4, V1, V2, V3, V5. Mutants W53 to W57 aim at these arms.
+- `smoke-probepack` expects 13 probes. New host helper
+  `tools/ci/flip_byte.py`.
+- `kernel.bin` 1,843,776 B (local build). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-19 — DDR-1218 §15.9 (CodeRabbit findings on #222)
+
+- A last-link unlink, held or not, first checks that the inode can be
+  freed (`e4_reclaim_ok`: extents P2b can trim, no external xattr block);
+  otherwise it returns `-EFBIG` with nothing written. `e4_inode_free` uses
+  the same test, so an `i_file_acl` block is never leaked.
+- `ext4_open` returns `-EIO` when the lookup failed on a read (root and
+  child inode reads now set the lookup error too); `vfs_unlink` stops with
+  `-EIO` when its preflight open does, instead of treating the file as not
+  open.
+- A writable mount needs the `filetype` feature (else read-only,
+  `features`), so byte 7 of a new dirent is always the file type.
+- Release stops with `-EIO` when it cannot read an orphan-list entry, or
+  when its walk stops at the inode-count bound, instead of freeing an inode
+  still linked from the list.
+- `ext4_open` returns `-ENOMEM` when it cannot allocate, and `vfs_unlink`
+  stops on that as on `-EIO`.
+- `fstat` keeps an ext4 link count of 0 (an unlinked open file).
+- `smoke-fs-ext4w` N5 and O3 fail with `inspection failed` when
+  `dumpe2fs -h` returns nonzero.
+- Not gated (no block-device fault injection; no such file or second image
+  in the gate). `kernel.bin` 1,827,392 B (local build). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §15.10 (CodeRabbit finding on `1f0ea09`)
+
+- `e4_reclaim_ok(c, ino, in)` also counts the release transaction's blocks
+  from the inode alone (4 fixed, one block bitmap per group the extents
+  cover, one per distinct descriptor block) and refuses with `-EFBIG` past
+  `E4J_MAX`. A held last-link unlink whose release could not fit one
+  transaction now fails with nothing written, instead of leaving an orphan
+  that no close or mount can free.
+- Not gated (needs a file whose extents cover more than about 11 block
+  groups). `kernel.bin` 1,831,488 B (local build). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §15.11 (CodeRabbit follow-up on `a146848`)
+
+- `e4_grow_write` checks an open orphan (links 0) with `e4_reclaim_ok`
+  after planning its new extents and before writing any data; a write that
+  would push the release past `E4J_MAX` returns `-EFBIG` with nothing
+  changed.
+- Not gated (same reason as §15.10). QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-19 — DDR-1218 §16.6 (§15.9 fixes carried to rename)
+
+- `ext4_rename` checks `e4_reclaim_ok` on a last-link destination, held or
+  not, before its first write (`-EFBIG`, nothing written otherwise).
+- `rename_r` stops with `-EIO` or `-ENOMEM` when its source or destination
+  preflight open returns either.
+- Not gated (no such file in the gate image, no block-device fault
+  injection). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1181 §4.9 (`smoke-thread` arm G gets a bounded retry window)
+
+- Arm G read `midcopy=0` on four runs whose changes never reach
+  `smoke-thread`, the latest the dev/phase1 push run for `ed5e5f4`
+  (run 50516843819). The copier copied for a fixed 1500 ms, and a mid-copy
+  fault is a race between two pinned threads that nothing makes happen.
+- The copier now copies for at least 1500 ms, then stops at the first
+  mid-copy fault or at 6000 ms. `reap` waits 8000 ms. The ungated line adds
+  `ms=`. The gated line and the sentinel are unchanged.
+- Mutants T8 (no uaccess fixup: the first mid-copy fault panics) and G1
+  (a 1 ms window) aim at arm G.
+- Local: `smoke-thread` twice (`midcopy=55 ms=1500`, `midcopy=98 ms=1500`),
+  `smoke-shell`, hygiene pass. `kernel.bin` 1,819,200 B (unchanged). QEMU
+  (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1188 Amendment 9 (arm C instrumentation)
+
+- `smoke-schedclass` arm C's data line `[sched] C min_us=.. max_us=..
+  ms4=a,b,c,d` gives the shortest and longest of its 50 sleeps and how
+  many fell under 4 ms, 4–8, 8–12 and 12 ms or more, so the next
+  `early_ok=0` failure can tell an unarmed one-shot from a late one or a
+  descheduled vCPU. Data only: the sentinel and threshold are unchanged.
+- Local: `smoke-schedclass` PASS, `[sched] C min_us=2076 max_us=4417
+  ms4=49,1,0,0`; hygiene 11/11; zero warnings; `kernel.bin` unchanged at
+  1,831,488 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §16.7 (review findings on #224)
+
+- `ext4_link` returns `-EIO`, not `-ENOENT`, when the source lookup failed
+  on a block read (`c->lkerr`).
+- `rename_r` releases a held destination whose last close came between the
+  preflight and the rename (no inode left to orphan), as the unlink path
+  already does; its storage no longer waits for the next mount.
+- Not gated (needs block-device fault injection, or a close timed into the
+  window between preflight and rename). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-20 — DDR-1218 §17.7 (review findings on #228)
+
+- `ext4_unlink` refuses a last component of `.` (`-EINVAL`) or `..`
+  (`-ENOTEMPTY`) before reading any entry; `unlink("/MD/.")` freed `MD`.
+- `mkdir_r` reads the `mkdir` op only after `mnt_lock_live`; the same order
+  in six merged VFS functions is recorded in §17.7 item 2, not fixed here.
+- Directory removal refuses an external xattr block (`-EFBIG`), as
+  `e4_reclaim_ok` does for files.
+- `mkdir` refuses a parent at 65000 links (`-EMLINK`), leaves a parent
+  already at 1 unchanged, and never writes the `dir_nlink` value 1 (non-indexed parents only).
+- `mkdir` drops trailing `/` before resolving the new name.
+- Not gated (§17.7 gives each reason). QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-20 — DDR-1218 §17.8 (review findings on #228, second pass)
+
+- `e4_dir_empty` and P2b's `e4_dir_at` refuse a directory-entry span shorter
+  than the 12-byte header before reading it (`-EIO` and `-2`, their existing
+  answers for a malformed block). A record of `rec_len` 4092 in a 4096-byte
+  block no longer leads to a header read past the block.
+- §17.2's journal bounds for `mkdir` and directory removal are stated as
+  single-group accounting; `E4J_MAX` is the limit. Text only.
+- Not gated (needs a malformed directory block). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §17.9 (review findings on #228, third pass)
+
+- `vfs_unlink` refuses a path whose last component is `.` (`-EINVAL`) or
+  `..` (`-ENOTEMPTY`) before `vfs_route` normalises it away; trailing `/` is
+  skipped. `unlink("/ext4/MD/.")` no longer removes an empty `MD`. Through
+  `SYS_UNLINK` both read `-ENOENT`, as before.
+- ext4 `mkdir` checks the parent's 65000-link limit after the duplicate-name
+  scan, so an existing name answers `-EEXIST` under a full parent.
+- Gated: new arm M5 in `smoke-fs-ext4w` (`PRADYOS_E4W_M5 dot=-2 kept=-17 .`),
+  mutant W44b. Not gated: the `..` case (vacuous through the route) and the
+  `-EMLINK` order. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1220 (VFS reads a mount's driver table once, live-checked)
+
+- `mnt_fs(m)` loads `m->fs` once (acquire); `mnt_lock_same(m, fs)` is
+  `mnt_lock_live` plus "the table is still `fs`". Fourteen entry points
+  (`open_r`, `create_r`, `vfs_read`, `vfs_truncate`, `vfs_write`,
+  `vfs_write_prepaid`, `unlink_r`, `rename_r`, `link_r`, `vfs_links`,
+  `readdir_r`, `vfs_txn_begin`, `vfs_txn_commit`, `vfs_txn_abort`) check
+  their op on the loaded table and lock with `mnt_lock_same`; a table of 0
+  gets the answer a missing mount already got.
+- `vfs_fs_name`, `vfs_ident`, `vfs_shared_write` and `vfs_mount_point` use
+  the one load; `vfs_mount`, `vfs_mount_named` and `vfs_unmount` store the
+  field atomically.
+- Not gated (a cross-CPU race with an unmount). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-20 — DDR-1220 Amendment 1 (Codex on #230)
+
+- `open_desc_r` (every `open` and `open(O_CREAT)`) loads the mount's driver
+  table once and takes `mnt_lock_same`, as §3's entry points do. It was
+  missed by the first scan.
+- `vfs_pcache_probe`: `VFS_PC_FSKIND` reads the table once and answers 0
+  for a missing one; `VFS_PC_NCWATCH` takes the lock before testing the
+  table. Both are test-only ops.
+- Re-audited by call site: all 24 `mnt_get` calls. Not gated (§4). QEMU
+  (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1220 Amendment 2 (CodeRabbit on #230)
+- `vfs_mount` and `vfs_mount_virtual` publish the driver table last (release
+  store after `ctx` and `used`), so an unlocked reader that acquires the new
+  table also sees its `ctx`; `vfs_mount` still stores it before `mp_bind`.
+- `mnt_lock_live` also refuses a slot whose table is not yet published, so
+  every `m->fs` read under the lock stays non-NULL.
+- `vfs_pcache_probe`: `VFS_PC_E4EXT` and `VFS_PC_FREE` take the lock before
+  reading the table (test-only ops). Re-audited by read site.
+- Not gated (§4). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1219 P1 (C2.3 item 4: TRIM)
+
+- virtio-blk negotiates `VIRTIO_BLK_F_DISCARD` and sends `VIRTIO_BLK_T_DISCARD`
+  requests (one 16-byte segment each, split at `max_discard_sectors`).
+- `struct blk_device` gains an optional `discard` op; `blk_discard()` is
+  `-ENOSYS` when it is absent; a partition forwards it with its start added.
+- `SYS_FSTRIM` (137, `(mount_path)`): `vfs_trim` writes back the mount's
+  cached pages, then SFS publishes, flushes and discards every run on its
+  free list, all under the mount lock. ext4, FAT32 and pdrive answer
+  `-ENOSYS`.
+- New gate `smoke-trim` (shard 6), two boots on a fallocated `mkfs.sfs`
+  image at `/persist` with `discard=unmap`: T0 (no snapshot), T1 (at least
+  1024 sectors trimmed), T2 (`KEEP.BIN` byte-exact in boot 2), T3 (the
+  host image drops at least 896 allocated sectors). `boot_test.sh` gains
+  the opt-in `QEMU_SFS2_IMG` and `QEMU_SFS2_DISCARD`.
+- Local: two runs printed `runs=129 sectors=1032`, T3 drop 1024, PASS.
+  Not gated: discard on `/sfs`, NVMe and AHCI discard (absent), splitting
+  at the device maximum, leaked runs. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-20 — DDR-1219 §3.2: `vfs_trim` under DDR-1220
+
+- `vfs_trim` loads the mount's driver table once (`mnt_fs`) and locks with
+  `mnt_lock_same`, as DDR-1220 requires of every VFS entry point. The first P1
+  code read `m->fs->trim` before the lock. Found while merging `dev/phase1`
+  (#230) into `c23-trim-p1`. Not gated (an unmount cannot be scheduled into
+  the window). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1219 Amendment 1 (C2.3 item 4 P2, I/O scheduler)
+- The virtio-blk slot wait list keeps arrival order; `slot_wake_one` picks a
+  waiter that has seen 4 grants since it first joined (oldest first), else
+  the highest `sched_eff_prio`, ties to the oldest ticket. Two `tcb` fields
+  (`blk_wait_tkt`, `blk_wait_g0`) with initialisers; a spurious-wake
+  re-queue keeps both.
+- `smoke-blkslot`: probe `iosched`, arms I1 (`order=0,1,2`), I0
+  (`order=3,1,4,0,2`), I2 (`order=1,2,3,4,0,5`) and `clean=1 err=0`. On the
+  FIFO tree I0 printed `0,1,2,3,4` and I2 `0,1,2,3,4,5`; I1 passes there and
+  gets its strength from mutant IO2. Mutants IO1 to IO4. `err` counts
+  every read that failed or did not finish (#244 review). The re-queue,
+  deadline and inherited priority are not gated. QEMU (TCG) only, not
+  verified on real hardware.
+- The probe's lines are built with `kline` and printed in one call each
+  (DDR-1055), so another thread cannot split a line the gate requires.
+- After a read that timed out, the probe no longer frees the slot the device
+  still owns, and runs no further arm; its real-time readers return to the
+  normal class before they end; the trace covers its own disk only (#244
+  review; measured with a stall injected by hand, DDR-1219 §7.3; not gated).
+
+## 2026-12-20 — DDR-1220 Amendment 3 (CodeRabbit review 6430122814 on #230)
+
+- `vfs_mount` and `vfs_mount_virtual` hold the slot's `mnt_lock` from the
+  first slot write to the `fs` release store, so `vfs_unmount` (which takes
+  `mnt_lock`, not `mnt_lock_live`) sees the slot either unpublished or whole.
+  Closes the `used = 1, fs = 0` window Amendment 2 opened. Uncontended on the
+  boot path. Not gated (DDR-1220 §4); no in-tree caller reaches the window.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §18.7 (§15.9 merged into P3c)
+
+- `e4_reclaim_ok` takes the context and asks `e4_feh`, so it accepts exactly
+  the inodes `e4_ftrim` can free (depth 0, or depth 1 with one leaf), then
+  refuses an `i_file_acl` block as in P2b. Not gated at depth 1 (no arm
+  removes a depth-1 file). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-19 — DDR-1218 §18.8 and §18.9 (§15.10, §15.11 merged into P3c)
+
+- `e4_reclaim_ok(c, ino, in)` counts the release transaction from
+  `e4_feh`'s extents, at depth 0 or from the leaf; at depth 1 it adds the
+  leaf block and the leaf's group and descriptor block. `-EFBIG` past
+  `E4J_MAX`, as in P2b. §15.11's guard in `e4_grow_write` runs after the
+  plan (`e4_ext_append`), so it sees the planned leaf.
+- `e4_feh` refuses any uninitialised extent (`ee_len` > 32768), not only
+  the last, so `e4_ftrim` cannot free blocks a foreign uninitialised
+  extent does not own (the P2a Codex fix on #220, carried to P3c).
+- Not gated (no arm removes a depth-1 file; mkfs and `debugfs write` make
+  no uninitialised extents). QEMU (TCG) only, not verified on real
+  hardware.
+
+- In P3d, `e4_feh` also takes the inode number (for the leaf checksum), so
+  `e4_reclaim_ok` takes it too.
+
+## 2026-12-20 — P3c's §18.8 and §18.9 merged into P3d
+
+- `e4_reclaim_ok` keeps §18.8's depth-1 count and calls P3d's
+  `e4_feh(c, ino, in, ...)`, so a fresh leaf read for the count is
+  checksum-verified as A12 §19.1 requires; `e4_feh` keeps A12's leaf check
+  and §18.9's every-extent refusal. Not gated (as §18.8 and §18.9). QEMU
+  (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.10 (carried from CodeRabbit on #228)
+- ext4 `mkdir` of the mount root (`/ext4`, `/ext4/`) answers `-EEXIST`, not
+  `-ENOENT`.
+- ext4 `unlink` drops trailing slashes before resolving the name, so an empty
+  directory named `/ext4/MD/` is removed; a trailing slash on a non-directory
+  is `-ENOTDIR` (ring 3 sees `-ENOENT`, DDR-744).
+- `smoke-fs-ext4w`: arms M6 and M6B; mutants W58 to W60. QEMU (TCG) only,
+  not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.11 (CodeRabbit on #233)
+- `e4_leaf_get` answers unmapped for leaf block 0 before the cache: 0 is the
+  cache's "none" key, so an index naming block 0 matched a stale leaf.
+- `e4_ext_append` limits a leaf to its own `eh_max`, not `e4_leaf_max`.
+- `ext4_read` zero-fills a block of an unwritten extent instead of reading
+  the disk (CWE-908; predates P3c at depth 0).
+- `smoke-fs-ext4w`: arm U1 on a host-built `/UN.TXT` (eight unwritten
+  blocks over a removed file's `S` data; the image build checks every block
+  is unwritten and holds `S`); mutant W61. Fixes 1 and 2 are not gated. Every
+  P3c mutant rebuilt as `mut/e4p3c5-*`. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-20 — DDR-1188 Amendment 10 (arm C instrumentation, CPU 2's timer)
+- `schedtest` arm C prints one more data line, `[sched] C2 ms= tirq= nzstop=
+  nzrefuse=`: CPU 2's timer interrupts and tickless stop/refuse counts across
+  the 50 sleeps, read through the existing probe op 7. Data only; the
+  sentinel and every assertion are unchanged. No kernel change. The arm C
+  chunk stays BLOCKED. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.12 (CodeRabbit on #233)
+- `e4_grow_write` refuses with `-EFBIG` a growing write when the old size
+  ends inside a block that is unmapped or unwritten: the tail rule touched
+  that block, and a hole mapped to block 0, so the write landed in block 0
+  and reported success (predates P3c at depth 0, P2a). The data stage also
+  refuses with `-EIO` any block that maps to 0, as a backstop.
+- `e4_leaf_get` keeps a leaf across calls only on the mount that owns the
+  journal; a read-only second mount of the same disk re-reads the leaf.
+- `smoke-fs-ext4w`: arm U2 on a host-built `/HT.TXT` (4096 bytes, `i_size`
+  6144; the image build checks block 1 is a hole). The unfixed tree printed
+  `r=100 size=6244`. Mutant W62. The backstop alone and the leaf fix are
+  not gated. Every P3c mutant rebuilt as `mut/e4p3c6-*`. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §18.13 (CodeRabbit review 6432019481 on #233)
+
+- `e4_leaf_get` sets `lkerr` when the leaf block read fails; `e4_dir_lookup`
+  and `ext4_read` turn that into a lookup failure with `-EIO` and an `-EIO`
+  read, not a hole and a short success.
+- `ext4_read` returns `-EIO` when a data-block read fails, instead of
+  copying the scratch page.
+- Not gated: both need a device read error on one chosen block. QEMU (TCG)
+  only, not verified on real hardware.
+
+## 2026-12-20 — DDR-1218 §19.6 (P3d, carried from §18.13)
+
+- `ext4_readdir` returns `-EIO` on a failed directory-block read and on a
+  failed leaf read, instead of listing the scratch page's previous block.
+  Not gated (no device read error injection). QEMU (TCG) only, not verified
+  on real hardware.
+
+## 2026-12-20 — DDR-1218 §19.7 (P3d)
+
+- `e4_dir_scan` returns `-EIO` when a leaf read fails while looking a name
+  up, instead of `-EROFS`, which read as "unsupported layout". Not gated (no
+  device read error injection). QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-21 — DDR-1218 §19.8 (P3d, Codex on #235)
+
+- `e4_dblk_ok` accepts a directory block without a checksum tail only in an
+  htree directory (`E4_INDEX_FL`); a plain directory's tailless block is now
+  refused with `-ENOENT` on lookup. Gated: smoke-fs-ext4w arm V6
+  (`PRADYOS_E4W_V6 r=-2`), mutant W63.
+- `e4_inode_ok` checksums the whole on-disk inode (`inode_size`), not the
+  first 256 bytes. Not gated (test images use 256-byte inodes).
+- `ext4_link` returns `-EIO` when lookup of the source path saw a bad
+  directory checksum (`vbad`), not only on a read error. Not gated: an
+  aborted journal refuses the link first, and boot 9's earlier arms abort it.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.9 (P3d, CodeRabbit on #235)
+
+- `e4_orphan_free` drops its transaction when the orphan's inode fails its
+  checksum, instead of keeping the inode-table page until reboot.
+- `ext4_readdir` returns `-EIO` when path resolution failed on a device read
+  (`lkerr`), as `ext4_open` does, not -1.
+- Not gated: the first needs an inode corrupted between unlink and last
+  close, the second a device read error. `SYS_GETDENTS` still reports any
+  readdir failure as the end of the directory (recorded limit, §19.9 item 3).
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.10 (P3d, CodeRabbit second pass on #235)
+
+- `ext4_mount` refuses an `inode_size` below 128 or not a power of two, so
+  the §19.8 whole-inode checksum cannot read past the record.
+- `e4_dir_scan` checks a directory block's checksum before its tail marker,
+  so a damaged tail in a plain directory is a mismatch (`-EIO`, journal
+  aborted), not a silent `-EROFS`.
+- A block without a dirent tail is accepted only when it has the shape of an
+  htree index node (root or interior), not for every block of an htree
+  directory.
+- Not gated: an invalid inode size, a first-mismatch mutation scan, and an
+  htree directory are all outside the gate images. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.11 (P3d, CodeRabbit third pass on #235)
+
+- `e4_leaf_get` sets `lkerr` when a leaf fails its header check, so a leaf
+  with a damaged header is a read error (`-EIO` from read and lookup), not a
+  hole that reads short or hides a name. It is not a checksum mismatch and
+  does not abort the journal; writes already refuse it in `e4_feh`.
+- Recorded limit: `vfs_getattr` is `void` and presets 0644/0/0, so an ext4
+  inode that fails its checksum reports those defaults to `fstat`. The fix is
+  a VFS interface change, left to the next VFS PR.
+- Not gated: boot 9's leaf fault targets the checksum, not the header. QEMU
+  (TCG) only, not verified on real hardware.
+
+## 2026-12-21 — DDR-1055 Amendment 1 (SFS self-test lines through `kline`)
+
+- Six `[sfs]` self-test result lines (`orphan pass`, `txnfree`,
+  `cowlist crash`, `cowlist commit`, `orphan rename`, `oldmode`) are built
+  with `kline` and emitted with one `kline_emit`, so another CPU's output can
+  no longer land inside them. Their text is unchanged.
+- Cause: CI run 50725137790 shard 6 printed
+  `[sfs] cowlist crash ok=PRADYOS_FPU_OK` and `smoke-fs-sfs-rw` failed.
+- Not gated (a timing window of a few instructions). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.12 (P3d, CodeRabbit fourth pass on #235)
+
+- `ext4_mount` refuses a volume whose blocks, clusters or inodes per group
+  is 0 or more than 8 × the block size, so the block and inode bitmap
+  checksums (and their P2 updaters) never hash past their one-block page
+  (for a superblock replay re-reads, only with §19.13 item 1).
+- §19.11 item 2's recorded follow-up now includes the ext4 half:
+  `ext4_getattr` must return `-EIO` when `e4_read_inode` fails.
+- Not gated: it needs an image with invalid group geometry. QEMU (TCG) only,
+  not verified on real hardware.
+
+## 2026-12-21 — DDR-1218 §19.13 (P3d, CodeRabbit fifth pass on #235)
+
+- Journal replay refuses a logged copy of block 0 whose geometry (first data
+  block, block and cluster size, blocks, clusters and inodes per group,
+  magic, inode size) differs from the superblock mount checked: replay fails
+  with `-EIO` before writing it and the mount stays read-only. §19.12's
+  bounds therefore also hold for the superblock replay re-reads.
+- The §19.12 blocks-per-group upper bound applies only without BIGALLOC, so
+  valid BIGALLOC volumes mount read-only again as before §19.12.
+- Recorded limit: feature words are not compared on replay. Not gated: it
+  needs a crafted journal or a BIGALLOC image. QEMU (TCG) only, not verified
+  on real hardware.
+
+## 2026-12-23 — DDR-1219 §3.7: TRIM honours `discard_sector_alignment` (Codex on #238)
+
+- virtio-blk reads the config word at offset 44 (0 means no constraint) and
+  rounds the maximum discard down to a multiple of it. If no aligned piece
+  fits, discard is turned off and `blk_discard` answers `-ENOSYS`.
+- `vblk_discard` sends only the aligned interior of a range; the edges stay in
+  place (discard is advisory). The `discard` op now returns the sectors sent
+  (`long`), and `sfs_trim` counts those, not the sectors it asked for.
+- Not gated: under QEMU's default alignment every SFS run is aligned, so the
+  clip and the turn-off never happen in `smoke-trim`. QEMU (TCG) only, not
+  verified on real hardware.
+- DDR-1055 Amendment 2: the `[sfs] trim T0` line, which `smoke-trim` requires,
+  is built with `kline` and printed in one call, so another thread cannot
+  split it. Same text; not gated.
+- DDR-1219 §3.8: when a run's discard fails, `sfs_trim` drops that run from
+  the free list and commits, so the list on disk loses it too, then returns
+  the error. A timed-out discard can still be queued, and could zero the run
+  after reuse. The run leaks instead.
+- New arm T4 in `smoke-fs-sfs-rw` (`sfs_selftest_trimfail`, a fake `discard`
+  op that fails for one run): `[sfs] trimfail set=1 eio=1 mem=1 disk=1
+  keep=1 .`. Mutants X5 (no drop) and X6 (no commit). Not gated: a real late
+  discard, and a failure of that commit. QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-23 — DDR-1223: one filesystem context per disk at boot
+
+- Boot mounts by disk number at three places: the default root (the first disk
+  that mounts), `ext4_mnt` (disk 3) and `/persist` (the last disk, if SFS).
+  `vfs_mount` never looked for an existing mount, so one disk could get up to
+  three contexts, each with its own tree root and free list. Found by
+  CodeRabbit on #240; no failing artefact.
+- `vfs_mount_shared(blk)` returns the disk's live mount if it has one. Boot
+  uses it for `ext4_mnt` and `/persist`. `vfs_mount` itself is unchanged: its
+  other callers unmount what they mounted.
+- New gate `smoke-dmount` (shard 0): one SFS disk that is `/`, disk 3 and
+  `/persist` at once. B0 `[fs] persist blk=3 mounts=1 .`; B1, B2 and B3 write,
+  read and unlink across `/` and `/persist`. Mutants DM1 (B1) and DM2 (B0).
+- `boot_test.sh` gains the opt-in `QEMU_FAT_IMG`; `smoke-probepack` expects 16
+  programs.
+- One case it does not cover: when disk 2 is the last disk and holds SFS, boot
+  mounts it for `/persist`, then reformats it and mounts it again. DDR-1224
+  (below) limits that to disks marked as test fixtures.
+- Not gated: the data loss itself, and `SYS_INSTALL` mounting between the
+  search and the mount. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-23 — DDR-1224: boot never writes to a disk PRADYOS does not own
+
+- Before: every boot overwrote sector 4095 of disk 0, formatted disk 2 as SFS
+  twice, wrote `/KOUT.TXT` to the first disk that mounted, and overwrote LBAs
+  100 to 139 of an NVMe disk (its driver's self-test; found by CodeRabbit on
+  #242), whatever those disks held. Found by reading the code; no failing artefact.
+- `boot_test.sh`, the other runners and every direct QEMU run that attaches
+  disks now pass the fw_cfg file `opt/org.pradyos/testdisks`. With it, boot is
+  unchanged, except that a single disk with a zero first sector is not mounted.
+  Without it (real hardware, or QEMU without the marker), attached
+  disks that are neither one blank disk nor a PRADYOS installation are not
+  mounted or written: the root and the scratch volume are RAM disks registered
+  after them.
+- `init`, PRISM and the AETHER daemon start inside the block that formats the
+  scratch volume, so skipping it (DDR-931's plan) would have left no user
+  space. This replaces the switch in DDR-931 and DDR-938.
+- New gate `smoke-ownerdisk` (shard 1): the ISO with four disks holding data (three
+  virtio, one NVMe).
+  U1 their sha256 is unchanged, U2 the RAM root is chosen, U3 user space comes
+  up. U4 is a second boot with one whole-disk ext4, whose zero first sector
+  makes it look blank. U5 is a third boot with the marker passed as `0`. Mutants
+  UD1 to UD6, one per disk.
+- Only a marker holding exactly `1` counts. The first version looked at the file's
+  name and never read it, so `string=0` would have allowed the writes (found by
+  CodeRabbit on #242).
+- `smoke-install`'s negative arm boots a foreign disk, which now gets a RAM
+  root: it waits for `PRISM_READY`, keeps its three forbidden lines and also
+  requires the RAM root line.
+- Not gated: AHCI disks, and an installed disk that is not the only
+  disk (it boots to the RAM root). QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-23 — DDR-1226: SFS refuses to move a directory into itself
+
+- Before: `rename("/d", "/d/x")` on SFS returned 0 and `/d` was gone with
+  everything in it: one commit wrote the new name inside the directory and
+  removed its only link to the root. PRISM's `mv docs docs/old` did this on any
+  SFS root. FAT32 and ext4 were not affected (both refuse directory renames).
+- `sfs_rename` now returns `-EINVAL` when the new path goes through the old one,
+  before anything is written.
+- Arm D5S in `smoke-vfs` (SFS volume). On the unfixed code it printed
+  `self=0 deep=-2 keep=0 mv=0`; expected `self=-22 deep=-22 keep=1 mv=1`.
+  Mutants R1 to R3.
+- A volume already damaged this way is not repaired. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-24 — DDR-1200 A4: the RCU test sets a deadline only when its waiters exist
+
+- **Bug in the test, not in the kernel:** `smoke-rcu` arms RE (b), (d) and (f)
+  set one deadline and then created their 80, 33 or 64 threads. On a slow
+  runner all 64 of (f) started after it, and the arm gave up in its setup
+  (`aborted=6`, run 51365252379).
+- **Fix:** the threads are created first and report that they run; then all of
+  them get one deadline, as far ahead as before. If one never runs, the arm
+  aborts as before. No asserted field or bound changes.
+- The shipped kernel is the same file, byte for byte: `kernel.bin` 1,860,176 B,
+  sha256 `2743eb5dff72…` before and after. The test exists only in the
+  `RCU_TORTURE=1` build.
+- Local: `smoke-rcu` passes. U8 (a per-sweep cap of 32) runs again in CI,
+  because its arm is one of the three.
+
+## 2026-12-23 — DDR-1227: `SIGKILL` ends a process inside its own signal handler
+
+- **Bug:** `signal_deliver` (`kernel/proc/signal.c`) returned before it looked
+  at pending signals while a handler of the thread ran. A handler that spun, or
+  slept in a loop, made its process unkillable: by `SYS_KILL`, by the
+  sovereign's kill switch for agents, by a rollback, and when another thread
+  ended the process.
+- **Fix:** `SIGKILL` is looked for first, before the running-handler check and
+  before any lower signal number. Every other signal still waits for the
+  handler.
+- `smoke-sigsem` gets two arms:
+  - G: a child inside its handler ends after `SIGKILL`, once spinning in ring 3
+    and once sleeping in a loop. Unfixed kernel: `spin=0 sleep=0`; fixed:
+    `spin=1 sleep=1`.
+  - H: `SIGUSR2` raised inside `SIGUSR1`'s handler runs only after it
+    (`nest=0 after=1`).
+- Mutants KH1 (the running-handler check first again) and KH2 (that check
+  removed).
+- Local: `smoke-sigsem`, `smoke-shell`, `smoke-rollback` and `smoke-thread`
+  pass; no warnings; `kernel.bin` 1,864,272 B (was 1,860,176 B: the code
+  crossed a 4 KiB page).
+- Not gated: each sender of `SIGKILL` by itself, and `SIGKILL` pending together
+  with a lower-numbered signal that has a handler. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-24 — DDR-1188 A11: a short sleep on a busy CPU ends on time
+
+- Before: a sleep that ends before the next tick is ended by a one-shot timer,
+  and its thread was only put into the run queue. When another thread was
+  running on that CPU, the sleeper waited for that thread's slice, 10 to 20 ms.
+  This is the mechanism behind arm C's `early_ok=0` failures of
+  `smoke-schedclass` (blocker record #45 7871541853).
+- Now the one-shot's interrupt runs the scheduler when the thread it woke waits
+  for this CPU and the running thread is of the ordinary class. A real-time,
+  deadline or boosted thread keeps the CPU, as before.
+- A second cause, found when mutant OS2 survived in CI: the tick timeout that
+  backs the one-shot up could fire before the deadline. The sleeper was then
+  awake and queued, and the one-shot asked for no switch. That timeout is now
+  one tick longer. Locally 49 and 50 of 50 sleeps beside a busy thread are on
+  time, 32 and 38 without it.
+- The displaced thread is charged for its time before the switch (found by
+  CodeRabbit on #251). Without that, a busy thread beside a short sleeper was
+  charged only for what a tick found it doing, and got more than its share.
+- New arms in `smoke-schedclass`: C3 (2 ms sleeps beside a spinning thread; on
+  the unfixed kernel 0 of 50 were on time; at least half of the time must be
+  charged) and C4 (a spinning FIFO thread is
+  interrupted neither for an ordinary thread nor for another FIFO thread of its
+  own priority; it runs until five spins had a one-shot wake). Three counters per
+  CPU, readable only in the test boot, support them. Mutants OS1 to OS4.
+- Arm C itself, its threshold and every other arm are unchanged.
+- A sleep that ends on the tick itself still waits for the slice, and so does
+  one on a CPU with several busy threads. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-23 — DDR-1228: private pages still shared after `fork`
+
+- **Four bugs, all older than this change:**
+  - A system call that writes a result into a page still shared after `fork`
+    returned `-EFAULT`. Only a store by the program itself made the copy.
+  - `mprotect(PROT_READ)` on such a page did not last: the next store made the
+    page writable again.
+  - A thread on another CPU could go on reading the old page after the copy,
+    also when that page had already been freed.
+  - Two threads that stored to the same shared page at the same time: the
+    second one ended the process.
+- **Fix** (`kernel/mm/`): the check before a kernel write makes the copies
+  first, and `copyout` repeats check and copy when another thread's `fork`
+  comes between them; a new page-entry bit remembers what `mprotect` took away;
+  the copy is entered read-only, then every CPU drops the old entry, then the
+  page becomes writable; a store to a page that is already writable is tried
+  again.
+- New gate `smoke-cowpages` (shard 4), arms R, S, T, C, W, V, P, Q, X, G. On
+  the unfixed kernel every arm except the guard X fails: V reads 32 old values
+  in 32 tries, and 37,529 of 37,881 copies fail in G.
+- Mutants CW1 and CW3 to CW7, one for each part of the fix that a test can
+  reach.
+- `kernel.bin` stays at 1,864,272 B; no warnings.
+- Not gated: that `copyout` repeats (CW2 stays green, DDR-1228 §4), two
+  threads at a page while memory runs out, and the ledger's
+  copy under a lock, which does not repeat (DDR-1228 §5). QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-25 — DDR-1188 A12: a new thread starts with interrupts off
+
+- **The defect.** A thread that ran for the first time had interrupts on before
+  it had finished the switch it came from. Since A11 (#251) a one-shot timer
+  interrupt there could switch again at once. The thread that had run before
+  was then never marked as off its CPU, and the scheduler could never run it
+  again. In a test it was mostly the kernel's `reaper`. On that CPU next to
+  nothing else ran after that.
+- **Found** through a red `smoke-vfs` on an unpushed branch, and reproduced on
+  `dev/phase1` `5433ecbe`: 15 to 38 of 1,500 thread starts lost a thread.
+- **Fix** (`kernel/proc/sched.c`): the first frame of a new thread has
+  interrupts off. `thread_trampoline` finishes the switch and then turns them
+  on for a kernel thread. A user thread keeps them off until its first `iretq`.
+- New arm C5 in `smoke-schedclass`: 1,000 thread starts while four threads
+  sleep for 1 ms at a time on the same CPU. Mutant FR1 is the kernel before the
+  fix, FR2 leaves interrupts off in kernel threads. FR2 passes C5, so the
+  gate now also forbids the kernel's own line `RCU FAIL` (I37).
+- The first version of C5 looked only at its own threads, and FR1 passed it in
+  CI. Now the kernel counts all lost threads for the arm (`SYS_SCHED_CPU`
+  operation 10, only in the test boot), and the gate requires `lost=0`.
+  The count was operation 9 first, which `smoke-thread` uses as the operation
+  that does not exist, so that gate was red in CI (I38). Ended threads that
+  wait to be freed count as well (I39).
+- C5 also found that a program can start threads faster than ended ones are
+  freed, until the kernel refuses new ones (I36). That is older than this
+  change and gets its own (DDR-1238). C5 sleeps 10 ms after every 4 thread
+  starts to stay clear of it, and reports a refused thread as `refused=1`.
+- `kernel.bin` stays at 1,868,368 B; no warnings.
+- Not gated: three smaller holes in the same instructions, which the same
+  change closes (I28, I32). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1237: long names in directory listings
+
+- **The defect.** The kernel lists `/` and `/DOCS` of the boot disk at every
+  boot, with 16 bytes for each name. A longer name overwrote the kernel's stack.
+  With 200 characters the kernel jumped to `0x746361726168632D`, which is the
+  text `-charact` from the file name. PRADYOS writes no such names on FAT32; the
+  disk has to come from another system.
+- **Fix.** Every kernel caller of `vfs_readdir` passes `VFS_NAME_MAX + 1` (256)
+  bytes, and the compiler refuses a smaller array.
+- ext4 now lists names of every length. It left out those over 15 characters
+  because of the same buffer.
+- ext4 no longer believes the name length of a damaged directory record. The
+  listing could show up to 11 bytes of the memory page behind the block.
+- `smoke-fs` and `smoke-fs-ext4` have a long name on their own copy of the disk,
+  `smoke-fs-ext4` also a damaged record. Mutants LN1 to LN3.
+- `kernel.bin` stays at 1,868,368 B; no warnings. QEMU (TCG) only, not verified
+  on real hardware.
+
+## 2026-12-25 — DDR-1238: a start waits while too many ended threads are not freed
+
+- **The defect.** An ended thread keeps its record and its kernel stack until
+  the kernel thread `reaper` has freed them, at 16 to 64 threads per tick. A
+  program that starts threads and waits for each one's end makes up to 45 per
+  tick (QEMU). About 460 ended threads fill the heap's table of large blocks,
+  and then every larger allocation of the system fails.
+- **Found** by arm C5 of `smoke-schedclass` (DDR-1188 A12 I36), older than that
+  change.
+- **Fix** (`kernel/proc/sched.c`, `sys_thread.c`, `sys_fork.c`): the kernel
+  counts the ended threads whose memory is not free yet. `SYS_THREAD_CREATE`
+  and `SYS_FORK` sleep while there are 128 or more, for at most 1 s.
+- New arm C6: with `reaper` stopped, a loop that starts threads has to sleep
+  after about 128, a fork has to sleep too, and nothing is refused. Once
+  `reaper` goes on, the loop does too, and at the end nothing is left over.
+  Mutants TS1 to TS5.
+- `kernel.bin` is 1,872,464 B; no warnings.
+- Limits: DDR-1238 section 4. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-25 — DDR-1188 A13: `current_thread` in one load
+
+- **The gap** (I33, CodeRabbit on #254). The kernel's name for "the running
+  thread" was two loads: this CPU's record, then the thread in it. A kernel
+  thread that is moved to another CPU between the two reads the thread of the
+  CPU it left. No failure is known from it.
+- **Change** (`kernel/proc/sched.h`): one instruction, `mov %gs:8, %rax`. No
+  user of the name changes.
+- `synchronize_rcu` reads its CPU's read-section count with interrupts off
+  now. After a move it could have read another CPU's count and printed a false
+  `RCU FAIL`. Not gated.
+- New arm C7 in `smoke-schedclass`: four kernel threads compare the name with
+  their own record while they are moved from CPU to CPU, 400 times
+  (`SYS_SCHED_CPU` operation 14, only in the test boot). First boot: 403 moves
+  in 2.1 s, no wrong read. Mutant CU1 has the two loads again.
+- `kernel.bin` stays at 1,872,464 B; no warnings. QEMU (TCG) only, not verified
+  on real hardware.
+
+## 2026-12-24 — DDR-1229: each `execve` has its own argument buffer
+
+- `sys_execve` kept the arguments and the environment in one static buffer for
+  the whole machine while it opened and read the program's interpreter. Two
+  processes that called it at the same moment could start with each other's
+  strings. Since DDR-1032.
+- New test in `smoke-execve-argv`, now with four CPUs: four processes run
+  themselves 20 times through `execve` and check their own strings.
+  `PRADYOS_ARGV_PAR done=1 bad=3` on the unfixed kernel, `done=4 bad=0` with the
+  fix. Mutant EX1 (the buffer is static again).
+- The test is its own interpreter (`/LIB/ARGPAR.SO`): without one, the gap is so
+  short that three boots showed nothing.
+- `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-24 — DDR-1230: `execve` replaces its page tables under the address space lock
+
+- `sys_execve` stored the new page tables and freed the old ones without the
+  lock that memory reclaim holds while it walks them, also while it sleeps on
+  the swap disk. Reclaim then went on through freed memory. Since DDR-1190 A2.3;
+  only with swap on a disk and memory short.
+- It also took reclaim's reference for a second thread and returned `-EBUSY` to
+  a program with one thread. `struct mm` now counts its threads by themselves
+  (`tcbs`).
+- New line in `smoke-execve-argv`: a probe holds the address spaces of four
+  processes in turn, as reclaim does, while they call `execve`.
+  `PRADYOS_ARGV_RC done=2 held=1 moved=3 busy=2 thr=-16` on the unfixed kernel,
+  `done=4 met=1 waited=1 moved=0 busy=0 thr=-16` with the fix: `execve` itself
+  says that it met the probe at both places. Mutants EM1 to EM3.
+- The corruption itself was not reproduced: the probe only watches.
+- `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
+  hardware.
 
 ## 2026-10-20 — DDR-1180 step 2 (C6.2: icon gate, one seed icon)
 

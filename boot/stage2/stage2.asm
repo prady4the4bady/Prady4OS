@@ -17,8 +17,8 @@
 ; Memory map this stage establishes (all in identity-mapped low RAM):
 ;   0x00010000  INT13 bounce buffer (32 KiB per chunk)       [DDR-733]
 ;   0x00200000  transient stage2 stack top (boot.asm switches to the BSS stack)
-;   0x00300000  PML4/PDPT/PD + PDPT_HI/PD_HI/PT_HI (6 x 4 KiB)
-;   0x00400000  kernel image + BSS (flat binary, <= 2 MiB — the PT_HI span)
+;   0x00300000  PML4/PDPT/PD + PDPT_HI/PD_HI/PT_HI/PT_HI2 (7 x 4 KiB)
+;   0x00400000  kernel image + BSS (flat binary, <= 4 MiB — the PT_HI span, DDR-1183 A2)
 ;
 ; Honest scope notes (see ADR-005): early identity map only; flat binary, no
 ; kernel ELF parsing (the load is dumb sectors -> memory; those are later
@@ -54,7 +54,7 @@ KSTACK_TOP  equ 0x00200000
 ; Page tables live at 3 MiB — BELOW the relocated kernel at 4 MiB (DDR-733) and
 ; below the 16 MiB PMM floor (PMM_MIN_PHYS), within the 1 GiB low identity map,
 ; so they are reserved-by-construction and directly addressable. The kernel's
-; window is 0x400000..0x600000 (the 2 MiB PT_HI span); a kernel growing past it
+; window is 0x400000..0x800000 (the 4 MiB PT_HI+PT_HI2 span, DDR-1183 A2); a kernel growing past it
 ; is caught by the Makefile __bss_end check, and the tables can never be
 ; overrun (they sit outside the window entirely).
 PML4        equ 0x00300000
@@ -63,6 +63,7 @@ PD          equ 0x00302000           ; low identity: PD (1 GiB, 2 MiB pages)
 PDPT_HI     equ 0x00303000           ; higher-half: PDPT (PML4[511])
 PD_HI       equ 0x00304000           ; higher-half: PD   (PDPT_HI[510])
 PT_HI       equ 0x00305000           ; higher-half: PT   (4 KiB pages -> kernel)
+PT_HI2      equ 0x00306000           ; higher-half: PT for the second 2 MiB (DDR-1183 A2)
 
 ; Boot -> kernel handoff struct (see kernel/boot_info.h). Lives at a fixed low
 ; address (usable conventional RAM 0x500..0x7C00) so the kernel can find it.
@@ -76,7 +77,7 @@ BOOT_MAGIC  equ 0x59445250     ; 'PRDY'
 KIMG_PHYS   equ 0x00800000     ; 8 MiB, below the 16 MiB PMM floor
 KIMG_MAGIC  equ 0x474D494B     ; 'KIMG'
 KIMG_SRC    equ 1              ; KIMG_SRC_BIOS
-KIMG_SIZE   equ 48 * 0x8000    ; the read window; stage2 never learns the file size
+KIMG_SIZE   equ 58 * 0x8000    ; the read window; stage2 never learns the file size (DDR-1183)
 KIMG_CHECK  equ KIMG_MAGIC ^ KIMG_SRC ^ KIMG_PHYS ^ KIMG_SIZE   ; hi words and reserved are 0
 
 stage2_start:
@@ -185,6 +186,67 @@ enable_a20:
 ; than 56 or 64 -- at 64 the window alone equals the whole 2 MiB span, leaving
 ; zero room for BSS. All enforced by the Makefile.
 ;
+; DDR-1183: 48 -> 52 chunks = 1,703,936 B. kernel.bin had reached 1,540,490 B
+; (32,374 B of headroom) with two more probes pending that need ~20 KiB. The
+; same coupled numbers, re-checked:
+;   1. this chunk count and KIMG_SIZE above   52 x 64 x 512        [CHANGED]
+;   2. the Makefile size gate                 1,572,864 -> 1,703,936 [CHANGED]
+;      (the Makefile now also asserts 1 == 2 / 32 KiB, and KIMG_SIZE == 1)
+;   3. the disk image                         2 MiB, UNCHANGED (holds 63 chunks)
+;   4. DDR-831 scratch sector 4095            UNCHANGED: the read ends at LBA 3345
+;   5. installer: 17 + kernel sectors < INST_ESP_LBA (4096)        holds
+;   6. KIMG copy at 8 MiB: 1,703,936 B stays inside its own 2 MiB page and under
+;      the 16 MiB PMM floor; kernel/boot_info.h KIMG_WINDOW follows    [CHANGED]
+;   7. PT_HI (2 MiB): a FULL window plus the BSS measured at this change
+;      (223,414 B) is 1,927,350 B, 169,802 B under the span. The invariant
+;      "the size gate never admits an image PT_HI cannot map" holds; the next
+;      raise past ~54 chunks needs PT_HI extended in stage2.asm AND loader.c.
+;
+; DDR-1183 Amendment 1: 52 -> 53 chunks = 1,736,704 B. The binding
+; RCU_TORTURE=1 build reached 1,704,330 B (DDR-1208 on top of C1.5 P5; .text
+; 23 B past a page). Re-checked: 1 count and KIMG_SIZE 53 [CHANGED]; 2 gate
+; 1,736,704 [CHANGED]; 3 disk 2 MiB unchanged; 4 the read ends at LBA 3409;
+; 5 3409 < 4096 holds; 6 KIMG_WINDOW 0x1A8000, 8 MiB + 0x1A8000 = 0x9A8000,
+; still inside its 2 MiB page [CHANGED]; 7 PT_HI: a full window plus the BSS
+; measured now (324,928 B) ends at phys 0x5F7540, 35,520 B under 0x600000.
+; The Makefile enforces that ceiling on every build; growing past it needs
+; PT_HI extended in stage2.asm AND loader.c.
+;
+; DDR-1183 Amendment 6: 57 -> 58 chunks = 1,900,544 B. The binding
+; LOCKDEP=1 build of C2.1 P4b (huge pages) is 1,868,248 B, 472 B over
+; 1,867,776 B (measured on the P4b prototype over 72468c0).
+; Re-checked: 1 count and KIMG_SIZE 58 [CHANGED]; 2 gate 1,900,544 [CHANGED];
+; 3 disk 2 MiB unchanged (63 chunks); 4 the read ends at LBA 3729; 5 3729 <
+; 4096 holds; 6 KIMG_WINDOW 0x1D0000, 8 MiB + 0x1D0000 = 0x9D0000, still
+; inside its 2 MiB page [CHANGED]; 7 the 4 MiB kernel window (A2) is
+; unchanged; the Makefile enforces __bss_end <= 0x800000 (image + BSS <= 4 MiB). Five chunks
+; remain before the disk image binds at 63 (DDR-1183 A6.2).
+;
+; DDR-1183 Amendment 5: 56 -> 57 chunks = 1,867,776 B. The binding
+; LOCKDEP=1 and RCU_TORTURE=1 builds of C2.1 P2 (#177) exceed 1,835,008 B
+; by 12,760 B and 8,664 B (measured on a27a46c).
+; Re-checked: 1 count and KIMG_SIZE 57 [CHANGED]; 2 gate 1,867,776 [CHANGED];
+; 3 disk 2 MiB unchanged (63 chunks); 4 the read ends at LBA 3665; 5 3665 <
+; 4096 holds; 6 KIMG_WINDOW 0x1C8000, 8 MiB + 0x1C8000 = 0x9C8000, still
+; inside its 2 MiB page [CHANGED]; 7 the 4 MiB kernel window (A2) is
+; unchanged; the Makefile enforces image + BSS <= 0x800000.
+;
+; DDR-1183 Amendment 4: 55 -> 56 chunks = 1,835,008 B. The binding
+; RCU_TORTURE=1 build reached 1,802,696 B with C2.1 P1b (DDR-1190 A2.14),
+; 456 B over. Re-checked: 1 count and KIMG_SIZE 56 [CHANGED]; 2 gate
+; 1,835,008 [CHANGED]; 3 disk 2 MiB unchanged (63 chunks); 4 the read ends
+; at LBA 3601; 5 3601 < 4096 holds; 6 KIMG_WINDOW 0x1C0000, 8 MiB + 0x1C0000
+; = 0x9C0000, still inside its 2 MiB page [CHANGED]; 7 the 4 MiB kernel
+; window (A2) is unchanged; the Makefile enforces image + BSS <= 0x800000.
+;
+; DDR-1183 Amendment 3: 54 -> 55 chunks = 1,802,240 B. The binding
+; RCU_TORTURE=1 build reached 1,769,880 B (C2.1 P1a on top of DDR-1211),
+; 408 B over. Re-checked: 1 count and KIMG_SIZE 55 [CHANGED]; 2 gate
+; 1,802,240 [CHANGED]; 3 disk 2 MiB unchanged (63 chunks); 4 the read ends
+; at LBA 3537; 5 3537 < 4096 holds; 6 KIMG_WINDOW 0x1B8000, 8 MiB + 0x1B8000
+; = 0x9B8000, still inside its 2 MiB page [CHANGED]; 7 the 4 MiB kernel
+; window (A2) is unchanged; the Makefile enforces image + BSS <= 0x800000.
+;
 ; go_unreal: cache a 4 GiB limit into DS and ES (clobbers AX; call with IF off).
 go_unreal:
     push ds
@@ -212,7 +274,7 @@ load_kernel:
     call puts16
     mov dword [kdst], KERNEL_PHYS
     mov dword [kpdst], KIMG_PHYS
-    mov cx, 48                      ; DDR-960: 32->48 chunks = 1.5 MiB read window
+    mov cx, 58                      ; DDR-1183: 57->58 chunks = 1,900,544 B read window (A6)
 .chunk:
     push cx
     mov si, kernel_dap              ; read 64 sectors -> bounce @0x10000
@@ -510,6 +572,7 @@ pm_entry:
     mov esi, msg_lm
     call puts32
 
+    call kaslr_pick             ; DDR-1179 A3: slot + entropy source
     call build_page_tables
     call enter_long_mode
     jmp CODE64_SEL:long_entry
@@ -547,13 +610,64 @@ puts32:                         ; ESI -> NUL string
 ; Build two windows:
 ;   - low identity: PML4[0]->PDPT[0]->PD (1 GiB, 2 MiB pages). Kept so the PMM
 ;     and heap can dereference physical frames directly, and for the transition.
-;   - kernel higher-half: PML4[511]->PDPT_HI[510]->PD_HI[0]->PT_HI, mapping
-;     KERNEL_VIRT.. (4 KiB pages, 2 MiB span) -> physical KERNEL_PHYS..
+;   - kernel higher-half: PML4[511]->PDPT_HI[510]->PD_HI[0]->PT_HI and
+;     PD_HI[1]->PT_HI2, mapping KERNEL_VIRT.. (4 KiB pages, 4 MiB span, DDR-1183
+;     A2) -> physical KERNEL_PHYS..0x800000, where KIMG_PHYS begins.
+; DDR-1179 A3/A4.2: choose the KASLR slot s in [1, 510] (K3) from RDSEED, else
+; RDRAND, else the TSC (K2, weak). Leaves s in [kaslr_slot] and the source
+; (1 tsc, 2 rdrand, 3 rdseed) in [kaslr_srcv]; boot.asm receives it in RSI.
+; boot/uefi/loader.c makes the same choice -- PT_HI is built twice.
+kaslr_pick:
+    pushad
+    xor eax, eax
+    cpuid                       ; max basic leaf in eax
+    mov edi, eax
+    cmp edi, 7
+    jb .no_seed
+    mov eax, 7
+    xor ecx, ecx
+    cpuid
+    test ebx, 1 << 18           ; RDSEED
+    jz .no_seed
+    mov ecx, 10
+.seed:
+    rdseed eax
+    jc .have_seed
+    loop .seed
+.no_seed:
+    mov eax, 1
+    cpuid
+    test ecx, 1 << 30           ; RDRAND
+    jz .tsc
+    mov ecx, 10
+.rand:
+    rdrand eax
+    jc .have_rand
+    loop .rand
+.tsc:
+    rdtsc                       ; weak: never counted as protection (K2)
+    mov ebx, 1
+    jmp .slot
+.have_rand:
+    mov ebx, 2
+    jmp .slot
+.have_seed:
+    mov ebx, 3
+.slot:
+    xor edx, edx
+    mov ecx, 510
+    div ecx                     ; edx = r mod 510
+    inc edx                     ; [1, 510]: PD_HI[s] and PD_HI[s+1] both exist (A4.2)
+    mov [kaslr_slot], edx
+    mov [kaslr_srcv], ebx
+    popad
+    ret
+
 build_page_tables:
     cld
     mov edi, PML4
     xor eax, eax
-    mov ecx, 0x6000 / 4         ; zero 6 tables: PML4,PDPT,PD,PDPT_HI,PD_HI,PT_HI
+    mov ecx, 0x7000 / 4         ; zero 7 tables: PML4,PDPT,PD,PDPT_HI,PD_HI,PT_HI,PT_HI2
     rep stosd
 
     ; low identity
@@ -569,13 +683,16 @@ build_page_tables:
     add edi, 8
     loop .fill_low
 
-    ; kernel higher-half (4 KiB pages: KERNEL_VIRT -> KERNEL_PHYS, 2 MiB span)
+    ; kernel higher-half (4 KiB pages: KERNEL_VIRT -> KERNEL_PHYS, 4 MiB span).
+    ; PT_HI2 follows PT_HI in memory, so one 1024-entry loop fills both.
     mov dword [PML4 + 511*8], PDPT_HI | 0x3
     mov dword [PDPT_HI + 510*8], PD_HI | 0x3
-    mov dword [PD_HI], PT_HI | 0x3
+    mov eax, [kaslr_slot]       ; DDR-1179 A3/A4.2: PD_HI[s] and PD_HI[s+1], not [0] and [1]
+    mov dword [PD_HI + eax*8], PT_HI | 0x3
+    mov dword [PD_HI + eax*8 + 8], PT_HI2 | 0x3   ; DDR-1183 A2: the second 2 MiB
     mov edi, PT_HI
     mov eax, KERNEL_PHYS | 0x3  ; present + rw
-    mov ecx, 512
+    mov ecx, 1024
 .fill_hi:
     mov [edi], eax
     mov dword [edi + 4], 0
@@ -614,10 +731,16 @@ long_entry:
     mov gs, ax
     mov rsp, KSTACK_TOP
     mov edi, BOOT_INFO          ; SysV arg 1 -> kmain(struct boot_info *)
-    mov rax, KERNEL_VIRT        ; enter the kernel at its higher-half address
+    mov esi, [kaslr_srcv]       ; DDR-1179 A3: entropy source for the kernel
+    mov eax, [kaslr_slot]
+    shl rax, 21                 ; slide = s * 2 MiB
+    mov rbx, KERNEL_VIRT
+    add rax, rbx                ; enter at the slid higher-half address
     jmp rax
 
 ; ============================  data + GDT  ==================================
+kaslr_slot dd 0                 ; DDR-1179 A3
+kaslr_srcv dd 0
 msg_s2   db 13, 10, "PRADYOS S2: protected-mode loader", 13, 10, 0
 msg_a20  db "  A20: enabled (fast, port 0x92)", 13, 10, 0
 msg_e820 db "  E820 map entries (hex): 0x", 0
