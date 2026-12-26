@@ -17,6 +17,17 @@
 
 #define VM_F_CR0     0x65ul     /* code of VM_X_FAIL: paging off, or a change of CR0, where `paged` */
 
+/* What CPUID shows a guest of the processor's features: only the bits of an
+ * _ONLY mask, all but the bits of a _HIDE mask (DDR-1249 section 5). */
+#define VM_CPU_1C_ONLY  (1u << 0 | 1u << 1 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 | \
+                         1u << 22 | 1u << 23 | 1u << 25 | 1u << 30)
+/* no MCE, APIC, MTRR, MCA, DS, ACPI, HTT, TM */
+#define VM_CPU_1D_HIDE  (1u << 7 | 1u << 9 | 1u << 12 | 1u << 14 | 1u << 21 | 1u << 22 | \
+                         1u << 28 | 1u << 29 | 1u << 31)
+#define VM_CPU_7B_ONLY  (1u << 0 | 1u << 7 | 1u << 9 | 1u << 18 | 1u << 20)
+#define VM_CPU_X1C_ONLY (1u << 0)               /* LAHF in 64-bit mode */
+#define VM_CPU_X1D_HIDE (1u << 7 | 1u << 9 | 1u << 12 | 1u << 14 | 1u << 27)
+
 /* Why VM_RUN came back. */
 #define VM_X_IO       1u        /* port, size, in, data */
 #define VM_X_HLT      2u

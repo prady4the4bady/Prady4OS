@@ -483,10 +483,12 @@ static long sys_read(long fd, long ubuf, long count, long a4, long a5, long a6) 
         char kbuf[256];
         long n = 0;
         for (;;) {
+            /* DDR-1174: nothing read yet. Asked before the console, so that a
+             * thread whose process is ending takes no byte along (DDR-1249 8.1). */
+            if (signal_interruptible(current_thread) || signal_kill_pending(current_thread))
+                return -EINTR;
             int c = kgetc_nb();
             if (c >= 0) { kbuf[n++] = (char)c; break; }
-            if (signal_interruptible(current_thread))
-                return -EINTR;                    /* DDR-1174: nothing read yet */
             yield();
         }
         while (n < count && n < (long)sizeof kbuf) {

@@ -10595,3 +10595,19 @@ QEMU (TCG) only, not verified on real hardware.
 - Not gated: a guest that starts in real mode, and `#UD` for `RDTSCP` (QEMU does not
   stop there). Not there yet: Intel VT-x, checkpoint and
   restore, a monitor program that ships. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1249 P2: `VMM.ELF`, checkpoint and restore (C5.2)
+
+- **New** `/VMM.ELF` on the FAT root, not in the kernel image: `run /VMM.ELF <guest.elf>
+  [MiB]` runs a guest with a serial port, a timer and an exit port. Ctrl-] `s` saves the
+  guest to a file and stops it; `run /VMM.ELF -r <file>` goes on, also after a reboot.
+- A file that is damaged, cut short, out of order or from a processor with more features
+  is refused before the guest runs one instruction.
+- Reading the console asks for signals before it takes a byte, `SIGKILL` included, so a
+  thread that is being ended no longer swallows a byte typed for the next program.
+- New gate `smoke-vmm` (shard 1, arms W1 to W7, two boots with one disk). Mutants VM1 to
+  VM9: not run yet.
+- Its second boot failed at random at first. The cause is the emulator (DDR-1249 5.1,
+  last part), so that boot runs its four processors in one emulator thread.
+- `kernel.bin` is unchanged at 1,842,856 B; no warnings. QEMU (TCG) only, not verified on
+  real hardware.

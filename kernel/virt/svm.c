@@ -348,16 +348,12 @@ static void guest_cpuid(struct vm *v) {
         break;
     case 1:
         r[1] = (r[1] & 0xFF00u) | 1u << 16;         /* CLFLUSH size, one processor, number 0 */
-        r[2] &= 1u << 0 | 1u << 1 | 1u << 9 | 1u << 13 | 1u << 19 | 1u << 20 |
-                1u << 22 | 1u << 23 | 1u << 25 | 1u << 30;
-        r[2] |= 1u << 31;                           /* a hypervisor */
-        /* no MCE, APIC, MTRR, MCA, DS, ACPI, HTT, TM */
-        r[3] &= ~(1u << 7 | 1u << 9 | 1u << 12 | 1u << 14 | 1u << 21 | 1u << 22 |
-                  1u << 28 | 1u << 29 | 1u << 31);
+        r[2] = (r[2] & VM_CPU_1C_ONLY) | 1u << 31;  /* a hypervisor */
+        r[3] &= ~VM_CPU_1D_HIDE;
         break;
     case 7:
         r[0] = 0;
-        r[1] = sub ? 0 : r[1] & (1u << 0 | 1u << 7 | 1u << 9 | 1u << 18 | 1u << 20);
+        r[1] = sub ? 0 : r[1] & VM_CPU_7B_ONLY;
         r[2] = r[3] = 0;
         break;
     case 0x40000000u:
@@ -368,8 +364,8 @@ static void guest_cpuid(struct vm *v) {
         if (r[0] > 0x80000008u) r[0] = 0x80000008u;
         break;
     case 0x80000001u:
-        r[2] &= 1u << 0;                            /* LAHF in 64-bit mode */
-        r[3] &= ~(1u << 7 | 1u << 9 | 1u << 12 | 1u << 14 | 1u << 27);
+        r[2] &= VM_CPU_X1C_ONLY;
+        r[3] &= ~VM_CPU_X1D_HIDE;
         break;
     case 0x80000002u: case 0x80000003u: case 0x80000004u:
         break;
