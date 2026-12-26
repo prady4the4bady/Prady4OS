@@ -30,10 +30,10 @@ DefinitionBlock ("", "SSDT", 2, "PRADY", "BATTERY", 1)
     Method (FORI, 1) { }
     Scope (\_SB) {
         Device (DEVA) {
-            Name (_HID, EisaId ("PNP0C0A"))
+            Name (_HID, EisaId ("PRY0001"))
             Name (VALA, 1)
             Method (GETA, 0) { Return (VALA) }
-            Device (DEVB) { Name (_HID, "ACPI0003") Method (GETB, 0) { Return (VALA + ^^VALA) } }
+            Device (DEVB) { Name (_HID, "PRDY0002") Method (GETB, 0) { Return (VALA + ^^VALA) } }
         }
     }
     Method (T000, 0, Serialized) {

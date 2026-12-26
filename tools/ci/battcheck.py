@@ -216,6 +216,8 @@ def boot(image):
                 if n == 10:                     # the method has tried to write there
                     memory = qmp.cmd("human-monitor-command", **{"command-line": "xp /1wx 0xf00000"}).split()[1]
             time.sleep(0.05)
+    except FileNotFoundError:
+        pass                                    # a red boot: its log has another name now
     except (OSError, RuntimeError, ValueError) as e:
         if seen != 16:
             print("[battery] FAIL - %s" % e)
