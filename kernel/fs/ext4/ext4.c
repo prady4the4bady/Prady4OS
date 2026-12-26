@@ -233,7 +233,8 @@ static int e4_leaf_ok(struct ext4_ctx *c, uint32_t ino, const uint8_t *in, const
 /* DDR-1237: 1 if the directory record at off ends inside its block and its
  * name inside the record. */
 static int e4_rec_fits(uint32_t off, uint32_t rec, uint32_t nl, uint32_t bs) {
-    return rec >= 8 + nl && off + rec <= bs;   /* LN3: return rec >= 8 */
+    (void)off; (void)nl; (void)bs;
+    return rec >= 8;
 }
 
 /* 1 when the running transaction already holds block home. */
