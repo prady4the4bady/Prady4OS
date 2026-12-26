@@ -19,6 +19,7 @@
 #include "console.h"
 #include "boot_info.h"
 #include "irq.h"
+#include "power.h"
 #include "pmm.h"
 #include "kheap.h"
 #include "vmm.h"
@@ -2452,7 +2453,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * the 3-surface set and smoke-winops' SURFACE_GONE never fired. The
                  * desktop-first order is also the natural one. */
                 if (!probe_enabled("display") && !probe_enabled("pointer") &&
-                    !probe_enabled("monitors") && !probe_enabled("suspend"))   /* they draw alone */
+                    !probe_enabled("monitors") && !probe_enabled("suspend") &&
+                    !probe_enabled("sususb"))   /* they draw or read keys alone */
                     user_boot_from_sfs(cap, smnt, "COMPOSIT.ELF",
                                        compositor_elf, compositor_elf_end,
                                        1 /* CAP_SOVEREIGN before first run */);
@@ -2588,8 +2590,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 if (probe_enabled("nvmeslow"))
                     nvme_slow_probe();
                 if (probe_enabled("susdisk")) {      /* DDR-1243 §9.3 */
-                    extern void power_disk_probe(void);
                     power_disk_probe();
+                }
+                if (probe_enabled("sususb")) {       /* DDR-1243 §10.4 */
+                    power_usb_probe();
                 }
                 if (probe_enabled("iosched")) {      /* DDR-1219 A1 §7.3 */
                     extern void vblk_iosched_selftest(void);
@@ -3858,8 +3862,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         sched_unblock(dt);
                 }
                 /* DDR-1243: C4.5, gate smoke-suspend. */
-                if (probe_enabled("suspend")) {
-                    struct tcb *pt = probe_spawn("suspendtest", "SUSPTEST");
+                if (probe_enabled("suspend") || probe_enabled("sususb")) {
+                    static const char usb[] = "SUSPTEST\0U";
+                    const struct exec_args ua = { usb, sizeof usb, 2, 0 };
+                    struct tcb *pt = probe_spawn_args("suspendtest", "SUSPTEST",
+                                                      probe_enabled("sususb") ? &ua : 0);
                     if (!pt) {
                         kputs("[user] suspend probe FAILED to load\r\n");
                     } else {
@@ -5664,6 +5671,7 @@ __attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
     /* DDR-1142: after the loop, so virtio-gpu has had its chance. With no
      * virtio-gpu, a UEFI boot draws on the framebuffer the firmware set up. */
     display_init();
+    power_say();                              /* DDR-1243: every driver has registered */
     /* DDR-972: no real disk means the ISO. Every one of the 147 gates boots
      * through boot_test.sh, which attaches at least one virtio-blk-pci device,
      * so blk_count() is never 0 for any of them and this branch is UNREACHABLE

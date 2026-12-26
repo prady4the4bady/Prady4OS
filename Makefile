@@ -4194,8 +4194,11 @@ smoke-suspend: $(IMG) fat-image sfs-image ahci-image build/nvme.img
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_SUS_D4 r=0 during=1 bad=0 sleeps=1 .\nPRADYOS_SUS_SOUND_DONE .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	python3 tools/ci/wavcheck.py build/gatelogs/suspend.wav suspend
-	TIMEOUT_S=90 QEMU_SMP=4 QEMU_USB="-device usb-kbd,bus=xhci.0" QEMU_PROBES=suspend \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_SUS_S12 r=-19 usb=1 sleeps=0 .')" \
+	TIMEOUT_S=180 QEMU_SMP=4 QEMU_PROBES=sususb \
+	EXTRA_SENTINEL="$$(printf 'SUS_U1 slept=5 work=1 err=0 bad=0 .\nSUS_U2 r=0 read=-5 write=-5 other=1 .\nPRADYOS_SUS_U3 r=0 down=1 up=1 .\nPRADYOS_SUS_U4 key=1 .\nPRADYOS_SUS_U5 right=1 down=1 .\nPRADYOS_SUS_USB_DONE .')" \
+	    python3 tools/ci/suspcheck.py $(IMG) usb
+	TIMEOUT_S=90 QEMU_USB="-global ICH9-LPC.disable_s3=1" QEMU_PROBES=suspend \
+	EXTRA_SENTINEL="$$(printf '[power] no suspend: firmware\nPRADYOS_SUS_S12 r=-19 firmware=1 sleeps=0 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only

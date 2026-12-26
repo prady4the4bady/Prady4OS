@@ -10468,3 +10468,12 @@ QEMU (TCG) only, not verified on real hardware.
 - **Mutants:** PD1 to PD8: not run yet.
 - **Size:** default `kernel.bin` 1711448 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. That the disks' own caches are written out is not gated.
+
+## 2026-12-26 — DDR-1243 P3: USB over a suspend
+
+- **What:** a USB controller no longer prevents the sleep. After the wake the controller is set up again, and then every known device in its old place: hubs, disks, keyboards, mice. A key that was held is let go. A device that does not answer, or whose descriptors or serial number differ, counts as pulled out, so nothing is written to a stick that was exchanged in the sleep.
+- **Also changed:** the kernel says at boot whether it can sleep, and if not, why. A driver whose work belongs to a thread that stands still no longer makes the machine stand still for five seconds: the others go on at once and the sleep is tried again.
+- **Gate:** `smoke-suspend` gets a boot with two sticks, a hub, a keyboard and a mouse (U1 to U5); QEMU takes one stick away in the sleep and puts another in. S12 now uses a firmware without S3. `smoke-gop` checks that a firmware framebuffer is named as the reason (arm P).
+- **Mutants:** PU1 to PU8: not run yet.
+- **Size:** default `kernel.bin` 1715544 B, 0 warnings.
+- **Labels:** gated in QEMU (TCG) only, not verified on real hardware. A real stick that loses its power in the sleep may say "medium may have changed" and must then be plugged in again.

@@ -8,6 +8,7 @@
  *                alone sends commands and control requests, one at a time
  *   usb_bulk     a disk's data (P5): the thread that wants it waits here itself
  *   take_events  the interrupt, or the clock tick: always on the boot CPU
+ *   xhci_back    after a suspend: every device again, in its old entry (DDR-1243 P3)
  */
 #include "xhci.h"
 #include "power.h"
@@ -18,12 +19,14 @@
 #include "usb_mouse.h"
 #include "../input/pointer.h"
 #include "console.h"
+#include "errno.h"
 #include "fwcfg.h"
 #include "irq.h"
 #include "lapic.h"
 #include "pcie.h"
 #include "pmm.h"
 #include "sched.h"
+#include "string.h"
 #include "vdso_page.h"
 #include "vmm.h"
 
@@ -147,6 +150,9 @@ struct usbdev {
     struct pipe pipe[2];            /* a disk: out, in */
     uint8_t *data; uint64_t data_p; /* S6 */
     uint32_t resets;
+    uint8_t serial;                 /* the number of its serial number's string, or 0 */
+    uint8_t lost;                   /* a disk: gone in a suspend, for its reader to drop */
+    uint64_t sum;                   /* what it said about itself: the same device? */
     int fix, fixed;                 /* S9: what a reader wants done, or 0; what came of it */
     struct tcb *fix_for;
 };
@@ -161,12 +167,17 @@ static struct {
     struct trb *evt; uint64_t evt_p;
     uint32_t evt_i, evt_cyc;        /* the handler only */
     uint64_t *dcbaa;
+    uint64_t erst_p;
     uint8_t *in; uint64_t in_p;     /* the input context, for one command at a time */
+    uint8_t *spare; uint64_t spare_p;   /* answers go here while a reader is held */
+    uint8_t bus, dev, func, msix;   /* msix: the capability, or 0 */
+    volatile uint32_t *vec;         /* its table */
     uint32_t csz, ports, slots;     /* csz: context size, 32 or 64 */
     uint32_t pages;                 /* what the devices hold */
     uint32_t tried, unused, refused;   /* devices, in the scan */
     int up, poll, dead, work;       /* work: something halted, or a disk needs help */
     int scanned;                    /* every device has had its turn */
+    int rest;                       /* the thread waits for work */
     int mute;                       /* test switch `usbcmd`: one doorbell is left out */
     struct tcb *thread;
 } X;
@@ -585,8 +596,12 @@ static int control(struct usbdev *d, uint64_t setup, uint32_t len, uint32_t *got
 
 /* ---- the thread: one device ---- */
 
-static void *page(uint64_t *phys) {           /* one page for a device */
-    void *v = zpage(phys);
+/* One empty page for a device: after a suspend the one that it has. */
+static void *page(uint64_t *phys) {
+    void *v = (void *)(uintptr_t)*phys;
+    if (v)
+        return memset(v, 0, PAGE_SIZE);
+    v = zpage(phys);
     X.pages += v != 0;
     return v;
 }
@@ -720,6 +735,25 @@ static int size0(struct usbdev *d, uint32_t *size) {
     return r;
 }
 
+/* FNV-1a over what the device says about itself. */
+static void add_sum(struct usbdev *d, uint32_t len) {
+    for (uint32_t i = 0; i < len; i++)
+        d->sum = (d->sum ^ d->buf[i]) * 0x100000001B3ull;
+}
+
+/* Two sticks of one model differ in their serial number only. */
+static int add_serial(struct usbdev *d) {
+    uint32_t len = 0;
+    if (!d->is_disk || !d->serial)
+        return 0;
+    int r = control(d, SETUP(0x80, 6, 0x0300u | d->serial, 0x0409, 255), 255, &len);
+    if (r == BAD_STALL)
+        return unhalt(d, &d->ep0, 1);
+    if (!r)
+        add_sum(d, len);
+    return r;
+}
+
 static int describe(struct usbdev *d, struct usb_config *c) {
     const uint8_t *b = d->buf;
     struct usb_devinfo di;
@@ -735,6 +769,9 @@ static int describe(struct usbdev *d, struct usb_config *c) {
         return -r;
     if (size && di.mps0 != size)
         return USB_BAD_MPS0;
+    d->serial = b[16];
+    d->sum = 1;
+    add_sum(d, len);
     LINE({ "device-desc cc=", CC_OK }, { "len=", len }, { "type=", b[1] },
          { "usb=", HEX | b[2] | (uint64_t)b[3] << 8 }, { "mps0=", b[7] },
          { "vid=", HEX | di.vid }, { "pid=", HEX | di.pid }, { "port=", path(&d->at) });
@@ -756,6 +793,7 @@ static int describe(struct usbdev *d, struct usb_config *c) {
     r = usb_parse_config(b, len, d->speed, c);
     if (r)
         return -r;
+    add_sum(d, len);
     static const struct usb_iface none;
     const struct usb_iface *k = c->n_iface ? &c->iface[0] : &none;
     const struct usb_ep *e = k->n_ep ? &k->ep[0] : &none.ep[0];
@@ -866,11 +904,13 @@ static int start(struct usbdev *d) {
             return BAD_ROOM;
     }
     if (d->is_disk) {
-        d->data_p = pmm_alloc_pages(USB_DATA_ORDER);
-        if (!d->data_p)
-            return BAD_ROOM;
-        d->data = (uint8_t *)(uintptr_t)d->data_p;
-        X.pages += 1u << USB_DATA_ORDER;
+        if (!d->data_p) {                     /* else a held reader's data is in it */
+            d->data_p = pmm_alloc_pages(USB_DATA_ORDER);
+            if (!d->data_p)
+                return BAD_ROOM;
+            d->data = (uint8_t *)(uintptr_t)d->data_p;
+            X.pages += 1u << USB_DATA_ORDER;
+        }
         if (page_ring(&d->pipe[0].tr) || page_ring(&d->pipe[1].tr))
             return BAD_ROOM;
     }
@@ -911,6 +951,8 @@ static int setup(struct usbdev *d) {
         return r;
     offer(d, &c);
     if (d->is_hub && (r = describe_hub(d)))
+        return r;
+    if ((r = add_serial(d)))
         return r;
     return d->is_hub || d->n_hid || d->is_disk ? start(d) : 0;
 }
@@ -968,6 +1010,11 @@ static void give_up(struct usbdev *d) {
 int usb_bulk(struct usbdev *d, int in, void *b, uint32_t len, uint64_t end, uint32_t *got) {
     struct pipe *p = &d->pipe[in];
     uint64_t f = spin_lock_irqsave(&g_lock);
+    if (d->lost) {
+        spin_unlock_irqrestore(&g_lock, f);
+        *got = 0;
+        return BAD_XFER;
+    }
     p->done = 0;
     p->waiter = current_thread;
     p->cur = ring_put(&p->tr, (uint64_t)(uintptr_t)b, len,
@@ -1014,6 +1061,8 @@ static int reset_disk(struct usbdev *d) {
 static int fix(struct usbdev *d, int what) {
     struct pipe *p = &d->pipe[what == USB_CLEAR_IN];
     d->end = ktime_mono_ns() + DEVICE_NS;
+    if (d->lost && what != USB_DROP)
+        return BAD_PORT;
     if (what == USB_RESET)
         return reset_disk(d);
     if (what == USB_DROP) {
@@ -1123,14 +1172,21 @@ static struct usbdev *next_hub(void) {
 }
 
 /* W4: power, time, and then one port after the other. */
-static void search(struct usbdev *h) {
+static int hub_power(struct usbdev *h) {
     uint64_t end = ktime_mono_ns() + DEVICE_NS;
+    int r = 0;
+    for (uint32_t p = 1; p <= h->hub.ports && !r; p++)
+        r = hub_ask(h, end, PORT_SET(PORT_POWER, p), 0);
+    if (!r)
+        nap(h->hub.power_ms + 100u);
+    return r;
+}
+
+static void search(struct usbdev *h) {
     uint32_t st;
     h->searched = 1;
-    for (uint32_t p = 1; p <= h->hub.ports; p++)
-        if (hub_ask(h, end, PORT_SET(PORT_POWER, p), 0))
-            return;
-    nap(h->hub.power_ms + 100u);
+    if (hub_power(h))
+        return;
     for (uint32_t p = 1; p <= h->hub.ports && X.tried < MAX_TRIES; p++) {
         if (hub_ask(h, ktime_mono_ns() + DEVICE_NS, PORT_STATUS(p), &st))
             return;
@@ -1180,9 +1236,10 @@ static void usb_thread(void *arg) {
     __atomic_store_n(&X.scanned, 1, __ATOMIC_RELEASE);
     for (;;) {
         uint64_t f = spin_lock_irqsave(&g_lock);
+        X.rest = 1;
         while (!X.work)
             sched_block_on(&g_lock);
-        X.work = 0;
+        X.work = X.rest = 0;
         spin_unlock_irqrestore(&g_lock, f);
         repair();
         fix_disks();
@@ -1221,12 +1278,13 @@ static uint64_t bar_base(uint8_t bus, uint8_t dev, uint8_t func, uint8_t idx) {
 
 /* DDR-1162: device context array, command ring, event ring. */
 static int rings_up(volatile uint8_t *cap) {
-    uint64_t dcbaa_p, erst_p;
-    uint64_t *dcbaa = zpage(&dcbaa_p), *erst = zpage(&erst_p);
+    uint64_t dcbaa_p;
+    uint64_t *dcbaa = zpage(&dcbaa_p), *erst = zpage(&X.erst_p);
     X.cmd.r = zpage(&X.cmd.p);
     X.evt = zpage(&X.evt_p);
     X.in = zpage(&X.in_p);
-    if (!dcbaa || !erst || !X.cmd.r || !X.evt || !X.in) { kputs("[xhci] FAIL alloc\r\n"); return -1; }
+    X.spare = zpage(&X.spare_p);
+    if (!dcbaa || !erst || !X.cmd.r || !X.evt || !X.in || !X.spare) { kputs("[xhci] FAIL alloc\r\n"); return -1; }
 
     uint32_t hcs2 = rd32(cap, CAP_HCSPARAMS2);
     uint32_t nsp  = (((hcs2 >> 21) & 0x1F) << 5) | ((hcs2 >> 27) & 0x1F);
@@ -1240,28 +1298,41 @@ static int rings_up(volatile uint8_t *cap) {
         dcbaa[0] = sp_p;
     }
     X.dcbaa = dcbaa;
+    erst[0] = X.evt_p;
+    erst[1] = RING_TRBS;
+    return 0;
+}
+
+/* Tells the controller, just reset, where everything is. */
+static void rings_on(void) {
     wr32(X.op, OP_CONFIG, X.slots);
-    wr64(X.op, OP_DCBAAP, dcbaa_p);
+    wr64(X.op, OP_DCBAAP, (uint64_t)(uintptr_t)X.dcbaa);    /* low memory: identity-mapped */
 
     ring_start(&X.cmd);
     wr64(X.op, OP_CRCR, X.cmd.p | CRCR_RCS);
 
     /* Event ring, interrupter 0: ERSTSZ, ERDP, then ERSTBA. */
-    erst[0] = X.evt_p;
-    erst[1] = RING_TRBS;
     X.evt_i = 0;
     X.evt_cyc = 1;
     wr32(X.ir, IR_ERSTSZ, 1);
     wr64(X.ir, IR_ERDP, X.evt_p);
-    wr64(X.ir, IR_ERSTBA, erst_p);
-    return 0;
+    wr64(X.ir, IR_ERSTBA, X.erst_p);
 }
 
 /* V4: MSI-X to this CPU, which is the boot CPU, or else its clock tick. */
-static void events_on(uint8_t bus, uint8_t dev, uint8_t func) {
+static void events_on(void) {
+    if (X.poll)
+        return;
+    pcie_msix_program(X.bus, X.dev, X.func, X.msix, X.vec, XHCI_MSIX_VEC, lapic_id());
+    pcie_intx_disable(X.bus, X.dev, X.func);
+    wr32(X.ir, IR_IMAN, 3u);                  /* enabled, nothing pending */
+    wr32(X.op, OP_USBCMD, rd32(X.op, OP_USBCMD) | USBCMD_INTE);
+}
+
+static void events_find(void) {
     uint8_t bir = 0; uint32_t table = 0;
-    uint8_t cap = pcie_msix_find(bus, dev, func, &bir, &table);
-    uint64_t at = cap ? bar_base(bus, dev, func, bir) : 0;
+    X.msix = pcie_msix_find(X.bus, X.dev, X.func, &bir, &table);
+    uint64_t at = X.msix ? bar_base(X.bus, X.dev, X.func, bir) : 0;
     if (!at) {
         X.poll = 1;
         kputs("[xhci] irq=tick\r\n");
@@ -1270,14 +1341,121 @@ static void events_on(uint8_t bus, uint8_t dev, uint8_t func) {
     at += table;
     for (uint32_t off = 0; off < XHCI_MSIX_MAP; off += PAGE_SIZE)
         vmm_map(XHCI_MSIX_VBASE + off, (at & ~(uint64_t)(PAGE_SIZE - 1)) + off, VMM_RW | VMM_PCD);
+    X.vec = (volatile uint32_t *)(uintptr_t)(XHCI_MSIX_VBASE + (at & (PAGE_SIZE - 1)));
     msix_register(XHCI_MSIX_VEC, take_events);
-    pcie_msix_program(bus, dev, func, cap,
-                      (volatile uint32_t *)(uintptr_t)(XHCI_MSIX_VBASE + (at & (PAGE_SIZE - 1))),
-                      XHCI_MSIX_VEC, lapic_id());
-    pcie_intx_disable(bus, dev, func);
-    wr32(X.ir, IR_IMAN, 3u);                  /* enabled, nothing pending */
-    wr32(X.op, OP_USBCMD, rd32(X.op, OP_USBCMD) | USBCMD_INTE);
     LINE({ "irq=", XHCI_MSIX_VEC });
+}
+
+/* The specification wants the controller halted before it is reset. */
+static int halt(void) {
+    wr32(X.op, OP_USBCMD, rd32(X.op, OP_USBCMD) & ~USBCMD_RS);
+    return wait_reg(X.op, OP_USBSTS, USBSTS_HCH, USBSTS_HCH);
+}
+static int reset(void) {
+    wr32(X.op, OP_USBCMD, USBCMD_HCRST);
+    return wait_reg(X.op, OP_USBCMD, USBCMD_HCRST, 0) < 0 ? -1 : wait_reg(X.op, OP_USBSTS, USBSTS_CNR, 0);
+}
+static int go(void) {
+    wr32(X.op, OP_USBCMD, rd32(X.op, OP_USBCMD) | USBCMD_RS);
+    return wait_reg(X.op, OP_USBSTS, USBSTS_HCH, 0);
+}
+
+/* ---- a suspend (DDR-1243 section 10) ---- */
+
+/* -1: the thread `usb` has something to do, and it is held. */
+static int xhci_idle(void) {
+    uint64_t f = spin_lock_irqsave(&g_lock);
+    int idle = !X.rest || X.work ? -1 : 1;
+    for (uint32_t i = 0; i < MAX_DEV * 2 && idle > 0; i++)
+        if (g_dev[i / 2].pipe[i % 2].cur)
+            idle = 0;
+    spin_unlock_irqrestore(&g_lock, f);
+    return idle;
+}
+
+static void xhci_stop(void) {
+    (void)halt();                             /* what is wrong shows after the reset */
+    for (uint32_t i = 0; i < MAX_DEV * MAX_HID; i++) {
+        struct hid *h = &g_dev[i / MAX_HID].hid[i % MAX_HID];
+        h->cur = 0;
+        h->row = 0;
+        if (g_dev[i / MAX_HID].at.root)
+            release(h);
+    }
+}
+
+/* One device again. 0, or why it is lost. */
+static int again(struct usbdev *d) {
+    struct usb_config c;
+    uint64_t was = d->sum;
+    if (d->up ? d->up->shut : !(rd32(X.op, OP_PORTSC(d->at.root)) & PORTSC_CCS))
+        return BAD_PORT;
+    d->end = ktime_mono_ns() + DEVICE_NS;
+    int r = port_reset(d);
+    if (!r) r = address(d);
+    if (!r) r = describe(d, &c);
+    if (!r) r = add_serial(d);
+    if (!r && d->sum != was)
+        r = BAD_OTHER;
+    if (!r) r = start(d);
+    return !r && d->is_hub ? hub_power(d) : r;
+}
+
+static void bring_back(struct usbdev *d) {
+    uint8_t *buf = d->buf;
+    uint64_t buf_p = d->buf_p;
+    d->buf_p = X.spare_p;                     /* a held reader may still look at its own */
+    int r = again(d);
+    d->buf = buf;
+    d->buf_p = buf_p;
+    if (!r)
+        return;
+    LINE({ "port=", path(&d->at) }, { "lost in the suspend reason=", (uint32_t)r });
+    if (d->is_hub)
+        d->shut = 1;                          /* and so is what is behind it */
+    if (d->is_disk)
+        d->lost = 1;                          /* its reader gives it up */
+    else
+        give_up(d);
+}
+
+/* The caller does the work of the thread `usb`, which is held. */
+static int xhci_back(void) {
+    struct tcb *usb = X.thread;
+    int bad = halt() < 0 || reset() < 0;
+    uint64_t f = spin_lock_irqsave(&g_lock);
+    if (!bad) {
+        uint64_t *sp = (uint64_t *)(uintptr_t)X.dcbaa[0];
+        for (uint32_t i = 0; sp && i < PAGE_SIZE / 8 && sp[i]; i++)
+            memset((void *)(uintptr_t)sp[i], 0, PAGE_SIZE);
+        memset(X.dcbaa + 1, 0, PAGE_SIZE - 8);
+        memset(X.evt, 0, PAGE_SIZE);
+        rings_on();
+    }
+    Q.n = 0;
+    X.thread = current_thread;
+    spin_unlock_irqrestore(&g_lock, f);
+    if (!bad) {
+        events_on();
+        bad = go() < 0;
+    }
+    X.dead = bad;                             /* a reset may help one that had died */
+    for (uint32_t i = 0; i < MAX_DEV; i++) {
+        g_dev[i].slot = 0;
+        if (g_dev[i].at.root)
+            g_dev[i].shut = 0;
+    }
+    nap(100);                                 /* USB 2.0 section 7.1.7.3 */
+    for (uint32_t depth = 0; depth <= USB_HUB_DEPTH; depth++)
+        for (struct usbdev *d = g_dev; d < g_dev + MAX_DEV; d++)
+            if (d->at.root && d->at.depth == depth && !d->lost)
+                bring_back(d);
+    f = spin_lock_irqsave(&g_lock);
+    X.thread = usb;
+    if (X.work)
+        wake();
+    spin_unlock_irqrestore(&g_lock, f);
+    return bad ? -EIO : 0;
 }
 
 void xhci_init(uint8_t bus, uint8_t dev, uint8_t func) {
@@ -1303,21 +1481,20 @@ void xhci_init(uint8_t bus, uint8_t dev, uint8_t func) {
     uint32_t hcs1 = rd32(cap, CAP_HCSPARAMS1);
     volatile uint8_t *op = cap + (cap0 & 0xFF);
     X.op = op;
+    X.bus = bus;
+    X.dev = dev;
+    X.func = func;
     X.ir = cap + (rd32(cap, CAP_RTSOFF) & ~0x1Fu) + 0x20;
     X.db = cap + (rd32(cap, CAP_DBOFF) & ~0x3u);
     X.csz = (rd32(cap, CAP_HCCPARAMS1) & (1u << 2)) ? 64 : 32;
     X.slots = hcs1 & 0xFF;
     X.ports = hcs1 >> 24;
 
-    /* Halt, then reset. The spec requires HCH=1 before HCRST is set. */
-    wr32(op, OP_USBCMD, rd32(op, OP_USBCMD) & ~USBCMD_RS);
-    if (wait_reg(op, OP_USBSTS, USBSTS_HCH, USBSTS_HCH) < 0) {
+    if (halt() < 0) {
         kputs("[xhci] FAIL halt\r\n");
         return;
     }
-    wr32(op, OP_USBCMD, USBCMD_HCRST);
-    if (wait_reg(op, OP_USBCMD, USBCMD_HCRST, 0) < 0 ||
-        wait_reg(op, OP_USBSTS, USBSTS_CNR, 0) < 0) {
+    if (reset() < 0) {
         kputs("[xhci] FAIL reset\r\n");
         return;
     }
@@ -1335,11 +1512,12 @@ void xhci_init(uint8_t bus, uint8_t dev, uint8_t func) {
 
     if (rings_up(cap) < 0)
         return;
+    rings_on();
     X.mute = probe_enabled("usbcmd");         /* DDR-1235 D4 */
-    events_on(bus, dev, func);
-    wr32(op, OP_USBCMD, rd32(op, OP_USBCMD) | USBCMD_RS);
-    if (wait_reg(op, OP_USBSTS, USBSTS_HCH, 0) < 0) { kputs("[xhci] FAIL run\r\n"); return; }
+    events_find();
+    events_on();
+    if (go() < 0) { kputs("[xhci] FAIL run\r\n"); return; }
     kputs("[xhci] running\r\n");
     X.up = 1;
-    power_register(&(const struct power_driver){ .name = "xhci" });   /* DDR-1243 P2 */
+    power_register(&(const struct power_driver){ "xhci", xhci_idle, xhci_stop, xhci_back });
 }

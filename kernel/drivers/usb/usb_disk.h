@@ -7,8 +7,8 @@
 struct usbdev;
 
 /* Why a device is not used, after usb_desc.h's 1 to 10. 27 is in usb_hub.h, 28 to 30
- * are in usb_scsi.h. */
-enum { BAD_SILENT = 20, BAD_STALL, BAD_XFER, BAD_PORT, BAD_COMMAND, BAD_ROOM, BAD_LATE };
+ * are in usb_scsi.h. BAD_OTHER: after a suspend, not the device that was there. */
+enum { BAD_SILENT = 20, BAD_STALL, BAD_XFER, BAD_PORT, BAD_COMMAND, BAD_ROOM, BAD_LATE, BAD_OTHER = 31 };
 
 #define MS             1000000ull    /* in ns */
 #define NO_END         (~0ull)

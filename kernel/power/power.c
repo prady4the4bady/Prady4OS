@@ -22,8 +22,7 @@
 #include "vfs.h"
 
 #define DRIVERS    16
-#define TRIES      3
-#define QUIET_TICKS 500                 /* for the devices to finish */
+#define QUIET_TICKS 500                 /* for the devices and their threads to finish */
 #define DOWN_NS    5000000000ull        /* for the machine to go down */
 
 static struct power_driver g_drv[DRIVERS];
@@ -60,6 +59,15 @@ void power_info(struct power_info *i) {
         i->blocker[k] = b[k];
 }
 
+void power_say(void) {
+    const char *b = blocker();
+    kline k; kline_init(&k);
+    kline_s(&k, b ? "[power] no suspend: " : "[power] suspend possible");
+    if (b)
+        kline_s(&k, b);
+    kline_s(&k, "\r\n"); kline_emit(&k);
+}
+
 /* ---- waiting --------------------------------------------------------------- */
 
 static void nap(uint64_t ticks) {
@@ -71,21 +79,26 @@ static void nap(uint64_t ticks) {
     spin_unlock_irqrestore(&lk, fl);
 }
 
+/* The least that a driver says: 1, 0 or -1. */
 static int devices_idle(void) {
     int idle = 1;
-    for (unsigned i = 0; i < g_ndrv; i++)
-        idle &= g_drv[i].idle();
+    for (unsigned i = 0; i < g_ndrv; i++) {
+        int one = g_drv[i].idle();
+        if (one < idle)
+            idle = one;
+    }
     return idle;
 }
 
-static int quiet(void) {
-    uint64_t end = g_ticks + QUIET_TICKS;
-    while (!sched_held() || !devices_idle()) {
+static int quiet(uint64_t end) {
+    for (;;) {
+        int idle = devices_idle();
+        if (idle < 0 || (idle && sched_held()))
+            return idle > 0;
         if (g_ticks >= end)
             return 0;
         nap(1);
     }
-    return 1;
 }
 
 /* Until *n is `want`, for at most a second. */
@@ -246,7 +259,7 @@ static int machine_down(uint32_t seconds, int *rc) {
 /* The caller is the only thread that runs, on the boot CPU, and all is quiet. */
 static int down_and_up(uint32_t seconds) {
     uint64_t fl = irq_off();
-    int n = devices_idle() ? park_all() : -1, rc = 0;
+    int n = devices_idle() > 0 ? park_all() : -1, rc = 0;
     if (n < 0) {                            /* an interrupt gave a device new work */
         irq_back(fl);
         return -EBUSY;
@@ -304,14 +317,16 @@ int power_sleep(uint32_t seconds) {
     if (!rc)
         rc = sched_to_boot_cpu(&pin);
     if (!rc) {
-        rc = -EBUSY;
-        for (int i = 0; i < TRIES && rc == -EBUSY; i++) {
-            if (i)
-                nap(10);                    /* let the others finish something */
+        uint64_t end = g_ticks + QUIET_TICKS;
+        for (;;) {
+            rc = -EBUSY;
             sched_hold(1);
-            if (quiet())
+            if (quiet(end))
                 rc = down_and_up(seconds);
             sched_hold(0);
+            if (rc != -EBUSY || g_ticks >= end)
+                break;
+            nap(10);                        /* let the others finish something */
         }
         sched_unpin_to(pin);
     }

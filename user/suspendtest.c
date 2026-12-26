@@ -1,7 +1,8 @@
 /* user/suspendtest.c -- DDR-1243: suspend to RAM, gate smoke-suspend.
  * tools/ci/suspcheck.py looks at the screen at each SHOT line, wakes the machine
  * where no alarm does, and counts QEMU's own suspend events. The image is one
- * read-only segment: what is written lives on the stack or in shared memory. */
+ * read-only segment: what is written lives on the stack or in shared memory.
+ * With the argument U: a USB keyboard and mouse, after the kernel's probe `sususb`. */
 #include "pradyos.h"
 #include "../kernel/power/powerctl.h"
 #include "../kernel/audio.h"
@@ -375,21 +376,54 @@ static void sound(struct shared *s) {
     nsi(SYS_EXIT, 0, 0, 0);
 }
 
+/* ---- U3 to U5: a keyboard and a mouse behind a USB hub ---------------------------- */
+/* 1 as soon as key `code` goes down (or up), within `limit` ms. */
+static long key_goes(int code, int down, long limit) {
+    struct key k[16];
+    for (long end = ms(1) + limit; ms(1) < end; nap(10))
+        for (long n = nsi(SYS_KEY_POLL, (long)k, 16, 0); n > 0; n--)
+            if (k[n - 1].code == code && k[n - 1].down == down)
+                return 1;
+    return 0;
+}
+static void usb_input(void) {
+    struct mouse was = { 0, 0, 0, 0 }, m = { 0, 0, 0, 0 };
+    for (int k = 0; k < 1200 && info().sleeps < 6; k++)
+        nap(100);
+    SAY({ "PRADYOS_SUS_HOLD", NONE });                  /* the checker holds `a` down */
+    long down = key_goes('a', 1, 20000), r = power(POWER_SLEEP, 1);
+    SAY({ "PRADYOS_SUS_U3 r=", r }, { " down=", down }, { " up=", key_goes('a', 0, 500) });
+    nsi(SYS_MOUSE_POLL, (long)&was, 0, 0);
+    SAY({ "PRADYOS_SUS_PRESS", NONE });                 /* now `b`, and the mouse */
+    SAY({ "PRADYOS_SUS_U4 key=", key_goes('b', 1, 10000) });
+    for (int k = 0; k < 500 && (m.x <= was.x || m.y <= was.y); k++) {
+        nap(10);
+        nsi(SYS_MOUSE_POLL, (long)&m, 0, 0);
+    }
+    SAY({ "PRADYOS_SUS_U5 right=", m.x > was.x }, { " down=", m.y > was.y });
+    SAY({ "PRADYOS_SUS_SLEEPS n=", info().sleeps });
+    SAY({ "PRADYOS_SUS_USB_DONE", NONE });
+    nsi(SYS_EXIT, 0, 0, 0);
+}
+
 __asm__(".globl _start\n"
         "_start:\n"
+        "  mov %rsp, %rdi\n"
         "  and $-16, %rsp\n"
         "  call suspend_main\n"
         "  ud2\n");
-__attribute__((noreturn, force_align_arg_pointer, used)) void suspend_main(void) {
+__attribute__((noreturn, force_align_arg_pointer, used)) void suspend_main(const long *sp) {
     struct power_info i = info();
-    if (!i.can_sleep) {                             /* the boot with USB */
-        long r = power(POWER_SLEEP, 1);
-        long usb = i.blocker[0] == 'x' && i.blocker[1] == 'h' && i.blocker[2] == 'c' &&
-                   i.blocker[3] == 'i' && !i.blocker[4];
+    if (!i.can_sleep) {                             /* the boot whose firmware has no S3 */
+        long r = power(POWER_SLEEP, 1), same = 1;
+        for (int k = 0; k < 9; k++)
+            same &= i.blocker[k] == "firmware"[k];
         nap(50);
-        SAY({ "PRADYOS_SUS_S12 r=", r }, { " usb=", usb }, { " sleeps=", info().sleeps });
+        SAY({ "PRADYOS_SUS_S12 r=", r }, { " firmware=", same }, { " sleeps=", info().sleeps });
         nsi(SYS_EXIT, 0, 0, 0);
     }
+    if (sp[0] == 2)
+        usb_input();
     struct shared *s = (struct shared *)nsi6(SYS_MMAP, 0, 4096, 3, 0x21, -1, 0);
     if ((long)s < 0)
         nsi(SYS_EXIT, 1, 0, 0);

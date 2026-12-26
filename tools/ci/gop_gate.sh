@@ -19,6 +19,8 @@
 #      screendump must show all four quadrant centres CHANGED from the kernel
 #      pattern. This is the only arm that covers sys_fb_map's physical-address
 #      mapping; a wrong user mapping leaves the kernel's pattern on the screen.
+#   P  nothing can set the firmware's framebuffer up again, so the machine must
+#      not sleep (DDR-1243).
 #   B  the BIOS path says "[fb] gop none" (INV.13: stated, not inherited).
 #
 # No virtio-gpu is attached, so GOP is the only display the kernel can use.
@@ -102,6 +104,8 @@ line=$(grep -a '^\[fb\] gop ' "$LOG" | grep -v 'pattern drawn' | head -1 | tr -d
 echo "[gop] kernel: ${line:-<no [fb] gop line>}"
 if [ "$line" = "$EXPECT_G" ]; then echo "[gop] arm G PASS"
 else echo "[gop] arm G FAIL -- want '$EXPECT_G'"; fail=1; fi
+if grep -aqF '[power] no suspend: ' "$LOG"; then echo "[gop] arm P PASS"
+else echo "[gop] arm P FAIL -- the machine must not sleep"; fail=1; fi
 
 if [ -s "$DUMP" ]; then
     if python3 - "$DUMP" <<'PY'
@@ -159,4 +163,4 @@ else
     echo "[gop] arm B FAIL"; tail -15 "$OUT/gop_bios.out"; fail=1
 fi
 
-[ "$fail" -eq 0 ] && echo "[gop] PASS (G, S, C, B)" || { echo "[gop] FAIL"; exit 1; }
+[ "$fail" -eq 0 ] && echo "[gop] PASS (G, P, S, C, B)" || { echo "[gop] FAIL"; exit 1; }
