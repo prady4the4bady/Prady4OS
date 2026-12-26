@@ -9781,7 +9781,8 @@ QEMU (TCG) only, not verified on real hardware.
   ended it. `fork` and new threads got registers from the parent's last switch, not of
   the call. `execve` gave the old program's registers to the new one.
 - New gate `smoke-fpu-state` (shard 5, arms F1 to F6): two boots, `-cpu max` with four
-  processors and the default one without `XSAVE`. Mutants FP1 to FP8: not run yet.
+  processors and the default one without `XSAVE`. Mutants FP1 to FP8: all red
+  locally.
 - `kernel.bin` is 1,770,064 B (`LOCKDEP=1`: 1,790,544 B); no warnings.
 - Amendment 1: a signal handler no longer changes the vector registers of the code it
   interrupted, and starts with the start state itself (arm F6). A thread with a handler

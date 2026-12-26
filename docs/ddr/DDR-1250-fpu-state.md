@@ -34,7 +34,7 @@ Status: design. Not a checklist item: a repair of DDR-872 (`XSAVE`), found on 20
 | F4 | a child of `fork` has the registers and `MXCSR` that its parent had at the call, and so has a new thread |
 | F5 | a program started by `execve` finds the start state, not its predecessor's |
 
-**Mutants:** FP1 the other processors do not do this (the first boot panics); FP2 `XCR0` without AVX on the other processors (F2); FP3 start state all zeroes (F1, F3); FP4 `fork` without the save (F4); FP5 thread creation without the save (F4); FP6 `execve` without the reset (F5).
+**Mutants:** FP1 the other processors do not do this (the first boot panics); FP2 `XCR0` without AVX on the other processors (`#GP` on another processor, before F2 can print); FP3 start state all zeroes (F1, F3); FP4 `fork` without the save (F4); FP5 thread creation without the save (F4); FP6 `execve` without the reset (F5).
 
 ## 4. Limits
 
@@ -58,6 +58,6 @@ Status: design before code; built on 2026-12-26, gate green locally.
 
 **Gate, arm F6** in both boots of `smoke-fpu-state`: a program loads its own values and is signalled, eight times by itself and eight times by a child while it only counts. The handler checks that it has the start state, loads other values, and returns. The program's values must still be there. The line counts all three.
 
-**Mutants:** FP7 `sigreturn` does not load the state back (F6); FP8 the handler starts without the start state (F6, `clean`).
+**Mutants:** FP7 `sigreturn` does not load the state back (F6); FP8 the handler starts without the start state (F6, `clean`). All eight were red locally on Dec 26, built on `4abff295`.
 
 **Limit:** a handler cannot see or change the interrupted vector registers.
