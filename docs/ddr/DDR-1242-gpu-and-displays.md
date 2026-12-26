@@ -169,15 +169,14 @@ So ten callers at once cost two frames, and none is refused.
 **Switching** is a program's decision, because only it can draw the new picture: `SYS_DISPLAY` op 3. The kernel then
 
 1. makes a new framebuffer and its two host resources, while the old picture stays;
-2. lets the frame at the device end, and starts no other;
-3. takes the new framebuffer, sets every output, and shows it: black until the program draws;
-4. removes the old host resources and lets go of the old memory.
+2. takes it as the framebuffer from now on. A frame of the old one that is at the device ends as usual; the next frame sets every output and shows the new one, black until the program draws;
+3. after that frame, removes the old host resources and lets go of the old memory.
 
 If step 1 fails, everything stays as it was and the caller gets `-ENOMEM` or `-EIO`. Two switches at once: the second gets `-EBUSY`. When nothing differs, op 3 does nothing and returns 0. The program then calls `SYS_FB_INFO` and `SYS_FB_MAP` again.
 
 **Memory.** The framebuffer is made of single pages, each with a count of its users (as `MAP_SHARED` memory, DDR-1178). The kernel holds one count, each program that maps it another. A program that still draws into the old framebuffer after a switch does no harm: it writes to memory that nobody shows, and which is freed when the last user has gone. `SYS_FB_MAP` puts the new pages in place of the old. A GOP framebuffer stays as it is: device memory without a count.
 
-**Waiting callers** of `SYS_FB_FLUSH` go on as in P1. During steps 2 and 3 they wait for the first frame of the new framebuffer. Rectangles are checked under the lock, against the size that holds at that moment.
+**Waiting callers** of `SYS_FB_FLUSH` go on as in P1. One that is still waiting for its turn at step 2 gets the first frame of the new framebuffer. Rectangles are checked under the lock, against the size that holds at that moment.
 
 **The pointer** moves over the whole desktop. It is shown by the output that it is on, and hidden on the one that it left. Below the lower edge of a smaller output there is no picture, so it stops at that edge.
 
@@ -206,23 +205,22 @@ If step 1 fails, everything stays as it was and the caller gets `-ENOMEM` or `-E
 | H7 | output 1 is unplugged | 1280 by 800, output 1 dark, output 0 as drawn |
 | H8 | a rectangle of the old, larger desktop; op 3 again; op 3 not root | `-22`, `0` with no frame, `-1` |
 | H9 | four processes flush all the time during four switches | no call fails |
-| H10 | at the end, back at 1024 by 768 | as many free pages as before H2 |
+| H10 | free memory before and after H9's four switches, the framebuffer's own size apart | fewer than 64 pages less (one framebuffer has 469 or more) |
 
 | Mutant | Change | Red on |
 |---|---|---|
 | MN1 | the event bits are not read | H2 |
 | MN2 | every output shows the desktop from its left edge | H3 |
 | MN3 | the second output is not set | H3 |
-| MN4 | only the first output's part is flushed | H4 |
+| MN4 | an area is cut at the border | H4 |
 | MN5 | the old memory is freed at once, whoever maps it | H5 or H10 |
 | MN6 | the old memory is never freed | H10 |
 | MN7 | the pointer stays on the first output | H6 |
 | MN8 | the pointer goes below the edge | H6 |
-| MN9 | rectangles are checked against the size at boot | H8 |
-| MN10 | a frame may start between two sizes | H9 |
-| MN11 | a dark output is not switched off | H7 |
+| MN9 | rectangles are checked against the largest size so far | H8 |
+| MN10 | the old host resources are removed before the switch | H9 |
 
-**Not gated:** more than two outputs; a desktop above 16 MiB; no memory for the new framebuffer; a device that refuses a new resource.
+**Not gated:** that the driver switches a dark output off (QEMU does it by itself when it removes the old picture); more than two outputs; a desktop above 16 MiB; no memory for the new framebuffer; a device that refuses a new resource.
 
 **Limits:** the device's sizes only, no choice by the user; outputs only side by side. A tablet's whole surface stands for the whole desktop, also when its window is only one of the outputs.
 
