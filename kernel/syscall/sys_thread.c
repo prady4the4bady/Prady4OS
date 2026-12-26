@@ -57,6 +57,7 @@ static long sys_thread_create(long a_entry, long a_stack, long a_arg,
      * hold of the mm lock. */
     if ((stack & 15) || stack < 16)
         return -EINVAL;
+    sched_start_wait();                         /* DDR-1238 */
     mm_lock(t);
     int ok = swap_user_range_ok_locked(t->mm, t->cr3, stack - 16, 16, 1) &&
              swap_user_range_ok_locked(t->mm, t->cr3, entry, 1, 0) &&
@@ -192,6 +193,8 @@ static long sys_sched_cpu(long a_op, long a_cpu, long a3, long a4, long a5, long
     /* 9 stays unknown: arm P of smoke-thread uses it as an op that does not exist. */
     case 10:                                    /* DDR-1188 A12 I35, arm C5: lost threads */
         return g_sched_probe ? sched_lost() : -ENOSYS;
+    case 11: case 12: case 13:                  /* DDR-1238, arm C6 */
+        return g_sched_probe ? sched_ended_op((int)a_op, a_cpu) : -ENOSYS;
     }
     return -EINVAL;
 }

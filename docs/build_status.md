@@ -9689,3 +9689,22 @@ QEMU (TCG) only, not verified on real hardware.
   `smoke-fs-ext4` also a damaged record. Mutants LN1 to LN3.
 - `kernel.bin` stays at 1,868,368 B; no warnings. QEMU (TCG) only, not verified
   on real hardware.
+
+## 2026-12-25 — DDR-1238: a start waits while too many ended threads are not freed
+
+- **The defect.** An ended thread keeps its record and its kernel stack until
+  the kernel thread `reaper` has freed them, at 16 to 64 threads per tick. A
+  program that starts threads and waits for each one's end makes up to 45 per
+  tick (QEMU). About 460 ended threads fill the heap's table of large blocks,
+  and then every larger allocation of the system fails.
+- **Found** by arm C5 of `smoke-schedclass` (DDR-1188 A12 I36), older than that
+  change.
+- **Fix** (`kernel/proc/sched.c`, `sys_thread.c`, `sys_fork.c`): the kernel
+  counts the ended threads whose memory is not free yet. `SYS_THREAD_CREATE`
+  and `SYS_FORK` sleep while there are 128 or more, for at most 1 s.
+- New arm C6: with `reaper` stopped, a loop that starts threads has to sleep
+  after about 128, a fork has to sleep too, and nothing is refused. Once
+  `reaper` goes on, the loop does too, and at the end nothing is left over.
+  Mutants TS1 to TS5.
+- `kernel.bin` is 1,872,464 B; no warnings.
+- Limits: DDR-1238 section 4. QEMU (TCG) only, not verified on real hardware.

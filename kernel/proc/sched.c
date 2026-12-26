@@ -1757,6 +1757,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->hr_cpu          = 0;
     t->block_lk        = 0;   /* DDR-1200 §5.2: not in a timed wait; kmalloc does not zero */
     t->rcu_next        = 0;   /* DDR-1200 D5: not waiting for a grace period */
+    t->ended           = 0;   /* DDR-1238 */
     t->pin_cpu         = -1;  /* DDR-1186: unpinned; kmalloc does not zero */
     t->sched_policy    = SCHED_OTHER;  /* DDR-1188 A4: every new thread starts OTHER */
     t->rt_prio         = 0;
@@ -2223,7 +2224,43 @@ static void sched_tcb_free_mem(struct tcb *t) {
     kfree(t);
 }
 
+/* DDR-1238: threads and processes that have ended and whose memory is not free yet. A
+ * thread counts from its end on, because the reaper has to find it. Anything else
+ * counts once it is collected. */
+#define ENDED_MAX   128u                 /* from here on a start sleeps             */
+#define ENDED_WAIT  100u                 /* ticks; then it goes on all the same     */
+static uint64_t   g_ended_n, g_start_sleeps;
+static int        g_reap_hold;           /* only the test sets it (operation 11)    */
+static spinlock_t g_start_lk = SPINLOCK_INIT;
+
+static void ended_count(struct tcb *t) {
+    if (t->ended)
+        return;
+    t->ended = 1;
+    __atomic_add_fetch(&g_ended_n, 1, __ATOMIC_RELAXED);
+}
+
+void sched_start_wait(void) {
+    volatile int never = 0;
+    uint64_t end = g_ticks + ENDED_WAIT;
+    while (__atomic_load_n(&g_ended_n, __ATOMIC_RELAXED) >= ENDED_MAX && g_ticks < end &&
+           !signal_kill_pending(current_thread)) {
+        __atomic_add_fetch(&g_start_sleeps, 1, __ATOMIC_RELAXED);
+        uint64_t fl = spin_lock_irqsave(&g_start_lk);
+        (void)sched_block_timeout(&g_start_lk, &never, 1);
+        spin_unlock_irqrestore(&g_start_lk, fl);
+    }
+}
+
+long sched_ended_op(int op, long v) {
+    if (op == 11)
+        __atomic_store_n(&g_reap_hold, v != 0, __ATOMIC_RELEASE);
+    return op == 12 ? (long)__atomic_load_n(&g_start_sleeps, __ATOMIC_RELAXED)
+         : op == 13 ? (long)__atomic_load_n(&g_ended_n, __ATOMIC_RELAXED) : 0;
+}
+
 static void rcu_defer_free(struct tcb *t) {
+    ended_count(t);
     uint64_t fl = spin_lock_irqsave(&g_rcu_defer_lock);
     t->rcu_next = g_rcu_defer_head;
     g_rcu_defer_head = t;
@@ -2250,6 +2287,7 @@ static void sched_reap_deferred(void) {
     while (list) {
         struct tcb *n = list->rcu_next;
         sched_tcb_free_mem(list);
+        __atomic_sub_fetch(&g_ended_n, 1, __ATOMIC_RELAXED);     /* DDR-1238 */
 #if RCU_TORTURE
         __atomic_sub_fetch(&g_rcu_sw.deferred_live, 1, __ATOMIC_RELEASE);
 #endif
@@ -3945,6 +3983,8 @@ static void sched_exit_common(int status, int group) {
             sig_raise(par, SIGCHLD, (int32_t)leader->pid, CLD_EXITED,
                       mm ? mm->group_status : status);
     }
+    if (current_thread->is_thread)
+        ended_count(current_thread);            /* DDR-1238: nobody waits for it but the reaper */
     __atomic_store_n(&current_thread->state, THREAD_ZOMBIE, __ATOMIC_RELEASE);   /* NOT pickable; on_cpu stays set */
     /* DDR-1181 §4.7 R11: the process is reapable only from here, under the lock
      * the waiters scan under: after every per-process cleanup above and after
@@ -4163,6 +4203,8 @@ static int pid_alive(uint32_t pid) {
 static void reaper_thread(void *arg) {
     (void)arg;
     for (;;) {
+        while (__atomic_load_n(&g_reap_hold, __ATOMIC_ACQUIRE))
+            yield();                           /* DDR-1238, arm C6 */
         for (int n = 0; n < REAP_BATCH; n++) {
             uint64_t fl = irq_save();
             struct tcb *victim = 0;
