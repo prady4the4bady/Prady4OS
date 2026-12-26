@@ -58,3 +58,13 @@ On the old driver, both `smoke-fs-ext4` checks fail as well.
 - No key, trust root, boot loader, KASLR, workflow or merge setting. No assertion is loosened.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 6. Amendment 1: a listing line is one write
+
+**The failing run.** `smoke-fs-ext4` in shard 3 of [run 52000132007](https://github.com/prady4the4bady/Prady4OS/actions/runs/52000132007). That run is a mutant of DDR-1223, whose change this gate does not use. The log has the long name, then the line `[user] sys_exit(0) pid=81 ... thread terminating`, then `  0 bytes`.
+
+**The cause.** `fs_list` prints an entry with five console writes. Another task can print between two of them. The gate needs the name and the size on one line, so a correct kernel can turn it red. `smoke-fs` has the same line and the same weakness. Both came with this record (#255).
+
+**The change.** `fs_list` builds the line in one buffer, large enough for the longest name, and writes it once. `kwrite` keeps interrupts off for the whole write, so on one CPU, which both gates use, nothing gets in between. Another CPU still could. `kline` is no help here: it holds 256 bytes.
+
+**Not gated.** The split needs another task to print within a few instructions, which no gate can force. LN1 to LN3 still show that both gates see the listing. No assertion changes.
