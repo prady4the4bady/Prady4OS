@@ -226,6 +226,45 @@ If step 1 fails, everything stays as it was and the caller gets `-ENOMEM` or `-E
 
 ## 7. P4: the desktop follows the outputs
 
-The compositor looks at `changes` four times a second and switches (op 3), first when it starts. So it runs at the output's own size from then on. The bar, the panel and the dock stay on the first output; the wallpaper covers all; a window may be moved to any. A window that would be outside after a switch is moved back in.
+Until now the compositor asks for the size once, when it starts, and gets 1024 by 768 whatever the screen is.
 
-Every gate that takes its pixel positions from a screen of 1024 by 768 then has to ask for one: `virtio-gpu-pci,xres=1024,yres=768`. That is the same screen as today, so no gate is loosened. P4's gate and arms are designed with P4, once P3 has run.
+### 7.1 Design
+
+- Four times a second the compositor reads `changes` (op 0). If the count is new, it switches (op 3), asks for the size and each output's part (op 2), and maps the new framebuffer. The first look is at its start, so its first frame already has the output's own size. The count is read before the switch: a change during the switch is seen at the next look.
+- If the switch fails, the old screen stays and the next look tries again. A GOP screen has no outputs to follow: nothing changes there.
+- **The first output that is lit** has the bar, the agent panel, the dock and, in Manual, the menu bar and the task bar. The wallpaper covers the whole desktop.
+- **A window** may be on any output. After a switch, one whose title bar is not on lit outputs from its left to its right end is moved: into the output that has its middle, else into the first. A window that lies across two outputs stays.
+- **Maximize** fills the output that has the window's middle; the panel's strip is left free on the first output only. After a switch a maximized window is fitted again.
+- A window has at most 1024 by 1024 pixels (`SURFACE_DIM_MAX`, one block of 4 MiB). On a wider output a maximized window does not reach the right end. That limit is older than this change and stays.
+
+### 7.2 Gates that exist
+
+Many gates have pixel positions of a screen of 1024 by 768. All now ask QEMU for that screen (`virtio-gpu-pci,xres=1024,yres=768`), where the compositor finds the size that it had before. No position, arm or time changes.
+
+### 7.3 Gate: `smoke-desktop`
+
+The real compositor and the two windows of `surfacetest`, with a GPU of two outputs, the first 1280 by 800. `tools/ci/dispcheck.py desktop` waits for the compositor's `PRADYOS_DESK` lines, takes screenshots, uses the tablet, and changes the outputs. The panel has eight squares of 12 by 12 pixels of one color each; their place is exact.
+
+| Arm | What | Right |
+|---|---|---|
+| K1 | the start | desktop 1280 by 800; the bar over the full width, the squares 32 pixels from the right end |
+| K2 | the second output comes, 1000 by 900 | desktop 2280 by 900; the squares stay on the first output, none on the second; the second has the wallpaper on every line and no bar |
+| K3 | a window is minimized | its tile is at the bottom of the first output, not of the desktop |
+| K4 | the other window is dragged to the second output and maximized | asked for 984 wide; its left end is at the second output's |
+| K5 | the second output goes | desktop 1280 by 800; the window is on the first output, with the size of its work area |
+| K6 | the first output becomes 800 by 600 | the squares at its right end; the window fits again |
+
+### 7.4 Mutants
+
+| | Change | Red |
+|---|---|---|
+| DM1 | no look at the start | K1 |
+| DM2 | no look after the start | K2 |
+| DM3 | the framebuffer is not mapped again | K1 |
+| DM4 | the panel is at the desktop's right end | K2 |
+| DM5 | the dock is at the desktop's bottom | K3 |
+| DM6 | maximize always fills the first output | K4 |
+| DM7 | windows are not moved after a switch | K5 |
+| DM8 | a maximized window is not fitted again | K5 |
+
+Not gated: a switch that fails (QEMU does not refuse one), Manual's bars on two outputs, and a window across two outputs.
