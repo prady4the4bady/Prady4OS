@@ -86,11 +86,18 @@ class Graphs(Panel):
         bad = rounds(mem, lambda h: h == 11, lambda h: h == 4)
         if bad is not None or set(mem) != {4, 11}:
             return "G2: runs %s; %s" % (bad, seen)
-        self.once("G2")
         up = [c for c in range(2, N - 1) if (mem[c - 1], mem[c]) == (4, 11)]
         near = {c + d for c in up for d in (-1, 0, 1)}
         if any(sum(act[c - 1:c + 2]) != 6 for c in up) or any(act[c] for c in range(2, N - 1) if c not in near):
             return "G3: %s" % seen
+
+    def same_scale(self):
+        """G2 in every part of a round: the scale does not follow the newest sample."""
+        for _ in range(6):
+            mem = heights(self.shot(), LOAD)[1]
+            if not {4, 11} <= set(mem) or sum(h not in (4, 11) for h in mem) > 1:
+                raise RuntimeError("G2: memory %s" % mem)
+            time.sleep(2)
 
     def pair(self):
         """Two pictures 4 seconds apart: what moved, and what else is different."""
@@ -136,6 +143,8 @@ class Graphs(Panel):
         self.wait("PRADYOS_WM_GONE id=2 title=GAMMA")
         time.sleep(N + 1)                       # the graphs have to fill first
         self.until(self.wave)
+        self.same_scale()
+        self.say("G2")
         self.say("G3")
         busy = [i for i in range(8) if i != LOAD and any(map(any, heights(self.shot(), i)))]
         if busy:
