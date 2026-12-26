@@ -9785,6 +9785,19 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
 
+## 2026-12-26 — DDR-1223 A1: the scratch disk is never `/persist`
+
+- **Defect:** on a second boot with the same disk image and no fourth disk, boot
+  mounted the scratch disk as `/persist`, and the self-tests then formatted it
+  under that mount. Harmless until something writes there; the audit log
+  (DDR-1221, not merged yet) will. Found by `smoke-battery` (not merged yet).
+- **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
+  scratch disk, and boot says so.
+- New arm B4 in `smoke-dmount`; mutant DM3 takes the fix away.
+- `argpar` (`smoke-execve-argv`): a chain that cannot be pinned to its CPU now
+  counts as failed (CodeRabbit on #258).
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-24 — DDR-1230: `execve` replaces its page tables under the address space lock
 
 - `sys_execve` stored the new page tables and freed the old ones without the
@@ -9801,16 +9814,3 @@ QEMU (TCG) only, not verified on real hardware.
 - The corruption itself was not reproduced: the probe only watches.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
-
-## 2026-12-25 — DDR-1215 Amendment 3: probe pack batch 2
-
-- Eight test programs leave `kernel.bin` for `build/probes.pack`: `vfstest`,
-  `agstest`, `privacynettest`, `ftrunctest`, `dnstest1` to `dnstest3`,
-  `auditchaintest`. All were already started only on request.
-- `kernel.bin`: 1,876,560 B to 1,770,064 B (local build). LOCKDEP=1: 1,897,040 B to
-  1,790,544 B. The audit log (DDR-1221) needs this first: without it the LOCKDEP=1
-  kernel is 1,901,136 B then, 592 B over the gate.
-- `probe_spawn_args` passes an `argv` to a pack program (`VFSTEST3`,
-  `VFSTEST4`). Mutant K4 drops it; red on `smoke-vfs`.
-- `smoke-probepack`'s exact count is `n=25`. No new gate: each program is run
-  by its own. QEMU (TCG) only, not verified on real hardware.
