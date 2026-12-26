@@ -9771,3 +9771,18 @@ QEMU (TCG) only, not verified on real hardware.
 - The corruption itself was not reproduced: the probe only watches.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-26 — DDR-1246: SFS checks a tree node before it uses it
+
+- SFS used the count, the block numbers and the order in a tree node as they
+  came from the disk, and in two places did not look whether the read had
+  worked. A damaged or hostile disk could make the kernel write outside a page
+  (up to 17 MB) or follow a loop.
+- A listing that failed counted as "this directory is empty", so removing a
+  directory, or renaming onto it, could delete one with files in it.
+- Every node now goes through `rd_node`. A bad one gives `-EIO` and one line on
+  the console, `[sfs] bad node blk=<n> why=<c> .`
+- `smoke-sfs-btree` has nine more lines, `[sfs] badnode N1` to `N9`. Mutants ND1
+  to ND8: not run yet.
+- Not gated: a failed read of an inode's own block, now also `-EIO`.
+- QEMU (TCG) only, not verified on real hardware.

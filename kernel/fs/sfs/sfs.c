@@ -120,6 +120,8 @@ struct sfs_ctx {
     uint32_t saved_orphan_count;
     uint64_t saved_orphans[SFS_MAX_ORPHANS];
     int      orphan_full_said;
+    uint8_t  bad_why;                  /* DDR-1246: the last node refused, 0 none */
+    uint8_t  bad_said;
 };
 
 /* DDR-1213 P2c.1: copy an orphan list. */
@@ -624,13 +626,75 @@ struct ins_res {
     uint64_t right;        /* split: new right block                         */
 };
 
+/* DDR-1246: every node is read here. `lo` and `last` are the first and the last
+ * key the node above gives this one: with the strict order it means that no
+ * block can be reached twice, so every walk ends. 0, or -EIO. */
+#define SFS_MAX_DEPTH 8u
+enum { BAD_DEPTH = 1, BAD_BLOCK, BAD_READ, BAD_FLAGS, BAD_COUNT, BAD_ORDER, BAD_RANGE };
+
+static int rd_node(struct sfs_ctx *c, uint64_t blk, struct sfs_node *n,
+                   uint64_t lo, uint64_t last, unsigned depth) {
+    int why = 0;
+    if (depth >= SFS_MAX_DEPTH)
+        why = BAD_DEPTH;
+    else if (blk == 0 || blk >= c->total_blocks)
+        why = BAD_BLOCK;
+    else if (rd_block_chk(c, blk, n) != 0)
+        why = BAD_READ;
+    else if (n->flags != SFS_NODE_LEAF && n->flags != SFS_NODE_INTERNAL)
+        why = BAD_FLAGS;
+    else if (n->flags == SFS_NODE_LEAF) {
+        if (n->nkeys > SFS_LEAF_MAX)
+            why = BAD_COUNT;
+        for (int i = 0; !why && i < n->nkeys; i++) {
+            if (i && n->u.leaf[i].key <= n->u.leaf[i - 1].key)
+                why = BAD_ORDER;
+            else if (n->u.leaf[i].key < lo || n->u.leaf[i].key > last)
+                why = BAD_RANGE;
+        }
+    } else {
+        if (n->nkeys == 0 || n->nkeys > SFS_INT_MAX)
+            why = BAD_COUNT;
+        for (int i = 0; !why && i < n->nkeys; i++) {
+            if (i && n->u.intern[i].sep <= n->u.intern[i - 1].sep)
+                why = BAD_ORDER;
+            else if (n->u.intern[i].sep <= lo || n->u.intern[i].sep > last)
+                why = BAD_RANGE;            /* sep == lo: the first child is empty */
+        }
+    }
+    if (!why)
+        return 0;
+    c->bad_why = (uint8_t)why;
+    if (!c->bad_said) {
+        c->bad_said = 1;
+        kline k; kline_init(&k);
+        kline_s(&k, "[sfs] bad node blk="); kline_d(&k, blk);
+        kline_s(&k, " why=");               kline_d(&k, (uint64_t)why);
+        kline_s(&k, " .\r\n");
+        kline_emit(&k);
+    }
+    return -EIO;
+}
+
+/* The child of inner node n that `i` keys lie before, and its key range. */
+static uint64_t child_of(const struct sfs_node *n, int i, uint64_t *lo, uint64_t *last) {
+    if (i < n->nkeys)
+        *last = n->u.intern[i].sep - 1;
+    if (i == 0)
+        return n->child0;
+    *lo = n->u.intern[i - 1].sep;
+    return n->u.intern[i - 1].child;
+}
+
 static int bt_insert_rec(struct sfs_ctx *c, uint64_t blk,
-                         const struct sfs_leaf_slot *item, struct ins_res *res) {
+                         const struct sfs_leaf_slot *item, struct ins_res *res,
+                         uint64_t lo, uint64_t last, unsigned depth) {
     uint64_t np = pmm_alloc_page();
     if (!np)
         return -1;
     struct sfs_node *n = (struct sfs_node *)(uintptr_t)np;
-    rd_block(c, blk, n);
+    int bad = rd_node(c, blk, n, lo, last, depth);
+    if (bad) { pmm_free_page(np); return bad; }
 
     if (n->flags & SFS_NODE_LEAF) {
         /* Build the sorted entry list with `item` inserted (replace on equal). */
@@ -690,10 +754,11 @@ static int bt_insert_rec(struct sfs_ctx *c, uint64_t blk,
     /* Internal node: descend to the right child, then rebuild this node CoW. */
     int ci = 0;
     while (ci < n->nkeys && item->key >= n->u.intern[ci].sep) ci++;
-    uint64_t child = (ci == 0) ? n->child0 : n->u.intern[ci - 1].child;
+    uint64_t child = child_of(n, ci, &lo, &last);
 
     struct ins_res cr;
-    if (bt_insert_rec(c, child, item, &cr)) { pmm_free_page(np); return -1; }
+    bad = bt_insert_rec(c, child, item, &cr, lo, last, depth + 1);
+    if (bad) { pmm_free_page(np); return bad; }
 
     /* Expand into a working child/separator list, apply the child's result. */
     uint64_t wp = pmm_alloc_page();
@@ -767,8 +832,9 @@ static int bt_insert_rec(struct sfs_ctx *c, uint64_t blk,
 /* Insert one slot, updating the in-memory root (caller commits). */
 static int bt_insert(struct sfs_ctx *c, const struct sfs_leaf_slot *item) {
     struct ins_res r;
-    if (bt_insert_rec(c, c->root_btree, item, &r))
-        return -1;
+    int bad = bt_insert_rec(c, c->root_btree, item, &r, 0, ~0ull, 0);
+    if (bad)
+        return bad;
     if (!r.split) {
         c->root_btree = r.left;
         return 0;
@@ -799,11 +865,11 @@ static int bt_search_root(struct sfs_ctx *c, uint64_t root, uint64_t key,
     if (!np)
         return -ENOMEM;
     struct sfs_node *n = (struct sfs_node *)(uintptr_t)np;
-    uint64_t blk = root;
-    for (;;) {
-        if (rd_block_chk(c, blk, n) != 0) {
+    uint64_t blk = root, lo = 0, last = ~0ull;
+    for (unsigned d = 0; ; d++) {
+        if (rd_node(c, blk, n, lo, last, d) != 0) {
             pmm_free_page(np);
-            return -EIO;                        /* DDR-1213 P3.5 */
+            return -EIO;                        /* DDR-1213 P3.5, DDR-1246 */
         }
         if (n->flags & SFS_NODE_LEAF) {
             for (int i = 0; i < n->nkeys; i++) {
@@ -818,7 +884,7 @@ static int bt_search_root(struct sfs_ctx *c, uint64_t root, uint64_t key,
         }
         int i = 0;
         while (i < n->nkeys && key >= n->u.intern[i].sep) i++;
-        blk = (i == 0) ? n->child0 : n->u.intern[i - 1].child;
+        blk = child_of(n, i, &lo, &last);
     }
 }
 
@@ -982,7 +1048,10 @@ static int sfs_open(void *ctx, const char *path, struct vfs_file *out) {
     uint64_t ip = pmm_alloc_page();
     if (!ip) return -1;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    rd_block(c, s.v.ino.inode_block, in);
+    if (rd_block_chk(c, s.v.ino.inode_block, in) != 0) {   /* DDR-1246 */
+        pmm_free_page(ip);
+        return -EIO;
+    }
     out->size = in->size;
     out->cookie = (uint32_t)ino;
     out->dirent_clus = 0;
@@ -1018,15 +1087,18 @@ static int sfs_create (void *ctx, const char *path, struct vfs_file *out) {
 }
 
 /* In-order tree walk collecting DIR entries for `parent`. Returns 1 when the
- * `index`-th entry is found (fills name), 0 if not in this subtree, -1 on OOM.
+ * `index`-th entry is found (fills name), 0 if not in this subtree, negative
+ * when it could not look everywhere (no page, a bad node).
  * Uses the live tree structure (not next_leaf chaining, which CoW leaves stale). */
-static int sfs_dir_walk(struct sfs_ctx *c, uint64_t blk, uint64_t parent,
-                        int index, int *count, char *name) {
+static int sfs_dir_walk_in(struct sfs_ctx *c, uint64_t blk, uint64_t parent,
+                           int index, int *count, char *name,
+                           uint64_t lo, uint64_t last, unsigned depth) {
     uint64_t np = pmm_alloc_page();
     if (!np)
-        return -1;
+        return -ENOMEM;
     struct sfs_node *n = (struct sfs_node *)(uintptr_t)np;
-    rd_block(c, blk, n);
+    int r = rd_node(c, blk, n, lo, last, depth);
+    if (r) { pmm_free_page(np); return r; }
 
     if (n->flags & SFS_NODE_LEAF) {
         for (int i = 0; i < n->nkeys; i++) {
@@ -1047,19 +1119,19 @@ static int sfs_dir_walk(struct sfs_ctx *c, uint64_t blk, uint64_t parent,
         return 0;
     }
 
-    uint64_t kids[SFS_INT_MAX + 1];
-    int nk = 0;
-    kids[nk++] = n->child0;
-    for (int i = 0; i < n->nkeys; i++)
-        kids[nk++] = n->u.intern[i].child;
-    pmm_free_page(np);                          /* free before descending */
-
-    for (int i = 0; i < nk; i++) {
-        int r = sfs_dir_walk(c, kids[i], parent, index, count, name);
-        if (r != 0)
-            return r;                           /* found (1) or error (-1) */
+    /* DDR-1246: the node keeps its page while the walk is below it. A copy of
+     * the child numbers took 2 KiB of the 16 KiB stack per level. */
+    for (int i = 0; r == 0 && i <= n->nkeys; i++) {
+        uint64_t l = lo, h = last;
+        uint64_t kid = child_of(n, i, &l, &h);
+        r = sfs_dir_walk_in(c, kid, parent, index, count, name, l, h, depth + 1);
     }
-    return 0;
+    pmm_free_page(np);
+    return r;                                   /* found (1), 0, or an error */
+}
+static int sfs_dir_walk(struct sfs_ctx *c, uint64_t parent, int index, int *count,
+                        char *name) {
+    return sfs_dir_walk_in(c, c->root_btree, parent, index, count, name, 0, ~0ull, 0);
 }
 
 /* DDR-738: resolve `path` to the directory inode it names (root when empty). */
@@ -1084,20 +1156,22 @@ static int sfs_readdir(void *ctx, const char *path, int index, char *name, uint3
     if (sfs_resolve_dir(c, path, &dir) != 0)
         return -1;
     int count = 0;
-    int r = sfs_dir_walk(c, c->root_btree, dir, index, &count, name);
+    int r = sfs_dir_walk(c, dir, index, &count, name);
     if (r != 1)
-        return -1;
+        return r < 0 ? r : -1;
     if (size) *size = 0;
     return 0;
 }
 
-/* Read the inode block for inode `ino` from B+ tree `root`; 0 on miss. */
+/* Read the inode block for inode `ino` from B+ tree `root`; 0 on miss, and
+ * when the disk could not read it (DDR-1246). */
 static uint64_t inode_block_of_root(struct sfs_ctx *c, uint64_t root, uint64_t ino,
                                     struct sfs_inode *in) {
     struct sfs_leaf_slot s;
     if (bt_search_root(c, root, SFS_KEY_INODE | ino, &s) != 0)
         return 0;
-    rd_block(c, s.v.ino.inode_block, in);
+    if (rd_block_chk(c, s.v.ino.inode_block, in) != 0)
+        return 0;
     return s.v.ino.inode_block;
 }
 static uint64_t inode_block_of(struct sfs_ctx *c, uint64_t ino, struct sfs_inode *in) {
@@ -1317,17 +1391,15 @@ static int sfs_space_ok(struct sfs_ctx *c, uint64_t data, uint64_t writes) {
     if (!np)
         return 0;
     struct sfs_node *n = (struct sfs_node *)(uintptr_t)np;
-    uint64_t blk = c->root_btree, d = 1;
-    for (;;) {
-        rd_block(c, blk, n);
-        if ((n->flags & SFS_NODE_LEAF) || d > 16)
-            break;
-        blk = n->child0;
+    uint64_t blk = c->root_btree, d = 1, lo = 0, last = ~0ull;
+    int bad;
+    while ((bad = rd_node(c, blk, n, lo, last, (unsigned)d - 1)) == 0 &&
+           n->flags == SFS_NODE_INTERNAL) {
+        blk = child_of(n, 0, &lo, &last);
         d++;
     }
-    int leaf = (n->flags & SFS_NODE_LEAF) != 0;
     pmm_free_page(np);
-    if (!leaf)
+    if (bad)
         return 0;
     uint64_t need = data + writes * (2 * (2 * d + 1) + 1 + 2);
     return c->total_blocks > c->next_free && c->total_blocks - c->next_free >= need;
@@ -1636,6 +1708,8 @@ static int sfs_inode_runs(struct sfs_ctx *c, uint64_t ino, uint64_t *rs, uint32_
  * never frees blocks a live record names. Returns the tombstones written. */
 static uint32_t sfs_xext_free(struct sfs_ctx *c, uint64_t ino, uint32_t nx) {
     uint32_t n = 0;
+    if (nx > SFS_MAX_XEXT)                      /* DDR-1246: a count from the disk */
+        nx = SFS_MAX_XEXT;
     for (uint32_t i = 0; i < nx; i++) {
         struct sfs_xext x;
         if (xext_get(c, c->root_btree, ino, 4 + i, &x) != 0)
@@ -1741,8 +1815,9 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
         return kind;
     if (kind) {
         char probe[256]; int cnt = 0;
-        if (sfs_dir_walk(c, c->root_btree, ino, 0, &cnt, probe) == 1)
-            return -1;                          /* not empty (ENOTEMPTY) */
+        int w = sfs_dir_walk(c, ino, 0, &cnt, probe);
+        if (w != 0)                             /* DDR-1246: a failed walk is not "empty" */
+            return w < 0 ? w : -1;              /* not empty (ENOTEMPTY) */
     }
 
     /* DDR-762-v2: reclaim the removed inode's blocks (data extents + inode block)
@@ -1911,8 +1986,9 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
             return dk;
         if (dk) {
             char probe[256]; int cnt = 0;
-            if (sfs_dir_walk(c, c->root_btree, dst_ino, 0, &cnt, probe) == 1)
-                return -1;               /* destination directory not empty */
+            int w = sfs_dir_walk(c, dst_ino, 0, &cnt, probe);
+            if (w != 0)                  /* DDR-1246: a failed walk is not "empty" */
+                return w < 0 ? w : -1;   /* destination directory not empty */
         } else {
             dst_file = 1;
             dextra = sfs_extra(c, dst_ino);
@@ -2134,6 +2210,7 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
     c->pending_run_count = 0;           /* DDR-1213 P2a */
     c->failed = 0;
     c->orphan_full_said = 0;            /* DDR-1213 P2c.1 */
+    c->bad_why = c->bad_said = 0;       /* DDR-1246 */
     c->saved_orphan_count = 0;
     orphans_copy(c->orphans, &c->orphan_count, sb->orphans, sb->orphan_count);
     /* An image from before P2 reads 0 here; the first save allocates it. A
@@ -3330,6 +3407,153 @@ __attribute__((minsize)) void sfs_selftest_trimfail(struct blk_device *bd) {
     kline_s(&k, " keep=");              kline_d(&k, (uint64_t)keep);
     kline_s(&k, " .\r\n");
     kline_emit(&k);
+}
+
+/* DDR-1246 self-test (destructive). bn_try: every way into the tree must refuse
+ * the root `blk`, for the reason `why`. The context is put back afterwards. */
+static int (*g_bn_read)(struct blk_device *, uint64_t, void *, uint32_t);
+static uint64_t g_bn_lba;
+static int bn_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t n) {
+    return lba == g_bn_lba ? -EIO : g_bn_read(bd, lba, buf, n);
+}
+
+static void bn_line(int arm, int ok, uint64_t got) {
+    kline k; kline_init(&k);
+    kline_s(&k, "[sfs] badnode N"); kline_d(&k, (uint64_t)arm);
+    kline_s(&k, " ok=");            kline_d(&k, (uint64_t)ok);
+    if (!ok) { kline_s(&k, " got="); kline_x(&k, got); }
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
+static __attribute__((minsize)) void bn_try(struct sfs_ctx *c, int arm, uint64_t blk, int why) {
+    uint64_t root = c->root_btree, next = c->next_free, got = 0;
+    struct sfs_leaf_slot s;
+    char name[256];
+    int cnt = 0;
+    c->root_btree = blk;
+    for (int i = 0; i < 4; i++) {
+        int r;
+        c->bad_why = 0;
+        memset(&s, 0, sizeof s);
+        s.key = 5;                              /* below every key of the tree */
+        if (i == 0)      r = bt_search(c, 5, &s);
+        else if (i == 1) r = bt_insert(c, &s);
+        else if (i == 2) r = sfs_dir_walk(c, SFS_ROOT_INODE, 9999, &cnt, name);
+        else             r = sfs_space_ok(c, 0, 0) ? 0 : -EIO;
+        c->root_btree = blk;                    /* an insert that went through */
+        c->next_free = next;
+        got |= (uint64_t)((r == -EIO ? 0x80 : 0) | c->bad_why) << (8 * i);
+    }
+    c->root_btree = root;
+    bn_line(arm, got == 0x01010101u * (0x80u | (unsigned)why), got);
+}
+
+static void bn_inner(struct sfs_node *n, uint64_t child0, uint64_t sep, uint64_t child) {
+    memset(n, 0, SFS_BLOCK_SIZE);
+    n->flags = SFS_NODE_INTERNAL;
+    n->nkeys = 1;
+    n->child0 = child0;
+    n->u.intern[0].sep = sep;
+    n->u.intern[0].child = child;
+}
+
+__attribute__((minsize)) void sfs_selftest_badnode(struct blk_device *bd) {
+    void *ctx;
+    uint64_t np = pmm_alloc_page(), ino;
+    struct sfs_node *n = (struct sfs_node *)(uintptr_t)np;
+    struct sfs_leaf_slot s;
+    struct vfs_file f;
+    char name[256];
+    int cnt = 0;
+    if (!np || sfs_format(bd) != 0 || sfs_mount(bd, &ctx) != 0) {
+        kputs("[sfs] badnode FAIL setup\r\n");
+        if (np) pmm_free_page(np);
+        return;
+    }
+    struct sfs_ctx *c = (struct sfs_ctx *)ctx;
+    uint64_t t = c->total_blocks - 1, root = c->root_btree;    /* t: never handed out here */
+
+    /* N1, N3, N6: leaves. Keys 10, 20, ... so that only one thing is wrong. */
+    memset(n, 0, SFS_BLOCK_SIZE);
+    n->flags = SFS_NODE_LEAF;
+    n->nkeys = SFS_LEAF_MAX + 1;
+    for (unsigned i = 0; i < SFS_LEAF_MAX; i++)
+        n->u.leaf[i].key = 10 * (i + 1);
+    wr_block(c, t, n);
+    bn_try(c, 1, t, BAD_COUNT);
+    n->nkeys = 3;
+    n->flags = 3;
+    wr_block(c, t, n);
+    bn_try(c, 3, t, BAD_FLAGS);
+    n->flags = SFS_NODE_LEAF;
+    n->u.leaf[1].key = 30;
+    n->u.leaf[2].key = 20;
+    wr_block(c, t, n);
+    bn_try(c, 6, t, BAD_ORDER);
+
+    /* N2, N4, N5, N9: inner nodes over the good root. */
+    bn_inner(n, root, ~0ull - 1000, root);
+    for (unsigned i = 0; i < SFS_INT_MAX; i++) {
+        n->u.intern[i].sep = ~0ull - 1000 + i;
+        n->u.intern[i].child = root;
+    }
+    n->nkeys = SFS_INT_MAX + 1;
+    wr_block(c, t, n);
+    bn_try(c, 2, t, BAD_COUNT);
+    bn_inner(n, t, ~0ull - 1000, root);         /* its own child */
+    wr_block(c, t, n);
+    bn_try(c, 4, t, BAD_RANGE);
+    bn_inner(n, c->total_blocks, ~0ull - 1000, root);
+    wr_block(c, t, n);
+    bn_try(c, 5, t, BAD_BLOCK);
+    for (unsigned i = 0; i < SFS_MAX_DEPTH; i++) {     /* right, but one level too deep */
+        bn_inner(n, i ? t - i + 1 : root, ~0ull - 1000 - (SFS_MAX_DEPTH - i) * 2, root);
+        wr_block(c, t - i, n);
+    }
+    bn_try(c, 9, t - (SFS_MAX_DEPTH - 1), BAD_DEPTH);
+
+    /* N7: two directories and 40 files; the first leaf cannot be read. */
+    int set = sfs_create(c, "D/X", &f) == 0 && sfs_create(c, "E/Y", &f) == 0;
+    for (int i = 0; set && i < 40; i++) {
+        char w[4] = { 'F', (char)('A' + i / 8), (char)('A' + i % 8), 0 };
+        set = sfs_create(c, w, &f) == 0;
+    }
+    uint64_t kd = (SFS_ROOT_INODE << 32) | sfs_name_hash32("D", 1);
+    uint64_t ke = (SFS_ROOT_INODE << 32) | sfs_name_hash32("E", 1);
+    set = set && rd_node(c, c->root_btree, n, 0, ~0ull, 0) == 0 && n->flags == SFS_NODE_INTERNAL;
+    if (set) {
+        g_bn_lba = n->child0 * SFS_SECTORS_PER_BLOCK;
+        g_bn_read = bd->read;
+        bd->read = bn_read;
+        /* the names themselves can be read: only the walk meets the bad leaf */
+        set = bt_search(c, kd, &s) == 0 && bt_search(c, ke, &s) == 0;
+        c->bad_why = 0;
+        int u = sfs_unlink(c, "D", 0), w = c->bad_why;
+        c->bad_why = 0;
+        int m = sfs_rename(c, "E", "D", 0), v = c->bad_why;
+        bd->read = g_bn_read;
+        set = set && u == -EIO && w == BAD_READ && m == -EIO && v == BAD_READ;
+        bn_line(7, set && sfs_open(c, "D/X", &f) == 0, (uint64_t)(uint8_t)-u << 8 | (uint8_t)-m);
+    } else {
+        bn_line(7, 0, 0xFFFF);
+    }
+
+    /* N8: the good tree still works, now and after a new mount. */
+    c->bad_why = 0;
+    set = sfs_do_create(c, SFS_ROOT_INODE, "G", 1, 0, &ino) == 0;
+    sfs_umount(c);
+    if (set && sfs_mount(bd, &ctx) == 0) {
+        c = (struct sfs_ctx *)ctx;
+        set = sfs_open(c, "G", &f) == 0 && sfs_open(c, "D/X", &f) == 0 &&
+              sfs_dir_walk(c, SFS_ROOT_INODE, 9999, &cnt, name) == 0 && cnt == 43 &&
+              c->bad_why == 0;
+        sfs_umount(c);
+    } else {
+        set = 0;
+    }
+    bn_line(8, set, (uint64_t)cnt);
+    pmm_free_page(np);
 }
 
 static const struct vfs_fs_ops sfs_ops = {

@@ -4699,8 +4699,8 @@ smoke-rng: $(IMG) fat-image sfs-image
 # "B+tree bug" was actually the 1 MiB per-thread write budget; see DDR-763).
 smoke-sfs-btree: $(IMG) fat-image sfs-image
 	TIMEOUT_S=90 \
-	EXTRA_SENTINEL="$$(printf '[sfs] btree churn OK')" \
-	FORBIDDEN_SENTINEL="btree churn FAIL" \
+	EXTRA_SENTINEL="$$(printf '[sfs] btree churn OK\n[sfs] badnode N1 ok=1 .\n[sfs] badnode N2 ok=1 .\n[sfs] badnode N3 ok=1 .\n[sfs] badnode N4 ok=1 .\n[sfs] badnode N5 ok=1 .\n[sfs] badnode N6 ok=1 .\n[sfs] badnode N7 ok=1 .\n[sfs] badnode N8 ok=1 .\n[sfs] badnode N9 ok=1 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'btree churn FAIL\n[sfs] badnode FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-824 / OPEN-10 reproduction surface. Same probe, -smp 4.

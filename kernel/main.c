@@ -4142,6 +4142,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 /* DDR-1219 §3.8: a failed discard's run is never reused. */
                 sfs_selftest_trimfail(sbd);
 
+                /* DDR-1246: damaged tree nodes are refused (destructive). */
+                sfs_selftest_badnode(sbd);
+
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
                  * CLEAN, remount, provision /etc/aether/config, and root a probe
