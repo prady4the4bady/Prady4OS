@@ -10437,6 +10437,6 @@ QEMU (TCG) only, not verified on real hardware.
 
 - **What:** one framebuffer covers up to four outputs that stand side by side, each at the size that the device reports. The device's message that an output was plugged in, resized or unplugged is read by interrupt. `SYS_DISPLAY` op 3 switches to the outputs as they are; op 2 says where each one stands. The framebuffer is made of counted pages, so a program that still maps an old one does no harm. The pointer goes from output to output.
 - **Gate:** `smoke-monitors` (shard 5), arms H1 to H10. Two VNC clients ask for other sizes; screenshots of both outputs are compared exactly.
-- **Mutants:** MN1 to MN10: not run yet.
+- **Mutants:** MN1 to MN10, each red locally: MN1 to MN4, MN7 to MN10 on the arm they are meant for, MN6 on H10 and H9, MN5 by a kernel panic at the first switch (DDR-1242, table of P3). MN2 was first red on H4 only, because the test picture repeated every 256 pixels; since `9593b0ab` it is red on H3.
 - **Size:** default `kernel.bin` 1686776 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. The desktop does not use it yet (P4).

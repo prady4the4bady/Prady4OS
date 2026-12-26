@@ -213,8 +213,8 @@ If step 1 fails, everything stays as it was and the caller gets `-ENOMEM` or `-E
 | MN2 | every output shows the desktop from its left edge | H3 |
 | MN3 | the second output is not set | H3 |
 | MN4 | an area is cut at the border | H4 |
-| MN5 | the old memory is freed at once, whoever maps it | H5 or H10 |
-| MN6 | the old memory is never freed | H10 |
+| MN5 | the old memory is freed at once, whoever maps it | a kernel panic after H1, at the first switch: `[pmm] DOUBLE FREE rejected`, then a #GP. Expected was H5 or H10 |
+| MN6 | the old memory is never freed | H10 (`r=-5 kept=2778`), and H9: the memory for its four switches is already gone |
 | MN7 | the pointer stays on the first output | H6 |
 | MN8 | the pointer goes below the edge | H6 |
 | MN9 | rectangles are checked against the largest size so far | H8 |
