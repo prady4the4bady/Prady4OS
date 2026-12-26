@@ -9770,7 +9770,10 @@ QEMU (TCG) only, not verified on real hardware.
   yet).
 - **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
   scratch disk, and boot says so.
-- New arm B4 in `smoke-dmount`; mutant DM3 takes the fix away.
+- **The same through the root (A2):** with a blank FAT disk, boot took the scratch
+  disk as the root. That is what B4's first version did, and its boot was red once
+  (`[sfs] btree churn FAIL`). The search for a root now leaves that disk out.
+- New arms B4 and B5 in `smoke-dmount`; mutants DM3 and DM4 take the two fixes away.
 - `argpar` (`smoke-execve-argv`): a chain that cannot be pinned to its CPU now
   counts as failed (CodeRabbit on #258).
 - QEMU (TCG) only, not verified on real hardware.
