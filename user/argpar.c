@@ -103,7 +103,8 @@ static void chains(int hold, struct result *r) {
     for (int i = 0; i < CHAINS; i++) {
         pid[i] = nsi(SYS_FORK, 0, 0, 0);
         if (pid[i] == 0) {
-            nsi(SYS_SCHED_CPU, 1, i, 0);
+            if (nsi(SYS_SCHED_CPU, 1, i, 0) != 0)   /* not on its own CPU: no race */
+                nsi(SYS_EXIT, 1, 0, 0);
             again(ROUNDS);
         }
     }

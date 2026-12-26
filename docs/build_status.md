@@ -9759,3 +9759,21 @@ QEMU (TCG) only, not verified on real hardware.
 - The corruption itself was not reproduced: the probe only watches.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-26 — DDR-1223 A1: the scratch disk is never `/persist`
+
+- **Defect:** on a second boot with the same disk image and no fourth disk, boot
+  mounted the scratch disk as `/persist`, and the self-tests then formatted it
+  under that mount. A background write through it could then damage the disk
+  or crash the kernel (mutant DM3 did in CI). The audit log (DDR-1221, not
+  merged yet) writes there all the time. Found by `smoke-battery` (not merged
+  yet).
+- **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
+  scratch disk, and boot says so.
+- **The same through the root (A2):** with a blank FAT disk, boot took the scratch
+  disk as the root. That is what B4's first version did, and its boot was red once
+  (`[sfs] btree churn FAIL`). The search for a root now leaves that disk out.
+- New arms B4 and B5 in `smoke-dmount`; mutants DM3 and DM4 take the two fixes away.
+- `argpar` (`smoke-execve-argv`): a chain that cannot be pinned to its CPU now
+  counts as failed (CodeRabbit on #258).
+- QEMU (TCG) only, not verified on real hardware.
