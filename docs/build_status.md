@@ -9771,3 +9771,17 @@ QEMU (TCG) only, not verified on real hardware.
 - The corruption itself was not reproduced: the probe only watches.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-26 — DDR-1253: the agents' action queue has a lock and gives entries back
+
+- **Two agents on two processors could take the same entry** of the queue, and
+  one of the two actions was lost. There was no lock around the table. Now there
+  is one around every function that uses it.
+- **An agent that ended without asking for its answers kept its entries for
+  good.** After 256 of them no agent on the machine could propose anything until
+  the next start. They are now marked when the agent ends, and a submit that
+  finds the table full takes one that is decided.
+- New gate `smoke-queue-race` (arms R, F, C; four processors), test program
+  `user/queuetest.c` in the pack.
+- Mutants QL1 to QL3: not run yet.
+- QEMU (TCG) only, not verified on real hardware.

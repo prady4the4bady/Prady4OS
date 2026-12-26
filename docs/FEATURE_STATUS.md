@@ -145,7 +145,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 
 | Feature | Status | Gate(s) | Use case |
 |---|---|---|---|
-| Action queue, policy, DAG, forced-pending types | gated | `smoke-aether-queue`, `smoke-actiondag`, `smoke-actiondel` | Agent proposes, operator approves |
+| Action queue, policy, DAG, forced-pending types | gated | `smoke-aether-queue`, `smoke-queue-race`, `smoke-actiondag`, `smoke-actiondel` | Agent proposes, operator approves |
 | All 8 Section 3C action types end to end | gated | `smoke-action*`, `smoke-coderewrite`, `smoke-runexp`, `smoke-sendipc` | Agent actions with audit |
 | Agent executes its approved write (reads it back) | gated | `smoke-aether` | Agent does the work it was approved for |
 | Audit chain, tamper detection, cursor drain | gated | `smoke-auditchain`, `smoke-auditchain-tamper`, `smoke-shell` (audit) | Tamper-evident record |

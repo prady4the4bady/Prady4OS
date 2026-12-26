@@ -3119,6 +3119,25 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (embedded); rollback probe spawned\r\n");
                     }
                 }
+                if (probe_enabled("queue")) {
+                    /* DDR-1253: four at once, then F, then C, each after the last. */
+                    static const char part[] = "0123FC";
+                    uint32_t pids[6] = { 0 };
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'Q', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        uint64_t until = g_ticks + 6000;
+                        for (int j = 0; j < i && i >= 4; j++)
+                            while (pids[j] && sched_find_pid(pids[j]) && g_ticks < until)
+                                yield();
+                        struct tcb *qt = probe_spawn_args("queuetest", "QUEUETEST", &ea);
+                        if (!qt)
+                            break;
+                        qt->is_agent = 1;
+                        pids[i] = qt->pid;
+                        sched_unblock(qt);
+                    }
+                }
                 if (probe_enabled("dns")) {
                     /* DDR-1141 sec.4/sec.6. Three images in SERIES. Phase 1 runs
                      * BEFORE 10.77.0.2:53 is on the allowlist, so its refused

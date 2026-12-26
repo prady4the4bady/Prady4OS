@@ -3988,6 +3988,8 @@ static void sched_exit_common(int status, int group) {
             aether_rb_replay(current_thread);
         surface_reap_pid(current_thread->tgid);   /* DDR-1181: owned per process */
         socket_reap_pid(current_thread->tgid);
+        if (current_thread->is_agent)
+            aether_owner_gone(current_thread->tgid);          /* DDR-1253 */
         agent_metrics_reap(current_thread->pid,
                            current_thread->run_ticks, current_thread->dispatches);
     }
