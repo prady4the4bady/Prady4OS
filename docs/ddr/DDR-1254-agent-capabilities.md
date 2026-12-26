@@ -60,17 +60,41 @@ The calls: `INPUT_POLL`, `KEY_POLL`, `MOUSE_POLL`, `INPUT_HELP`, `SURFACE_CMAP`,
 
 ## 3. P2: reading the state of the windows
 
-**3.1 The capability.** New right `CAP_UI_READ`, resource type `RES_DOMAIN`, minted by the kernel only, in the shape of DDR-1149: a flag in the thread (`is_uiread`, the door) and a handle that `cap_authorize` checks. Both are needed. `fork` does not hand on the flag.
+**3.1 The capability.** New right `CAP_UI_READ` (bit 28), resource type `RES_DOMAIN`, resource `DOMAIN_RES_UI`, minted by the kernel only, in the shape of DDR-1149: a flag in the thread (`is_uiread`, the door) and a handle that `cap_authorize` checks. Both are needed. `fork` hands on neither.
 
-**3.2 Who grants it.** The operator, in `/etc/aether/config`: `ui=read`. The daemon passes it to `SYS_SPAWN_TASK` as a new flag in the task's budget, and the kernel sets it before the agent runs. Only a sovereign process may make that call. An agent that starts an agent cannot pass it on.
+**3.2 Who grants it.** The operator, in `/etc/aether/config`: `ui=read`. The daemon then starts its agent with `SYS_SPAWN_TASK` and the new flag `TASK_FLAG_UI_READ` in the task's budget, and the kernel sets the capability before the agent runs. Only a sovereign process may make that call. An agent that starts an agent cannot pass it on. Any other value of `ui=` grants nothing.
 
-**3.3 The call.** `SYS_UI` (162), operation `UI_LIST` `(buffer, length)`: one record per visible window, back to front: number, generation, owner's process number in the caller's namespace (0 if not in it), place, size, order, whether it has the focus, title. No pixels, no keys, no content. A window has no more structure than that in V1: programs draw their own pixels, so an agent learns that a window is there and what it is called, not what stands in it.
+**3.3 The call.** `SYS_UI` (162), operation `UI_LIST` `(buffer, length)`: one record per window that is shown, back to front: number, generation, place, size, order, whether it has the focus, title. The result is how many windows there are; at most as many records as fit are written. No pixels, no keys, no content, and not whose window it is: P3 names a window by number and generation. A window has no more structure than that in V1: programs draw their own pixels, so an agent learns that a window is there and what it is called, not what stands in it.
 
-**3.4** Each list goes into the audit log (`AR_UI_READ`, with the number of windows), each refusal too (`AR_CAP_DENIED`, type `ACTION_UI_READ`).
+**3.4** Each list goes into the audit log (`AR_UI_READ`, 34, with the number of windows). A refusal is recorded as `AR_CAP_DENIED` with the number of the call, 162.
 
-**3.5** Access profiles apply on top: an agent in a profile without the class WINDOW is refused.
+**3.5** Access profiles apply on top: a profile without the class WINDOW is refused.
 
-Gate: new arms in `smoke-agent-ui`, with the desktop and its test windows. Table and mutants are added here with the code's design commit.
+**3.6 A use.** The agent of the base image gets the task `windows`: it waits until a window is there and prints the titles. C7.2's agents build on it.
+
+### Gate `smoke-agent-ui`
+
+One boot with the desktop, its test windows ALPHA (100,100) and BETA (140,140, with the focus), and an SFS root whose config says `task=windows` and `ui=read`. `user/agentui.c` runs in five roles, all user 0.
+
+| Arm | Shows | Expected |
+|---|---|---|
+| L | the agent with flag and handle: both windows, with place, size, generation and focus | `alpha=1 beta=1 focus=1` |
+| S | a buffer for one record: the full number comes back, the second record is untouched; operation 9; a bad pointer | `all=1 kept=1 op=-22 ptr=-14` |
+| R | refused: flag without handle, handle without flag, a normal root process, the child of the agent of L | four times `r=-1` |
+| E | from the config file to the agent: the base agent prints its list | `PRADYOS_AGENT_WINDOWS ok n=` |
+| A | the audit log has a list with at least two windows, and at least four refusals of call 162 | `read=1 refused=1` |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| UR1 | the flag is not asked for | R, handle without flag |
+| UR2 | the handle is not asked for | R, flag without handle |
+| UR3 | neither is | R, root |
+| UR4 | `fork` hands on both | R, child |
+| UR5 | the kernel does not grant at spawn | E |
+| UR6 | the focus is not filled in | L |
+| UR7 | nothing is recorded | A |
+
+**Not gated:** the access profile, the order of the records (the same code as `SYS_SURFACE_POLL`, which the desktop uses), and that a title can contain something private.
 
 ## 4. P3: typing into a window
 
