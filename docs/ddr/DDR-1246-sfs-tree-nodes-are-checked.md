@@ -122,9 +122,10 @@ Four local boots of the same mutant, with added print-outs (kernels not pushed).
 crashed, and none met a bad count. What they show:
 
 - The kernel prints the device of every SFS mount. `/persist` stays mounted on the scratch disk
-  while the self-tests format and mount that same device more than 30 times.
-- Kernel memory still holds changed file pages of the old mount. In the third boot (tick 704,
-  during the overflow extent test) they were written out through it. It started from its old
+  while the self-tests format that same device again and again (more than 30 mounts of it in
+  one boot).
+- Kernel memory still holds changed file pages of the old mount. In the third and the fourth
+  boot (ticks 693 and 704, during the self-tests) they were written out through it. It started from its old
   root, block 18 of a disk that had been formatted many times since. That is the call path of the
   CI panic, and nothing in the added code caused this write.
 - The two mounts then hand out the same free blocks, each from its own list.
