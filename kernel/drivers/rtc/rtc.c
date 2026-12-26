@@ -99,3 +99,57 @@ uint32_t rtc_fat_datetime(void) {
     uint16_t time = (uint16_t)((t.hour << 11) | (t.minute << 5) | (t.second / 2));
     return ((uint32_t)date << 16) | time;
 }
+
+/* ---- DDR-1243: the alarm -------------------------------------------------- */
+#define REG_B     0x0B
+#define REG_C     0x0C
+#define B_ALARM   0x20
+#define C_ALARM   0x20
+
+static uint32_t g_alarm_from, g_alarm_in;   /* second of the day; seconds from it */
+
+static void cmos_write(uint8_t reg, uint8_t v) {
+    outb(CMOS_INDEX, reg);
+    outb(CMOS_DATA, v);
+}
+
+static uint32_t day_second(void) {
+    struct rtc_time t;
+    rtc_now(&t);
+    return t.hour * 3600u + t.minute * 60u + t.second;
+}
+
+void rtc_alarm_set(uint32_t seconds) {
+    g_alarm_from = day_second();
+    g_alarm_in = seconds + 1;               /* the present second has begun already */
+    uint32_t at = (g_alarm_from + g_alarm_in) % 86400u;
+    uint8_t v[3] = { (uint8_t)(at % 60), (uint8_t)(at / 60 % 60), (uint8_t)(at / 3600) };
+    uint64_t fl = spin_lock_irqsave(&g_rtc_lock);
+    uint8_t b = cmos_read(REG_B), pm = 0;
+    if (!(b & 0x02)) {                      /* 12-hour */
+        pm = v[2] >= 12 ? 0x80 : 0;
+        v[2] = (uint8_t)(v[2] % 12 ? v[2] % 12 : 12);
+    }
+    for (int i = 0; i < 3; i++) {
+        if (!(b & 0x04))
+            v[i] = (uint8_t)(v[i] / 10 * 16 + v[i] % 10);
+        cmos_write((uint8_t)(1 + 2 * i), (uint8_t)(v[i] | (i == 2 ? pm : 0)));
+    }
+    (void)cmos_read(REG_C);                 /* forget an old one */
+    cmos_write(REG_B, b | B_ALARM);
+    spin_unlock_irqrestore(&g_rtc_lock, fl);
+}
+
+int rtc_alarm_past(void) {
+    uint64_t fl = spin_lock_irqsave(&g_rtc_lock);
+    int rang = cmos_read(REG_C) & C_ALARM;
+    spin_unlock_irqrestore(&g_rtc_lock, fl);
+    return rang || (day_second() + 86400u - g_alarm_from) % 86400u >= g_alarm_in;
+}
+
+void rtc_alarm_off(void) {
+    uint64_t fl = spin_lock_irqsave(&g_rtc_lock);
+    cmos_write(REG_B, cmos_read(REG_B) & (uint8_t)~B_ALARM);
+    (void)cmos_read(REG_C);
+    spin_unlock_irqrestore(&g_rtc_lock, fl);
+}

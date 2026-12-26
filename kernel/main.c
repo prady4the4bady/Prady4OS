@@ -2452,7 +2452,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * the 3-surface set and smoke-winops' SURFACE_GONE never fired. The
                  * desktop-first order is also the natural one. */
                 if (!probe_enabled("display") && !probe_enabled("pointer") &&
-                    !probe_enabled("monitors"))         /* they draw alone (DDR-1242) */
+                    !probe_enabled("monitors") && !probe_enabled("suspend"))   /* they draw alone */
                     user_boot_from_sfs(cap, smnt, "COMPOSIT.ELF",
                                        compositor_elf, compositor_elf_end,
                                        1 /* CAP_SOVEREIGN before first run */);
@@ -3852,6 +3852,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] display probe FAILED to load\r\n");
                     else
                         sched_unblock(dt);
+                }
+                /* DDR-1243: C4.5, gate smoke-suspend. */
+                if (probe_enabled("suspend")) {
+                    struct tcb *pt = probe_spawn("suspendtest", "SUSPTEST");
+                    if (!pt) {
+                        kputs("[user] suspend probe FAILED to load\r\n");
+                    } else {
+                        pt->is_sovereign = 1;             /* authority BEFORE the first run */
+                        sched_unblock(pt);
+                    }
                 }
                 /* DDR-1225 P6a: C3.2, gate smoke-mac. One program on the SFS
                  * disk, three times in turn: sovereign, to load the policy and
@@ -5569,7 +5579,8 @@ __attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
     pstate_init();
     kputs(acpi_s3_available() ? "[acpi] S3 available\r\n"
                               : "[acpi] S3 not advertised\r\n");
-    acpi_suspend_s3();   /* refuses: discovery ships, entry does not */
+    kputs(acpi_s3_ready() ? "[acpi] S3 ready: FACS and PM1 events found\r\n"
+                          : "[acpi] S3 not usable\r\n");      /* DDR-1243 */
     /* DDR-714 stage A: LAPIC up + APIC timer takes the 100 Hz tick (PIT is then
      * masked). Device IRQs stay on the 8259. Needs ACPI (MADT) + a live PIT for
      * calibration, both true here; falls back to the PIT if no MADT. */

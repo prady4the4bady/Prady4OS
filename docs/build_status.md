@@ -10449,3 +10449,13 @@ QEMU (TCG) only, not verified on real hardware.
 - **Limits:** a window has at most 1024 by 1024 pixels, so a maximized one does not fill a wider output. Not gated: a switch that fails, Manual's bars on two outputs, a window across two outputs.
 - **Mutants:** DM1 to DM8: not run yet.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1243 P1: suspend to RAM
+
+- **What:** the machine sleeps (ACPI S3) and comes back with every program, file, connection and window as it was. `SYS_POWER` (159) sleeps, with an alarm if wanted, and tells what woke the machine; the desktop sleeps on the key `z`. All other threads stand still, the devices finish and are reset, the CPUs save their registers. After the wake: chipset, PCI, interrupt controllers, clock, the other CPUs, then each device.
+- **Which machines:** virtio disk, network, display, pointer and random source. With an NVMe disk, USB controller, HD Audio, AHCI or e1000e the call returns `-ENODEV` and names the driver (P2).
+- **Also fixed:** `acpi.c` read the address of the second PM1 control port from the wrong place in the FADT (66 instead of 68).
+- **Gate:** `smoke-suspend` (shard 5), arms S1 to S12, with four CPUs. `tools/ci/suspcheck.py` counts QEMU's own suspend events and compares the picture before and after. `smoke` now wants the line `[acpi] S3 ready: FACS and PM1 events found` where it wanted `S3 refused: no resume path`, because that is no longer true.
+- **Mutants:** PW1 to PW13: not run yet.
+- **Size:** default `kernel.bin` 1707352 B, 0 warnings.
+- **Labels:** gated in QEMU (TCG) only, not verified on real hardware. Only the Q35 chipset's registers are restored by the kernel; `_PTS` and `_WAK` are not run.

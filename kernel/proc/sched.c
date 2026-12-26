@@ -1092,6 +1092,24 @@ static struct tcb *rq_pop(int cpu) {
     return t;
 }
 
+/* DDR-1243: while this is set, each CPU runs its idle thread only, and the boot
+ * CPU also this one, which is pinned to it. All others stay where they are, in a
+ * queue or blocked. */
+static struct tcb *g_sched_only;
+
+static struct tcb *held_pick(int cpu, struct tcb *only) {
+    struct rq *q = &g_rq[cpu];
+    uint64_t fl = spin_lock_irqsave(&q->lock);
+    struct tcb *t = rq_unlink(q, only);
+    if (t) {
+        t->dbg_picks++;
+        t->vt_in  = sched_rdtsc();
+        t->vt_cpu = (uint32_t)cpu;
+    }
+    spin_unlock_irqrestore(&q->lock, fl);
+    return t;
+}
+
 /* rq-2 D2: run in the RESUMED thread's context, right after context_switch.
  * `this_cpu()->prev` names the thread the CPU we are NOW on just switched away
  * from — its stack is saved, so publish it off-CPU with a RELEASE store. This
@@ -1241,6 +1259,8 @@ static int rq_has_ready(void) {
     struct percpu *pc = this_cpu();
     int self = pc ? (int)pc->cpu_idx : 0;
     int iso = self < PERCPU_MAX && g_iso[self];
+    if (__atomic_load_n(&g_sched_only, __ATOMIC_ACQUIRE))
+        return 0;                      /* DDR-1243: nothing an idle CPU may take */
     for (int c = 0; c < PERCPU_MAX; c++) {
         if (!g_rq[c].head || (iso && c != self))
             continue;                  /* DDR-1188 A7 T6: an isolated CPU takes nothing */
@@ -1672,6 +1692,49 @@ int sched_iso_set(int cpu, int on) {
             rq_push(bsp, got);         /* rq_unlink cleared rq_on */
     }
     return 0;
+}
+
+/* ---- DDR-1243: everything but one thread stands still --------------------- */
+
+/* Move to the boot CPU; *was is the old pin, for sched_unpin_to. */
+int sched_to_boot_cpu(int32_t *was) {
+    if (current_thread->sched_policy == SCHED_DEADLINE)
+        return -EBUSY;                 /* DDR-1188 A5 D2: its share is per CPU */
+    *was = current_thread->pin_cpu;
+    current_thread->pin_cpu = sched_bsp_idx();
+    yield();
+    return 0;
+}
+
+void sched_unpin_to(int32_t was) { current_thread->pin_cpu = was; }
+
+void sched_hold(int on) {
+    __atomic_store_n(&g_sched_only, on ? current_thread : 0, __ATOMIC_SEQ_CST);
+    smp_resched_all();
+}
+
+int sched_held(void) {
+    for (int c = 0; c < PERCPU_MAX; c++) {
+        struct percpu *p = percpu_get((unsigned)c);
+        if (p && p->present && !p->is_bsp &&
+            __atomic_load_n(&p->current, __ATOMIC_ACQUIRE) != g_idle[c])
+            return 0;
+    }
+    return 1;
+}
+
+void sched_fpu_over_suspend(int back) {
+    struct tcb *t = current_thread;
+    if (back)
+        fpu_restore(t->fpu_state);
+    else
+        fpu_save(t->fpu_state);
+}
+
+/* The TSC jumped: what runs on this CPU is charged from now on. */
+void sched_slice_restart(void) {
+    current_thread->vt_in = sched_rdtsc();
+    rg_cpu_start(current_thread, this_cpu());
 }
 
 void sched_ap_enter(void) {
@@ -2775,8 +2838,13 @@ static void schedule_locked(uint64_t fl) {
      * after we re-enqueue it below still serializes its own switch behind this
      * lock's handoff release, by which time context_switch has saved prev->rsp
      * (the exit-stack-race argument, applied to preemption). */
-    struct tcb *next = rq_pop(cpu);
-    if (!next)
+    struct tcb *only = __atomic_load_n(&g_sched_only, __ATOMIC_ACQUIRE);
+    if (only && prev == only && prev->state == THREAD_RUNNING) {
+        local_irq_restore(fl);         /* DDR-1243: nobody to share the CPU with */
+        return;
+    }
+    struct tcb *next = only ? held_pick(cpu, only) : rq_pop(cpu);
+    if (!next && !only)
         next = rq_steal(cpu);
     if (!next) {
         /* Empty queues. The own idle is never enqueued but IS a real context

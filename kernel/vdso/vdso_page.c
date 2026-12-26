@@ -50,6 +50,14 @@ static int64_t days_from_civil(int64_t y, unsigned m, unsigned d) {
     return era * 146097 + (int64_t)doe - 719468;
 }
 
+/* The clock chip's time, in seconds since 1970. */
+static int64_t rtc_epoch(void) {
+    struct rtc_time rt;
+    rtc_now(&rt);
+    return days_from_civil(rt.year, rt.month, rt.day) * 86400
+         + rt.hour * 3600 + rt.minute * 60 + rt.second;
+}
+
 void vdso_time_init(uint64_t tsc_hz) {
     if (!vdso_data || !tsc_hz)
         return;
@@ -64,10 +72,7 @@ void vdso_time_init(uint64_t tsc_hz) {
     }
     if (mult > 0xFFFFFFFFull)
         return;                         /* TSC below 1 Hz: leave the PIT fallback */
-    struct rtc_time rt;
-    rtc_now(&rt);
-    int64_t days = days_from_civil(rt.year, rt.month, rt.day);
-    int64_t sec = days * 86400 + rt.hour * 3600 + rt.minute * 60 + rt.second;
+    int64_t sec = rtc_epoch();
     uint64_t mono0 = vdso_data->wall_time_ns;   /* continue from the PIT clock */
 
     vdso_data->seq++;                   /* odd: update in progress */
@@ -95,6 +100,31 @@ void vdso_time_update(void) {
     vdso_data->tsc_base = now;
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     vdso_data->seq++;
+}
+
+/* DDR-1243: the TSC may start again at 0 in a suspend, or go on. */
+static uint64_t g_stop_mono;
+static int64_t  g_stop_rtc;
+
+void vdso_time_stop(void) {
+    g_stop_rtc = rtc_epoch();
+    g_stop_mono = ktime_mono_ns();
+}
+
+uint32_t vdso_time_restart(void) {
+    int64_t slept = rtc_epoch() - g_stop_rtc;
+    if (slept < 0)
+        slept = 0;
+    if (!vdso_data || !vdso_data->mult)
+        return (uint32_t)slept;
+    vdso_data->seq++;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    vdso_data->tsc_base = vt_rdtsc();
+    vdso_data->ns_base = g_stop_mono;
+    vdso_data->realtime_base = vdso_data->realtime_base + (uint64_t)slept * 1000000000ull;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    vdso_data->seq++;
+    return (uint32_t)slept;
 }
 
 uint64_t ktime_mono_ns(void) {

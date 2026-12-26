@@ -50,5 +50,9 @@ void vdso_map_user(uint64_t cr3);          /* map it read-only into a user AS   
  * vdso_time_update runs from the PIT tick on the BSP (single writer). */
 void     vdso_time_init(uint64_t tsc_hz);
 void     vdso_time_update(void);
+/* DDR-1243: around a suspend, interrupts off, one CPU. CLOCK_MONOTONIC goes on
+ * where it was, CLOCK_REALTIME moves by what the clock chip says: the result. */
+void     vdso_time_stop(void);
+uint32_t vdso_time_restart(void);
 uint64_t ktime_mono_ns(void);              /* CLOCK_MONOTONIC */
 uint64_t ktime_real_ns(void);              /* CLOCK_REALTIME  */

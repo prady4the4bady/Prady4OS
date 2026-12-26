@@ -9,6 +9,8 @@
 #include "virtio_input.h"
 #include "virtio.h"
 #include "virtio_pci.h"
+#include "power.h"
+#include "errno.h"
 #include "pmm.h"
 #include "console.h"
 #include "irq.h"             /* irq_register / pic_unmask / msix_register */
@@ -114,6 +116,37 @@ static void input_irq(void) {                  /* INTx: shared line — ack-gate
     input_complete();
 }
 
+/* Give all event buffers to the device. */
+static void input_arm(void) {
+    for (int i = 0; i < VI_NBUF; i++) {
+        struct virtq_buf eb = { g_pool + (uint64_t)i * sizeof(struct virtio_input_event),
+                                sizeof(struct virtio_input_event), 1 };
+        int h = virtq_add(&g_vq, &eb, 1);
+        if (h >= 0)
+            virtq_publish(&g_vq, h);
+    }
+}
+
+/* DDR-1243 */
+static int input_idle(void) {
+    return 1;                             /* an event is not work under way */
+}
+
+static void input_stop(void) {
+    virtio_pci_stop(&g_dev);
+}
+
+static int input_start(void) {
+    struct virtq *const q[] = { &g_vq };
+    if (virtio_pci_restart(&g_dev, q, 1) != 0)
+        return -EIO;
+    g_held = 0;                           /* the release would not be reported */
+    input_arm();
+    virtio_pci_driver_ok(&g_dev);
+    virtio_pci_notify(&g_dev, &g_vq, 0);
+    return 0;
+}
+
 void virtio_input_init(uint8_t bus, uint8_t dev, uint8_t func) {
     if (g_up)
         return;                           /* one pointer is enough (ignore extras) */
@@ -132,13 +165,7 @@ void virtio_input_init(uint8_t bus, uint8_t dev, uint8_t func) {
     g_pool = pmm_alloc_page();
     if (!g_pool) { kputs("virtio-input: no buffer pool\r\n"); return; }
 
-    for (int i = 0; i < VI_NBUF; i++) {   /* arm the eventq with writable buffers */
-        struct virtq_buf eb = { g_pool + (uint64_t)i * sizeof(struct virtio_input_event),
-                                sizeof(struct virtio_input_event), 1 };
-        int h = virtq_add(&g_vq, &eb, 1);
-        if (h >= 0)
-            virtq_publish(&g_vq, h);
-    }
+    input_arm();
     /* DDR-714C2: vector 55, event queue only (queue 0); INTx fallback. */
     int msix = (virtio_pci_msix_setup(&g_dev, 55, lapic_id(), 1) == 0);
     if (msix) {
@@ -151,6 +178,8 @@ void virtio_input_init(uint8_t bus, uint8_t dev, uint8_t func) {
     virtio_pci_notify(&g_dev, &g_vq, 0);
     g_up = 1;
     pointer_start();
+    static const struct power_driver pw = { "virtio-input", input_idle, input_stop, input_start };
+    power_register(&pw);
     kputs(msix ? "[input] virtio pointer up (eventq armed) msix vec=55\r\n"
                : "[input] virtio pointer up (eventq armed)\r\n");
 }

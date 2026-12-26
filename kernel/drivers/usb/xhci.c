@@ -10,6 +10,7 @@
  *   take_events  the interrupt, or the clock tick: always on the boot CPU
  */
 #include "xhci.h"
+#include "power.h"
 #include "usb_desc.h"
 #include "usb_disk.h"
 #include "usb_hub.h"
@@ -1340,4 +1341,5 @@ void xhci_init(uint8_t bus, uint8_t dev, uint8_t func) {
     if (wait_reg(op, OP_USBSTS, USBSTS_HCH, 0) < 0) { kputs("[xhci] FAIL run\r\n"); return; }
     kputs("[xhci] running\r\n");
     X.up = 1;
+    power_register(&(const struct power_driver){ .name = "xhci" });   /* DDR-1243 P2 */
 }

@@ -13,6 +13,8 @@
 #include "netbuf.h"
 #include "virtio.h"
 #include "virtio_pci.h"
+#include "power.h"
+#include "errno.h"
 #include "console.h"
 #include "irq.h"
 #include "string.h"
@@ -134,9 +136,7 @@ int  virtio_net_up(void) { return g_up; }
 /* DDR-1239 A1, probe only: has the device given back all that was published, and
  * has the interrupt handler taken it back? */
 int virtio_net_tx_idle(void) {
-    virtio_mb();                               /* look at memory again, not at an old copy */
-    uint16_t want = g_tx.avail->idx;
-    return g_tx.used->idx == want && g_tx.last_used == want;
+    return virtq_idle(&g_tx);
 }
 
 /* DDR-1239 A1, probe only, while nothing is under way: every descriptor of the
@@ -156,14 +156,18 @@ int virtio_net_tx_check(void) {
     return 1;
 }
 
+/* Give the receive buffers to the device. They stay its own, also over a suspend. */
 static void net_arm_rx(void) {
+    static uint64_t bufs[VNET_RX_BUFS];
     for (int i = 0; i < VNET_RX_BUFS; i++) {
-        uint64_t b = netbuf_alloc();
+        uint64_t b = bufs[i] ? bufs[i] : netbuf_alloc();
         if (!b)
             break;
+        bufs[i] = b;
         struct virtq_buf rb = { b, NETBUF_SIZE, 1 };   /* device writes incoming frames */
         int h = virtq_add(&g_rx, &rb, 1);
-        if (h < 0) { netbuf_free(b); break; }
+        if (h < 0)
+            break;
         virtq_publish(&g_rx, h);
     }
 }
@@ -193,6 +197,23 @@ static int net_tx_test(void) {
     for (volatile uint32_t s = 0; s < VNET_TX_SPIN && !g_tx_done; s++)
         ;
     return g_tx_done ? 0 : -1;
+}
+
+/* DDR-1243. A frame that arrives meanwhile is lost, as on a wire. */
+static void net_stop(void) {
+    g_up = 0;                                       /* nobody sends */
+    virtio_pci_stop(&g_dev);
+}
+
+static int net_start(void) {
+    struct virtq *const q[] = { &g_rx, &g_tx };
+    if (virtio_pci_restart(&g_dev, q, 2) != 0)
+        return -EIO;
+    net_arm_rx();
+    virtio_pci_driver_ok(&g_dev);
+    virtio_pci_notify(&g_dev, &g_rx, 0);
+    g_up = 1;
+    return 0;
 }
 
 void virtio_net_init(uint8_t bus, uint8_t dev, uint8_t func) {
@@ -230,6 +251,8 @@ void virtio_net_init(uint8_t bus, uint8_t dev, uint8_t func) {
     virtio_pci_driver_ok(&g_dev);
     virtio_pci_notify(&g_dev, &g_rx, 0);            /* advertise RX availability */
     g_up = 1;
+    static const struct power_driver pw = { "virtio-net", virtio_net_tx_idle, net_stop, net_start };
+    power_register(&pw);
 
     { kline k; kline_init(&k);                       /* DDR-1055 */
       kline_s(&k, "[net] virtio-net up MAC=");

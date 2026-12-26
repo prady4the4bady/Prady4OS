@@ -4,6 +4,7 @@
 #include "vmm.h"
 #include "pmm.h"          /* PAGE_SIZE */
 #include "console.h"
+#include "io.h"
 
 /* MCFG: ACPI table, header + reserved(8) + N allocation entries. */
 struct mcfg_alloc {
@@ -171,4 +172,56 @@ void pcie_msix_program(uint8_t bus, uint8_t dev, uint8_t func, uint8_t cap,
 void pcie_intx_disable(uint8_t bus, uint8_t dev, uint8_t func) {
     uint32_t cmd = pcie_read32(bus, dev, func, 0x04);
     pcie_write32(bus, dev, func, 0x04, cmd | (1u << 10));
+}
+
+/* ---- DDR-1243: configuration over a suspend ------------------------------ */
+/* The identification, the command register, and everything from the cache line
+ * size to the end of the header: base addresses, or a bridge's buses and windows. */
+static uint32_t g_saved[PCIE_REG_MAX][16];
+
+/* What only the firmware can place, and SeaBIOS does not place again after a wake:
+ * the ECAM window, the ports of ACPI, the interrupt lines. Q35 (QEMU) alone is
+ * known here. The old ports work without the window. */
+static struct { uint32_t id; uint8_t dev, reg; uint32_t val; } g_chipset[] = {
+    { 0x29C08086, 0, 0x64, 0 }, { 0x29C08086, 0, 0x60, 0 },     /* ECAM; the switch last */
+    { 0x29188086, 31, 0x40, 0 }, { 0x29188086, 31, 0x44, 0 },   /* PMBASE, ACPI_CNTL */
+    { 0x29188086, 31, 0x60, 0 }, { 0x29188086, 31, 0x68, 0 },   /* PIRQA to PIRQH */
+    { 0x29188086, 31, 0xF0, 0 },                                /* RCBA */
+};
+#define CHIPSET (sizeof g_chipset / sizeof g_chipset[0])
+
+static void port_select(uint8_t dev, uint8_t reg) {
+    outl(0xCF8, 0x80000000u | (uint32_t)dev << 11 | reg);
+}
+
+void pcie_save(void) {
+    for (unsigned i = 0; i < g_count; i++)
+        for (uint16_t r = 0; r < 16; r++)
+            g_saved[i][r] = pcie_read32(g_devs[i].bus, g_devs[i].dev, g_devs[i].func,
+                                        (uint16_t)(r * 4));
+    for (unsigned k = 0; k < CHIPSET; k++)
+        if (g_count)
+            g_chipset[k].val = pcie_read32(0, g_chipset[k].dev, 0, g_chipset[k].reg);
+}
+
+int pcie_restore(void) {
+    if (!g_count)
+        return 0;
+    for (unsigned k = 0; k < CHIPSET; k++) {
+        port_select(g_chipset[k].dev, 0);
+        if (inl(0xCFC) == g_chipset[k].id) {
+            port_select(g_chipset[k].dev, g_chipset[k].reg);
+            outl(0xCFC, g_chipset[k].val);
+        }
+    }
+    const struct pcie_device *d = g_devs;
+    if (pcie_read32(d->bus, d->dev, d->func, 0) != g_saved[0][0])
+        return -1;
+    for (unsigned i = 0; i < g_count; i++, d++) {
+        for (uint16_t r = 3; r < 16; r++)
+            pcie_write32(d->bus, d->dev, d->func, (uint16_t)(r * 4), g_saved[i][r]);
+        /* Last: it lets the device answer. The status half is written as 0. */
+        pcie_write32(d->bus, d->dev, d->func, 4, g_saved[i][1] & 0xFFFFu);
+    }
+    return 0;
 }

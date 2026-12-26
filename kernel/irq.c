@@ -62,3 +62,23 @@ void pit_init(uint32_t hz) {
     outb(PIT_CH0, (uint8_t)(divisor & 0xFF));
     outb(PIT_CH0, (uint8_t)((divisor >> 8) & 0xFF));
 }
+
+/* DDR-1243: the masks and the trigger modes over a suspend. */
+#define ELCR1 0x4D0
+#define ELCR2 0x4D1
+static uint8_t g_pic[4];
+
+void pic_save(void) {
+    g_pic[0] = inb(PIC1_DATA);
+    g_pic[1] = inb(PIC2_DATA);
+    g_pic[2] = inb(ELCR1);
+    g_pic[3] = inb(ELCR2);
+}
+
+void pic_restore(void) {
+    pic_remap();
+    outb(ELCR1, g_pic[2]);
+    outb(ELCR2, g_pic[3]);
+    outb(PIC1_DATA, g_pic[0]);
+    outb(PIC2_DATA, g_pic[1]);
+}

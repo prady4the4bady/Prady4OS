@@ -13,6 +13,7 @@
  * identity-mapped (phys == pointer), so a page's address is its DMA address too.
  */
 #include "nvme.h"
+#include "power.h"
 #include "../fwcfg/fwcfg.h"   /* testdisks(): DDR-1224 */
 #include "pcie.h"
 #include "vmm.h"
@@ -770,6 +771,7 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
     n->bd.flush = nvme_bd_flush;
     n->bd.drv = n;
     blk_register(&n->bd);
+    power_register(&(const struct power_driver){ .name = "nvme" });   /* DDR-1243 P2 */
     kputs("[nvme] registered nvme0 (");
     kputdec(n->nsze);
     kputs(" sectors)\r\n");

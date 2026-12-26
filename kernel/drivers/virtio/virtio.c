@@ -12,22 +12,31 @@ int virtq_alloc(struct virtq *vq, uint16_t size) {
     uint64_t u = pmm_alloc_page();
     if (!d || !a || !u)
         return -1;
-    memset((void *)(uintptr_t)d, 0, PAGE_SIZE);
-    memset((void *)(uintptr_t)a, 0, PAGE_SIZE);
-    memset((void *)(uintptr_t)u, 0, PAGE_SIZE);
-
     vq->desc  = (struct virtq_desc *)(uintptr_t)d;
     vq->avail = (struct virtq_avail *)(uintptr_t)a;
     vq->used  = (struct virtq_used *)(uintptr_t)u;
     vq->size  = size;
+    virtq_reset(vq);
+    return 0;
+}
+
+void virtq_reset(struct virtq *vq) {
+    memset(vq->desc, 0, PAGE_SIZE);
+    memset(vq->avail, 0, PAGE_SIZE);
+    memset(vq->used, 0, PAGE_SIZE);
     vq->last_used = 0;
     vq->notify_off = 0;
 
-    for (uint16_t i = 0; i < size; i++)
+    for (uint16_t i = 0; i < vq->size; i++)
         vq->desc[i].next = i + 1;
     vq->free_head = 0;
-    vq->num_free = size;
-    return 0;
+    vq->num_free = vq->size;
+}
+
+int virtq_idle(const struct virtq *vq) {
+    virtio_mb();                          /* look at memory again, not at an old copy */
+    uint16_t want = vq->avail->idx;
+    return vq->used->idx == want && vq->last_used == want;
 }
 
 int virtq_add(struct virtq *vq, const struct virtq_buf *bufs, int n) {

@@ -11,6 +11,7 @@
 #include "blk.h"
 #include "virtio.h"
 #include "virtio_pci.h"
+#include "power.h"
 #include "console.h"
 #include "pmm.h"
 #include "sched.h"
@@ -940,6 +941,35 @@ void vblk_iosched_selftest(void) {
     kline_emit(&k);
 }
 
+/* DDR-1243. A request that the device has answered but whose thread has not run
+ * yet does not count: its slot and bounce stay as they are. One that timed out
+ * and never came back does, and then the machine does not sleep. */
+static int vblk_idle(void) {
+    int idle = 1;
+    for (unsigned i = 0; i < g_ninst; i++) {
+        struct vblk *v = &g_inst[i];
+        uint64_t fl = spin_lock_irqsave(&v->compl_lock);
+        idle &= virtq_idle(&v->vq);
+        spin_unlock_irqrestore(&v->compl_lock, fl);
+    }
+    return idle;
+}
+
+static void vblk_stop(void) {
+    for (unsigned i = 0; i < g_ninst; i++)
+        virtio_pci_stop(&g_inst[i].dev);
+}
+
+static int vblk_start(void) {
+    for (unsigned i = 0; i < g_ninst; i++) {
+        struct virtq *const q[] = { &g_inst[i].vq };
+        if (virtio_pci_restart(&g_inst[i].dev, q, 1) != 0)
+            return -EIO;
+        virtio_pci_driver_ok(&g_inst[i].dev);
+    }
+    return 0;
+}
+
 void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
     if (g_ninst >= VBLK_MAX)
         return;
@@ -1042,7 +1072,9 @@ void virtio_blk_init(uint8_t bus, uint8_t dev, uint8_t func) {
     v->bd.discard = vblk_discard;
     v->bd.drv = v;
     blk_register(&v->bd);
-    g_ninst++;
+    static const struct power_driver pw = { "virtio-blk", vblk_idle, vblk_stop, vblk_start };
+    if (g_ninst++ == 0)
+        power_register(&pw);
 
     kputs("virtio-blk: blk");
     kputdec(g_ninst - 1);

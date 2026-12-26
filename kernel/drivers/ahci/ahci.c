@@ -31,6 +31,7 @@
  *    no message, which is indistinguishable from a hang anywhere else.
  */
 #include "ahci.h"
+#include "power.h"
 #include "pcie.h"
 #include "blk.h"
 #include "pmm.h"
@@ -313,6 +314,7 @@ static void port_setup(volatile uint8_t *pbase) {
     d->bd.drv   = d;
     blk_register(&d->bd);
     g_ndisks++;
+    power_register(&(const struct power_driver){ .name = "ahci" });   /* DDR-1243 P2 */
 
     { kline k; kline_init(&k);                       /* DDR-1055 */
       kline_s(&k, "[ahci] port disk, sectors=");

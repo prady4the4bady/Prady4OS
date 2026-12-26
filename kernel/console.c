@@ -256,6 +256,30 @@ void console_rx_init(void) {
     g_rx_armed = 1;
 }
 
+/* DDR-1243: the UART over a suspend. Nothing may print between the wake and
+ * console_restore. */
+static uint8_t g_uart[5];           /* LCR, MCR, IER, divisor */
+
+void console_save(void) {
+    g_uart[0] = inb(COM1 + 3);
+    g_uart[1] = inb(COM1 + 4);
+    g_uart[2] = inb(COM1 + 1);
+    outb(COM1 + 3, g_uart[0] | 0x80);
+    g_uart[3] = inb(COM1);
+    g_uart[4] = inb(COM1 + 1);
+    outb(COM1 + 3, g_uart[0]);
+}
+
+void console_restore(void) {
+    outb(COM1 + 3, g_uart[0] | 0x80);
+    outb(COM1, g_uart[3]);
+    outb(COM1 + 1, g_uart[4]);
+    outb(COM1 + 3, g_uart[0]);
+    outb(COM1 + 2, 0x07);
+    outb(COM1 + 4, g_uart[1]);
+    outb(COM1 + 1, g_uart[2]);
+}
+
 /* Non-blocking console read (5e): one buffered byte, or -1 if the ring is empty.
  * The blocking/line discipline lives in sys_read(FD_CONSOLE), which polls this
  * and yields while waiting — see ADR-024 §D1. */

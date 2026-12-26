@@ -36,6 +36,10 @@ struct virtq_buf {
 };
 
 int  virtq_alloc(struct virtq *vq, uint16_t size);
+/* Empty the rings. Only while the device does not use them. */
+void virtq_reset(struct virtq *vq);
+/* The device has given back all that was published, and the driver took it. */
+int  virtq_idle(const struct virtq *vq);
 /* Add an n-element chain to the queue. Returns the head descriptor index, or -1
  * if not enough free descriptors. Does NOT publish (call virtq_publish). */
 int  virtq_add(struct virtq *vq, const struct virtq_buf *bufs, int n);

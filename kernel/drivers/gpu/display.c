@@ -1,5 +1,6 @@
 /* kernel/drivers/gpu/display.c -- see display.h and DDR-1142. */
 #include "display.h"
+#include "power.h"
 #include "virtio_gpu.h"
 #include "boot_info.h"
 #include "console.h"
@@ -89,6 +90,8 @@ void display_init(void) {
         }
     }
     g_gop_used = use;
+    if (use)
+        power_register(&(const struct power_driver){ .name = "gop" });   /* DDR-1243 P2 */
 
     { kline k; kline_init(&k);                    /* one write: DDR-1055 */
       kline_s(&k, "[fb] gop ");

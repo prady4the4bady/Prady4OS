@@ -514,6 +514,15 @@ void        sched_steal_counts(uint64_t *local, uint64_t *remote);
  * accounting. Probe-gated; never called on a default boot. */
 void        sched_trace_dump(void);
 
+/* DDR-1243, for kernel/power/power.c. sched_hold(1), on the boot CPU: from now on
+ * the caller is the only thread that runs. sched_held: the other CPUs are idle. */
+int         sched_to_boot_cpu(int32_t *was);
+void        sched_unpin_to(int32_t was);
+void        sched_hold(int on);
+int         sched_held(void);
+void        sched_fpu_over_suspend(int back);   /* the caller's, saved and restored */
+void        sched_slice_restart(void);          /* each CPU, after the TSC jumped */
+
 int         sched_unblock(struct tcb *t);   /* mark a blocked thread ready; 1 = it waits for this CPU (A11) */
 void        sched_oneshot_preempt(void);    /* DDR-1188 A11: from the timer vector */
 struct tcb *sched_find_pid(uint32_t pid);                       /* DDR-837: live thread by pid, or NULL */

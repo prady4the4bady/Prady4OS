@@ -73,6 +73,8 @@ int virtio_pci_attach(struct virtio_pci_dev *d, uint8_t bus, uint8_t dev, uint8_
     d->bus = bus; d->dev = dev; d->func = func;
     d->common = d->notify = d->isr = d->devcfg = 0;
     d->notify_mult = 0;
+    d->msix_queues = 0;
+    d->msix_changes = 0;
     d->irq = cfg8(d, 0x3C);
     for (int i = 0; i < 6; i++)
         d->bar_virt[i] = 0;
@@ -115,12 +117,18 @@ int virtio_pci_attach(struct virtio_pci_dev *d, uint8_t bus, uint8_t dev, uint8_
     return (d->common && d->notify && d->isr) ? 0 : -1;
 }
 
+void virtio_pci_stop(struct virtio_pci_dev *d) {
+    volatile struct virtio_pci_common_cfg *c =
+        (volatile struct virtio_pci_common_cfg *)d->common;
+    c->device_status = 0;                  /* reset */
+    while (c->device_status != 0) { }
+}
+
 uint64_t virtio_pci_negotiate(struct virtio_pci_dev *d, uint64_t wanted) {
     volatile struct virtio_pci_common_cfg *c =
         (volatile struct virtio_pci_common_cfg *)d->common;
 
-    c->device_status = 0;                  /* reset */
-    while (c->device_status != 0) { }
+    virtio_pci_stop(d);
     c->device_status = VIRTIO_STATUS_ACK;
     c->device_status = VIRTIO_STATUS_ACK | VIRTIO_STATUS_DRIVER;
 
@@ -140,7 +148,22 @@ uint64_t virtio_pci_negotiate(struct virtio_pci_dev *d, uint64_t wanted) {
         c->device_status = VIRTIO_STATUS_FAILED;
         return 0;
     }
+    d->features = accept;
     return accept;
+}
+
+/* Tell the device where queue `qidx` is. */
+static void queue_program(struct virtio_pci_dev *d, struct virtq *vq, uint16_t qidx) {
+    volatile struct virtio_pci_common_cfg *c =
+        (volatile struct virtio_pci_common_cfg *)d->common;
+
+    c->queue_select = qidx;
+    c->queue_size   = vq->size;
+    c->queue_desc   = (uint64_t)(uintptr_t)vq->desc;
+    c->queue_driver = (uint64_t)(uintptr_t)vq->avail;
+    c->queue_device = (uint64_t)(uintptr_t)vq->used;
+    vq->notify_off  = c->queue_notify_off;
+    c->queue_enable = 1;
 }
 
 int virtio_pci_setup_queue(struct virtio_pci_dev *d, struct virtq *vq, uint16_t qidx) {
@@ -156,13 +179,29 @@ int virtio_pci_setup_queue(struct virtio_pci_dev *d, struct virtq *vq, uint16_t 
     if (virtq_alloc(vq, size) != 0)
         return -1;
 
-    c->queue_size   = size;
-    c->queue_desc   = (uint64_t)(uintptr_t)vq->desc;
-    c->queue_driver = (uint64_t)(uintptr_t)vq->avail;
-    c->queue_device = (uint64_t)(uintptr_t)vq->used;
-    vq->notify_off  = c->queue_notify_off;
-    c->queue_enable = 1;
+    queue_program(d, vq, qidx);
     return 0;
+}
+
+int virtio_pci_restart(struct virtio_pci_dev *d, struct virtq *const *vq, uint16_t n) {
+    volatile struct virtio_pci_common_cfg *c =
+        (volatile struct virtio_pci_common_cfg *)d->common;
+    uint64_t had = d->features;
+    if (virtio_pci_negotiate(d, had) != had)
+        return -1;
+    for (uint16_t q = 0; q < n; q++) {
+        uint16_t flags = vq[q]->avail->flags;   /* a queue that wants no interrupts */
+        virtq_reset(vq[q]);
+        vq[q]->avail->flags = flags;
+        c->queue_select = q;
+        if (c->queue_size < vq[q]->size)
+            return -1;
+        queue_program(d, vq[q], q);
+    }
+    if (d->msix_queues &&
+        virtio_pci_msix_setup(d, d->msix_vector, d->msix_apic, d->msix_queues) != 0)
+        return -1;
+    return d->msix_changes ? virtio_pci_msix_config(d) : 0;
 }
 
 void virtio_pci_driver_ok(struct virtio_pci_dev *d) {
@@ -222,6 +261,9 @@ int virtio_pci_msix_setup(struct virtio_pci_dev *d, uint8_t vector, uint32_t api
      * here (not inside pcie_msix_program) so it still runs AFTER the per-queue
      * routing above, exactly as before DDR-774a. */
     pcie_intx_disable(d->bus, d->dev, d->func);
+    d->msix_vector = vector;
+    d->msix_apic = apic_id;
+    d->msix_queues = nqueues;
     return 0;
 }
 
@@ -229,5 +271,6 @@ int virtio_pci_msix_config(struct virtio_pci_dev *d) {
     volatile struct virtio_pci_common_cfg *c =
         (volatile struct virtio_pci_common_cfg *)d->common;
     c->msix_config = 0;
-    return c->msix_config == 0 ? 0 : -1;
+    d->msix_changes = c->msix_config == 0;
+    return d->msix_changes ? 0 : -1;
 }

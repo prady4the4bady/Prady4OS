@@ -29,7 +29,7 @@ IMG        := build/pradyos.img
 KERNEL_ASMS := arch/x86_64/boot.asm arch/x86_64/cpu.asm arch/x86_64/isr.asm arch/x86_64/fast_memcpy.asm arch/x86_64/uaccess_copy.asm arch/x86_64/fast_memset.asm arch/x86_64/ipc_copy.asm \
                arch/x86_64/context.asm arch/x86_64/syscall_entry.asm \
                arch/x86_64/usermode.asm arch/x86_64/user_image.asm arch/x86_64/install_blobs.asm \
-               arch/x86_64/ap_boot.asm
+               arch/x86_64/ap_boot.asm arch/x86_64/cpu_ctx.asm
 # Freestanding ring-3 test programs (Phase 5a): each linked as its own static
 # ELF and embedded into the kernel via arch/x86_64/user_image.asm (incbin).
 # hello prints from ring 3; wxviol is the W^X negative regression.
@@ -287,6 +287,8 @@ USER_AUDIO_SRC  := user/audiotest.c      # DDR-1241 P2: sound output
 USER_AUDIO_ELF  := build/audiotest.elf
 USER_DISP_SRC   := user/displaytest.c    # DDR-1242 P1: what a flush sends
 USER_DISP_ELF   := build/displaytest.elf
+USER_SUS_SRC    := user/suspendtest.c    # DDR-1243 P1: suspend to RAM
+USER_SUS_ELF    := build/suspendtest.elf
 USER_MAC_SRC    := user/mactest.c        # DDR-1225 P6a: access profiles
 USER_MAC_ELF    := build/mactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
@@ -310,7 +312,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) \
   shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) \
   ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF) ptrtest=$(USER_PTR_ELF) \
-  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) audiotest=$(USER_AUDIO_ELF) displaytest=$(USER_DISP_ELF) \
+  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) audiotest=$(USER_AUDIO_ELF) displaytest=$(USER_DISP_ELF) suspendtest=$(USER_SUS_ELF) \
   accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) actiondeltest=$(USER_ADEL_ELF) \
   actionexptest=$(USER_AEXP_ELF) actionhypotest=$(USER_AHYP_ELF) actionipctest=$(USER_AIPC_ELF) \
   actionquerytest=$(USER_AQRY_ELF) actionreadtest=$(USER_AREAD_ELF) actionspawntest=$(USER_ASPW_ELF) \
@@ -376,7 +378,7 @@ KERNEL_CS   := kernel/main.c kernel/console.c kernel/idt.c kernel/irq.c \
                kernel/fs/sfs/lz4.c kernel/fs/ext4/ext4.c kernel/exec/elf.c kernel/string.c \
                kernel/arch/x86_64/cpu_mitigations.c kernel/vdso/vdso_page.c \
                kernel/aether/aether.c kernel/aether/aether_queue.c kernel/aether/aether_audit.c kernel/aether/aether_auditlog.c kernel/aether/aether_mem.c kernel/syscall/sys_aether.c kernel/syscall/sys_socket.c kernel/syscall/sys_acc.c kernel/syscall/sys_fb.c kernel/syscall/sys_surface.c \
-               kernel/apic/lapic.c kernel/apic/ioapic.c kernel/apic/smp.c kernel/apic/percpu.c
+               kernel/apic/lapic.c kernel/apic/ioapic.c kernel/apic/smp.c kernel/apic/percpu.c kernel/power/power.c
 KERNEL_LD   := kernel/kernel.ld
 KERNEL_ELF  := build/kernel.elf
 KERNEL_BIN  := build/kernel.bin
@@ -390,13 +392,13 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/hda.o build/hda_codec.o build/sys_audio.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
                build/ext4.o build/elf.o build/user_image.o build/string.o build/fast_memcpy.o build/uaccess_copy.o build/fast_memset.o build/ipc_copy.o build/cpu_mitigations.o build/vdso_page.o build/metric_page.o \
                build/aether.o build/aether_queue.o build/aether_audit.o build/aether_auditlog.o build/aether_mem.o build/sys_aether.o build/sys_socket.o build/sys_fb.o build/sys_input.o build/ps2kbd.o build/pointer.o build/virtio_input.o build/sys_surface.o \
-               build/lwip_port.o build/fw.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/lock_stat.o build/keccak.o
+               build/lwip_port.o build/fw.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/cpu_ctx.o build/power.o build/lock_stat.o build/keccak.o
 # Kernel include search paths (so "#include "pmm.h"" resolves after the
 # kernel/ subdirectory reorganization).
 KINCLUDES   := -Ikernel -Ikernel/mm -Ikernel/proc -Ikernel/ipc -Ikernel/syscall \
                -Ikernel/acpi -Ikernel/drivers/pcie -Ikernel/drivers/virtio -Ikernel/drivers/rtc -Ikernel/drivers/fwcfg -Ikernel/probe -Ibuild/gen -Ikernel/crypto -Ikernel/drivers/rng \
                -Ikernel/drivers/blk -Ikernel/drivers/net -Ikernel/drivers/gpu -Ikernel/drivers/nvme -Ikernel/drivers/usb -Ikernel/drivers/ahci -Ikernel/drivers/audio -Ikernel/drivers/input -Ikernel/fs/vfs -Ikernel/fs/fat32 -Ikernel/fs/sfs -Ikernel/fs/pdrive \
-               -Ikernel/fs/ext4 -Ikernel/exec -Ikernel/include -Ikernel/arch/x86_64 -Ikernel/vdso -Ikernel/aether -Ikernel/apic
+               -Ikernel/fs/ext4 -Ikernel/exec -Ikernel/include -Ikernel/arch/x86_64 -Ikernel/vdso -Ikernel/aether -Ikernel/apic -Ikernel/power
 KCFLAGS     := --target=$(X64_TRIPLE) -ffreestanding -fno-pic -fno-pie \
                -mcmodel=kernel -mno-red-zone -mgeneral-regs-only \
                -fstack-protector-strong -mstack-protector-guard=global -fsanitize=kcfi -fno-omit-frame-pointer \
@@ -847,6 +849,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_AUDIO_ELF) build/audiotest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_DISP_SRC) -o build/displaytest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_DISP_ELF) build/displaytest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_SUS_SRC) -o build/suspendtest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SUS_ELF) build/suspendtest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_MAC_SRC) -o build/mactest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MAC_ELF) build/mactest.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
@@ -1003,6 +1007,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/syscall_entry.asm -o build/syscall_entry.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/usermode.asm      -o build/usermode.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/ap_boot.asm       -o build/ap_boot.o
+	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/cpu_ctx.asm       -o build/cpu_ctx.o
 	$(CC) $(KCFLAGS) -c kernel/main.c          -o build/main.o
 	$(CC) $(KCFLAGS) -c kernel/console.c       -o build/console.o
 	$(CC) $(KCFLAGS) -c kernel/idt.c           -o build/idt.o
@@ -1056,6 +1061,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(KCFLAGS) -c kernel/arch/x86_64/pstate.c -o build/pstate.o
 	$(CC) $(KCFLAGS) -c kernel/apic/smp.c        -o build/smp.o
 	$(CC) $(KCFLAGS) -c kernel/apic/percpu.c     -o build/percpu.o
+	$(CC) $(KCFLAGS) -c kernel/power/power.c     -o build/power.o
 	$(CC) $(KCFLAGS) -c kernel/lock_stat.c       -o build/lock_stat.o
 	$(CC) $(KCFLAGS) -Ikernel/crypto -c kernel/crypto/keccak.c -o build/keccak.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/pcie/pcie.c           -o build/pcie.o
@@ -1435,7 +1441,7 @@ smoke: $(IMG)
 	@# separates "the scanner is broken" from "the report ran too early" —
 	@# the actual bug found here, where acpi_s3_available() was read before
 	@# acpi_power_init() had scanned the DSDT.
-	EXTRA_SENTINEL="$$(printf '[acpi] DSDT _S3_ occurrences=1 parsed=1\n[acpi] S3 available\n[acpi] S3 refused: no resume path\n[pstate] EIST unsupported')" \
+	EXTRA_SENTINEL="$$(printf '[acpi] DSDT _S3_ occurrences=1 parsed=1\n[acpi] S3 available\n[acpi] S3 ready: FACS and PM1 events found\n[pstate] EIST unsupported')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-785: host-only self-test of the boot_test.sh harness itself (no QEMU, no
@@ -4171,6 +4177,18 @@ smoke-desktop: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_COMPOSITOR_OK 1280x800\nPRADYOS_DESK w=1280 h=800 out=0,0,1280,800 0,0,0,0\nPRADYOS_DESK w=2280 h=900 out=0,0,1280,800 1280,0,1000,900\nPRADYOS_DESK w=800 h=600 out=0,0,800,600 0,0,0,0\nPRADYOS_WM_UNMIN id=0')" \
 	    python3 tools/ci/dispcheck.py $(IMG) desktop
 
+# DDR-1243 P1 (C4.5): suspend to RAM. suspcheck.py counts QEMU's own suspend
+# events; the second boot has a disk whose driver cannot start again yet.
+smoke-suspend: $(IMG) fat-image sfs-image build/nvme.img
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=180 QEMU_SMP=4 QEMU_GPU=1 QEMU_RNG=1 QEMU_PROBES=suspend \
+	QEMU_NET_USER_OPTS=guestfwd=tcp:10.0.2.100:7-cmd:cat \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SUS_S10 plain=1 long=-22 op=-22 size=-22 sleeps=0 .\nPRADYOS_SUS_S1 r=0 alarm=1 mono=1 real=1 slept=1 .\nPRADYOS_SUS_S2 sse=0 gp=0 tls=1 .\nPRADYOS_SUS_S3 before=0 kept=1 after=0 read=1 .\nPRADYOS_SUS_S4 run=4 home=4 .\nPRADYOS_SUS_S5 half=1 across=1 short=1 .\nPRADYOS_SUS_S6 before=1 after=1 .\nPRADYOS_SUS_S8 x=250 y=468 key=113 .\nPRADYOS_SUS_S11 r=0 woke=2 .\nPRADYOS_SUS_S9 ok=10 bad=0 work=4 net=1 .\nPRADYOS_SUS_DONE .')" \
+	    python3 tools/ci/suspcheck.py $(IMG)
+	TIMEOUT_S=90 QEMU_SMP=4 QEMU_NVME=1 QEMU_PROBES=suspend \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SUS_S12 r=-19 nvme=1 sleeps=0 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
 # here. Discriminating on SURVIVAL, not on exit status: the kernel sets
 # exit_status = -1 for every default-terminate signal and records no signal
@@ -5071,7 +5089,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=80\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=81\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

@@ -18,6 +18,8 @@
  */
 #include "rng.h"
 #include "virtio_pci.h"
+#include "power.h"
+#include "errno.h"
 #include "virtio.h"
 #include "pcie.h"
 #include "console.h"
@@ -75,13 +77,34 @@ static int virtio_rng_probe(uint8_t bus, uint8_t dev, uint8_t func) {
     return 0;
 }
 
+/* DDR-1243. A draw waits for its answer under g_rng_lk with interrupts off, so
+ * none is under way when a thread looks. */
+static int rng_idle(void) {
+    return virtq_idle(&g_rq);
+}
+
+static void rng_stop(void) {
+    virtio_pci_stop(&g_rdev);
+}
+
+static int rng_start(void) {
+    struct virtq *const q[] = { &g_rq };
+    if (virtio_pci_restart(&g_rdev, q, 1) != 0)
+        return -EIO;
+    virtio_pci_driver_ok(&g_rdev);
+    return 0;
+}
+
 void virtio_rng_init(uint8_t bus, uint8_t dev, uint8_t func) {
     if (g_source == RNG_VIRTIO)
         return;                                   /* first device wins */
-    if (virtio_rng_probe(bus, dev, func) == 0)
-        kputs("[rng] virtio-rng ready\r\n");
-    else
+    if (virtio_rng_probe(bus, dev, func) != 0) {
         kputs("[rng] virtio-rng probe FAILED\r\n");
+        return;
+    }
+    static const struct power_driver pw = { "virtio-rng", rng_idle, rng_stop, rng_start };
+    power_register(&pw);
+    kputs("[rng] virtio-rng ready\r\n");
 }
 
 /* Draw up to RNG_BUF_LEN bytes from the device. Returns bytes obtained, or -1. */

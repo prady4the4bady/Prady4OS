@@ -8,6 +8,7 @@
  */
 #include <stdio.h>
 #include "../kernel/dispctl.h"
+#include "../kernel/power/powerctl.h"
 
 #define SYS_YIELD       3
 #define SYS_EXIT        4
@@ -22,6 +23,7 @@
 #define SYS_FB_MAP      44
 #define SYS_FB_FLUSH    45
 #define SYS_DISPLAY     158  /* DDR-1242 */
+#define SYS_POWER       159  /* DDR-1243 */
 #define SYS_INPUT_POLL  46
 #define SYS_KEY_POLL    96          /* DDR-991: structured key events */
 
@@ -1809,6 +1811,12 @@ int main(void) {
                 printf("PRADYOS_COMPOSITOR_POWEROFF\n");
                 fflush(stdout);
                 nsi(SYS_POWEROFF, 0, 0, 0);                  /* S5 — no return if it works */
+            }
+            else if (c == 'z') {                             /* DDR-1243: until the power button */
+                printf("PRADYOS_COMPOSITOR_SLEEP\n");
+                fflush(stdout);
+                printf("PRADYOS_COMPOSITOR_WOKE r=%ld\n", nsi(SYS_POWER, POWER_SLEEP, 0, 0));
+                fflush(stdout);
             }
             else if (c == 'b') {                             /* DDR-747: ACPI/PC reboot */
                 printf("PRADYOS_COMPOSITOR_REBOOT\n");

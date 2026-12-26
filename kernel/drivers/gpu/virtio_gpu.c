@@ -14,6 +14,7 @@
 #include "display.h"
 #include "virtio.h"
 #include "virtio_pci.h"
+#include "power.h"
 #include "pmm.h"
 #include "kheap.h"
 #include "console.h"
@@ -819,6 +820,49 @@ int virtio_gpu_switch(void) {
     return rc;
 }
 
+/* DDR-1243. The device forgets its resources; what the screens show is all in
+ * memory. */
+static struct screen g_image;                   /* the pointer's: only its pages are used */
+
+static int gpu_idle(void) {
+    uint64_t fl = spin_lock_irqsave(&G.lk);
+    int idle = !G.switching && !G.notes && virtq_idle(&G.vq);
+    uint64_t pf = spin_lock_irqsave(&P.lk);
+    idle = idle && (!P.up || virtq_idle(&P.vq));
+    spin_unlock_irqrestore(&P.lk, pf);
+    spin_unlock_irqrestore(&G.lk, fl);
+    return idle;
+}
+
+static void gpu_stop(void) {
+    virtio_pci_stop(&G.dev);
+}
+
+static int gpu_start(void) {
+    struct virtq *const q[] = { &G.vq, &P.vq };
+    int pointer = P.up;
+    P.up = 0;                                   /* its queue waits for the image */
+    if (virtio_pci_restart(&G.dev, q, pointer ? 2 : 1) != 0)
+        return -EIO;
+    virtio_pci_driver_ok(&G.dev);
+    int rc = 0;
+    for (unsigned k = 0; k < G.s->nres && !rc; k++)
+        rc = resource_make(G.s->id[k], G.s->w, G.s->h, G.s);
+    if (!rc && pointer)
+        rc = resource_make(IMAGE_RES, SIDE, SIDE, &g_image);
+    if (rc)
+        return rc;
+    uint64_t fl = spin_lock_irqsave(&G.lk);
+    lacks_all(G.s);
+    uint64_t pf = spin_lock_irqsave(&P.lk);
+    P.on = -1;
+    P.up = pointer;
+    G.image_new = pointer && P.shown;           /* a hidden one stays hidden */
+    spin_unlock_irqrestore(&P.lk, pf);
+    ask();                                      /* another screen may be plugged in */
+    return next_frame(fl);
+}
+
 /* A gradient, sent and shown: the first picture, before any program runs. */
 static int first_picture(void) {
     const struct screen *scr = G.s;
@@ -909,17 +953,16 @@ void virtio_gpu_init(uint8_t bus, uint8_t dev, uint8_t func) {
     scr->next = scr->nres - 1;
 
     /* The pointer: its image, and one page for the command. */
-    static struct screen image;                 /* only its pages are used */
     uint64_t img = cursor ? pmm_alloc_pages(2) : 0, cmd = img ? pmm_alloc_page() : 0;
     uint64_t list = cmd ? pmm_alloc_page() : 0;
     if (list) {
         P.image = (uint8_t *)(uintptr_t)img;
         P.cmd = (struct gpu_cursor *)(uintptr_t)cmd;
         memset(P.image, 0, DISP_POINTER_BYTES);
-        image.mem[0] = (struct gpu_mem *)(uintptr_t)list;
-        image.mem[0][0] = (struct gpu_mem){ img, DISP_POINTER_BYTES, 0 };
-        image.pages = 1;
-        cursor = resource_make(IMAGE_RES, SIDE, SIDE, &image) == 0;
+        g_image.mem[0] = (struct gpu_mem *)(uintptr_t)list;
+        g_image.mem[0][0] = (struct gpu_mem){ img, DISP_POINTER_BYTES, 0 };
+        g_image.pages = 1;
+        cursor = resource_make(IMAGE_RES, SIDE, SIDE, &g_image) == 0;
     }
     for (unsigned k = 0; k < SLOTS; k++)
         if (G.slot[k].head != -1)
@@ -933,6 +976,8 @@ void virtio_gpu_init(uint8_t bus, uint8_t dev, uint8_t func) {
         G.vq.avail->flags = 0;
     events();                                   /* what came before the first interrupt */
     spin_unlock_irqrestore(&G.lk, fl);
+    static const struct power_driver pw = { "virtio-gpu", gpu_idle, gpu_stop, gpu_start };
+    power_register(&pw);
 
     kline k; kline_init(&k);
     kline_s(&k, "PRADYOS_GPU_FB_OK "); kline_d(&k, scr->w); kline_s(&k, "x"); kline_d(&k, scr->h);

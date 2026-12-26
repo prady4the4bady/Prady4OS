@@ -34,9 +34,16 @@ void acpi_power_init(void);
 int  acpi_power_available(void);
 __attribute__((noreturn)) void acpi_poweroff(void);
 
-/* DDR-892 (item 27): S3. Discovery is real; acpi_suspend_s3() deliberately
- * REFUSES until a resume trampoline exists — entering S3 without one does not
- * fail, it never returns. */
+/* DDR-892: was \_S3_ found? DDR-1243: and all that a sleep needs? */
 int  acpi_s3_available(void);
-int  acpi_suspend_s3(void);
+int  acpi_s3_ready(void);
+
+/* DDR-1243, interrupts off. arm: the firmware jumps to `vector` after the wake;
+ * the clock chip's alarm and the power button wake the machine. enter: returns
+ * only while the machine is still up. woken: it is up again or did not go down.
+ * disarm: WOKE_* (powerctl.h). */
+void     acpi_s3_arm(uint32_t vector);
+void     acpi_s3_enter(void);
+int      acpi_s3_woken(void);
+unsigned acpi_s3_disarm(void);
 __attribute__((noreturn)) void acpi_reboot(void);   /* DDR-747: ACPI/PC reset */

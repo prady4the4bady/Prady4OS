@@ -36,3 +36,8 @@ void pcie_msix_program(uint8_t bus, uint8_t dev, uint8_t func, uint8_t cap,
 
 /* Disable this function's INTx assertions (command register bit 10). */
 void pcie_intx_disable(uint8_t bus, uint8_t dev, uint8_t func);
+
+/* DDR-1243: every device's configuration around a suspend. -1: configuration
+ * space does not answer any more. */
+void pcie_save(void);
+int  pcie_restore(void);

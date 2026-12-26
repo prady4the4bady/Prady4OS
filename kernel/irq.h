@@ -20,6 +20,10 @@ void pic_unmask(unsigned irq);
 /* Mask a single IRQ line (DDR-714: PIT IRQ0 once the APIC timer owns the tick). */
 void pic_mask(unsigned irq);
 
+/* DDR-1243: around a suspend, with interrupts off. */
+void pic_save(void);
+void pic_restore(void);
+
 /* Register a handler on a (possibly shared) IRQ line; the dispatcher (idt.c)
  * chains every handler registered on the line. Handlers take no args and run
  * with interrupts masked. */

@@ -25,3 +25,7 @@ void ioapic_unmask(uint8_t irq);
 unsigned ioapic_redir_count(void);
 uint32_t ioapic_gsi_for_irq(uint8_t irq);
 int      ioapic_available(void);
+
+/* DDR-1243: around a suspend, with interrupts off. */
+void ioapic_save(void);
+void ioapic_restore(void);

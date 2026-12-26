@@ -477,3 +477,40 @@ uint64_t hrt_nohz_exit(void) {
     spin_unlock_irqrestore(&h->lk, fl);
     return k;
 }
+
+/* ---- DDR-1243: the calling CPU's LAPIC over a suspend ------------------- */
+
+#define LAPIC_LVT_LINT0 0x350
+#define LAPIC_LVT_LINT1 0x360
+static uint32_t g_lint[LAPIC_MAX_CPUS][2];
+
+void lapic_save(void) {
+    struct percpu *pc = this_cpu();
+    if (!g_lapic || !pc || pc->cpu_idx >= LAPIC_MAX_CPUS)
+        return;
+    g_lint[pc->cpu_idx][0] = lapic_rd(LAPIC_LVT_LINT0);
+    g_lint[pc->cpu_idx][1] = lapic_rd(LAPIC_LVT_LINT1);
+}
+
+void lapic_restore(void) {
+    struct percpu *pc = this_cpu();
+    if (!g_lapic || !pc || pc->cpu_idx >= LAPIC_MAX_CPUS)
+        return;
+    lapic_ap_enable();                              /* first: disabled, it masks every LVT */
+    lapic_wr(LAPIC_LVT_LINT0, g_lint[pc->cpu_idx][0]);
+    lapic_wr(LAPIC_LVT_LINT1, g_lint[pc->cpu_idx][1]);
+    if (!g_timer_count)
+        return;
+    struct hr_cpu *h = &g_hr[pc->cpu_idx];
+    uint64_t fl = spin_lock_irqsave(&h->lk);
+    lapic_wr(LAPIC_TIMER_DCR, DCR_DIV16);
+    uint64_t now = ktime_mono_ns(), dl = hr_earliest(h);
+    h->last_irq = now;
+    if (dl != ~0ull && dl + HR_SPACE_NS < now + HR_TICK_NS) {
+        h->tick_at = now + HR_TICK_NS;              /* a sleeper is due before the tick */
+        hr_oneshot(h, now);
+    } else {
+        hr_periodic(h);
+    }
+    spin_unlock_irqrestore(&h->lk, fl);
+}

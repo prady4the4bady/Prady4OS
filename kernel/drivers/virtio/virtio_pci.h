@@ -12,6 +12,12 @@ struct virtio_pci_dev {
     volatile uint8_t *devcfg;              /* device-specific config     */
     volatile uint8_t *bar_virt[6];         /* per-device BAR mappings    */
     uint32_t notify_mult;                  /* notify_off_multiplier      */
+    /* DDR-1243: what virtio_pci_restart() sets again. */
+    uint64_t features;                     /* accepted by both sides     */
+    uint32_t msix_apic;
+    uint16_t msix_queues;                  /* 0: no MSI-X                */
+    uint8_t  msix_vector;
+    uint8_t  msix_changes;                 /* msix_config() succeeded    */
 };
 
 /* Locate the virtio PCI capabilities, map their BARs. 0 on success. */
@@ -31,3 +37,10 @@ int      virtio_pci_msix_setup(struct virtio_pci_dev *d, uint8_t vector, uint32_
                                uint16_t nqueues);
 /* After msix_setup: configuration changes come on the same vector. -1: refused. */
 int      virtio_pci_msix_config(struct virtio_pci_dev *d);
+
+/* DDR-1243, around a suspend. stop: reset the device, so that it no longer
+ * touches memory. restart: features, the `n` queues, emptied, in the memory that
+ * they have, and the interrupts, as before the stop. The caller then arms its
+ * buffers and calls driver_ok. -1: the device does not take them. */
+void     virtio_pci_stop(struct virtio_pci_dev *d);
+int      virtio_pci_restart(struct virtio_pci_dev *d, struct virtq *const *vq, uint16_t n);

@@ -57,6 +57,7 @@ class Qmp:
         self.s.settimeout(30)
         self.s.connect(path)
         self.f = self.s.makefile("rw")
+        self.events = []
         self.f.readline()
         self.cmd("qmp_capabilities")
 
@@ -69,6 +70,7 @@ class Qmp:
                 raise RuntimeError("%s: %s" % (name, r["error"]))
             if "return" in r:
                 return r["return"]
+            self.events.append(r)
 
     def click(self):
         for down in (True, False):
@@ -547,4 +549,5 @@ def main():
     print("[display] PASS")
 
 
-main()
+if __name__ == "__main__":
+    main()

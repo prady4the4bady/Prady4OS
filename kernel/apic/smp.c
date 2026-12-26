@@ -25,7 +25,7 @@
 
 extern void gdt_init(void);   /* arch/x86_64/cpu.asm — load the shared gdt64 */
 
-#define TRAMP_PHYS    0x8000ull
+#define TRAMP_PHYS    ((uint64_t)SMP_TRAMP)
 #define OFF_MB_CR3    0xA0
 #define OFF_MB_ENTRY  0xA8
 #define OFF_MB_STACK  0xB0
@@ -424,19 +424,44 @@ uint64_t smp_ap_stack_base(unsigned idx) {
     return (idx < PERCPU_MAX) ? g_ap_stack_base[idx] : 0;
 }
 
+/* Stage the trampoline at 0x8000 (low conventional RAM, reserved by construction
+ * -- the kernel lives at 0x400000 since DDR-733): whoever starts there, an AP
+ * after a SIPI or the boot CPU after a suspend (DDR-1243), calls entry(idx). */
+void smp_trampoline(uint32_t idx, void (*entry)(uint32_t), uint64_t stack_top) {
+    uint64_t tlen = (uint64_t)((uintptr_t)ap_tramp_end - (uintptr_t)ap_tramp_start);
+    volatile uint8_t *tramp = (volatile uint8_t *)(uintptr_t)TRAMP_PHYS;
+    for (uint64_t i = 0; i < tlen; i++)
+        tramp[i] = ap_tramp_start[i];
+    *(volatile uint64_t *)(uintptr_t)(TRAMP_PHYS + OFF_MB_CR3)   = vmm_kernel_cr3();
+    *(volatile uint64_t *)(uintptr_t)(TRAMP_PHYS + OFF_MB_ENTRY) = (uint64_t)(uintptr_t)entry;
+    *(volatile uint64_t *)(uintptr_t)(TRAMP_PHYS + OFF_MB_STACK) = stack_top;
+    *(volatile uint32_t *)(uintptr_t)(TRAMP_PHYS + OFF_MB_IDX)   = idx;
+    /* DDR-757: LME always; add NXE (bit 11) when the kernel enabled NX, so the
+     * CPU arms NXE BEFORE paging — the higher-half kernel-data pages carry NX
+     * and would RSVD-#PF if touched with NXE clear. */
+    *(volatile uint32_t *)(uintptr_t)(TRAMP_PHYS + OFF_MB_EFER)  =
+        0x100u | (vmm_nx_enabled() ? 0x800u : 0u);
+}
+
+/* Interrupts must be on: the waits count ticks. */
+void smp_send_start(uint32_t apic_id, const volatile uint32_t *up) {
+    uint32_t before = *up;
+    lapic_send_ipi(apic_id, IPI_INIT);
+    delay_ticks(2);                                   /* >= 10 ms after INIT */
+    lapic_send_ipi(apic_id, IPI_SIPI);
+    delay_200us();
+    if (*up == before) {                              /* SDM: second SIPI if needed */
+        lapic_send_ipi(apic_id, IPI_SIPI);
+        delay_200us();
+    }
+}
+
 void smp_start_aps(void) {
     unsigned total = lapic_cpu_count();
     if (total < 2) {
         kputs("[smp] cpus online=1/1\r\n");
         return;
     }
-
-    /* Stage the trampoline at 0x8000 (low conventional RAM, reserved by
-     * construction — the kernel lives at 0x400000 since DDR-733). */
-    uint64_t tlen = (uint64_t)((uintptr_t)ap_tramp_end - (uintptr_t)ap_tramp_start);
-    volatile uint8_t *tramp = (volatile uint8_t *)(uintptr_t)TRAMP_PHYS;
-    for (uint64_t i = 0; i < tlen; i++)
-        tramp[i] = ap_tramp_start[i];
 
     uint32_t bsp = lapic_id();
     for (unsigned i = 0; i < total; i++) {
@@ -461,25 +486,9 @@ void smp_start_aps(void) {
          * positives on the hottest path. Carry it explicitly. */
         if (i < PERCPU_MAX)
             g_ap_stack_base[i] = stack;
-        *(volatile uint64_t *)(uintptr_t)(TRAMP_PHYS + OFF_MB_CR3)   = vmm_kernel_cr3();
-        *(volatile uint64_t *)(uintptr_t)(TRAMP_PHYS + OFF_MB_ENTRY) = (uint64_t)(uintptr_t)smp_ap_entry;
-        *(volatile uint64_t *)(uintptr_t)(TRAMP_PHYS + OFF_MB_STACK) = stack + 4 * PAGE_SIZE;
-        *(volatile uint32_t *)(uintptr_t)(TRAMP_PHYS + OFF_MB_IDX)   = i;
-        /* DDR-757: LME always; add NXE (bit 11) when the kernel enabled NX, so
-         * the AP arms NXE BEFORE paging — the higher-half kernel-data pages now
-         * carry NX and would RSVD-#PF if touched with NXE clear. */
-        *(volatile uint32_t *)(uintptr_t)(TRAMP_PHYS + OFF_MB_EFER)  =
-            0x100u | (vmm_nx_enabled() ? 0x800u : 0u);
-
         uint32_t before = g_online;
-        lapic_send_ipi(id, IPI_INIT);
-        delay_ticks(2);                               /* >= 10 ms after INIT */
-        lapic_send_ipi(id, IPI_SIPI);
-        delay_200us();
-        if (g_online == before) {                     /* SDM: second SIPI if needed */
-            lapic_send_ipi(id, IPI_SIPI);
-            delay_200us();
-        }
+        smp_trampoline(i, smp_ap_entry, stack + 4 * PAGE_SIZE);
+        smp_send_start(id, &g_online);
         uint64_t deadline = g_ticks + 100;            /* <= 1 s to come online */
         while (g_online == before && g_ticks < deadline) {
             smp_skew_answer();                  /* DDR-1188 A1-1 */

@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "hda.h"
+#include "power.h"
 #include "hda_codec.h"
 #include "../pcie/pcie.h"
 #include "console.h"
@@ -217,6 +218,7 @@ void hda_init(uint8_t bus, uint8_t dev, uint8_t func) {
                 if (pins > 0) {
                     H.ring = (int16_t *)(uintptr_t)ring;
                     say("ready", pins);
+                    power_register(&(const struct power_driver){ .name = "hda" });   /* DDR-1243 P2 */
                     return;
                 }
             }

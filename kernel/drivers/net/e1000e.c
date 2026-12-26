@@ -36,6 +36,7 @@
  *    usually a plausible-looking length from an earlier packet.
  */
 #include "e1000e.h"
+#include "power.h"
 #include "pcie.h"
 #include "netbuf.h"
 #include "pmm.h"
@@ -261,6 +262,7 @@ void e1000e_init(uint8_t bus, uint8_t dev, uint8_t func) {
     wr(E1000_TCTL, TCTL_EN | TCTL_PSP);
 
     g_up = 1;
+    power_register(&(const struct power_driver){ .name = "e1000e" });   /* DDR-1243 P2 */
 
     /* kputhex() prints a 16-digit 64-bit value — unreadable for a MAC, and a
      * gate cannot assert on it usefully. Two digits per octet, built here. */

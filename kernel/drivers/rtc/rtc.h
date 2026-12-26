@@ -22,3 +22,10 @@ void     rtc_now(struct rtc_time *out);
 /* Pack the current time into a FAT directory entry's date+time fields:
  * return value high 16 bits = FAT date, low 16 bits = FAT time. */
 uint32_t rtc_fat_datetime(void);
+
+/* DDR-1243: ring in `seconds` (up to 86,399) at the earliest, one second later at
+ * the latest. rtc_alarm_past: it has rung, or its time is over: nobody may go to
+ * sleep and wait for it. */
+void     rtc_alarm_set(uint32_t seconds);
+int      rtc_alarm_past(void);
+void     rtc_alarm_off(void);

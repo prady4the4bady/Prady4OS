@@ -1,5 +1,6 @@
 /* kernel/acpi/acpi.c — RSDP/RSDT/XSDT discovery + FADT S5 poweroff (DDR-746). */
 #include "acpi.h"
+#include "powerctl.h"
 #include "console.h"
 #include "string.h"
 #include "io.h"
@@ -142,16 +143,41 @@ static uint32_t acpi_rd32(const void *base, uint32_t off) {
            ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
 }
 
+/* DDR-1243: what S3 needs besides \_S3_: the FACS, whose waking vector the
+ * firmware jumps to, and the PM1 event block, for the alarm and the reason. */
+static uint8_t *g_facs;
+static uint16_t g_pm1_evt[2];               /* status; enable is half a block on */
+static uint8_t  g_pm1_half;
+static uint16_t g_smi_cmd;
+static uint8_t  g_acpi_on;
+
+static void s3_find(const struct acpi_sdt_header *fadt) {
+    const uint8_t *b = (const uint8_t *)fadt;
+    uint64_t facs = acpi_rd32(fadt, 36);
+    if (fadt->length >= 140 && (acpi_rd32(fadt, 132) || acpi_rd32(fadt, 136)))
+        facs = acpi_rd32(fadt, 132) | (uint64_t)acpi_rd32(fadt, 136) << 32;
+    g_pm1_evt[0] = (uint16_t)acpi_rd32(fadt, 56);
+    g_pm1_evt[1] = (uint16_t)acpi_rd32(fadt, 60);
+    g_pm1_half = b[88] / 2;
+    g_smi_cmd = (uint16_t)acpi_rd32(fadt, 48);
+    g_acpi_on = b[52];
+    if (!facs || facs >= (1ull << 30) || !g_pm1_evt[0] || g_pm1_half < 2)
+        return;
+    uint8_t *f = (uint8_t *)(uintptr_t)facs;
+    if (f[0] == 'F' && f[1] == 'A' && f[2] == 'C' && f[3] == 'S' && acpi_rd32(f, 4) >= 64)
+        g_facs = f;
+}
+
 void acpi_power_init(void) {
     const struct acpi_sdt_header *fadt = acpi_find_table("FACP");
     if (!fadt) { kputs("ACPI: no FADT (no S5)\r\n"); return; }
 
     /* FADT field offsets (ACPI 6.x §5.2.9): DSDT=40, PM1a_CNT_BLK=64,
-     * PM1b_CNT_BLK=66. The 32-bit fields are always populated by QEMU/SeaBIOS
+     * PM1b_CNT_BLK=68. The 32-bit fields are always populated by QEMU/SeaBIOS
      * and the tables live in identity-mapped low RAM (see acpi_find_table). */
     uint32_t dsdt = acpi_rd32(fadt, 40);
     g_pm1a_cnt = (uint16_t)acpi_rd32(fadt, 64);
-    g_pm1b_cnt = (uint16_t)acpi_rd32(fadt, 66);
+    g_pm1b_cnt = (uint16_t)acpi_rd32(fadt, 68);     /* DDR-1243: was 66, always 0 */
     if (!g_pm1a_cnt || !dsdt) { kputs("ACPI: FADT lacks PM1a/DSDT (no S5)\r\n"); return; }
 
     /* Minimal \_S5_ scan (ACPI §7.4.2): find the "_S5_" NameOp and read the
@@ -197,10 +223,14 @@ void acpi_power_init(void) {
      * firmware never published it" — two conclusions with opposite fixes, and
      * without this the S3 path reports the same line either way. */
     {
-        uint32_t raw3 = 0;
-        for (uint32_t i = 0; i + 4 <= n; i++)
+        uint32_t raw3 = 0, pts = 0;
+        for (uint32_t i = 0; i + 4 <= n; i++) {
             if (aml[i] == '_' && aml[i+1] == 'S' && aml[i+2] == '3' && aml[i+3] == '_')
                 raw3++;
+            pts |= aml[i] == '_' && aml[i+1] == 'P' && aml[i+2] == 'T' && aml[i+3] == 'S';
+        }
+        if (pts)                    /* DDR-1243 limits: there is no AML interpreter */
+            kputs("[acpi] _PTS is there and will not run before a sleep\r\n");
         { kline k; kline_init(&k);                   /* DDR-1055 */
           kline_s(&k, "[acpi] DSDT _S3_ occurrences=");
           kline_d(&k, raw3);
@@ -225,6 +255,7 @@ void acpi_power_init(void) {
         }
     }
 
+    s3_find(fadt);
     kputs("ACPI: FADT ok, S5 ");
     kputs(g_s5_ok ? "found" : "NOT found");
     kputs(g_reset_port ? ", reset-reg\r\n" : "\r\n");
@@ -234,26 +265,58 @@ int acpi_power_available(void) { return g_s5_ok; }
 
 int acpi_s3_available(void) { return g_s3_ok; }
 
-/* DDR-892 (item 27): S3 suspend-to-RAM. DISCOVERY is complete; ENTRY is closed.
- *
- * Entering S3 without a resume trampoline is not a bug that yields a wrong
- * answer — it powers the CPU down and never returns. In a gate that is
- * indistinguishable from a hung QEMU; on hardware it is a box that needs the
- * power button. A capability that would brick the run is not left enabled in the
- * hope the caller knows better.
- *
- * On resume the firmware re-enters in REAL MODE at FACS.firmware_waking_vector,
- * so long mode, CR3, GDT, IDT, TSS and every per-CPU MSR must be rebuilt before
- * any C runs. arch/x86_64/ap_boot.asm already does exactly that walk for SMP
- * bring-up; the resume path is that code with a different tail. See DDR-892 §3.
- */
-int acpi_suspend_s3(void) {
-    if (!g_s3_ok || !g_pm1a_cnt) {
-        kputs("[acpi] S3 unavailable: no _S3_ in DSDT\r\n");
-        return -1;
+/* ---- DDR-1243: suspend to RAM (S3) ---------------------------------------- */
+#define PM1_BUTTON (1u << 8)
+#define PM1_ALARM  (1u << 10)
+#define PM1_WAKE   (1u << 15)
+#define PM1_SCI_EN 1u
+
+/* All ones: nobody answers at that port. */
+int acpi_s3_ready(void) { return g_s3_ok && g_pm1a_cnt && g_facs && inw(g_pm1a_cnt) != 0xFFFF; }
+
+static uint16_t pm1_status(void) {
+    return (uint16_t)(inw(g_pm1_evt[0]) | (g_pm1_evt[1] ? inw(g_pm1_evt[1]) : 0));
+}
+
+static void pm1_events(uint16_t clear, uint16_t enable) {
+    for (int i = 0; i < 2; i++)
+        if (g_pm1_evt[i]) {
+            outw(g_pm1_evt[i], clear);              /* 1 clears */
+            outw((uint16_t)(g_pm1_evt[i] + g_pm1_half), enable);
+        }
+}
+
+void acpi_s3_arm(uint32_t vector) {
+    if (!(inw(g_pm1a_cnt) & PM1_SCI_EN) && g_smi_cmd && g_acpi_on) {
+        outb(g_smi_cmd, g_acpi_on);                 /* the machine's ACPI mode */
+        for (int i = 0; i < 1000000 && !(inw(g_pm1a_cnt) & PM1_SCI_EN); i++)
+            io_wait();
     }
-    kputs("[acpi] S3 refused: no resume path (waking vector unset)\r\n");
-    return -1;
+    volatile uint8_t *v = g_facs + 12;
+    *(volatile uint32_t *)(volatile void *)v = vector;      /* below 1 MiB: real mode */
+    if (acpi_rd32(g_facs, 4) >= 32)
+        *(volatile uint64_t *)(volatile void *)(g_facs + 24) = 0;
+    pm1_events(0xFFFF, PM1_ALARM | PM1_BUTTON);
+}
+
+/* Does not return if the machine goes down. */
+void acpi_s3_enter(void) {
+    uint16_t a = (uint16_t)((inw(g_pm1a_cnt) & ~0x3C00u) | (g_s3_typa & 7u) << 10);
+    uint16_t b = g_pm1b_cnt ? (uint16_t)((inw(g_pm1b_cnt) & ~0x3C00u) | (g_s3_typb & 7u) << 10) : 0;
+    outw(g_pm1a_cnt, a);
+    if (g_pm1b_cnt)
+        outw(g_pm1b_cnt, b);
+    outw(g_pm1a_cnt, (uint16_t)(a | ACPI_SLP_EN));
+    if (g_pm1b_cnt)
+        outw(g_pm1b_cnt, (uint16_t)(b | ACPI_SLP_EN));
+}
+
+int acpi_s3_woken(void) { return (pm1_status() & PM1_WAKE) != 0; }
+
+unsigned acpi_s3_disarm(void) {
+    uint16_t st = pm1_status();
+    pm1_events(0xFFFF, 0);
+    return st & PM1_ALARM ? WOKE_ALARM : st & PM1_BUTTON ? WOKE_BUTTON : WOKE_OTHER;
 }
 
 __attribute__((noreturn)) void acpi_poweroff(void) {

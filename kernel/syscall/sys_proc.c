@@ -15,6 +15,7 @@
 #include "cpu_mitigations.h"   /* cpu_wrmsr + MSR_IA32_FS_BASE (PROC-D)   */
 #include "rtc.h"               /* rtc_now for SYS_CLOCK (DDR-709)          */
 #include "metric_page.h"   /* DDR-812: shutdown commit */
+#include "power.h"             /* power_sleep / power_info (DDR-1243) */
 #include "acpi.h"              /* acpi_poweroff / acpi_power_available (DDR-746) */
 #include "lapic.h"             /* lapic_cpu_count (DDR-748)                        */
 #include "irq.h"               /* g_ticks (DDR-748)                               */
@@ -121,6 +122,25 @@ static long sys_poweroff(long a1, long a2, long a3, long a4, long a5, long a6) {
     /* DDR-812: clean-shutdown commit, before the machine goes away. */
     metric_lockbox_commit_shutdown();
     acpi_poweroff();                              /* no return */
+}
+
+/* SYS_POWER (DDR-1243). */
+static long sys_power(long op, long a, long size, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    if (op == POWER_INFO) {
+        struct power_info i;
+        if (size != (long)sizeof i)
+            return -EINVAL;
+        power_info(&i);
+        return copyout((void __user *)(uintptr_t)a, &i, sizeof i) < 0 ? -EFAULT : 0;
+    }
+    if (op != POWER_SLEEP)
+        return -EINVAL;
+    if (!current_thread->is_sovereign)
+        return -EPERM;
+    if (a < 0 || a > POWER_SLEEP_MAX)
+        return -EINVAL;
+    return power_sleep((uint32_t)a);
 }
 
 /* SYS_REBOOT (DDR-747): ACPI/PC reset. CAP_SOVEREIGN-gated like SYS_POWEROFF;
@@ -333,6 +353,7 @@ void sys_proc_register(void) {
     syscall_register(SYS_CLOCK,   sys_clock);     /* DDR-709 */
     syscall_register(SYS_GETPROCS, sys_getprocs); /* DDR-743 */
     syscall_register(SYS_POWEROFF, sys_poweroff); /* DDR-746 */
+    syscall_register(SYS_POWER, sys_power);       /* DDR-1243 */
     syscall_register(SYS_REBOOT,   sys_reboot);   /* DDR-747 */
     syscall_register(SYS_SYSINFO,  sys_sysinfo);  /* DDR-748 */
     syscall_register(SYS_TIME,     sys_time);     /* DDR-749 */

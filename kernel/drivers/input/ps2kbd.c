@@ -40,12 +40,7 @@
  * one line and the IRQ path is otherwise unchanged.
  */
 #include "ps2kbd.h"
-
-static inline uint8_t inb(uint16_t port) {
-    uint8_t v;
-    __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port));
-    return v;
-}
+#include "io.h"
 
 /* Scancode set 1, make codes 0x00..0x39 -> ASCII (unshifted / shifted columns).
  * 0 = no printable mapping. Covers the main alphanumeric block + space/enter/tab. */
@@ -236,7 +231,42 @@ void ps2kbd_feed(uint8_t sc) {
 }
 
 void ps2kbd_isr(void) {
+    if (!(inb(0x64) & 1))
+        return;                     /* DDR-1243: ps2kbd_save took what was there */
     ps2kbd_feed(inb(0x60));
+}
+
+/* DDR-1243: the controller's mode over a suspend. After a reset it no longer
+ * translates to scancode set 1. */
+static int g_mode = -1;             /* -1: no controller answered */
+
+static int kbc_wait(uint8_t mask, uint8_t want) {
+    for (int i = 0; i < 100000; i++)
+        if ((inb(0x64) & mask) == want)
+            return 1;
+    return 0;
+}
+
+void ps2kbd_save(void) {
+    g_mode = -1;
+    while (inb(0x64) != 0xFF && (inb(0x64) & 1))
+        ps2kbd_feed(inb(0x60));     /* a key that came just now */
+    if (!kbc_wait(2, 0))
+        return;
+    outb(0x64, 0x20);
+    if (kbc_wait(1, 1))
+        g_mode = inb(0x60);
+}
+
+void ps2kbd_restore(void) {
+    g_side = 0;                     /* releases during the sleep were not seen */
+    g_mods = 0;
+    g_e0 = 0;
+    if (g_mode < 0 || !kbc_wait(2, 0))
+        return;
+    outb(0x64, 0x60);
+    if (kbc_wait(2, 0))
+        outb(0x60, (uint8_t)g_mode);
 }
 
 int ps2kbd_pop(char *buf, int max) {

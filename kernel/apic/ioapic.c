@@ -196,3 +196,19 @@ static void set_mask(uint8_t irq, int masked) {
 
 void ioapic_mask(uint8_t irq)   { set_mask(irq, 1); }
 void ioapic_unmask(uint8_t irq) { set_mask(irq, 0); }
+
+/* DDR-1243: the table over a suspend. */
+static uint32_t g_saved[240][2];
+
+void ioapic_save(void) {
+    for (unsigned i = 0; g_ok && i < g_redirs && i < 240; i++)
+        for (unsigned k = 0; k < 2; k++)
+            g_saved[i][k] = ioapic_read((uint8_t)(IOAPIC_REG_RED + i * 2 + k));
+}
+
+void ioapic_restore(void) {
+    for (unsigned i = 0; g_ok && i < g_redirs && i < 240; i++) {
+        ioapic_write((uint8_t)(IOAPIC_REG_RED + i * 2 + 1), g_saved[i][1]);
+        ioapic_write((uint8_t)(IOAPIC_REG_RED + i * 2), g_saved[i][0]);
+    }
+}

@@ -92,3 +92,8 @@ uint64_t hrt_stat(uint32_t cpu, int queued);
 #define NOHZ_MAX_TICKS 100u
 int      hrt_nohz_enter(void);
 uint64_t hrt_nohz_exit(void);
+
+/* DDR-1243: the calling CPU's LAPIC around a suspend, with interrupts off. The
+ * monotonic clock must run again before lapic_restore, which sets the timer. */
+void lapic_save(void);
+void lapic_restore(void);
