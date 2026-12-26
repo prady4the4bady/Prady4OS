@@ -96,6 +96,18 @@ A guest that can write the kernel's memory is not acceptable on any machine, so 
 
 Three smaller things. QEMU never looks at the intercept for `RDTSCP`: its translation of the instruction asks only about the one for `RDTSC` (`helper_rdtsc`). A guest that uses it although `CPUID` does not offer it gets the time and the host's `TSC_AUX`, which PRADYOS leaves at zero, instead of `#UD`. That line of section 5 is **not gated**; the gate prints what happened. QEMU delivers an interrupt whose class equals the guest's `CR8`; the manual wants it to be higher. The gate uses a class below, where both agree. And QEMU 8.2.2 stops with a failed assertion (`tcg_handle_interrupt` without its lock) when a guest itself lowers `CR8` below an interrupt that waits. The gate lets the monitor lower it, with `GET` and `SET`, which also shows that a waiting interrupt survives them; the guest's own way is not gated.
 
+**One more, found by part 2's gate (2026-12-26): with several processors, QEMU can switch CPU 0's nested paging on or off by itself.** `cpu_clear_ignne` (`target/i386/tcg/sysemu/fpu_helper.c`) clears a bit in the **first** processor's `hflags2` with a plain read, change and write. `FXRSTOR` and `XRSTOR` call it on whichever processor runs them, without a lock. The same word holds the flag "translate through the nested tables". If CPU 0 enters or leaves a guest between that read and that write, the old flag comes back: the guest runs without its nested tables, or the host runs with the guest's. Both end the guest with a triple fault here. In the first case the guest is using the host's memory, as above.
+
+Measured with a guest restored 16 times per boot, four processors, the monitor pinned to one of them:
+
+| Setting | Guests that ended with a fault |
+|---|---|
+| pinned to CPU 0 | 22 of 32 |
+| pinned to CPU 2 | 0 of 48 |
+| not pinned, all processors in one emulator thread | 0 of 16 |
+
+Real processors keep such state to themselves, so the kernel is not changed for it. Boots of the guest gates with more than one processor use `QEMU_ONE_THREAD=1`: the scheduler still moves the monitor between processors, but two processors never run at the same instant. **Guests on two processors truly at once are therefore not gated.** On this emulator, with several processors and one thread for each, guests are neither reliable nor confined.
+
 VT-x without "unrestricted guest" has the same rule for another reason, so P3 can report it in the same way.
 
 **Consequence for the gate:** in CI the guest starts with paging on. The start in real mode is **not gated**; it is tried by hand under Bochs, whose AMD processor models have nested paging.
