@@ -9783,6 +9783,6 @@ QEMU (TCG) only, not verified on real hardware.
 - Every node now goes through `rd_node`. A bad one gives `-EIO` and one line on
   the console, `[sfs] bad node blk=<n> why=<c> .`
 - `smoke-sfs-btree` has nine more lines, `[sfs] badnode N1` to `N9`. Mutants ND1
-  to ND8: not run yet.
+  to ND8 are red locally, each on the arm that DDR-1246 names; not yet run in CI.
 - Not gated: a failed read of an inode's own block, now also `-EIO`.
 - QEMU (TCG) only, not verified on real hardware.
