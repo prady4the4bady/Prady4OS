@@ -3861,6 +3861,18 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     while (sched_find_pid(fpid) && g_ticks < ddl)
                         yield();
                 }
+                if (probe_enabled("guest")) {              /* DDR-1249: C5.2, gate smoke-guest */
+                    struct tcb *gt = probe_spawn("guesttest", "GUESTTEST");
+                    if (!gt) {
+                        kputs("[user] guest probe FAILED to load\r\n");
+                    } else {
+                        uint32_t gpid = gt->pid;              /* DDR-967 */
+                        sched_unblock(gt);
+                        uint64_t ddl = g_ticks + 20000;
+                        while (sched_find_pid(gpid) && g_ticks < ddl)
+                            yield();
+                    }
+                }
                 /* DDR-1241 P2: C4.4, gate smoke-audio: sovereign, then not. */
                 for (int i = 0; probe_enabled("audio") && i < 2; i++) {
                     const char blob[] = { 'A', 'U', 0, i ? 'n' : 's', 0 };

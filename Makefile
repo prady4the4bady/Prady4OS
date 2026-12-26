@@ -29,7 +29,7 @@ IMG        := build/pradyos.img
 KERNEL_ASMS := arch/x86_64/boot.asm arch/x86_64/cpu.asm arch/x86_64/isr.asm arch/x86_64/fast_memcpy.asm arch/x86_64/uaccess_copy.asm arch/x86_64/fast_memset.asm arch/x86_64/ipc_copy.asm \
                arch/x86_64/context.asm arch/x86_64/syscall_entry.asm \
                arch/x86_64/usermode.asm arch/x86_64/user_image.asm arch/x86_64/install_blobs.asm \
-               arch/x86_64/ap_boot.asm arch/x86_64/cpu_ctx.asm
+               arch/x86_64/ap_boot.asm arch/x86_64/cpu_ctx.asm arch/x86_64/svm.asm
 # Freestanding ring-3 test programs (Phase 5a): each linked as its own static
 # ELF and embedded into the kernel via arch/x86_64/user_image.asm (incbin).
 # hello prints from ring 3; wxviol is the W^X negative regression.
@@ -296,6 +296,8 @@ USER_TCH_SRC    := user/touchtest.c      # DDR-1245: touch
 USER_TCH_ELF    := build/touchtest.elf
 USER_KEYH_SRC   := user/keyhelptest.c    # DDR-1245: keyboard help
 USER_KEYH_ELF   := build/keyhelptest.elf
+USER_GUEST_SRC  := user/guesttest.c       # DDR-1249: guests, with user/guest.asm inside
+USER_GUEST_ELF  := build/guesttest.elf
 USER_MAC_SRC    := user/mactest.c        # DDR-1225 P6a: access profiles
 USER_MAC_ELF    := build/mactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
@@ -319,7 +321,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) \
   shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) \
   ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF) ptrtest=$(USER_PTR_ELF) \
-  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) audiotest=$(USER_AUDIO_ELF) displaytest=$(USER_DISP_ELF) suspendtest=$(USER_SUS_ELF) batterytest=$(USER_BAT_ELF) touchtest=$(USER_TCH_ELF) keyhelptest=$(USER_KEYH_ELF) \
+  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) audiotest=$(USER_AUDIO_ELF) displaytest=$(USER_DISP_ELF) suspendtest=$(USER_SUS_ELF) batterytest=$(USER_BAT_ELF) touchtest=$(USER_TCH_ELF) keyhelptest=$(USER_KEYH_ELF) guesttest=$(USER_GUEST_ELF) \
   accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) actiondeltest=$(USER_ADEL_ELF) \
   actionexptest=$(USER_AEXP_ELF) actionhypotest=$(USER_AHYP_ELF) actionipctest=$(USER_AIPC_ELF) \
   actionquerytest=$(USER_AQRY_ELF) actionreadtest=$(USER_AREAD_ELF) actionspawntest=$(USER_ASPW_ELF) \
@@ -375,7 +377,7 @@ KERNEL_CS   := kernel/main.c kernel/console.c kernel/idt.c kernel/irq.c \
                kernel/drivers/blk/blk.c kernel/drivers/blk/virtio_blk.c kernel/drivers/blk/ramdisk.c kernel/drivers/blk/blk_part.c kernel/kimg.c kernel/install/install.c \
                kernel/drivers/net/virtio_net.c kernel/drivers/net/e1000e.c kernel/drivers/net/netbuf.c \
                kernel/drivers/gpu/virtio_gpu.c kernel/drivers/gpu/display.c \
-               kernel/drivers/nvme/nvme.c kernel/drivers/usb/xhci.c kernel/drivers/usb/usb_desc.c kernel/drivers/usb/usb_kbd.c kernel/drivers/usb/usb_mouse.c kernel/drivers/usb/usb_hub.c kernel/drivers/usb/usb_scsi.c kernel/drivers/usb/usb_disk.c kernel/drivers/usb/usb_disk_test.c kernel/drivers/usb/usb_vol.c kernel/drivers/audio/hda.c kernel/drivers/audio/hda_codec.c kernel/syscall/sys_audio.c kernel/drivers/ahci/ahci.c \
+               kernel/drivers/nvme/nvme.c kernel/drivers/usb/xhci.c kernel/drivers/usb/usb_desc.c kernel/drivers/usb/usb_kbd.c kernel/drivers/usb/usb_mouse.c kernel/drivers/usb/usb_hub.c kernel/drivers/usb/usb_scsi.c kernel/drivers/usb/usb_disk.c kernel/drivers/usb/usb_disk_test.c kernel/drivers/usb/usb_vol.c kernel/drivers/audio/hda.c kernel/drivers/audio/hda_codec.c kernel/syscall/sys_audio.c kernel/syscall/sys_vm.c kernel/virt/svm.c kernel/drivers/ahci/ahci.c \
                kernel/drivers/input/ps2kbd.c kernel/drivers/input/pointer.c kernel/drivers/input/touch.c kernel/drivers/input/keyhelp.c kernel/drivers/input/virtio_input.c \
                kernel/drivers/rtc/rtc.c \
                kernel/drivers/fwcfg/fwcfg.c kernel/probe/probepack.c \
@@ -396,7 +398,7 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/cred.o build/mac.o build/harden.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/rgroup.o build/ipc.o build/shm.o \
                build/bcast.o build/syscall.o build/sys_io.o build/sys_file.o build/sys_cred.o build/sys_proc.o build/sys_mmap.o build/sys_exec.o build/sys_fork.o build/sys_thread.o build/sys_wait.o build/sys_io_uring.o build/acpi.o build/aml.o build/acpi_os.o build/ec.o build/battery.o build/pcie.o \
                build/virtio_ring.o build/virtio.o build/virtio_pci.o build/blk.o \
-               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/hda.o build/hda_codec.o build/sys_audio.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
+               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/hda.o build/hda_codec.o build/sys_audio.o build/sys_vm.o build/svm.o build/svm_enter.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
                build/ext4.o build/elf.o build/user_image.o build/string.o build/fast_memcpy.o build/uaccess_copy.o build/fast_memset.o build/ipc_copy.o build/cpu_mitigations.o build/vdso_page.o build/metric_page.o \
                build/aether.o build/aether_queue.o build/aether_audit.o build/aether_auditlog.o build/aether_mem.o build/sys_aether.o build/sys_socket.o build/sys_fb.o build/sys_input.o build/ps2kbd.o build/pointer.o build/touch.o build/keyhelp.o build/virtio_input.o build/sys_surface.o \
                build/lwip_port.o build/fw.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/cpu_ctx.o build/power.o build/power_disk_test.o build/lock_stat.o build/keccak.o
@@ -483,7 +485,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-print smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-guest smoke-print smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -870,6 +872,9 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_TCH_ELF) build/touchtest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_KEYH_SRC) -o build/keyhelptest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_KEYH_ELF) build/keyhelptest.o
+	$(NASM) -w+all $(NASM_WERROR) -f bin user/guest.asm -o build/guest.bin
+	$(CC) $(USER_C_CFLAGS) -c $(USER_GUEST_SRC) -o build/guesttest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_GUEST_ELF) build/guesttest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_MAC_SRC) -o build/mactest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MAC_ELF) build/mactest.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
@@ -1019,6 +1024,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/cpu.asm           -o build/cpu.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/isr.asm           -o build/isr.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/context.asm       -o build/context.o
+	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/svm.asm           -o build/svm_enter.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/fast_memcpy.asm   -o build/fast_memcpy.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/uaccess_copy.asm  -o build/uaccess_copy.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/fast_memset.asm   -o build/fast_memset.o
@@ -1106,6 +1112,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(KCFLAGS) -c kernel/drivers/audio/hda.c           -o build/hda.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/audio/hda_codec.c     -o build/hda_codec.o
 	$(CC) $(KCFLAGS) -c kernel/syscall/sys_audio.c        -o build/sys_audio.o
+	$(CC) $(KCFLAGS) -c kernel/syscall/sys_vm.c           -o build/sys_vm.o
+	$(CC) $(KCFLAGS) -c kernel/virt/svm.c                 -o build/svm.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/xhci.c           -o build/xhci.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_desc.c       -o build/usb_desc.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_kbd.c        -o build/usb_kbd.o
@@ -4178,6 +4186,21 @@ smoke-audio: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_AUD_A8 info=-19 open=-19 op=-19 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
+# DDR-1249 (C5.2): guests on AMD-V. user/guesttest.c is the monitor, user/guest.asm
+# the guest. One processor; then four, with XSAVE; then one without AMD-V.
+VM_SENT := PRADYOS_VM_V1 r=0 kind=1 mib=128 free=4 paged=1 .\nPRADYOS_VM_V1 none=-22 big=-22 op=-22 op9=-22 ptr=-14 h=-9 neg=-9 .\nPRADYOS_VM_V1 four=1 five=-28 old=-9 .\nPRADYOS_VM_V1 other=7 .\nPRADYOS_VM_V1 over=-22 past=-22 large=-22 wild=-14 irq=-22 run=-14 gone=0 .\nPRADYOS_VM_V2 r=1 text=1 real=106 said=0 .\nPRADYOS_VM_V2 ring3=1 call=4660 hlt=13 .\nPRADYOS_VM_V3 r=1 off=0 first=1 all=50 order=50 end=0 two=-16 rd=1 .\nPRADYOS_VM_V3 tpr=1 held=0 then=1 .\nPRADYOS_VM_V4 r=1 pages=4096 wrong=0 none=0 zero=1 fresh=0 .\nPRADYOS_VM_V7 mine=1 its=0 x87=259 end=1 .\nPRADYOS_VM_V8 r=1 n=24 bad=-1 got=0 efer=1281 kgs=305419896 ecx=2147483648 edx=0 svm=0 sig=1684107856 .\nPRADYOS_VM_V5 r=104 addr=26358864 .\nPRADYOS_VM_V12 boot=1 r=106 code=101 .\nPRADYOS_VM_V9 boot=1 triple=105 set=0 bad=106 code=4294967295 mxcsr=0 .\nPRADYOS_VM_V6 boot=1 r=0 why=3 time=1 other=1 .\nPRADYOS_VM_V10 ran=1 had=1 kill=0 quick=1 back=1 free=4 .\nPRADYOS_VM_DONE .
+smoke-guest: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=150 QEMU_CPU=qemu64,+npt QEMU_PROBES=guest \
+	EXTRA_SENTINEL="$$(printf '$(VM_SENT)')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	TIMEOUT_S=150 QEMU_CPU=max QEMU_SMP=4 QEMU_PROBES=guest \
+	EXTRA_SENTINEL="$$(printf '$(VM_SENT)\n[vm] avx=1 .\nPRADYOS_VM_V7 upper r=1 xcr0=3 avx=6 set=6 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	TIMEOUT_S=90 QEMU_CPU=qemu64,-svm QEMU_PROBES=guest \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_VM_V11 make=-19 get=-19 op=-19 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+
 # DDR-1242 P1 (C4.5): what a flush sends to the screen. user/displaytest.c draws,
 # and tools/ci/dispcheck.py compares screenshots of the emulated display.
 smoke-display: $(IMG) fat-image sfs-image
@@ -5185,7 +5208,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=84\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=85\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

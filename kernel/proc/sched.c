@@ -4082,6 +4082,7 @@ static void sched_exit_common(int status, int group) {
     void surface_reap_pid(uint32_t pid);   /* kernel/syscall/sys_surface.c (DDR-729) */
     void socket_reap_pid(uint32_t pid);    /* kernel/syscall/sys_socket.c (DDR-731) */
     void audio_reap_pid(uint32_t pid);     /* kernel/syscall/sys_audio.c (DDR-1241) */
+    void vm_reap_pid(uint32_t pid);        /* kernel/syscall/sys_vm.c (DDR-1249) */
     /* DDR-735: capture the final CPU counters into the agent roster slot (if this
      * pid holds one) so the metrics stay readable post-mortem without depending on
      * a SYS_AGENT_METRICS read having landed during the agent's life. */
@@ -4167,6 +4168,7 @@ static void sched_exit_common(int status, int group) {
         surface_reap_pid(current_thread->tgid);   /* DDR-1181: owned per process */
         socket_reap_pid(current_thread->tgid);
         audio_reap_pid(current_thread->tgid);
+        vm_reap_pid(current_thread->tgid);                                  /* GV13 */
         agent_metrics_reap(current_thread->pid,
                            current_thread->run_ticks, current_thread->dispatches);
     }

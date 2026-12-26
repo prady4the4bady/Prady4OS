@@ -10539,3 +10539,20 @@ QEMU (TCG) only, not verified on real hardware.
 - **The document crosses the network unencrypted** until the question about TLS on #45 is
   answered. Only root can print. ASCII letters only. QEMU (TCG) only, not verified on
   real hardware or with a real printer.
+
+## 2026-12-26 — DDR-1249 P1: virtual machines on AMD-V (C5.2)
+
+- **New** `SYS_VM` (161): a root program creates a guest with up to its own share of
+  memory, loads it, runs it, and gets it back at each port access, halt, unknown memory
+  or shutdown. Kernel: `kernel/virt/svm.c`, `arch/x86_64/svm.asm`,
+  `kernel/syscall/sys_vm.c`.
+- A guest has nested page tables of its own, no device, no host MSR and no I/O port. It
+  is preempted like a program, its memory counts for its owner, and it ends with it.
+- **QEMU 8.2.2 lets a guest without paging read and write the host's memory.** The
+  kernel tests the machine once, before the first guest, and on such a machine refuses
+  a guest that has paging off or tries to switch it off.
+- New gate `smoke-guest` (shard 1, arms V1 to V12, three boots). The first boot (one
+  processor) is green. The second needs DDR-1250. Mutants GV1 to GV16: not run yet.
+- `kernel.bin` is 1,834,664 B; no warnings.
+- Not gated: a guest that starts in real mode. Not there yet: Intel VT-x, checkpoint and
+  restore, a monitor program that ships. QEMU (TCG) only, not verified on real hardware.

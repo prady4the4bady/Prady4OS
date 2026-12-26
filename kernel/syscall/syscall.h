@@ -236,6 +236,7 @@
 #define SYS_FIREWALL       156 /* DDR-1240: (op, ptr, n) 1: n struct fw_rule replace the list -> 0; 2: copy at most n out -> how many there are; 3: uint64_t[2] packets dropped in, out -> 0 | -EPERM|-EINVAL|-EFAULT|-ENOMEM */
 #define SYS_AUDIO          157 /* DDR-1241: (op, a, b, c), struct and ops below -> op's result | -ENODEV without a card */
 #define SYS_INPUT_HELP     160 /* DDR-1245: (op, ptr or key, size or down), ops in keyhelp.h -> 0 | -errno */
+#define SYS_VM             161 /* DDR-1249: (op, handle, ptr, len), ops in virt/vm.h -> op's result | -ENODEV without AMD-V | -EPERM */
 #define SYS_POWER          159 /* DDR-1243: (op, ptr or seconds, len), ops in powerctl.h -> 0 | -errno */
 #define SYS_DISPLAY        158 /* DDR-1242: (op, ptr, len), ops in dispctl.h -> 0 | -errno */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */
