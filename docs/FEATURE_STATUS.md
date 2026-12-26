@@ -144,7 +144,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Framebuffer compositor, surfaces, focus, z-order | gated | `smoke-compositor`, `smoke-surface`, `smoke-focus`, `smoke-wmorder` | Windows |
 | Close / maximize / minimize / per-window restore | gated | `smoke-wmclose`, `smoke-wmmax`, `smoke-wmmin`, `smoke-perrestore`, `smoke-surfclose` | Window management |
 | Resize from any edge, drag | gated | `smoke-resizeall`, `smoke-drag` | Window management |
-| Sovereign / Manual mode toggle (Super+M, kernel mode) | gated | `smoke-mode`, `smoke-superkey` | Switch who drives the machine |
+| Sovereign / Manual mode toggle (Super+M, kernel mode) | gated | `smoke-mode`, `smoke-superkey` | Switch who drives the machine ; maximized windows are fitted to the new mode |
 | Four ambiances + Regalia/Consort palettes | gated | `smoke-ambiance` | Visual theme |
 | Horizon bands, moving DAY mesh | gated | `smoke-horizon` (Z1 to Z5) | DDR-1251 P3 |
 | Alt+Tab, Ctrl+Alt+T terminal window | gated | `smoke-alttab`, `smoke-ctrlaltt` | Switching, terminal |

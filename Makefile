@@ -6828,9 +6828,13 @@ smoke-capnet: $(IMG) fat-image sfs-image
 # Sovereign/Manual mode both ways via SYS_SET_MODE and confirms via SYS_GET_MODE,
 # proving the toggle's control path end-to-end (the brief's Super+M toggle is a
 # renderer over this binding). Ends in SOVEREIGN so smoke-aether is unaffected.
-smoke-mode: $(IMG) fat-image sfs-image
+smoke-mode: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	TIMEOUT_S=90 EXTRA_SENTINEL="$$(printf 'PRADYOS_MODE_SOVEREIGN\nPRADYOS_MODE_MANUAL\nPRADYOS_MODE_TOGGLE_OK')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=240 QEMU_SMP=4 QEMU_GPU=1 QEMU_GPU_SIZE=xres=1280,yres=800 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_COMPOSITOR_OK 1280x800\nPRADYOS_COMPOSITOR_EXIT')" \
+	    python3 tools/ci/switchcheck.py $(IMG)
 
 # AETHER LIVE agent gate (ADR-027 §D6): DEVELOPER-RUN, not CI — needs a real
 # Ollama. Rebuilds the agent with AETHER_TEST_MODE=0 (host defaults to 10.0.2.2 =

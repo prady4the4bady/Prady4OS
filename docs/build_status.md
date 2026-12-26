@@ -10671,3 +10671,16 @@ QEMU (TCG) only, not verified on real hardware.
   under TCG.
 - `kernel.bin` stays at 1,851,048 B; no warnings. Mutants ME1 to ME5: not run yet.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1251 P4 (C6.1): the mode switch by the clock
+
+- The accent's pulse takes 400 ms by the clock instead of eleven frames, however long they
+  took. A slow machine shows fewer of them.
+- A maximized window is fitted to the free area of the new mode. It used to keep its old
+  size, and in Manual it covered the taskbar.
+- `smoke-mode` gets a second boot, S1 to S5, green locally: 17 frames in 420 ms to Manual,
+  3 frames in 1000 ms to Sovereign (its frames cost more under TCG). The first run went red
+  on S5 because the checker clicked before the window's new box was published, and S1's
+  upper bound now follows the cost of a frame.
+- `kernel.bin` stays at 1,851,048 B; no warnings. Mutants SW1 to SW5: not run yet.
+  QEMU (TCG) only, not verified on real hardware.

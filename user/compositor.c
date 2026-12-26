@@ -1472,23 +1472,29 @@ static void cadence_tick(void) {
 
 /* Animated toggle (DDR-709; DDR-727): a damped-SPRING accent pulse toward
  * white — ramps up, overshoots the peak, settles back. Fixed amplitude table. */
+#define TOGGLE_NS 400000000ull
 static void animate_toggle(void) {
     static const unsigned char white[3] = {0xFF, 0xFF, 0xFF};
     static const float spring[10] =
         {0.30f, 0.60f, 0.85f, 1.00f, 1.08f, 1.02f, 0.97f, 1.00f, 0.50f, 0.0f};
+    unsigned long long since = vdso_ns(), gone;
     unsigned char base[3];
+    int frames = 1;
     for (int i = 0; i < 3; i++) base[i] = g_ac[i];
-    for (int f = 0; f < 10; f++) {
-        float a = spring[f];
+    while ((gone = vdso_ns() - since) < TOGGLE_NS) {     /* DDR-1251 P4 */
+        float at = (float)gone * 9.0f / (float)TOGGLE_NS;
+        int k = min2((int)at, 8);
+        float a = spring[k] + (spring[k + 1] - spring[k]) * (at - (float)k);
         if (a > 1.0f) a = 1.0f;           /* OKLab lerp clamps at the endpoint;
                                            * overshoot renders as a held peak */
         lab_lerp(base, white, a, g_ac);
         recompose_scene();
+        frames++;
     }
     for (int i = 0; i < 3; i++) g_ac[i] = base[i];
     recompose_scene();
     printf("PRADYOS_SPRING_OK\n");
-    printf("PRADYOS_TOGGLE_ANIM_OK\n");
+    printf("PRADYOS_TOGGLE_ANIM_OK frames=%d ms=%llu .\n", frames, (vdso_ns() - since) / 1000000);
     fflush(stdout);
 }
 
@@ -1540,7 +1546,11 @@ static void mode_commit(int nxt) {
 }
 
 static void render_and_announce(int mode) {
+    struct surface_info sf[16];
+    long n = nsi(SYS_SURFACE_POLL, (long)sf, 16, 0);
     (void)mode;                                     /* set_ambiance reads it back */
+    for (long i = 0; i < n; i++)                    /* DDR-1251 P4: another free area */
+        if (g_max_mask & (1u << sf[i].id)) fill_output(&sf[i]);
     animate_toggle();                               /* DDR-709: animated toggle */
     set_ambiance(g_cur_amb, 2);                     /* DDR-1147: re-target the accent */
     announce_theme();
