@@ -131,7 +131,9 @@ VT-x without "unrestricted guest" has the same rule for another reason, so P3 ca
 | V11 | without AMD-V every call is `-ENODEV` |
 | V12 | on a machine as in section 5.1 a guest cannot change `CR0` |
 
-**Mutants**, each on its own arm: GV1 no permission check (V1); GV2 owner not compared (V1); GV3 `EXITINTINFO` dropped (V3); GV4 interrupt delivered without looking at the guest's flag (V3); GV5 the guest's pages not zeroed (V4); GV6 nested fault outside the memory gets a page (V5); GV7 no window after an exit (V6); GV8 host FPU state not restored (V7); GV9 `XCR0` left alone (V7, second boot); GV10 an unknown MSR reads as 0 instead of `#GP` (V8); GV11 `VMRUN` family let through to skip (V8); GV12 `MXCSR` not masked (V9: the kernel faults); GV13 pages not given back at exit (V10); GV14 the signal check left out (V10); GV15 the test's answer turned round to "confined" (V2); GV16 no `CR0` intercept (V12).
+**Mutants**, each on its own arm: GV1 no permission check (V1); GV2 owner not compared (V1); GV3 `EXITINTINFO` dropped (V3); GV4 interrupt delivered without looking at the guest's flag (V3); GV5 the guest's pages not zeroed (V4; most other arms fail as well); GV6 nested fault outside the memory gets a page (V5); GV7 no window after an exit (V6); GV8 host FPU state not restored (V7); GV9 `XCR0` left alone (V7, second boot); GV10 an unknown MSR reads as 0 instead of `#GP` (V8); GV11 `VMRUN` family let through to skip (V8); GV12 `MXCSR` not masked (V9: the kernel faults); GV13 pages not given back at exit (V10); GV14 the signal check left out (V10); GV15 the test's answer turned round to "confined" (V1 `paged`; then every guest fails); GV16 no `CR0` intercept (V12).
+
+All sixteen were red locally on Dec 26, built on `c2206514`, each on the arm above.
 
 ## 7. Limits
 
