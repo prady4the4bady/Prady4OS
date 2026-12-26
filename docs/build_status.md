@@ -9746,8 +9746,10 @@ QEMU (TCG) only, not verified on real hardware.
 
 - **Defect:** on a second boot with the same disk image and no fourth disk, boot
   mounted the scratch disk as `/persist`, and the self-tests then formatted it
-  under that mount. Harmless until something writes there; the audit log
-  (DDR-1221, not merged yet) will. Found by `smoke-battery` (not merged yet).
+  under that mount. A background write through it could then damage the disk
+  or crash the kernel (mutant DM3 did in CI). The audit log (DDR-1221, not
+  merged yet) writes there all the time. Found by `smoke-battery` (not merged
+  yet).
 - **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
   scratch disk, and boot says so.
 - New arm B4 in `smoke-dmount`; mutant DM3 takes the fix away.

@@ -70,8 +70,10 @@ a second boot with the same image and no fourth disk, the last disk is the scrat
 and holds the SFS of the first boot. So it becomes `/persist`, and then the self-tests
 format it, several times, while that mount is live.
 
-**Why now.** On `dev/phase1` nothing writes through that mount, so nothing was seen. The
-audit log (DDR-1221, not merged yet) does: it writes to `/persist` every few seconds.
+**Why now.** On `dev/phase1` little is written through that mount: at least one changed file
+page, which goes out in the background while the self-tests run (seen at tick 704 of a boot
+with added print-outs). No gate had gone red from it. The audit log (DDR-1221, not merged
+yet) writes to `/persist` every few seconds.
 Seen in the third boot of `smoke-battery` (DDR-1244, not merged yet): `[fs] persist blk=2`,
 then `[sfs] lz4+tags FAIL`, `[sfs] churn FAIL op=write iter=0 rc=-5`, `BIGWRITE FAIL`.
 
@@ -89,6 +91,11 @@ the last disk:
 
 Without the change the forbidden line is printed (`blk=2 mounts=1`). Mutant DM3 takes the
 change away; target arm B4.
+
+**DM3 in CI.** Run 51958760267 was red in this boot, but by a kernel panic instead of the
+line: a page fault in `bt_insert_rec`, called from the background write of file pages. That
+is the write described above, through a mount whose disk has been formatted since. SFS did
+not check what it read there; DDR-1246 changes that.
 
 **Limits.** `sfs_format` itself does not look for live mounts.
 
