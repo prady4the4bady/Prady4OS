@@ -221,10 +221,13 @@ pattern, another sends the machine to sleep in the middle of it.
 ### 10.1 What happens
 
 - **Idle:** the scan at boot is over, the thread `usb` waits for work, no command is
-  in flight, and every step that a disk's reader started has its answer.
-- **Stop:** keys and buttons that are held are released, since nobody can say later
-  whether they still are. The controller is halted and reset.
-- **Start:** the controller is set up as at boot, in the same memory. Then every
+  in flight, and every step that a disk's reader started has its answer. If `usb` has
+  work, waiting does not help: it is one of the threads that stand still. A driver then
+  says so (-1), the others go on for a moment, and the sleep is tried again, for at most
+  five seconds in all.
+- **Stop:** the controller is halted. Keys and buttons that are held are released, since
+  nobody can say later whether they still are.
+- **Start:** the controller is reset and set up as at boot, in the same memory. Then every
   device that is known is set up again in its old entry, those nearest to a root port
   first: port reset, a new slot, address, descriptors, endpoints, boot protocol. The
   thread that asked for the sleep does this, because `usb` is held; the answers wake
@@ -239,10 +242,13 @@ the old one's blocks to it would destroy its files. So each device keeps a check
 its device and configuration descriptors, and a disk also of its serial number. When
 the checksum differs, or the device does not answer, it is lost, as if it had been
 pulled out while the machine ran: its disk answers `-EIO` for ever, and what is behind a
-lost hub is lost too.
+lost hub is lost too. The thread that was reading a lost disk gives it up, not the wake:
+that thread may stand still in the middle of a transfer. For the same reason the answers
+that are compared go to a page of their own, not to the device's.
 
 A disk that says "medium may have changed" (28h) after the wake is dropped by the rule
-that exists (DDR-1235 S11). Two sticks of one model without serial numbers cannot be
+that exists (DDR-1235 S11). A stick whose port lost its power in the sleep may say
+that; QEMU's never do, so on a real machine sticks may have to be plugged in again. Two sticks of one model without serial numbers cannot be
 told apart; that is a limit.
 
 ### 10.3 A command that was cut
@@ -260,13 +266,15 @@ Probe `sususb` (a kernel thread) for the sticks, then `user/suspendtest.c`.
 | Arm | Checks |
 |---|---|
 | U1 | two threads for each stick write, read back and compare during five sleeps: no error, nothing wrong |
-| U2 | a stick is exchanged for another of the same model and size in the sixth sleep: reads and writes give `-EIO`, the new stick's image is unchanged, the other stick still works |
-| U3 | a key that is held when the seventh sleep begins is let go |
+| U2 | a stick is exchanged for another of the same model and size in the next sleep: reads and writes give `-EIO`, the new stick's image is unchanged, the other stick still works |
+| U3 | a key that is held when the last sleep begins is let go |
 | U4 | after the wake a key arrives, over USB |
 | U5 | after the wake the mouse moves the pointer |
 
-Nothing in QEMU can stop the sleep any more, except the firmware's framebuffer; S12
-uses that (`-vga std`).
+Of the drivers, only the firmware's framebuffer still prevents the sleep. The kernel says
+at boot whether it can sleep (`[power] suspend possible`, or `[power] no suspend:` and
+the reason), and `smoke-gop` checks that its boot says `gop` (arm P). S12 now uses a
+firmware without S3 (QEMU's `disable_s3`): `-ENODEV`, reason "firmware".
 
 ### 10.5 Mutants
 
@@ -279,6 +287,7 @@ uses that (`-vga std`).
 | PU5 | the answers wake `usb` instead of the caller | U1 |
 | PU6 | the controller's MSI-X entry is not set again | U1 |
 | PU7 | the serial number is not in the checksum | U2 |
+| PU8 | the firmware's framebuffer does not prevent the sleep | arm P of `smoke-gop` |
 
 ### 10.6 Not gated
 
