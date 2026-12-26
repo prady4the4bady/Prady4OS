@@ -9373,6 +9373,10 @@ QEMU (TCG) only, not verified on real hardware.
 - The unfixed §2.6 tree failed A1 (`AUDITTEST FAIL: sync -2`).
 - Not gated: a torn tail, a task appending between re-open and write, the
   `off` path. QEMU (TCG) only, not verified on real hardware.
+- 2026-12-26 (§2.7): the first boot of `smoke-trim` runs without the periodic
+  thread. Its writes refilled trimmed blocks of the disk that gate counts (928
+  and 976 instead of 1024, limit 896).
+
 ## 2026-12-20 — DDR-1218 §18.12 (CodeRabbit on #233)
 - `e4_grow_write` refuses with `-EFBIG` a growing write when the old size
   ends inside a block that is unmapped or unwritten: the tail rule touched

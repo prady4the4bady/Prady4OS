@@ -2192,9 +2192,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                   kline_s(&k, " .\r\n");
                   kline_emit(&k); }
                 /* DDR-1221: the durable audit log lives on /persist. The
-                 * probe auditlog1 keeps the periodic thread off (§2.3). */
+                 * probes auditlog1 and trim1 keep the periodic thread off
+                 * (§2.3, §2.7: smoke-trim counts this disk's blocks). */
                 if (pmnt >= 0)
-                    auditlog_init(cap, pmnt, !probe_enabled("auditlog1"));
+                    auditlog_init(cap, pmnt, !probe_enabled("auditlog1") &&
+                                             !probe_enabled("trim1"));
                 struct vfs_file pf;
                 if (pmnt >= 0 && vfs_open(cap, pmnt, "/PERSIST.TXT", &pf) == 0) {
                     static const char mark[] = "PRADYOS-SFS-PERSIST-DDR768-OK";
