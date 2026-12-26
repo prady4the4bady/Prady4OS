@@ -189,6 +189,8 @@ USER_ARGV_ELF  := build/argvtest.elf
 USER_ARGP_SRC  := user/argpar.c          # DDR-1229: execve on several CPUs at once
 USER_ARGP_ELF  := build/argpar.elf
 USER_ARGPSO_ELF := build/argparso.elf
+USER_FPUST_SRC := user/fpustate.c        # DDR-1250: FPU state on every CPU and at every start
+USER_FPUST_ELF := build/fpustate.elf
 USER_DYN_SRC   := user/dyntest.c         # DDR-1189 A1 (C1.6 P1): user ASLR probe
 USER_DYN_ELF   := build/dyntest.elf
 # DDR-1189 A2 (C1.6 P2): a static PIE and the two images P2 must refuse. On
@@ -259,7 +261,8 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   dmnttest=$(USER_DMNT_ELF) cowpages=$(USER_COWP_ELF) \
   vfstest=$(USER_VFS_ELF) agstest=$(USER_AGS_ELF) privacynettest=$(USER_PRIVNET_ELF) \
   ftrunctest=$(USER_FTRUNC_ELF) auditchaintest=$(USER_ACH_ELF) \
-  dnstest1=$(USER_DNS1_ELF) dnstest2=$(USER_DNS2_ELF) dnstest3=$(USER_DNS3_ELF)
+  dnstest1=$(USER_DNS1_ELF) dnstest2=$(USER_DNS2_ELF) dnstest3=$(USER_DNS3_ELF) \
+  fpustate=$(USER_FPUST_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -406,7 +409,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -813,6 +816,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_PC_ELF) build/pcachetest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_VFS_SRC) -o build/vfstest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_VFS_ELF) build/vfstest.o
+	$(CC) $(USER_C_CFLAGS) -mgeneral-regs-only -c $(USER_FPUST_SRC) -o build/fpustate.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_FPUST_ELF) build/fpustate.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_SLOW_SRC) -o build/slowtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SLOW_ELF) build/slowtest.o
 	nasm -Werror -f elf64 $(USER_ARGT_SRC) -o build/argtest.o
@@ -1147,6 +1152,8 @@ fat-image: $(KERNEL_BIN) $(P3B_ELFS)
 	mcopy -i $(FAT_IMG) $(USER_ARGT_ELF) ::/ARGTEST.ELF
 	# DDR-1229: runs itself again and again through execve, on every CPU.
 	mcopy -i $(FAT_IMG) $(USER_ARGP_ELF) ::/ARGPAR.ELF
+	# DDR-1250: smoke-fpu-state's program starts itself once more through execve.
+	mcopy -i $(FAT_IMG) $(USER_FPUST_ELF) ::/FPUSTATE.ELF
 	# DDR-1189 A1: smoke-dynlink's probe execs its own image from here.
 	mcopy -i $(FAT_IMG) $(USER_DYN_ELF) ::/DYNTEST.ELF
 	# DDR-1189 A2: arm C's static PIE and the two images it must see refused.
@@ -2330,6 +2337,17 @@ smoke-user: $(IMG) fat-image sfs-image
 smoke-fpu: $(IMG) fat-image sfs-image
 	TIMEOUT_S=60 EXTRA_SENTINEL="PRADYOS_FPU_OK" FORBIDDEN_SENTINEL="PRADYOS_FPU_FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
+
+# DDR-1250: XSAVE on every CPU, the start state, fork, threads and execve. The
+# first boot is the only one in CI with XSAVE and more than one CPU.
+smoke-fpu-state: $(IMG) fat-image sfs-image
+	TIMEOUT_S=120 QEMU_CPU=max QEMU_SMP=4 QEMU_PROBES=fpustate \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_FPUST_F1 mxcsr=8064 fcw=895 bad=0 ymm=1 .\nPRADYOS_FPUST_F2 cpus=4 ok=8 .\nPRADYOS_FPUST_F3 st=0 .\nPRADYOS_FPUST_F4 fork=8 thread=8 .\nPRADYOS_FPUST_F5 st=0 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	TIMEOUT_S=120 QEMU_PROBES=fpustate \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_FPUST_F1 mxcsr=8064 fcw=895 bad=0 ymm=0 .\nPRADYOS_FPUST_F2 cpus=1 ok=8 .\nPRADYOS_FPUST_F3 st=0 .\nPRADYOS_FPUST_F4 fork=8 thread=8 .\nPRADYOS_FPUST_F5 st=0 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[fpu-state] PASS: F1 F2 F3 F4 F5, with XSAVE on 4 CPUs and without on 1"
 
 # 5d pradyos-init (PID 1) gate: init prints its banner, forks a child that exits
 # 42, and reaps it via waitpid(-1, WNOHANG) — proving the reap path collects an
@@ -4619,7 +4637,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=25\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=26\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

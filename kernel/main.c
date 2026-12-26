@@ -3689,6 +3689,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] MEM probe FAILED to load\r\n");
                     }
                 }
+                if (probe_enabled("fpustate")) {     /* DDR-1250 */
+                    struct tcb *fs = probe_spawn("fpustate", "FPUSTATE");
+                    if (fs)
+                        sched_unblock(fs);
+                }
                 /* DDR-1213 P1: C2.2, gate smoke-vfs (open file descriptions).
                  * P2b: sovereign, for SYS_PCACHE_PROBE's DISCARD, DIRTY,
                  * FSKIND and FREE ops (P2b.1); FAT32-rooted. */

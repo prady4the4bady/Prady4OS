@@ -9771,3 +9771,18 @@ QEMU (TCG) only, not verified on real hardware.
 - The corruption itself was not reproduced: the probe only watches.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-26 — DDR-1250: the FPU state on every processor and at every start
+
+- **Every machine with `XSAVE` and two or more processors panicked** at the first
+  program on another processor: `XSAVE` was switched on only on the boot processor
+  (since DDR-872). No gate had both. Found by the gate of the virtual machines.
+- With `XSAVE` a program also started with all SSE exceptions unmasked, so 1.0 / 3.0
+  ended it. `fork` and new threads got registers from the parent's last switch, not of
+  the call. `execve` gave the old program's registers to the new one.
+- New gate `smoke-fpu-state` (shard 5, arms F1 to F5): two boots, `-cpu max` with four
+  processors and the default one without `XSAVE`. Mutants FP1 to FP6: not run yet.
+- `kernel.bin` is 1,770,064 B (`LOCKDEP=1`: 1,790,544 B); no warnings.
+- Not repaired yet: a signal handler that uses vector registers changes those of the
+  code it interrupted (section 5 of the DDR). QEMU (TCG) only, not verified on real
+  hardware.

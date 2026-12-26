@@ -32,15 +32,15 @@ extern uint8_t kernel_stack[];
 #define STACK_SIZE   16384u
 #define QUANTUM      2u           /* ticks per slice (PIT @100Hz -> 20 ms) */
 
-/* Clean x87+SSE state (FNINIT + default MXCSR) captured once in sched_init and
- * copied into every new thread's fpu_state (5d, ADR-023 §D8). A zeroed FXSAVE
- * area is NOT clean — it would load MXCSR=0 (all SSE exceptions unmasked). */
+/* The state a new program starts with (5d, ADR-023 §D8; DDR-1250), written once
+ * in sched_init and copied into every new thread's fpu_state. */
 static uint8_t fpu_init_template[FPU_STATE_MAX] __attribute__((aligned(64)));
 
 /* DDR-872 (item 18): 1 once XSAVE is enabled with the AVX/AVX-512 components.
- * Written once on the BSP in sched_init, before any AP runs, so it is read-only
- * by the time a second CPU can observe it — no barrier needed. */
+ * Both are written on the BSP in sched_init. The APs run already, but read them
+ * only after g_sched_ready, whose release and acquire order the two. */
 static int g_xsave_on;
+static uint64_t g_xcr0;           /* the parts it chose; sched_ap_enter repeats it */
 
 /* Which state components XCR0 enables when XSAVE is available.
  * x87(0) | SSE(1) | AVX(2) | opmask(5) | ZMM_hi256(6) | Hi16_ZMM(7).
@@ -74,6 +74,29 @@ static inline void fpu_restore(const void *area) {
         return;
     }
     __asm__ volatile("fxrstor (%0)" :: "r"(area) : "memory");
+}
+
+/* CR4.OSXSAVE and XCR0 belong to one CPU (DDR-1250 D1). */
+static void xsave_enable(uint64_t xcr0) {
+    uint64_t cr4;
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ull << 18);                              /* CR4.OSXSAVE */
+    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
+    __asm__ volatile("xsetbv" :: "c"(0), "a"((uint32_t)xcr0), "d"((uint32_t)(xcr0 >> 32)));
+}
+
+/* execve: a new program starts with the start state, not with the registers of
+ * the one before it (DDR-1250 D4). */
+void sched_fpu_reset(void) {
+    fpu_restore(fpu_init_template);
+}
+
+/* The registers of the running program, for its child or new thread. Its saved
+ * area is as old as its last switch (DDR-1250 D3). */
+static void fpu_copy(struct tcb *t, struct tcb *parent) {
+    if (parent == current_thread && parent->is_user)
+        fpu_save(parent->fpu_state);
+    memcpy(t->fpu_state, parent->fpu_state, sizeof t->fpu_state);
 }
 
 extern void context_switch(uint64_t *save_rsp, uint64_t load_rsp);  /* context.asm */
@@ -1460,11 +1483,6 @@ void sched_init(void) {
     int have_xsave = (xc & (1u << 26)) != 0;          /* CPUID.1:ECX.XSAVE */
 
     if (have_xsave) {
-        uint64_t cr4;
-        __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
-        cr4 |= (1ull << 18);                          /* CR4.OSXSAVE */
-        __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
-
         /* Only enable components the CPU actually supports: XSETBV #GPs on a
          * bit the CPU does not implement, which would fault the boot path. */
         __asm__ volatile("cpuid" : "=a"(xa), "=b"(xb), "=c"(xc), "=d"(xd)
@@ -1476,8 +1494,8 @@ void sched_init(void) {
             (supported & XCR0_HI16_ZMM))
             want |= XCR0_OPMASK | XCR0_ZMM_HI256 | XCR0_HI16_ZMM;
 
-        uint32_t lo = (uint32_t)want, hi = (uint32_t)(want >> 32);
-        __asm__ volatile("xsetbv" :: "c"(0), "a"(lo), "d"(hi));
+        xsave_enable(want);
+        g_xcr0 = want;
 
         /* Now the size is meaningful. */
         __asm__ volatile("cpuid" : "=a"(xa), "=b"(xb), "=c"(xc), "=d"(xd)
@@ -1501,20 +1519,13 @@ void sched_init(void) {
         kputs("[fpu] XSAVE absent - FXSAVE (x87+SSE only)\r\n");
     }
 
-    /* Build the per-thread init template with the SAME instruction the switch
-     * will restore with. An FXSAVE image is not a valid XSAVE area, so mixing
-     * them would XRSTOR garbage into the first thread that runs. */
-    if (g_xsave_on) {
-        /* A zeroed area is exactly right here: XSTATE_BV = 0 tells XRSTOR to
-         * put every component in its INIT state, and XCOMP_BV = 0 selects the
-         * non-compacted format XSAVE produces. That is cleaner than capturing a
-         * live image, which would bake in whatever the BSP happened to hold. */
-        memset(fpu_init_template, 0, sizeof fpu_init_template);
-    } else {
-        /* FXSAVE path: a zeroed area is NOT clean — it loads MXCSR = 0, which
-         * unmasks every SSE exception. Capture a real FNINIT image instead. */
-        __asm__ volatile("fxsave (%0)" :: "r"(fpu_init_template) : "memory");
-    }
+    /* The start state, written down (DDR-1250). The first 512 bytes mean the same
+     * to FXRSTOR and XRSTOR. For XRSTOR, XSTATE_BV = 0 gives every register its
+     * initial value, except MXCSR, which it always loads from here: 0 would
+     * unmask every SSE exception. */
+    memset(fpu_init_template, 0, sizeof fpu_init_template);
+    *(uint16_t *)(void *)fpu_init_template        = 0x037F;          /* x87 control word */
+    *(uint32_t *)(void *)(fpu_init_template + 24) = 0x1F80;          /* MXCSR */
 
     struct tcb *idle = &idle0;          /* the BSP idle + ring anchor */
     /* DDR-1106: the BSP has run on `kernel_stack` since boot.asm:25 set rsp to
@@ -1687,6 +1698,10 @@ void sched_ap_enter(void) {
         }
         __asm__ volatile("sti; hlt");
     }
+    /* What sched_init did on the first CPU (DDR-1250 D1). Not in smp_ap_entry:
+     * this CPU came up before sched_init had looked. */
+    if (g_xsave_on)
+        xsave_enable(g_xcr0);
 
     struct tcb *idle = (struct tcb *)kmalloc(sizeof(struct tcb));  /* heap, not BSS */
     if (!idle)
@@ -2037,7 +2052,7 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
          * already inside an agent lineage, is one generation deeper. */
         t->agent_depth = (parent->is_agent || parent->agent_depth > 0)
                        ? parent->agent_depth + 1 : 0;
-        memcpy(t->fpu_state, parent->fpu_state, sizeof t->fpu_state);  /* 5d: inherit FPU */
+        fpu_copy(t, parent);                  /* 5d: inherit FPU */
         /* 5e: full-register fork. Resume the child with the parent's complete
          * register frame (callee-saved snapshot from syscall entry) and RAX=0,
          * via signal_sigreturn — so non-inlined code keeps a valid RBP/RBX/R12-15.
@@ -2116,7 +2131,7 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
     t->sched_cap  = parent->sched_cap;   /* DDR-1188 A4 S3: one table per process */
     t->agent_depth = parent->agent_depth;
     signal_fork_copy(t, parent);     /* §3.6: dispositions copied (P4 shares them) */
-    memcpy(t->fpu_state, parent->fpu_state, sizeof t->fpu_state);
+    fpu_copy(t, parent);
     if (fd_clone(parent, t) != 0) {  /* §3.6: fd table copied (P4 shares it) */
         sched_destroy(t);
         return 0;

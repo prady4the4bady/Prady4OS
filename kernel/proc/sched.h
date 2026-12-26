@@ -426,6 +426,7 @@ struct tcb *sched_wait_child(struct tcb *self, int pid, int nohang, int *err);
 void        sched_unclaim_child(struct tcb *child);
 
 void        sched_init(void);                                   /* boot ctx -> idle thread */
+void        sched_fpu_reset(void);   /* execve: the start state, now */
 struct tcb *sched_create(thread_fn entry, void *arg, const char *name);
 /* DDR-964: create a kernel thread BLOCKED, so the caller can finish setting
  * fields the entry point reads (notably ->arg) before any CPU can run it.
