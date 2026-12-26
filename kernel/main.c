@@ -3863,6 +3863,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 }
                 /* DDR-1243: C4.5, gate smoke-suspend. */
                 if (probe_enabled("suspend") || probe_enabled("sususb")) {
+                    /* S13: lock inc byte [cs:0x10]; cli; 1: hlt; jmp 1b */
+                    static const uint8_t trap[17] = { 0xF0, 0x2E, 0xFE, 0x06, 0x10, 0x00,
+                                                      0xFA, 0xF4, 0xEB, 0xFD };
+                    memcpy((void *)(uintptr_t)0x10000u, trap, sizeof trap);
                     static const char usb[] = "SUSPTEST\0U";
                     const struct exec_args ua = { usb, sizeof usb, 2, 0 };
                     struct tcb *pt = probe_spawn_args("suspendtest", "SUSPTEST",

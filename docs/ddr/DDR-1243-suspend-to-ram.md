@@ -91,6 +91,28 @@ sleep reads all ones, the machine is reported as not able to sleep.
 `acpi.c` read the second control port (PM1b_CNT) from offset 66 of the FADT,
 which is the middle of PM1a_CNT; it is 68. QEMU has no second port.
 
+### 4.2 Where the firmware starts the other CPUs
+
+SeaBIOS starts all other CPUs at 0x10000, at boot and again on every wake. It puts
+a far jump there and then the eight bytes that were there before. Its code waits in
+between until a counter has the number of CPUs. On a wake that does not hold: CPUs
+arrive after the old bytes are back, and run them. (Why is not measured. The counter
+is in the area that the firmware makes read-only after the boot, so it may still have
+the boot's number.)
+
+Measured with QEMU's execution log: after one wake CPU 2 ran the jump, CPUs 1 and 3
+ran what the boot loader had left there. That is the last 32 KiB that it read of the
+kernel, since 0x10000 is its buffer. Zeros did no harm, and the end of the area read
+is zeros while the kernel is smaller than 57 chunks. With remains of an older and
+larger kernel in the image file the machine reset itself, hung, or a CPU did not
+start again. The first mutants showed that, whatever they changed.
+
+So the kernel writes `cli; 1: hlt; jmp 1b` to 0x10000 before it sleeps. A late CPU
+stops there, and the kernel's own start of that CPU begins with an INIT, which ends
+the halt. The page belongs to nobody: memory below 1 MiB is not given out.
+
+Another firmware may use another place. That cannot be known in advance.
+
 ## 5. `SYS_POWER` (159)
 
 | op | meaning |
@@ -120,6 +142,7 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 | S9 | ten sleeps in a row while four threads read and write files: every byte right, no error; the kernel counts as many sleeps as QEMU |
 | S10 | not sovereign: `-EPERM`; 86,400 s and an unknown op: `-EINVAL` |
 | S11 | no alarm: QEMU's wake request wakes it, reported as "power button": QEMU sets that bit |
+| S13 | before the first sleep the kernel puts code at 0x10000 that counts and halts; after the last one the checker reads the count from outside: 0 |
 | S12 | with an NVMe disk attached: `-ENODEV`, named, and the system goes on (until P2) |
 
 ## 7. Mutants
@@ -128,7 +151,7 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 |---|---|---|
 | PW1 | the monotonic clock is not continued | S1 |
 | PW2 | the real-time clock is not moved | S1 |
-| PW3 | FS base not restored | S2 |
+| PW3 | LSTAR not restored | S1: no system call works any more, so no line after the wake |
 | PW4 | SSE registers not restored | S2 |
 | PW5 | the other CPUs are not started again | S1 (`r=-5`), S4 |
 | PW6 | the timer of the local APIC is not started again | S5 |
@@ -139,6 +162,15 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 | PW11 | no check of the caller | S10 |
 | PW12 | a driver that cannot start again does not prevent the sleep | S12 |
 | PW13 | the ICH9's registers are not restored | S9 (count), S11 |
+| PW14 | nothing is written to 0x10000 | S13 (count; 7 in 12 sleeps when seen) |
+
+S13 first filled the area with 0xFF, an invalid instruction. PW14 passed that: the
+firmware's handler for it returns to the same place, for ever, and the kernel's INIT
+ends it.
+
+PW3 was "FS base not restored" at first. That is no defect that a program can see:
+the scheduler loads the FS base whenever it switches to a user thread, and the
+caller waits, and so is switched to, before it returns.
 
 ## 8. Limits
 
