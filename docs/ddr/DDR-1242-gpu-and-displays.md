@@ -104,3 +104,52 @@ So ten callers at once cost two frames, and none is refused.
 
 - One virtio-gpu device. A second one is ignored, as today.
 - No speed is claimed. The counters say how many transfers and notifications there are, not how long they take.
+
+## 5. P2: the device draws the pointer
+
+**Today** the compositor paints a white block of 12 by 12 pixels, and only after a click or during a drag. Between clicks there is no pointer on the screen at all. Each click sends the whole screen five times.
+
+**P2:** the device draws the pointer over the picture. It has a queue of its own for that. The kernel moves the pointer in the interrupt of the mouse, so it moves even when no program runs.
+
+**The image.** `SYS_DISPLAY` op 1, `(ptr, 16384)`: 64 by 64 pixels, BGRA. The tip is the pixel at the top left. `(0, 0)` hides the pointer. The image goes to a third host resource, as one more transfer in the next frame, so nothing of P1's waiting changes. Only when that frame has ended without an error does the kernel tell the device to show it: the two queues have no order between them. A refused transfer is sent again with the next frame, like the picture's own areas.
+
+**Moving.** The input drivers call `pointer_moved()` once per report, not once per axis; else a diagonal step would show a corner that the mouse never was at. At most one pointer command is at the device. While one is there, only the newest position is kept, and the interrupt that ends the command sends it. So a fast mouse cannot fill the queue, and the last position always arrives.
+
+**A lost interrupt** of this queue: every further move looks at the answers itself.
+
+**Which display.** Without a virtio GPU op 1 returns `-ENODEV`. The compositor then paints the block as before.
+
+**The compositor** sets an arrow when it starts and says so: `PRADYOS_POINTER hw=1`. It then paints no block. The ripple of a click sends only the ring's square, 4 times 50 by 50 pixels at most, and then the whole screen once. Everything else still sends the whole screen: the compositor paints everything again on each change and does not know what differs. Finding that out would take a comparison of 3 MiB, and no gain could be shown under TCG.
+
+**Lock.** One lock of its own for the pointer, taken in the input interrupt, never together with the frame lock from inside it. Order: frame lock, then pointer lock.
+
+### 5.1 Gate
+
+`smoke-pointer`: the same boot as `smoke-display`, but the probe `pointer`. A screenshot does not contain the device's pointer. So QEMU writes each pointer command it carries out to a trace file, and `dispcheck.py` is a VNC client: QEMU sends such a client the pointer's image. The kernel's own words are not used for C1 to C5.
+
+| Arm | What | Expected |
+|---|---|---|
+| C1 | the program sets an image | the VNC client gets exactly these 16384 bytes; the tip is at 0, 0 |
+| C2 | the host puts the tablet on five places, while the program sleeps | five commands with exactly these pixels; no frame was sent |
+| C3 | hold: the device's answers are not looked at; the host moves three times; let go | the first and the last place, nothing between |
+| C4 | a second image | the VNC client gets it |
+| C5 | hide; the host moves; show | a command without a resource; none for the moves; then the image at the newest place |
+| C6 | another length; a bad pointer; not root | `-22 -14 -1`, and the image stays |
+| C7 | a screenshot | the picture as drawn, no trace of the pointer |
+
+`smoke-mouse` (the compositor) also wants `PRADYOS_POINTER hw=1`.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| CP1 | the image is not transferred | C1 |
+| CP2 | every axis is a move of its own | C2 |
+| CP3 | the newest position is not sent when a command ends | C3 |
+| CP4 | a move starts a frame | C2 (frames) |
+| CP5 | a hidden pointer still moves | C5 |
+| CP6 | the length is not checked | C6 |
+| CP7 | the second image is not transferred | C4 |
+| CP8 | hiding does nothing | C5 |
+
+**Not gated:** a refused image transfer; a lost interrupt of the pointer queue; the order between the end of the transfer and the command. QEMU works through the first queue at once, so a too early command would not show here.
+
+**Limits:** one image at a time, chosen by whoever may flush. Other shapes for window edges need a tip that is not at the top left; no program asks for one yet.
