@@ -93,9 +93,11 @@ which is the middle of PM1a_CNT; it is 68. QEMU has no second port.
 ### 4.2 Where the firmware starts the other CPUs
 
 SeaBIOS starts all other CPUs at 0x10000, at boot and again on every wake. It puts
-a far jump there and then the eight bytes that were there before. On a wake it does
-not wait until every CPU has taken the jump: its counter still says from the boot
-that all have come. A CPU that is late runs the old bytes.
+a far jump there and then the eight bytes that were there before. Its code waits in
+between until a counter has the number of CPUs. On a wake that does not hold: CPUs
+arrive after the old bytes are back, and run them. (Why is not measured. The counter
+is in the area that the firmware makes read-only after the boot, so it may still have
+the boot's number.)
 
 Measured with QEMU's execution log: after one wake CPU 2 ran the jump, CPUs 1 and 3
 ran what the boot loader had left there. That is the last 32 KiB that it read of the
@@ -139,7 +141,7 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 | S9 | ten sleeps in a row while four threads read and write files: every byte right, no error; the kernel counts as many sleeps as QEMU |
 | S10 | not sovereign: `-EPERM`; 86,400 s and an unknown op: `-EINVAL` |
 | S11 | no alarm: QEMU's wake request wakes it, reported as "power button": QEMU sets that bit |
-| S13 | before the first sleep 0x10000 to 0x1FFFF is filled with invalid instructions; without section 4.2 the machine does not survive the sleeps of S1 to S11 |
+| S13 | before the first sleep the kernel puts code at 0x10000 that counts and halts; after the last one the checker reads the count from outside: 0 |
 | S12 | with an NVMe disk attached: `-ENODEV`, named, and the system goes on (until P2) |
 
 ## 7. Mutants
@@ -159,7 +161,11 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 | PW11 | no check of the caller | S10 |
 | PW12 | a driver that cannot start again does not prevent the sleep | S12 |
 | PW13 | the ICH9's registers are not restored | S9 (count), S11 |
-| PW14 | nothing is written to 0x10000 | S13: a reset, or no line after a wake |
+| PW14 | nothing is written to 0x10000 | S13 (count) |
+
+S13 first filled the area with 0xFF, an invalid instruction. PW14 passed that: the
+firmware's handler for it returns to the same place, for ever, and the kernel's INIT
+ends it.
 
 PW3 was "FS base not restored" at first. That is no defect that a program can see:
 the scheduler loads the FS base whenever it switches to a user thread, and the

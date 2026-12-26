@@ -3855,7 +3855,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 }
                 /* DDR-1243: C4.5, gate smoke-suspend. */
                 if (probe_enabled("suspend")) {
-                    memset((void *)(uintptr_t)0x10000u, 0xFF, 0x10000);  /* S13: invalid code */
+                    /* S13: lock inc byte [cs:0x10]; cli; 1: hlt; jmp 1b */
+                    static const uint8_t trap[17] = { 0xF0, 0x2E, 0xFE, 0x06, 0x10, 0x00,
+                                                      0xFA, 0xF4, 0xEB, 0xFD };
+                    memcpy((void *)(uintptr_t)0x10000u, trap, sizeof trap);
                     struct tcb *pt = probe_spawn("suspendtest", "SUSPTEST");
                     if (!pt) {
                         kputs("[user] suspend probe FAILED to load\r\n");
