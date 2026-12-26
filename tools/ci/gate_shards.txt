@@ -123,6 +123,7 @@
 4	smoke-ftruncate	90	strict
 4	smoke-agent-root	60	strict
 9	smoke-agent-ui	60	strict
+4	smoke-queue-race	60	strict
 8	smoke-accmode	90	strict
 4	smoke-shell	61	strict
 4	smoke-winops	37	strict

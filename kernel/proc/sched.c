@@ -4193,6 +4193,8 @@ static void sched_exit_common(int status, int group) {
         socket_reap_pid(current_thread->tgid);
         audio_reap_pid(current_thread->tgid);
         vm_reap_pid(current_thread->tgid);                                  /* GV13 */
+        if (current_thread->is_agent)
+            aether_owner_gone(current_thread->tgid);          /* DDR-1253 */
         agent_metrics_reap(current_thread->pid,
                            current_thread->run_ticks, current_thread->dispatches);
     }
