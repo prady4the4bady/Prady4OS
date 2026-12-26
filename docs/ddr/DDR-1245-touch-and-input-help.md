@@ -103,9 +103,25 @@ and is off until somebody switches it on. Each can be used alone or with the oth
 | bounce keys | the same key again within `bounce_ms` (50 to 1000) after its release does not count | the call |
 | mouse keys | the keypad moves the pointer: 1 to 9 without 5 are directions, 5 clicks, 0 holds the left button, the point releases it, + is a right click. It gets faster while the key is held | the call |
 
-Repeats that a PS/2 keyboard sends for a held key are not new presses. A key that did not
-count has no release either. While mouse keys are off, the keypad types its digits and
-signs. There is no Num Lock.
+The order is: bounce keys, slow keys, mouse keys, sticky keys, decoder (`keyhelp.c`; the
+decoder's part that puts bytes together into keys is split from the part that knows what a
+key means). A key takes the way of its press also when it is released, whatever was
+switched in between.
+
+- Repeats that a PS/2 keyboard sends for a held key are not new presses. A key that did
+  not count has no release either.
+- **Sticky:** a modifier that waits is released when the key that used it is, or when the
+  next key is pressed. So a repeated key keeps its capital. A modifier that is held while
+  another key is pressed works as always and does not wait. When sticky keys go off, all
+  that waits or stays is released.
+- **Bounce:** the time runs from the last release, also from one that did not count.
+- **Mouse keys:** one press moves one pixel. After 200 ms the pointer goes on by itself,
+  from 1 to 10 pixels per tick (10 ms) in one second. 0 to 9, + and the point no longer
+  type then; the other signs do. Going off, or a suspend, releases the button.
+- While mouse keys are off, the keypad types its digits and signs, also from a USB
+  keyboard. Before, nothing came from it. There is no Num Lock. The keypad's 7 has the
+  same `code` as the other 7.
+- **Suspend:** nothing waits, stays or is held afterwards. The settings stay.
 
 `SYS_INPUT_HELP` (160), for root as the other input calls:
 
@@ -113,13 +129,57 @@ signs. There is no Num Lock.
 |---|---|---|
 | 0 | `(struct input_help *, size)` | the settings, and which modifiers wait or stay |
 | 1 | `(struct input_help *, size)` | sets them; `-EINVAL` for a value outside its range |
-| 2 | `(key, down)` | a key from the screen: the same codes as in `struct key_ev`. It passes sticky keys, but not slow or bounce keys |
+| 2 | `(key, down)` | a key from the screen: the same codes as in `struct key_ev`. It passes sticky keys, but not slow, bounce or mouse keys. `-EINVAL` for a code that no key has, `-EAGAIN` when 64 wait |
+
+`struct input_help`: `sticky`, `mouse` (0 or 1), `slow_ms`, `bounce_ms` (0: off), and, only
+read, `waiting` and `staying` with the bits of `KMOD_*`. The settings are one 64-bit word,
+so a reader never sees half of a change.
 
 A key from the screen goes through a ring that the boot CPU's timer empties, since the
 decoder has no lock and belongs to that CPU. The other two need the timer as well: a slow
 key counts while it is still held, and the pointer moves while a key is held.
 
-**Limits:** the settings are not kept over a restart (C5.1 has the configuration store).
+### Gate `smoke-keyhelp`
+
+`keyhelpcheck.py` presses keys over QMP; the program sets the helps for each step and
+prints what came: the text of `SYS_INPUT_POLL` and the events of `SYS_KEY_POLL`.
+
+| Arm | Checks |
+|---|---|
+| H1 | no help: the keypad types `7/*-+5.` and Enter |
+| H2 | sticky: Shift, then a, b gives `Ab` |
+| H3 | sticky: Shift twice, a, b, Shift, c gives `ABc` |
+| H4 | sticky: Ctrl, Alt, t gives the event t with both, and no text |
+| H5 | sticky: Shift held while a is pressed, then b gives `Ab` |
+| H6 | slow (500 ms): x for 100 ms, with two repeats, gives nothing, not even a release; y for 1 s gives `y`, before it is released |
+| H7 | bounce (300 ms): z three times, the second at once and the third after 700 ms, gives `zz` |
+| H8 | five times Shift switches sticky keys on, five times again off; with a key between, nothing |
+| H9 | mouse keys: 6 three times is 3 pixels; 2 held for 1 s is far more; 5 and + click; 0 holds until the point; nothing is typed |
+| H10 | from the screen: Shift, then a gives `A` at once with sticky and slow keys on; an unknown code is refused |
+| H11 | values outside the ranges are refused, and nothing changes |
+| H12 | a suspend while Shift stays and mouse keys hold the button: neither is there afterwards |
+| H13 | a USB keyboard, plugged in: H1 and H2 again |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| HK1 | the keypad is thrown away as before | H1 |
+| HK2 | a waiting modifier is not released | H2 |
+| HK3 | the second press does not make it stay | H3 |
+| HK4 | a modifier waits also when it was used with a key | H5 |
+| HK5 | repeats count as presses for slow keys | H6 |
+| HK6 | a slow key counts at its release | H6 |
+| HK7 | the bounce time is not looked at | H7 |
+| HK8 | a key between does not matter for five times Shift | H8 |
+| HK9 | the pointer does not go on by itself | H9 |
+| HK10 | mouse keys type too | H9 |
+| HK11 | keys from the screen pass slow keys | H10 |
+| HK12 | the ranges are not checked | H11 |
+| HK13 | a suspend keeps what stays | H12 |
+| HK14 | the USB table has no keypad | H13 |
+
+**Limits:** the settings are not kept over a restart (C5.1 has the configuration store). A
+program that ends while a key of its screen keyboard is down leaves it down until that key
+is pressed and released on a keyboard.
 
 ## 6. P3, the desktop
 
