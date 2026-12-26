@@ -1989,6 +1989,8 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->scene_cap = CAP_NULL;
     t->is_browse = 0;
     t->browse_cap = CAP_NULL;
+    t->is_uiread = 0;              /* DDR-1254 */
+    t->uiread_cap = CAP_NULL;
     t->is_memory = 0;              /* DDR-836: no CAP_MEMORY unless granted; kmalloc does
                                     * not zero, so every new field needs this line    */
     t->checkpointed = 0;           /* DDR-837: not frozen                             */

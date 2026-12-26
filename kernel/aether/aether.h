@@ -226,7 +226,11 @@ enum aether_result {
     AR_MAC_DENIED,
     /* DDR-1240. APPENDED per DDR-832. The firewall's rules were replaced
      * (action_id = how many), and a connect or a name lookup that a rule forbids. */
-    AR_FW_SET, AR_FW_BLOCKED
+    AR_FW_SET, AR_FW_BLOCKED,
+    /* DDR-1254. APPENDED per DDR-832. An agent got the list of windows
+     * (action_id = how many). A refused SYS_UI is AR_CAP_DENIED with
+     * action_id = 162. */
+    AR_UI_READ
 };
 
 /* DDR-832 — THIS ENUM IS APPEND-ONLY WIRE FORMAT.
@@ -254,6 +258,7 @@ _Static_assert(AR_ROLLBACK         == 30, "audit wire format: user/rbtest.c hard
 _Static_assert(AR_MAC_DENIED       == 31, "audit wire format: user/mactest.c hardcodes 31");
 _Static_assert(AR_FW_SET           == 32, "audit wire format: user/fwtest.c hardcodes 32");
 _Static_assert(AR_FW_BLOCKED       == 33, "audit wire format: user/fwtest.c hardcodes 33");
+_Static_assert(AR_UI_READ          == 34, "audit wire format: user/agentui.c hardcodes 34");
 
 /* DDR-800/801: destination packed into the audit record's action_id. The field
  * is 64-bit and unused on the egress path, so no struct change is needed. */
@@ -412,6 +417,7 @@ struct task_budget {
     uint32_t flags;         /* DDR-1171: was _pad; every pre-1171 caller passes 0 */
 };
 #define TASK_FLAG_ROLLBACK  1u  /* DDR-1171: undo the task's FS effects on rejection */
+#define TASK_FLAG_UI_READ   2u  /* DDR-1254: the task may list the windows */
 void aether_set_spawn_hook(long (*fn)(const char *task, const struct task_budget *b));
 
 /* --- DDR-1170 per-task budgets (aether_mem.c) ------------------------------ */

@@ -25,6 +25,8 @@
 #define SYS_GET_MODE    29
 #define SYS_SET_MODE    30
 #define SYS_SPAWN_AGENT 35
+#define SYS_SPAWN_TASK 107
+#define TASK_FLAG_UI_READ 2u                  /* kernel/aether/aether.h */
 #define SYS_NET_ALLOW6  154
 #define SYS_FIREWALL    156
 #define WNOHANG         1
@@ -39,12 +41,14 @@ static inline long nsi(long n, long a1, long a2, long a3) {
 
 /* DDR-732/761 — boot policy from /etc/aether/config on the SFS root (DDR-761
  * moved it off the FAT boot volume). key=value lines:
- * mode=sovereign|manual, task=<str>, slot=<0..7>; unknown keys ignored). Filled
+ * mode=sovereign|manual, task=<str>, slot=<0..7>, ui=read (DDR-1254: the agent may
+ * list the windows); unknown keys ignored). Filled
  * with the compiled defaults first, so a missing/garbled file changes nothing —
  * the daemon must never fail to boot over config. Returns 1 iff the file was
  * read and at least one key parsed (the CFG_OK/CFG_DEFAULT distinction). */
 struct aether_cfg {
     int mode; long slot; char task[64];
+    unsigned ui;                              /* DDR-1254: TASK_FLAG_UI_* */
     /* DDR-734: net=<a.b.c.d>:<port> or, DDR-1239 P3, net=[<IPv6>]:<port> egress
      * rules (up to 8, matching the kernel list bound); installed via
      * SYS_NET_ALLOW6 before any agent spawns. An IPv4 address is ::ffff:a.b.c.d. */
@@ -78,6 +82,7 @@ static int parse_hostport(const char *s, unsigned char addr[16], unsigned *port)
 static int cfg_load(struct aether_cfg *c) {
     c->mode = 1;                              /* defaults: sovereign/test/0 */
     c->slot = 0;
+    c->ui = 0;
     c->task[0] = 't'; c->task[1] = 'e'; c->task[2] = 's'; c->task[3] = 't'; c->task[4] = 0;
     c->nnet = 0;                              /* DDR-734: no rules = deny-all */
     c->fw.lines = c->fw.bad = 0;              /* DDR-1240: none = the kernel's list stays */
@@ -116,6 +121,9 @@ static int cfg_load(struct aether_cfg *c) {
                 c->nnet++;
                 parsed = 1;
             }
+        } else if (!strcmp(ln, "ui=read")) {
+            c->ui = TASK_FLAG_UI_READ;
+            parsed = 1;
         } else if (!strncmp(ln, "fw=", 3)) {
             fw_cfg_add(&c->fw, &ln[3]);
             parsed = 1;
@@ -188,7 +196,10 @@ int main(void) {
         fflush(stdout);
     }
     nsi(SYS_SET_MODE, cfg.mode, 0, 0);
-    long apid = nsi(SYS_SPAWN_AGENT, 0, (long)cfg.task, cfg.slot);
+    /* DDR-1254: struct task_budget without limits, only to carry the flags. */
+    const struct { unsigned long ticks, bytes; unsigned actions, flags; } b = { 0, 0, 0, cfg.ui };
+    long apid = cfg.ui ? nsi(SYS_SPAWN_TASK, (long)cfg.task, cfg.slot, (long)&b)
+                       : nsi(SYS_SPAWN_AGENT, 0, (long)cfg.task, cfg.slot);
     if (apid > 0) {
         printf("aetherd: spawned agent PID=%ld\n", apid);
         fflush(stdout);

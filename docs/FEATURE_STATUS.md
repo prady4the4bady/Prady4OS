@@ -149,6 +149,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Horizon bands, moving DAY mesh | gated | `smoke-horizon` (Z1 to Z5) | DDR-1251 P3 |
 | Alt+Tab, Ctrl+Alt+T terminal window | gated | `smoke-alttab`, `smoke-ctrlaltt` | Switching, terminal |
 | Agents are never root: no keyboard, screen, logs or other windows without a capability | gated | `smoke-agent-root` | DDR-1254 P1 |
+| An agent with `ui=read` lists the open windows (no pixels) | gated | `smoke-agent-ui` | DDR-1254 P2 |
 | Live agent panel (4 pips, graphs of processor, memory, actions) | gated | `smoke-agentpanel` (G1 to G8), `smoke-agentmetrics` | DDR-1251 P1; memory is only what an agent maps itself |
 | Taskbar with the open windows, tiles grow under the pointer | gated | `smoke-taskbar` (T1 to T7) | DDR-1251 P2 |
 

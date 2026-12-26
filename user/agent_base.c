@@ -216,6 +216,24 @@ int main(int argc, char **argv) {
         nsi(SYS_EXIT, 0, 0, 0);
     }
 
+    /* DDR-1254 P2: say which windows are open, for the agent of `ui=read`. */
+    if (strcmp(task, "windows") == 0) {
+        struct { unsigned id, gen; int x, y, z; unsigned w, h, focused; char title[16]; } w[16];
+        long tenth[2] = { 0, 100000000 }, n;
+        while ((n = nsi(162 /* SYS_UI */, 1 /* UI_LIST */, (long)w, sizeof w)) == 0)
+            nsi(121 /* SYS_NANOSLEEP */, (long)tenth, 0, 0);
+        if (n < 0) {
+            printf("PRADYOS_AGENT_WINDOWS refused r=%ld\n", n);
+        } else {
+            printf("PRADYOS_AGENT_WINDOWS ok n=%ld", n);
+            for (long i = 0; i < n; i++)
+                printf(" %u:%.16s%s", w[i].id, w[i].title, w[i].focused ? "*" : "");
+            printf(" .\n");
+        }
+        fflush(stdout);
+        nsi(SYS_EXIT, 0, 0, 0);
+    }
+
     /* DDR-1251: a known load for smoke-agentpanel, only if the configuration names it:
      * 6 s of computing with 1 MiB, three actions, 6 s of sleep with 3 MiB, and again. */
     if (strcmp(task, "load") == 0) {

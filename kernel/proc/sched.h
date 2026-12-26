@@ -356,6 +356,8 @@ struct tcb {
      * thread created, as this thread numbers it. */
     uint32_t nsnum, nstgid, ns_child;
     void      *sig_fpu;          /* DDR-1250 A1: a page for the registers a handler interrupts */
+    uint32_t   is_uiread;        /* DDR-1254: may list the windows. Set by the    */
+    cap_t      uiread_cap;       /*   kernel at spawn; fork hands on neither.     */
 };
 
 /* DDR-1188 Amendment 4 (C1.5 P3). */

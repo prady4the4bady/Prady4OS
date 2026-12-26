@@ -447,6 +447,7 @@ extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 *
 extern const unsigned char swaptest_elf[], swaptest_elf_end[];     /* DDR-1190 A1.11 */
 extern const unsigned char memtest_elf[], memtest_elf_end[];       /* DDR-1190 A2 */
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
+void uiread_grant(struct tcb *t);                     /* DDR-1254 */
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
 void exec_grant(struct tcb *t);                       /* DDR-1034: sys_experiment.c */
@@ -1312,6 +1313,8 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
     ut->parent_pid = g_aether_daemon_pid;
     if (b)                             /* DDR-1170: armed while still BLOCKED */
         aether_budget_arm(ut, b);
+    if (b && (b->flags & TASK_FLAG_UI_READ))                    /* DDR-1254; UR5: 0 && */
+        uiread_grant(ut);
     sched_unblock(ut);                 /* elf_load returns the thread BLOCKED */
     return (long)ut->pid;
 }
@@ -3865,6 +3868,27 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     uint64_t ddl = g_ticks + 20000;       /* at most 200 s each */
                     while (sched_find_pid(fpid) && g_ticks < ddl)
                         yield();
+                }
+                if (probe_enabled("agentui")) {
+                    /* DDR-1254 P2: one process per role, as in domcap. The one with both
+                     * the flag and the handle first; the reader of the audit log last. */
+                    static const char part[] = "bdhpa";
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'U', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        struct tcb *wt = probe_spawn_args("agentui", "AGENTUI", &ea);
+                        if (!wt)
+                            break;
+                        if (part[i] == 'b' || part[i] == 'd' || part[i] == 'h') {
+                            wt->is_agent = 1;
+                            uiread_grant(wt);
+                        }
+                        if (part[i] == 'd')
+                            wt->uiread_cap = CAP_NULL;
+                        if (part[i] == 'h')
+                            wt->is_uiread = 0;
+                        sched_unblock(wt);
+                    }
                 }
                 if (probe_enabled("agentroot")) {
                     /* DDR-1254 P1: user 0 as a process, an agent, an agent's child. */

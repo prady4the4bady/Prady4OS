@@ -121,6 +121,16 @@ static void domain_grant(struct tcb *t, uint32_t *flag, cap_t *h,
 void ocr_grant(struct tcb *t)    { if (t) domain_grant(t, &t->is_ocr,    &t->ocr_cap,    DOMAIN_RES_OCR,    CAP_OCR); }
 void scene_grant(struct tcb *t)  { if (t) domain_grant(t, &t->is_scene,  &t->scene_cap,  DOMAIN_RES_SCENE,  CAP_SCENE); }
 void browse_grant(struct tcb *t) { if (t) domain_grant(t, &t->is_browse, &t->browse_cap, DOMAIN_RES_BROWSE, CAP_NET_BROWSE); }
+void uiread_grant(struct tcb *t) { if (t) domain_grant(t, &t->is_uiread, &t->uiread_cap, DOMAIN_RES_UI, CAP_UI_READ); }
+
+/* DDR-1254 P2: the flag and the handle. A refusal is recorded with the call. */
+int uiread_ok(struct tcb *t) {
+    if (t->is_uiread &&                                                     /* UR1: 1 && */
+        cap_authorize(t->caps, t->uiread_cap, RES_DOMAIN, DOMAIN_RES_UI, CAP_UI_READ))  /* UR2: 1 */
+        return 1;
+    aether_audit(t->pid, 0, SYS_UI, AR_CAP_DENIED);
+    return 0;
+}
 
 /* DDR-1149: may this thread PROPOSE `type`? 1 for every non-domain type. For a
  * domain type BOTH layers must hold -- the flag (the door) AND cap_authorize on

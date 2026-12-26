@@ -10696,3 +10696,13 @@ QEMU (TCG) only, not verified on real hardware.
   agent's child, all of user 0, make the same eleven calls. `n=87` test programs.
 - `kernel.bin` 1,855,144 B; no warnings. Mutants AR1 to AR4: not run yet.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1254 P2 (C7.1): an agent may read the state of the windows
+
+- New capability `CAP_UI_READ` and call `SYS_UI` (162): number, generation, place, size,
+  order, focus and title of every window that is shown. No pixels, no keys, not whose it is.
+- Only the operator grants it, with `ui=read` in `/etc/aether/config`. The base agent has a
+  task `windows` that uses it. Every list and every refusal is in the audit log.
+- Gate `smoke-agent-ui`, green locally on the first boot. `n=88` test programs.
+- `kernel.bin` 1,855,144 B; no warnings. Mutants UR1 to UR7: not run yet.
+  QEMU (TCG) only, not verified on real hardware.

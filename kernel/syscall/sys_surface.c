@@ -7,6 +7,7 @@
  */
 #include "cred.h"
 #include "mac.h"          /* DDR-1225 P6a */
+#include "aether.h"       /* DDR-1254: the audit log */
 #include "syscall.h"
 #include "sched.h"
 #include "mm.h"           /* DDR-1181 */
@@ -95,6 +96,13 @@ static spinlock_t g_surf_lock = SPINLOCK_INIT;  /* DDR-729: guards g_surf slot l
  * declarations must change in the SAME commit (§INV.13's PT_HI lesson). */
 struct surface_info { uint32_t id, w, h; int32_t x, y, z; uint32_t focused; char title[16];
                       uint32_t gen; };
+
+/* DDR-1254 P2: what an agent gets of a window. user/agentui.c and
+ * user/agent_base.c have a copy. */
+struct ui_window { uint32_t id, gen; int32_t x, y, z; uint32_t w, h, focused; char title[16]; };
+#define UI_LIST 1
+_Static_assert(sizeof(struct ui_window) == 48, "SYS_UI's record is an ABI");
+int uiread_ok(struct tcb *t);                   /* sys_aether.c */
 
 /* DDR-1007: the `o < 10` clamp is a SILENT under-allocation if npages > 1024 --
  * the caller would get 4 MiB for a larger request. It is left as-is rather than
@@ -258,18 +266,9 @@ static long sys_surface_commit(long a1, long a2, long a3, long a4, long a5, long
 /* (id<0) -> POLL: list committed surfaces; (id>=0) -> compositor read-map.
  * One handler multiplexes so the compositor can map a surface it just polled.
  * a1 = buf/-(id+1)... kept as two distinct entry points below for clarity. */
-static long sys_surface_poll(long a1, long a2, long a3, long a4, long a5, long a6) {
-    (void)a5; (void)a6;
-    (void)a3; (void)a4;
-    int max = (int)a2;
-    if (max <= 0) return 0;
-    if (max > SURFACE_MAX) max = SURFACE_MAX;
-    struct surface_info buf[SURFACE_MAX];
-    struct cred me;
+/* The windows that are shown, back to front; every one or the caller's own. */
+static int surf_list(struct surface_info buf[SURFACE_MAX], int max, int all) {
     int n = 0;
-    cred_snap(current_thread->cred, &me);
-    /* DDR-1254 P1: root sees every window, others their own. AR3: 1; AR4: 0 */
-    int all = me.euid == 0 && !sched_of_agent(current_thread);
     uint64_t fl = spin_lock_irqsave(&g_surf_lock);   /* consistent snapshot */
     for (int i = 0; i < SURFACE_MAX && n < max; i++) {
         if (g_surf[i].used && g_surf[i].committed &&
@@ -289,6 +288,21 @@ static long sys_surface_poll(long a1, long a2, long a3, long a4, long a5, long a
         while (j >= 0 && buf[j].z > t.z) { buf[j + 1] = buf[j]; j--; }
         buf[j + 1] = t;
     }
+    return n;
+}
+
+static long sys_surface_poll(long a1, long a2, long a3, long a4, long a5, long a6) {
+    (void)a5; (void)a6;
+    (void)a3; (void)a4;
+    int max = (int)a2;
+    if (max <= 0) return 0;
+    if (max > SURFACE_MAX) max = SURFACE_MAX;
+    struct surface_info buf[SURFACE_MAX];
+    struct cred me;
+    cred_snap(current_thread->cred, &me);
+    /* DDR-1254 P1: root sees every window, others their own. AR3: 1; AR4: 0 */
+    int all = me.euid == 0 && !sched_of_agent(current_thread);
+    int n = surf_list(buf, max, all);
     if (n > 0 && copyout((void __user *)a1, buf, (size_t)n * sizeof buf[0]) < 0)
         return -EFAULT;
     return n;
@@ -593,7 +607,35 @@ MM_LOCKED_SYSCALL(sys_surface_cmap)
 MM_LOCKED_SYSCALL(sys_surface_close)
 MM_LOCKED_SYSCALL(sys_surface_resize)
 
+/* DDR-1254 P2: an agent with CAP_UI_READ reads the state of the windows: no
+ * pixels, no keys, not whose they are. */
+static long sys_ui(long op, long ptr, long len, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    if (!uiread_ok(current_thread))
+        return -EPERM;
+    if (!mac_may(MAC_WINDOW))
+        return -EPERM;
+    if (op != UI_LIST || len < 0)
+        return -EINVAL;
+    struct surface_info s[SURFACE_MAX];
+    struct ui_window w[SURFACE_MAX];
+    int n = surf_list(s, SURFACE_MAX, 1);
+    int fit = len / (long)sizeof w[0] < n ? (int)(len / (long)sizeof w[0]) : n;
+    for (int i = 0; i < fit; i++) {
+        w[i].id = s[i].id; w[i].gen = s[i].gen;
+        w[i].x = s[i].x;   w[i].y = s[i].y;   w[i].z = s[i].z;
+        w[i].w = s[i].w;   w[i].h = s[i].h;
+        w[i].focused = s[i].focused;                             /* UR6: 0 */
+        for (int c = 0; c < 16; c++) w[i].title[c] = s[i].title[c];
+    }
+    if (fit > 0 && copyout((void __user *)ptr, w, (size_t)fit * sizeof w[0]) < 0)
+        return -EFAULT;
+    aether_audit(current_thread->pid, 0, (uint64_t)n, AR_UI_READ);
+    return n;
+}
+
 void sys_surface_register(void) {
+    syscall_register(SYS_UI, sys_ui);                           /* DDR-1254 */
     syscall_register(SYS_SURFACE_CREATE, sys_surface_create);
     syscall_register(SYS_SURFACE_MAP,    sys_surface_map);
     syscall_register(SYS_SURFACE_COMMIT, sys_surface_commit);
