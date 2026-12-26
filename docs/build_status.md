@@ -10588,7 +10588,9 @@ QEMU (TCG) only, not verified on real hardware.
   kernel tests the machine once, before the first guest, and on such a machine refuses
   a guest that has paging off or tries to switch it off.
 - New gate `smoke-guest` (shard 1, arms V1 to V12, three boots). The first boot (one
-  processor) is green. The second needs DDR-1250. Mutants GV1 to GV16: not run yet.
-- `kernel.bin` is 1,834,664 B; no warnings.
-- Not gated: a guest that starts in real mode. Not there yet: Intel VT-x, checkpoint and
+  processor) is green. The second (four processors, XSAVE) found DDR-1250. Mutants GV1
+  to GV16: not run yet.
+- `kernel.bin` is 1,842,856 B; no warnings.
+- Not gated: a guest that starts in real mode, and `#UD` for `RDTSCP` (QEMU does not
+  stop there). Not there yet: Intel VT-x, checkpoint and
   restore, a monitor program that ships. QEMU (TCG) only, not verified on real hardware.

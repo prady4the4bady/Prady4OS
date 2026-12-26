@@ -365,11 +365,12 @@ static void privileged(struct guest *g) {
     static const unsigned char want[18] = { 13, 13, 13, 13, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 13, 6, 0 };
     long r = go(g, PROBE), bad = -1;
     for (int k = 17; k >= 0; k--)
-        if (g->rep[k] != want[k])
+        if (g->rep[k] != want[k] && k != 14)            /* RDTSCP: QEMU lets it run (5.1) */
             bad = k;
     SAY({"PRADYOS_VM_V8 r=", r}, {" n=", g->n}, {" bad=", bad}, {" got=", bad < 0 ? 0 : (long)g->rep[bad]},
         {" efer=", g->rep[18]}, {" kgs=", g->rep[19]}, {" ecx=", g->rep[20]}, {" edx=", g->rep[21]},
         {" svm=", g->rep[22]}, {" sig=", g->rep[23]});
+    SAY({"[vm] rdtscp=", g->rep[14]});
 }
 
 static void endings(struct guest *g) {
