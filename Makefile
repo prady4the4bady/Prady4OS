@@ -4153,6 +4153,13 @@ smoke-pointer: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_GPU_FB_OK 1024x768 BGRA scanout0 msix=1 resources=2 pointer=1\nPRADYOS_PTR_C1 r=0 .\nPRADYOS_PTR_C2 frames=0 .\nPRADYOS_PTR_C6 len=-22 ptr=-14 plain=1 .\nPRADYOS_PTR_C4 r=0 .\nPRADYOS_PTR_C5 hide=0 show=0 .\nPRADYOS_PTR_DONE .')" \
 	    python3 tools/ci/dispcheck.py $(IMG) pointer
 
+# DDR-1242 P3: two outputs that the checker resizes, plugs in and unplugs.
+smoke-monitors: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=150 QEMU_SMP=4 QEMU_GPU=1 QEMU_PROBES=monitors \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_MON_H1 r=0 0,0,1024,768 0,0,0,0 .\nPRADYOS_MON_H2 up=1 was=1024 r=0 0,0,1280,800 0,0,0,0 .\nPRADYOS_MON_H3 r=0 w=2080 h=800 0,0,1280,800 1280,0,800,600 .\nPRADYOS_MON_H4 r=0 .\nPRADYOS_MON_H5 code=7 .\nPRADYOS_MON_H6 x=1586 y=599 .\nPRADYOS_MON_H7 r=0 0,0,1280,800 0,0,0,0 .\nPRADYOS_MON_H8 out=-22 again=0 frames=0 plain=1 .\nPRADYOS_MON_H9 ok=4 switched=4 w=1024 .\nPRADYOS_MON_H10 r=0 kept=0 .\nPRADYOS_MON_DONE .')" \
+	    python3 tools/ci/dispcheck.py $(IMG) monitors
+
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
 # here. Discriminating on SURVIVAL, not on exit status: the kernel sets
 # exit_status = -1 for every default-terminate signal and records no signal

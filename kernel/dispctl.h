@@ -10,7 +10,11 @@ struct disp_rect { unsigned int x, y, w, h; };
 #define DISP_POINTER_SIDE  64   /* BGRA; the tip is the first pixel */
 #define DISP_POINTER_BYTES (DISP_POINTER_SIDE * DISP_POINTER_SIDE * 4)
 
-/* Only with the probe "display" (smoke-display). */
+#define DISP_OUTPUTS 4
+#define DISP_WHERE  2           /* (struct disp_rect [DISP_OUTPUTS], size): each output's part; w 0: dark */
+#define DISP_SWITCH 3           /* use the outputs as they are now; then map again */
+
+/* Only with the probes of smoke-display, -pointer and -monitors. */
 #define DISP_HOLD  90           /* (1: do not look at the device's answers, 0: do) */
 #define DISP_IRQ   91           /* (0: the device's interrupt off, 1: on) */
 #define DISP_SPOIL 92           /* the next transfer names no resource */
@@ -22,4 +26,5 @@ struct disp_info {
     unsigned long frames;       /* ended */
     unsigned long transfers, kicks;
     unsigned long by_irq, by_hand;      /* who saw a frame end */
+    unsigned long changes;              /* the device's outputs were different */
 };

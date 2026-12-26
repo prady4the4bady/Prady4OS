@@ -23,7 +23,7 @@ static uint64_t g_down_tick;
 static uint32_t g_polls_then;
 
 static void screen(uint32_t size[2]) {
-    if (!display_fb(&size[0], &size[1], 0, 0) || !size[0] || !size[1]) {
+    if (!display_size(&size[0], &size[1], 0) || !size[0] || !size[1]) {
         size[0] = 1024;                  /* DDR-1142 */
         size[1] = 768;
     }
@@ -39,6 +39,18 @@ void pointer_moved(void) {
     virtio_gpu_pointer_at(pixel(g_at[0], size[0]), pixel(g_at[1], size[1]));
 }
 
+void pointer_screen(void) {
+    if (__atomic_load_n(&g_there, __ATOMIC_ACQUIRE))
+        pointer_moved();
+}
+
+/* The pixel it is on. Below a smaller output there is no picture. */
+static void place(uint32_t at[2], const uint32_t size[2]) {
+    at[0] = pixel(g_at[0], size[0]);
+    at[1] = pixel(g_at[1], size[1]);
+    virtio_gpu_inside(at);
+}
+
 void pointer_start(void) {
     __atomic_store_n(&g_there, 1, __ATOMIC_RELEASE);
     pointer_moved();
@@ -51,11 +63,12 @@ void pointer_to(int axis, uint32_t step) {
 
 void pointer_by(int dx, int dy) {
     const int by[2] = { dx, dy };
-    uint32_t size[2];
+    uint32_t size[2], at[2];
     screen(size);
+    place(at, size);
     for (int a = 0; a < 2; a++) {
         if (!by[a]) continue;
-        int64_t p = (int64_t)pixel(g_at[a], size[a]) + by[a];
+        int64_t p = (int64_t)at[a] + by[a];
         if (p < 0) p = 0;
         if (p >= size[a]) p = (int64_t)size[a] - 1;
         /* The middle of the pixel: the way back to pixels then always gives p. */
@@ -96,12 +109,13 @@ void pointer_buttons(uint32_t was, uint32_t now) {
 }
 
 int pointer_state(int *x, int *y, uint32_t *buttons) {
-    uint32_t size[2];
+    uint32_t size[2], at[2];
     if (!__atomic_load_n(&g_there, __ATOMIC_ACQUIRE))
         return -1;
     screen(size);
-    *x = (int)pixel(g_at[0], size[0]);
-    *y = (int)pixel(g_at[1], size[1]);
+    place(at, size);
+    *x = (int)at[0];
+    *y = (int)at[1];
     *buttons = g_buttons;
     return 0;
 }

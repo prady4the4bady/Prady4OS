@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """DDR-1242: run one boot of user/displaytest.c and compare what the emulated
-display shows with what the program drew. Usage: dispcheck.py <image> [pointer]
+display shows with what the program drew. Usage: dispcheck.py <image> [pointer|monitors]
 
 The program prints "PRADYOS_DSP_SHOT n=<n> ." and waits. This looks, compares
 exactly, and answers with a click. The boot itself is judged by boot_test.sh from
 EXTRA_SENTINEL. With "pointer" the shots 10 to 18 are for the device's pointer:
-its image comes from QEMU's VNC server, its places from QEMU's trace."""
+its image comes from QEMU's VNC server, its places from QEMU's trace. With
+"monitors" the shots 20 to 30 are for the outputs: two VNC servers, one for each,
+are asked for another size, as a user does who resizes a window."""
 import json
 import os
 import re
@@ -150,8 +152,9 @@ class Pointer:
         self.qmp, self.trace = qmp, trace
         self.path, self.vnc, self.read = vnc, None, 0
 
-    def commands(self):
-        """What the device carried out since the last call: (kind, x, y, image)."""
+    def commands(self, only=0):
+        """What the device carried out since the last call: (kind, x, y, image).
+        With None for all outputs: (kind, output, x, y, image)."""
         time.sleep(0.3)
         with open(self.trace) as f:
             lines = f.read().splitlines()
@@ -159,9 +162,10 @@ class Pointer:
         out = []
         for line in new:
             m = re.search(r"scanout (\d+), x (\d+), y (\d+), (\w+), res 0x(\w+)", line)
-            if not m or m[1] != "0":
+            if not m or only is not None and int(m[1]) != only:
                 raise RuntimeError("trace: " + line)
-            out.append((m[4], int(m[2]), int(m[3]), int(m[5], 16)))
+            at = (int(m[2]), int(m[3]), int(m[5], 16))
+            out.append((m[4],) + (at if only is not None else (int(m[1]),) + at))
         return out
 
     def go(self, places):
@@ -212,18 +216,101 @@ class Pointer:
         return None
 
 
+def asks_size(path, w, h):
+    """Ask for this size of the output that the server at `path` shows. 0, 0: none."""
+    v = Vnc(path)
+    v.s.sendall(struct.pack(">BxHi", 2, 1, -308))
+    v.s.sendall(struct.pack(">BxHHBx", 251, w, h, 1) + struct.pack(">IHHHHI", 0, 0, 0, w, h, 0))
+    return v                                    # stays connected
+
+
+class Monitors:
+    """Shots 20 to 30: what each output shows, then the next change."""
+    BIG, TWO = (0, 0, 1280, 800), (1280, 0, 800, 600)
+    # shot: whole screen's pattern, outputs, areas on top; then output and new size
+    SHOTS = {20: (1, [(0, 0, 1024, 768), None], [], (0, 1280, 800)),
+             21: (2, [BIG, None], [], (1, 800, 600)),
+             22: (3, [BIG, TWO], [], None),
+             23: (3, [BIG, TWO], [((1200, 100, 160, 50), 4)], None),
+             24: (None, None, None, (1, 0, 0)),
+             25: (6, [BIG, None], [], None),
+             26: (None, None, None, (0, 800, 600)), 27: (None, None, None, (1, 640, 480)),
+             28: (None, None, None, (1, 0, 0)), 29: (None, None, None, (0, 1024, 768)),
+             30: (7, [(0, 0, 1024, 768), None], [], None)}
+
+    def __init__(self, qmp, vnc, trace):
+        self.qmp, self.vnc, self.keep = qmp, vnc, []
+        self.hand = Pointer(qmp, vnc[0], trace)
+
+    def look(self, k):
+        path = "build/gatelogs/monitor-%d.ppm" % k
+        self.qmp.cmd("screendump", filename=os.path.abspath(path), device="gpu0", head=k)
+        return ppm(path)
+
+    @staticmethod
+    def pattern(out, areas):
+        x0, y0, w, h = out
+        pic = bytearray(w * h * 3)
+        for (ax, ay, aw, ah), seed in areas:
+            for y in range(max(y0, ay), min(y0 + h, ay + ah)):
+                g, z, row = (y * 5 + seed * 53) & 255, seed * 17, bytearray()
+                left, right = max(x0, ax), min(x0 + w, ax + aw)
+                for x in range(left, right):
+                    row += bytes(((x * 3 + seed * 29) & 255, g, ((x ^ y) + z) & 255))
+                at = ((y - y0) * w + left - x0) * 3
+                pic[at:at + len(row)] = row
+        return bytes(pic)
+
+    def step(self, n):
+        seed, outs, areas, change = self.SHOTS[n]
+        err = None
+        for k, out in enumerate(outs or []):
+            size, got = self.look(k)
+            if not out:                         # QEMU's own notice: white text on black
+                black = sum(got[i:i + 3] == b"\0\0\0" for i in range(0, len(got), 3))
+                if black * 3 < len(got) * 0.95:
+                    err = err or "output %d shows a picture" % k
+            elif size != out[2:]:
+                err = err or "output %d is %s" % (k, size)
+            else:
+                want = self.pattern(out, [((0, 0, 4096, 2160), seed)] + areas)
+                if got != want:
+                    bad = [i // 3 for i in range(0, len(want), 3) if got[i:i + 3] != want[i:i + 3]]
+                    err = err or "output %d: %d pixels differ, first at %d,%d" % (
+                        k, len(bad), bad[0] % size[0], bad[0] // size[0])
+        if n == 23:                             # H6
+            self.hand.commands(None)
+            self.hand.go([(3000, 10000), (25000, 10000), (3000, 32000), (25000, 32000)])
+            got = self.hand.commands(None)
+            want = [("move", 0, 190, 244, 3),
+                    ("update", 0, 190, 244, 0), ("update", 1, 306, 244, 3),
+                    ("update", 1, 306, 244, 0), ("update", 0, 190, 781, 3),
+                    ("update", 0, 190, 781, 0), ("update", 1, 306, 599, 3)]
+            if got != want:
+                err = err or "the device got %s, not %s" % (got, want)
+        elif n == 25:                           # its output is gone
+            got = self.hand.commands(None)
+            if got != [("update", 0, 976, 781, 3)]:
+                err = err or "the device got %s" % (got,)
+        if change:
+            self.keep.append(asks_size(self.vnc[change[0]], *change[1:]))
+        return err
+
+
 def main():
-    pointer = sys.argv[2:] == ["pointer"]
+    monitors, pointer = (sys.argv[2:] == [k] for k in ("monitors", "pointer"))
     tmp = tempfile.mkdtemp()                    # a socket path has at most 107 bytes
     sock, shot = os.path.join(tmp, "qmp"), "build/gatelogs/display.ppm"
     vnc, trace = os.path.join(tmp, "vnc"), "build/gatelogs/pointer-trace.log"
-    log = "build/gatelogs/smoke-%s-serial.log" % ("pointer" if pointer else "display")
-    shots = list(range(10, 19)) if pointer else sorted(NEW)
+    log = "build/gatelogs/smoke-%s-serial.log" % (sys.argv[2] if sys.argv[2:] else "display")
+    shots = list(range(10, 19)) if pointer else sorted(Monitors.SHOTS if monitors else NEW)
     open(log, "w").close()
     env = dict(os.environ, QEMU_GATE_QMP=sock, SERIAL_LOG=log, KEEP_SERIAL="1")
-    if pointer:
+    if pointer or monitors:
         open(trace, "w").close()
         env.update(QEMU_GATE_VNC=vnc, QEMU_GATE_TRACE=trace)
+    if monitors:
+        env.update(QEMU_GATE_VNC2=vnc + "2")
     boot = subprocess.Popen(["bash", "tools/qemu_runner/boot_test.sh", sys.argv[1]], env=env)
     want = bytearray(W * H * 3)
     paint(want, 0, 0, W, H, 1)
@@ -239,6 +326,13 @@ def main():
             n = asked[len(seen)]
             seen.append(n)
             qmp = qmp or Qmp(sock)
+            if monitors:
+                hand = hand or Monitors(qmp, [vnc, vnc + "2"], trace)
+                err = hand.step(n)
+                print("[display] shot %d: %s" % (n, "FAIL - " + err if err else "ok"), flush=True)
+                fail |= bool(err)
+                qmp.click()
+                continue
             # Without a name QEMU takes the VGA card, which shows the BIOS.
             qmp.cmd("screendump", filename=os.path.abspath(shot), device="gpu0", head=0)
             for a in NEW.get(n, []):
@@ -257,7 +351,7 @@ def main():
             print("[display] FAIL - %s" % e, flush=True)
             fail = 1
     rc = boot.wait()
-    for left in (sock, vnc):
+    for left in (sock, vnc, vnc + "2"):
         if os.path.exists(left):
             os.unlink(left)
     os.rmdir(tmp)

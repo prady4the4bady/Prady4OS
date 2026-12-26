@@ -10432,3 +10432,11 @@ QEMU (TCG) only, not verified on real hardware.
 - **Mutants:** CP1 to CP8: not run yet.
 - **Size:** default `kernel.bin` 1678424 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1242 P3: sizes, several outputs, plugging
+
+- **What:** one framebuffer covers up to four outputs that stand side by side, each at the size that the device reports. The device's message that an output was plugged in, resized or unplugged is read by interrupt. `SYS_DISPLAY` op 3 switches to the outputs as they are; op 2 says where each one stands. The framebuffer is made of counted pages, so a program that still maps an old one does no harm. The pointer goes from output to output.
+- **Gate:** `smoke-monitors` (shard 5), arms H1 to H10. Two VNC clients ask for other sizes; screenshots of both outputs are compared exactly.
+- **Mutants:** MN1 to MN10: not run yet.
+- **Size:** default `kernel.bin` 1686776 B, 0 warnings.
+- **Labels:** gated in QEMU (TCG) only, not verified on real hardware. The desktop does not use it yet (P4).

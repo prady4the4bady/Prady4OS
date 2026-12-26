@@ -2451,7 +2451,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * spawned compositor even initializes, so the compositor never saw
                  * the 3-surface set and smoke-winops' SURFACE_GONE never fired. The
                  * desktop-first order is also the natural one. */
-                if (!probe_enabled("display") && !probe_enabled("pointer"))   /* they draw alone (DDR-1242) */
+                if (!probe_enabled("display") && !probe_enabled("pointer") &&
+                    !probe_enabled("monitors"))         /* they draw alone (DDR-1242) */
                     user_boot_from_sfs(cap, smnt, "COMPOSIT.ELF",
                                        compositor_elf, compositor_elf_end,
                                        1 /* CAP_SOVEREIGN before first run */);
@@ -3840,9 +3841,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     while (sched_find_pid(apid) && g_ticks < ddl)
                         yield();
                 }
-                /* DDR-1242: C4.5, gates smoke-display and smoke-pointer. */
-                if (probe_enabled("display") || probe_enabled("pointer")) {
-                    const char blob[] = { 'D', 0, probe_enabled("pointer") ? 'p' : 'd', 0 };
+                /* DDR-1242: C4.5, gates smoke-display, -pointer and -monitors. */
+                char part = probe_enabled("display") ? 'd' : probe_enabled("pointer") ? 'p'
+                            : probe_enabled("monitors") ? 'm' : 0;
+                if (part) {
+                    const char blob[] = { 'D', 0, part, 0 };
                     struct exec_args da = { blob, sizeof blob, 2, 0 };
                     struct tcb *dt = probe_spawn_args("displaytest", "DISPTEST", &da);
                     if (!dt)

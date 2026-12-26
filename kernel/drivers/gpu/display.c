@@ -5,6 +5,7 @@
 #include "console.h"
 #include "vmm.h"
 #include "fwcfg.h"
+#include "errno.h"
 
 /* Kernel VA window for the GOP framebuffer: a PML4 slot of its own beside the
  * ECAM (0xFFFFC0..), virtio BAR (0xFFFFD0..) and NVMe (0xFFFFD2..) windows. */
@@ -69,7 +70,7 @@ void display_init(void) {
     }
     int use = gop_geometry_sane() &&
               g_boot.format == BOOT_FB_FMT_BGRX &&
-              !virtio_gpu_fb(0, 0, 0);          /* virtio-gpu, when present, wins */
+              !virtio_gpu_size(0, 0, 0);         /* virtio-gpu, when present, wins */
     if (use) {
         uint64_t off   = g_boot.base & 0xFFFull;
         uint64_t bytes = (uint64_t)g_boot.stride_px * 4u * g_boot.height;
@@ -103,31 +104,33 @@ void display_init(void) {
         gop_pattern();
 }
 
-uint8_t *display_fb(uint32_t *w, uint32_t *h, uint32_t *stride_bytes,
-                    uint64_t *phys) {
-    uint32_t vw, vh, vs;
-    uint8_t *vfb = virtio_gpu_fb(&vw, &vh, &vs);
-    if (vfb) {
-        if (w) *w = vw;
-        if (h) *h = vh;
-        if (stride_bytes) *stride_bytes = vs;
-        /* virtio-gpu's buffer is PMM memory inside the low identity map, so
-         * its kernel pointer IS its physical address. That is a property of
-         * THIS backend, stated here rather than assumed by sys_fb_map. */
-        if (phys) *phys = (uint64_t)(uintptr_t)vfb;
-        return vfb;
-    }
+int display_size(uint32_t *w, uint32_t *h, uint32_t *stride_bytes) {
+    if (virtio_gpu_size(w, h, stride_bytes))
+        return 1;
     if (!g_gop_used)
         return 0;
     if (w) *w = g_boot.width;
     if (h) *h = g_boot.height;
     if (stride_bytes) *stride_bytes = g_boot.stride_px * 4u;
-    if (phys) *phys = g_gop_phys;
-    return g_gop_kva;
+    return 1;
+}
+
+uint64_t display_gop(void) {
+    return g_gop_used ? g_gop_phys : 0;
+}
+
+int display_rects_ok(const struct disp_rect *r, unsigned n, uint32_t w, uint32_t h) {
+    for (unsigned k = 0; k < n; k++)
+        if (!r[k].w || !r[k].h || r[k].x >= w || r[k].w > w - r[k].x ||
+            r[k].y >= h || r[k].h > h - r[k].y)
+            return 0;
+    return 1;
 }
 
 int display_present(const struct disp_rect *r, unsigned n) {
-    if (virtio_gpu_fb(0, 0, 0))
+    if (virtio_gpu_size(0, 0, 0))
         return virtio_gpu_present(r, n);
-    return g_gop_used ? 0 : -1;
+    if (!g_gop_used)
+        return -ENODEV;
+    return display_rects_ok(r, n, g_boot.width, g_boot.height) ? 0 : -EINVAL;
 }

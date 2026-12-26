@@ -1,5 +1,6 @@
 /* user/displaytest.c -- DDR-1242 (C4.5). "d": what SYS_FB_FLUSH sends and who
- * waits for it, gate smoke-display. "p": the device's pointer, smoke-pointer. This program draws and prints SHOT lines;
+ * waits for it, gate smoke-display. "p": the device's pointer, smoke-pointer.
+ * "m": sizes and several outputs, smoke-monitors. It draws and prints SHOT lines;
  * tools/ci/dispcheck.py takes a screenshot at each, compares it with the same
  * areas and patterns, and answers with a click. Keep AREA and the pattern equal
  * there. The image is one read-only segment, so every buffer is on the stack. */
@@ -7,6 +8,7 @@
 #include "../kernel/dispctl.h"
 
 #define NONE (-999999)
+#define SYS_MEMINFO 74
 #define nsi pradyos_syscall
 
 struct ts { long s, ns; };
@@ -212,6 +214,159 @@ static void pointer_part(void) {
     SAY({ "PRADYOS_PTR_DONE", NONE });
 }
 
+/* ---- "m": the outputs. The checker changes them before it clicks. ---- */
+struct meminfo { unsigned long total, free, used; unsigned page, pad; };
+
+static long free_pages(void) {
+    struct meminfo m = { 0, 0, 0, 0, 0 };
+    nsi(SYS_MEMINFO, (long)&m, 0, 0);
+    return (long)m.free;
+}
+/* Free pages, and those that the framebuffer has. */
+static long with_screen(const struct screen *s) {
+    return free_pages() + (long)(s->i.stride * (unsigned long)s->i.height / 4096);
+}
+static void map(struct screen *s) {
+    nsi(SYS_FB_INFO, (long)&s->i, 0, 0);
+    s->at = (unsigned char *)nsi(SYS_FB_MAP, 0, 0, 0);
+}
+/* Both host resources get everything. */
+static long show_all(const struct screen *s, unsigned seed) {
+    const struct disp_rect one = { 0, 0, 1, 1 };
+    draw(s, (struct disp_rect){ 0, 0, s->i.width, s->i.height }, seed);
+    return flush(0, 0) | flush(&one, 1);
+}
+/* Wait until the device has reported something new, then switch to it. */
+static long follow(struct screen *s, unsigned long *seen) {
+    for (int k = 0; k < 500 && info().changes == *seen; k++)
+        nap(10);
+    *seen = info().changes;
+    long r = nsi(SYS_DISPLAY, DISP_SWITCH, 0, 0);
+    map(s);
+    return r;
+}
+static struct disp_rect where(int k) {
+    struct disp_rect o[DISP_OUTPUTS];
+    if (nsi(SYS_DISPLAY, DISP_WHERE, (long)o, sizeof o))
+        return (struct disp_rect){ 9, 9, 9, 9 };
+    return o[k];
+}
+#define RECT(r) { " ", (r).x }, { ",", (r).y }, { ",", (r).w }, { ",", (r).h }
+
+/* Draws into the framebuffer that it has mapped after there is another one. */
+static long old_drawer(unsigned width) {
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid)
+        return pid;
+    struct screen s;
+    map(&s);
+    struct fb_info now = s.i;
+    if (now.width != width)
+        nsi(SYS_EXIT, 1, 0, 0);
+    while (now.width == width) {
+        nap(10);
+        nsi(SYS_FB_INFO, (long)&now, 0, 0);
+    }
+    draw(&s, (struct disp_rect){ 0, 0, s.i.width, s.i.height }, 9);
+    nsi(SYS_EXIT, 7, 0, 0);
+    __builtin_unreachable();
+}
+/* Flushes until the last of the four switches. */
+static long busy_one(unsigned long last) {
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid)
+        return pid;
+    const struct disp_rect r = { 0, 0, 16, 16 };
+    struct fb_info i = { 0, 0, 0, 0 };
+    long bad = 0, n = 0;
+    while (info().changes < last || i.width != 1024) {
+        bad += flush(&r, 1) != 0;
+        n++;
+        nsi(SYS_FB_INFO, (long)&i, 0, 0);
+    }
+    nsi(SYS_EXIT, bad ? 2 : n < 20 ? 3 : 1, 0, 0);
+    __builtin_unreachable();
+}
+
+static void monitors_part(struct screen *s) {
+    unsigned char img[DISP_POINTER_BYTES];
+    struct mouse m;
+    long r = show_all(s, 1);
+    unsigned long seen = info().changes;
+    SAY({ "PRADYOS_MON_H1 r=", r }, RECT(where(0)), RECT(where(1)));
+    shot(20);                                           /* 0: 1280x800 */
+    for (int k = 0; k < 500 && info().changes == seen; k++)
+        nap(10);
+    long up = info().changes != seen;
+    nsi(SYS_FB_INFO, (long)&s->i, 0, 0);
+    long was = s->i.width;
+    r = follow(s, &seen);
+    r |= show_all(s, 2);
+    SAY({ "PRADYOS_MON_H2 up=", up }, { " was=", was }, { " r=", r }, RECT(where(0)), RECT(where(1)));
+
+    shot(21);                                           /* 1: 800x600 */
+    r = follow(s, &seen);
+    r |= show_all(s, 3);
+    SAY({ "PRADYOS_MON_H3 r=", r }, { " w=", s->i.width }, { " h=", s->i.height },
+        RECT(where(0)), RECT(where(1)));
+    shot(22);
+    const struct disp_rect over = { 1200, 100, 160, 50 };
+    draw(s, over, 4);
+    draw(s, (struct disp_rect){ 1300, 300, 50, 50 }, 5);
+    r = flush(&over, 1);
+    SAY({ "PRADYOS_MON_H4 r=", r });
+    show_image(img, 1);
+    shot(23);                                           /* the pointer; 1: gone */
+    nsi(SYS_MOUSE_POLL, (long)&m, 0, 0);
+    SAY({ "PRADYOS_MON_H6 x=", m.x }, { " y=", m.y });
+
+    long pid = old_drawer(2080);
+    shot(24);
+    r = follow(s, &seen);
+    r |= show_all(s, 6);
+    SAY({ "PRADYOS_MON_H7 r=", r }, RECT(where(0)), RECT(where(1)));
+    SAY({ "PRADYOS_MON_H5 code=", child_code(pid) });
+    shot(25);
+
+    const struct disp_rect gone = { 1300, 10, 20, 20 };
+    unsigned long f = info().frames;
+    long out = flush(&gone, 1), again = nsi(SYS_DISPLAY, DISP_SWITCH, 0, 0);
+    f = info().frames - f;
+    pid = nsi(SYS_FORK, 0, 0, 0);
+    if (!pid) {
+        nsi(SYS_SETRESUID, 1000, 1000, 1000);
+        nsi(SYS_EXIT, nsi(SYS_DISPLAY, DISP_SWITCH, 0, 0) == -1, 0, 0);
+    }
+    SAY({ "PRADYOS_MON_H8 out=", out }, { " again=", again }, { " frames=", (long)f },
+        { " plain=", child_code(pid) });
+
+    /* Other programs of this boot may still start or end: until a second passes
+     * without a change. */
+    long mem = 0, who[4], ok = 0, sw = 0;
+    for (int k = 0, same = 0; k < 300 && same < 10; k++) {
+        long now = with_screen(s);
+        same = now == mem ? same + 1 : 0;
+        mem = now;
+        nap(100);
+    }
+    for (int k = 0; k < 4; k++)
+        who[k] = busy_one(seen + 4);
+    for (int k = 0; k < 4; k++) {                       /* the last one: 0: 1024x768 */
+        shot(26 + k);
+        sw += follow(s, &seen) == 0;
+    }
+    for (int k = 0; k < 4; k++)
+        ok += child_code(who[k]) == 1;
+    SAY({ "PRADYOS_MON_H9 ok=", ok }, { " switched=", sw }, { " w=", s->i.width });
+    r = show_all(s, 7);
+    long less = 0;
+    for (int k = 0; k < 500 && (less = mem - with_screen(s)) >= 64; k++)
+        nap(10);
+    SAY({ "PRADYOS_MON_H10 r=", r }, { " kept=", less < 64 ? 0 : less });
+    shot(30);
+    SAY({ "PRADYOS_MON_DONE", NONE });
+}
+
 __attribute__((noreturn, force_align_arg_pointer, used)) void display_main(const char *arg) {
     struct screen s = { 0, { 0, 0, 0, 0 } };
     long r = nsi(SYS_FB_INFO, (long)&s.i, 0, 0);
@@ -225,6 +380,10 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void display_main(const
     if (*arg == 'p') {
         flush(0, 0);
         pointer_part();
+        nsi(SYS_EXIT, 0, 0, 0);
+    }
+    if (*arg == 'm') {
+        monitors_part(&s);
         nsi(SYS_EXIT, 0, 0, 0);
     }
     /* The second flush brings the other host resource level: after a flush of

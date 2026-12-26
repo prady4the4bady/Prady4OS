@@ -29,3 +29,5 @@ uint8_t  virtio_pci_isr_ack(struct virtio_pci_dev *d);   /* read ISR (read-to-cl
  * caller keeps INTx. Call after setup_queue(s), before driver_ok. */
 int      virtio_pci_msix_setup(struct virtio_pci_dev *d, uint8_t vector, uint32_t apic_id,
                                uint16_t nqueues);
+/* After msix_setup: configuration changes come on the same vector. -1: refused. */
+int      virtio_pci_msix_config(struct virtio_pci_dev *d);

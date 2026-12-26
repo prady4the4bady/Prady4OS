@@ -224,3 +224,10 @@ int virtio_pci_msix_setup(struct virtio_pci_dev *d, uint8_t vector, uint32_t api
     pcie_intx_disable(d->bus, d->dev, d->func);
     return 0;
 }
+
+int virtio_pci_msix_config(struct virtio_pci_dev *d) {
+    volatile struct virtio_pci_common_cfg *c =
+        (volatile struct virtio_pci_common_cfg *)d->common;
+    c->msix_config = 0;
+    return c->msix_config == 0 ? 0 : -1;
+}

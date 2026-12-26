@@ -231,7 +231,7 @@ fi
 # other gate boots without a display device.
 GPUDEV=()
 if [ -n "${QEMU_GPU:-}" ]; then
-    GPUDEV=(-device virtio-gpu-pci,id=gpu0)
+    GPUDEV=(-device "virtio-gpu-pci,id=gpu0${QEMU_GATE_VNC2:+,max_outputs=2,xres=1024,yres=768}")
 fi
 
 # Optional SMP (ADR-029) — the smoke-smp gate boots multiple vCPUs; every other
@@ -776,6 +776,10 @@ fi
 if [ -n "${QEMU_GATE_VNC:-}" ]; then
     QMPOPT+=(-vnc "unix:${QEMU_GATE_VNC},display=gpu0"
              -trace virtio_gpu_update_cursor -D "${QEMU_GATE_TRACE:?}")
+fi
+# DDR-1242 P3: the GPU has two outputs, and this one shows the second.
+if [ -n "${QEMU_GATE_VNC2:-}" ]; then
+    QMPOPT+=(-vnc "unix:${QEMU_GATE_VNC2},display=gpu0,head=1")
 fi
 
 timeout "${TIMEOUT_S}" qemu-system-x86_64 \
