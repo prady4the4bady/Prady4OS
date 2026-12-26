@@ -7,14 +7,21 @@
 #include "uaccess.h"
 #include "errno.h"
 #include "mac.h"
+#include "aether.h"
 
 /* DDR-1222 A4 item 2: shared devices and the logs are euid 0 only. DDR-1225
- * §14.3 class 8: and in a profile only with its bit. */
+ * §14.3 class 8: and in a profile only with its bit. DDR-1254 P1: never for an
+ * agent, which has its spawner's ids. */
 int cred_is_root(void) {
     struct cred s;
     cred_snap(current_thread->cred, &s);
-    return s.euid == 0 &&                            /* A16: 1; T10: == s.ubase */
-           mac_may(MAC_ROOT);                        /* K22 */
+    if (s.euid != 0)                                 /* A16: 0 && ; T10: != s.ubase */
+        return 0;
+    if (sched_of_agent(current_thread)) {            /* AR1: 0 && */
+        aether_audit(current_thread->pid, 0, 0, AR_CAP_DENIED);
+        return 0;
+    }
+    return mac_may(MAC_ROOT);                        /* K22 */
 }
 
 /* DDR-1225 §6.3: the logs carry global numbers, so a member cannot read them. */

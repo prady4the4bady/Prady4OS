@@ -265,10 +265,15 @@ static long sys_surface_poll(long a1, long a2, long a3, long a4, long a5, long a
     if (max <= 0) return 0;
     if (max > SURFACE_MAX) max = SURFACE_MAX;
     struct surface_info buf[SURFACE_MAX];
+    struct cred me;
     int n = 0;
+    cred_snap(current_thread->cred, &me);
+    /* DDR-1254 P1: root sees every window, others their own. AR3: 1; AR4: 0 */
+    int all = me.euid == 0 && !sched_of_agent(current_thread);
     uint64_t fl = spin_lock_irqsave(&g_surf_lock);   /* consistent snapshot */
     for (int i = 0; i < SURFACE_MAX && n < max; i++) {
-        if (g_surf[i].used && g_surf[i].committed) {
+        if (g_surf[i].used && g_surf[i].committed &&
+            (all || g_surf[i].owner_pid == current_thread->tgid)) {
             buf[n].id = (uint32_t)i; buf[n].w = g_surf[i].w; buf[n].h = g_surf[i].h;
             buf[n].x = g_surf[i].x;  buf[n].y = g_surf[i].y;
             buf[n].z = g_surf[i].z;  buf[n].focused = g_surf[i].focused;

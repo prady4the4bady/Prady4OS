@@ -404,6 +404,8 @@ int  sched_setsched_self(uint32_t policy, uint32_t prio, uint64_t runtime_ns,
                          uint64_t period_ns);   /* A5 D5: -EBUSY on admission */
 /* S3: kernel-only grant of RES_SCHED with `rights`. -EPERM for an agent. */
 int  sched_grant(struct tcb *t, uint32_t rights);
+/* DDR-1254 P1: an agent, or a process that an agent started. AR2: is_agent only. */
+static inline int sched_of_agent(const struct tcb *t) { return t->is_agent || t->agent_depth; }
 /* S3: sched_grant on the live process `pid`, found and granted under
  * g_sched_lock (the DDR-1157 pattern). 0, -EPERM, -ESRCH or -EINVAL. */
 int  sched_grant_pid(uint32_t pid, uint32_t rights);

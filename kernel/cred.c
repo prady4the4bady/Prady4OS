@@ -161,8 +161,9 @@ void cred_put(struct cred *c) {
 /* cred_is_root for a check and a change under c->lk. *mac: only the access
  * profile refuses, to be recorded once the lock is free. */
 static int root_ok(const struct cred *c, int *mac) {
-    *mac = c->euid == 0 && mac_prof(c) && !mac_has(mac_prof(c), MAC_ROOT);
-    return c->euid == 0 && !*mac;
+    int root = c->euid == 0 && !sched_of_agent(current_thread);     /* DDR-1254 P1 */
+    *mac = root && mac_prof(c) && !mac_has(mac_prof(c), MAC_ROOT);
+    return root && !*mac;
 }
 
 /* DDR-1225 §6.2, §8.2: NS_PID, a process namespace for the caller's next

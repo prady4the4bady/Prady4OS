@@ -10684,3 +10684,15 @@ QEMU (TCG) only, not verified on real hardware.
   upper bound now follows the cost of a frame.
 - `kernel.bin` stays at 1,851,048 B; no warnings. Mutants SW1 to SW5: not run yet.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1254 P1 (C7.1): an agent is never root
+
+- An agent has its spawner's user, which is user 0, and eleven kinds of calls ask only for
+  that. So without any capability an agent could read every key, type keys, map every
+  window and the screen, and read both logs. `cred_is_root()` is false now for an agent and
+  for every process an agent started.
+- `SYS_SURFACE_POLL` had no check at all. Root gets all windows, everybody else their own.
+- Gate `smoke-agent-root`, green locally on the first boot: a process, an agent and an
+  agent's child, all of user 0, make the same eleven calls. `n=87` test programs.
+- `kernel.bin` 1,855,144 B; no warnings. Mutants AR1 to AR4: not run yet.
+  QEMU (TCG) only, not verified on real hardware.

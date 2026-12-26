@@ -3866,6 +3866,23 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     while (sched_find_pid(fpid) && g_ticks < ddl)
                         yield();
                 }
+                if (probe_enabled("agentroot")) {
+                    /* DDR-1254 P1: user 0 as a process, an agent, an agent's child. */
+                    static const char part[] = "rac";
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'A', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        struct tcb *rt = probe_spawn_args("agentroot", "AGENTROOT", &ea);
+                        if (!rt)
+                            break;
+                        uint32_t rpid = rt->pid;              /* DDR-967 */
+                        rt->is_agent = part[i] != 'r';
+                        sched_unblock(rt);
+                        uint64_t ddl = g_ticks + 8000;
+                        while (sched_find_pid(rpid) && g_ticks < ddl)
+                            yield();
+                    }
+                }
                 if (probe_enabled("guest")) {              /* DDR-1249: C5.2, gate smoke-guest */
                     struct tcb *gt = probe_spawn("guesttest", "GUESTTEST");
                     if (!gt) {
