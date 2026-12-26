@@ -9741,3 +9741,21 @@ QEMU (TCG) only, not verified on real hardware.
   short that three boots showed nothing.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-24 — DDR-1230: `execve` replaces its page tables under the address space lock
+
+- `sys_execve` stored the new page tables and freed the old ones without the
+  lock that memory reclaim holds while it walks them, also while it sleeps on
+  the swap disk. Reclaim then went on through freed memory. Since DDR-1190 A2.3;
+  only with swap on a disk and memory short.
+- It also took reclaim's reference for a second thread and returned `-EBUSY` to
+  a program with one thread. `struct mm` now counts its threads by themselves
+  (`tcbs`).
+- New line in `smoke-execve-argv`: a probe holds the address spaces of four
+  processes in turn, as reclaim does, while they call `execve`.
+  `PRADYOS_ARGV_RC done=2 held=1 moved=3 busy=2 thr=-16` on the unfixed kernel,
+  `done=4 met=1 waited=1 moved=0 busy=0 thr=-16` with the fix: `execve` itself
+  says that it met the probe at both places. Mutants EM1 to EM3.
+- The corruption itself was not reproduced: the probe only watches.
+- `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
+  hardware.
