@@ -9754,7 +9754,8 @@ QEMU (TCG) only, not verified on real hardware.
 - New line in `smoke-execve-argv`: a probe holds the address spaces of four
   processes in turn, as reclaim does, while they call `execve`.
   `PRADYOS_ARGV_RC done=2 held=1 moved=3 busy=2 thr=-16` on the unfixed kernel,
-  `done=4 held=1 moved=0 busy=0 thr=-16` with the fix. Mutants EM1 to EM3.
+  `done=4 met=1 waited=1 moved=0 busy=0 thr=-16` with the fix: `execve` itself
+  says that it met the probe at both places. Mutants EM1 to EM3.
 - The corruption itself was not reproduced: the probe only watches.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.

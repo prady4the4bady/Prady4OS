@@ -14,7 +14,8 @@
  * in between, the same test saw nothing wrong in three boots.
  *
  * Then the same once more while the parent holds their address spaces in turn,
- * as memory reclaim does (SWAP_PROBE_HOLD). And execve from a process with a
+ * as memory reclaim does (SWAP_PROBE_HOLD), until an execve has met it at both
+ * places where that matters (DDR-1230 §3.1). And execve from a process with a
  * second thread must be refused.
  *
  * Exit code of a chain: 0 all its own, 2 somebody else's, 3 execve said -EBUSY,
@@ -40,6 +41,7 @@
 
 #define CHAINS  4
 #define ROUNDS 20
+#define TRIES  10
 
 static inline long nsi6(long n, long a1, long a2, long a3, long a4, long a5, long a6) {
     register long r10 __asm__("r10") = a4;
@@ -90,14 +92,14 @@ static void emit(uline *u) {
     nsi(SYS_WRITE, 1, (long)l, slen(l));
 }
 
-struct result { int done, bad, busy; long held, moved; };
+struct result { int done, bad, busy; long moved; };
 
 /* The four chains, from start to end. With `hold` this process goes round
  * their address spaces meanwhile. */
 static void chains(int hold, struct result *r) {
     long pid[CHAINS];
     r->done = r->bad = r->busy = 0;
-    r->held = r->moved = 0;
+    r->moved = 0;
     for (int i = 0; i < CHAINS; i++) {
         pid[i] = nsi(SYS_FORK, 0, 0, 0);
         if (pid[i] == 0) {
@@ -109,7 +111,6 @@ static void chains(int hold, struct result *r) {
         if (hold) {
             long h = nsi(SYS_SWAP_PROBE, PROBE_HOLD, 0, 0);
             if (h < 0) { hold = 0; continue; }
-            r->held  += h >> 32;
             r->moved += h & 0xFFFFFFFF;
         }
         for (int i = 0; i < CHAINS; i++) {
@@ -157,11 +158,20 @@ __attribute__((noreturn)) static void parent(void) {
     ul_s(&u, "PRADYOS_ARGV_PAR done="); ul_d(&u, r.done);
     ul_s(&u, " bad="); ul_d(&u, r.bad);
     emit(&u);
-    chains(1, &r);
+    long was = nsi(SYS_SWAP_PROBE, PROBE_HOLD, 1, 0), met = 0, waited = 0;
+    for (int i = 0; i < TRIES; i++) {
+        chains(1, &r);
+        long now = nsi(SYS_SWAP_PROBE, PROBE_HOLD, 1, 0);
+        met    = (now >> 32) - (was >> 32);
+        waited = (now & 0xFFFFFFFF) - (was & 0xFFFFFFFF);
+        if ((met > 0 && waited > 0) || r.done != CHAINS || r.moved || r.busy)
+            break;
+    }
     long thr = exec_with_thread();
     ul_init(&u);
     ul_s(&u, "PRADYOS_ARGV_RC done="); ul_d(&u, r.done);
-    ul_s(&u, " held="); ul_d(&u, r.held > 0);
+    ul_s(&u, " met="); ul_d(&u, met > 0);
+    ul_s(&u, " waited="); ul_d(&u, waited > 0);
     ul_s(&u, " moved="); ul_d(&u, r.moved);
     ul_s(&u, " busy="); ul_d(&u, r.busy);
     ul_s(&u, " thr="); ul_d(&u, thr);

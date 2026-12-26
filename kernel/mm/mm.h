@@ -78,6 +78,9 @@ void mm_put(struct mm *mm);
 void mm_attach(struct mm *mm);
 void mm_detach(struct mm *mm);
 
+/* DDR-1230 §3.1: (met << 32) | waited, since boot (kernel/syscall/sys_exec.c). */
+uint64_t exec_overlaps(void);
+
 /* DDR-1190 A2.3: the clock hand over every live address space. Returns the
  * mm after the hand with a reference taken (drop it with mm_put), and moves
  * the hand to it. A mm whose count has reached 0 is being destroyed and is

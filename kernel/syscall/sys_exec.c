@@ -79,6 +79,15 @@ static long marshal_vec(long uvec, char *blob, uint32_t cap, uint32_t *off,
     return (long)n;
 }
 
+/* DDR-1230 §3.1: how often an execve met reclaim (or the probe that stands in
+ * for it) on its own address space: a second reference with one thread, and a
+ * wait for the lock. The gate needs both to have happened. */
+static uint32_t g_exec_met, g_exec_waited;
+uint64_t exec_overlaps(void) {
+    return (uint64_t)__atomic_load_n(&g_exec_met, __ATOMIC_RELAXED) << 32 |
+           __atomic_load_n(&g_exec_waited, __ATOMIC_RELAXED);
+}
+
 static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a4;
@@ -91,6 +100,9 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
      * (§4.8 R14): an exited sibling stays on its CPU, in this address space,
      * until it switches away, and only its reap (after it is off-CPU) detaches
      * it. Not refs (DDR-1230): reclaim holds one while it works on this mm. */
+    if (t->mm && __atomic_load_n(&t->mm->refs, __ATOMIC_ACQUIRE) >
+                 __atomic_load_n(&t->mm->tcbs, __ATOMIC_ACQUIRE))
+        __atomic_add_fetch(&g_exec_met, 1, __ATOMIC_RELAXED);
     if (t->mm && __atomic_load_n(&t->mm->tcbs, __ATOMIC_ACQUIRE) > 1)
         return -EBUSY;
 
@@ -160,7 +172,10 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     /* DDR-1230: under the mm lock, as every change of an address space. Reclaim
      * walks the page tables, and sleeps on the swap disk, with only this lock
      * held; without it the free below pulls them from under it. */
-    mm_lock(t);
+    if (t->mm && !kmutex_trylock(&t->mm->lock)) {
+        __atomic_add_fetch(&g_exec_waited, 1, __ATOMIC_RELAXED);
+        mm_lock(t);
+    }
     uint64_t old_as = t->cr3;
     t->cr3        = new_as;
     t->mm->cr3    = new_as;   /* DDR-1181: cached copy and owner written together */
