@@ -86,6 +86,13 @@ aether_daemon_elf:
     incbin "build/aether_daemon.elf"
 aether_daemon_elf_end:
 
+; DDR-1247: the print service (CAP_NET, not sovereign).
+global printd_elf
+global printd_elf_end
+printd_elf:
+    incbin "build/printd.elf"
+printd_elf_end:
+
 ; L6: AETHER agent template (CAP_AGENT). Loaded on demand by SYS_SPAWN_AGENT from
 ; these embedded bytes (elf_load) — the SFS mount is gone by scheduler time.
 global agent_base_elf

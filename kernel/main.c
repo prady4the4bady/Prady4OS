@@ -399,6 +399,7 @@ extern const unsigned char prism_elf[];          /* 5e: PRISM shell */
 extern const unsigned char prism_elf_end[];
 extern const unsigned char aether_daemon_elf[];  /* L6: AETHER daemon (PID 2) */
 extern const unsigned char aether_daemon_elf_end[];
+extern const unsigned char printd_elf[], printd_elf_end[];   /* DDR-1247 */
 extern const unsigned char agent_base_elf[];     /* L6: AETHER agent template */
 extern const unsigned char agent_base_elf_end[];
 extern const unsigned char inputtest_elf[];      /* L7: ring-3 keyboard reader */
@@ -531,6 +532,24 @@ static struct tcb *probe_spawn_args(const char *pin, const char *tname,
 
 static struct tcb *probe_spawn(const char *pin, const char *tname) {
     return probe_spawn_args(pin, tname, 0);
+}
+
+/* DDR-1247: the print service, only if a printer is configured. It may use the
+ * network as an agent may: CAP_NET, and then only what the allowlist names. */
+static void printd_start(cap_t cap, const struct tcb *init) {
+    struct vfs_file f;
+    struct tcb *t = 0;
+    if (vfs_open(cap, vfs_default_mnt(), "/PRINTER.CFG", &f) != 0)
+        return;
+    int r = elf_load((void *)(uintptr_t)printd_elf,
+                     (uint64_t)((uintptr_t)printd_elf_end - (uintptr_t)printd_elf), "PRINTD", &t);
+    if (r != ELF_OK || !t) {
+        kputs("[print] the service cannot be started\r\n");
+        return;
+    }
+    t->is_net = 1;                                 /* before its first run; PT13: is_sovereign */
+    if (init) t->parent_pid = init->pid;
+    sched_unblock(t);
 }
 
 static struct tcb *user_boot_from_sfs_rooted(cap_t cap, int smnt, const char *fname,
@@ -4272,6 +4291,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         g_aether_daemon_pid = dm->pid;
                     }
                 }
+                printd_start(cap, it);
                 /* DDR-806 settling measurement (stamp B). Its ABSENCE in a
                  * failing run is the confirmation: it means fs_test_thread never
                  * got here, so the proofs below could not have run — which is

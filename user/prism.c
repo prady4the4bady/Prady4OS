@@ -16,6 +16,7 @@
 #define SYS_GETPID 2
 #define SYS_EXIT   4
 #define SYS_READ   5
+#define SYS_WRITE    6
 #define SYS_OPEN   7
 #define SYS_CLOSE  8
 #define SYS_EXECVE 14
@@ -357,6 +358,34 @@ static void do_cat(const char *path) {
     nsi(SYS_CLOSE, fd, 0, 0);
 }
 
+
+/* DDR-1247: a copy in /SPOOL is a print job. The service takes only .JOB files,
+ * so it never sees half a copy. */
+static void do_print(const char *path) {
+    static char b[1024], nm[256], tmp[] = "/SPOOL/P00000.TMP", job[] = "/SPOOL/P00000.JOB";
+    long r, w = 0, last = 0;
+    for (long i = 0; (r = nsi(SYS_GETDENTS, (long)"/SPOOL", i, (long)nm)) > 0; i++) {
+        long v = 0;                             /* after the highest number there is */
+        int k = 1;
+        while (r > 9 && k < 6 && nm[k] >= '0' && nm[k] <= '9') v = v * 10 + (nm[k++] - '0');
+        if (k == 6 && v > last) last = v;
+    }
+    last = last % 99999 + 1;
+    for (int k = 12; k > 7; k--, last /= 10) tmp[k] = job[k] = (char)('0' + last % 10);
+    long in = nsi(SYS_OPEN, (long)path, 0 /*O_RDONLY*/, 0);
+    if (in < 0) { fprintf(stderr, "print: cannot open %s\n", path); return; }
+    long out = r < 0 ? r : nsi(SYS_OPEN, (long)tmp, O_CREAT | O_TRUNC | O_WRONLY, 0600);
+    while (out >= 0 && (r = nsi(SYS_READ, in, (long)b, sizeof b)) > 0 &&
+           (w = nsi(SYS_WRITE, out, (long)b, r)) == r) {}
+    nsi(SYS_CLOSE, in, 0, 0);
+    if (out >= 0) nsi(SYS_CLOSE, out, 0, 0);
+    if (out >= 0 && r == 0 && nsi(SYS_RENAME, (long)tmp, (long)job, 0) == 0) {
+        printf("print: %s is job %.6s\n", path, job + 7);
+        return;
+    }
+    if (out >= 0) nsi(SYS_UNLINK, (long)tmp, 0, 0);
+    fprintf(stderr, "print: cannot write to /SPOOL\n");
+}
 
 /* ---- DDR-881 (item 34): job control ------------------------------------
  *
@@ -732,7 +761,7 @@ int main(void) {
         }
 
         if (!strcmp(cmd, "help")) {
-            printf("builtins: help echo cat run ls ps jobs fg kill wait source agent action audit setname touch rm mv uname date uptime dmesg free mode install exit\n");
+            printf("builtins: help echo cat print run ls ps jobs fg kill wait source agent action audit setname touch rm mv uname date uptime dmesg free mode install exit\n");
         } else if (!strcmp(cmd, "install")) {                /* DDR-1143 */
             /* `install` lists the disks; `install <idx> WIPE-<name><idx>`
              * wipes one and lays the installed layout on it. The kernel checks
@@ -787,6 +816,9 @@ int main(void) {
         } else if (!strcmp(cmd, "cat")) {
             if (argc < 2) do_cat_stdin();        /* DDR-780: `... | cat` */
             else do_cat(argv[1]);
+        } else if (!strcmp(cmd, "print")) {
+            if (argc != 2) fprintf(stderr, "print: usage: print <path>\n");
+            else do_print(argv[1]);
         } else if (!strcmp(cmd, "run")) {
             if (argc < 2) fprintf(stderr, "run: usage: run <path> [args...] [&]\n");
             else {

@@ -10522,3 +10522,20 @@ QEMU (TCG) only, not verified on real hardware.
   as small letters. To be repaired before V1.
 - `kernel.bin` is 1,773,224 B; no warnings. US layout only, no F keys. QEMU (TCG) only,
   not verified on real hardware.
+
+## 2026-12-26 — DDR-1247: printing over the network
+
+- **New** (`user/printd.c`, `user/ipp.h`): a print service that speaks IPP Everywhere, so
+  one program serves every printer sold as such. `print <file>` in the shell prints a
+  text, a JPEG, a PWG raster file, or a PDF if the printer takes PDF.
+- The service has the network as an agent has it, not more: the printer must be on the
+  allowlist in `/etc/aether/config`. It starts only if `/PRINTER.CFG` names a printer.
+- A job waits while the printer is off or busy, is cancelled and sent again after a
+  break, and is removed only when the printer reports it as done.
+- New gate `smoke-print` (shard 2, arms P1 to P12): its checker is the printer and
+  compares every dot. By hand it also printed to `ippeveprinter`, CUPS' reference printer.
+  Mutants PT1 to PT13: not run yet.
+- `kernel.bin` is 1,818,280 B (`LOCKDEP=1`: 1,846,952 B, 53,592 B left); no warnings.
+- **The document crosses the network unencrypted** until the question about TLS on #45 is
+  answered. Only root can print. ASCII letters only. QEMU (TCG) only, not verified on
+  real hardware or with a real printer.

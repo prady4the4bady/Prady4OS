@@ -348,8 +348,10 @@ fi
 # Optional host-provisioned SFS ROOT disk (DDR-770) — a mkfs.sfs image carrying a
 # real /etc/aether/config. Attached LAST when QEMU_SFSROOT is set; the kernel
 # roots the AETHER daemon there instead of formatting+provisioning blk2.
-if [ -n "${QEMU_SFSROOT:-}" ] && [ -f build/sfsroot.img ]; then
-    SFS2DISK=(-drive if=none,format=raw,file=build/sfsroot.img,id=sfsroot
+# QEMU_SFSROOT_IMG names another image than that of smoke-aether-sfsroot.
+SFSROOT_IMG="${QEMU_SFSROOT_IMG:-build/sfsroot.img}"
+if [ -n "${QEMU_SFSROOT:-}" ] && [ -f "$SFSROOT_IMG" ]; then
+    SFS2DISK=(-drive if=none,format=raw,file="$SFSROOT_IMG",id=sfsroot
               -device virtio-blk-pci,drive=sfsroot)
 fi
 # DDR-1156 §4: a blank scratch disk attached LAST (highest blk index) only when
@@ -796,6 +798,12 @@ if [ -n "${QEMU_GATE_VNC2:-}" ]; then
     QMPOPT+=(-vnc "unix:${QEMU_GATE_VNC2},display=gpu0,head=1")
 fi
 
+# DDR-1247: what is written to this FIFO is typed on the serial console.
+SERIAL_DEV=(-serial "file:$SERIAL_LOG")
+if [ -n "${QEMU_SERIAL_IN:-}" ]; then
+    SERIAL_DEV=(-chardev "file,id=con,path=${SERIAL_LOG},input-path=${QEMU_SERIAL_IN}" -serial chardev:con)
+fi
+
 timeout "${TIMEOUT_S}" qemu-system-x86_64 \
     -machine "$QEMU_MACHINE" \
     "${CPUOPT[@]}" \
@@ -818,7 +826,7 @@ timeout "${TIMEOUT_S}" qemu-system-x86_64 \
     "${RNGDEV[@]}" \
     "${QMPOPT[@]}" \
     -no-reboot -display none -monitor none \
-    -serial "file:$SERIAL_LOG" \
+    "${SERIAL_DEV[@]}" \
     2>"$QEMU_ERR" &
 qemu_pid=$!
 

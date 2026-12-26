@@ -1,6 +1,6 @@
 # DDR-1247: Printing
 
-Status: design. Checklist: C4.5, "printing". Branch `c45-print`, on top of DDR-1245 P3.
+Status: code written, gate green locally, mutants not run yet. Checklist: C4.5, "printing". Branch `c45-print`, on top of DDR-1245 P3.
 
 ## 1. What is needed and what exists
 
@@ -96,6 +96,8 @@ A second printer that is not mine: `ippeveprinter`, the reference printer from C
 ## 7. Limits
 
 - Network printers only, one printer, over plain HTTP. **The document crosses the network unencrypted.** `ipps` waits for the operator's answer about TLS (#45, 8077807294).
+- At boot a job that is already there may first report `wait: the network rules do not allow this printer`: the service can start before `AETHERD` has read the allowlist. It tries again after 5 s.
+- The checker takes the letters from the same `print_font.h`. It proves that the right letter is in the right place, not that a letter looks right; those I looked at myself.
 - The printer's address is typed in, not found: no DNS-SD.
 - Only root can print. When accounts arrive in everyday use, a spool folder with owners is needed; that is a change of who may do what, so it is asked first.
 - An agent that may write files as root can put a file into `/SPOOL`, and so send it to the one printer the operator allowed. Its write is approved and recorded like every other.
@@ -105,4 +107,10 @@ A second printer that is not mine: `ippeveprinter`, the reference printer from C
 
 ## 8. Results
 
-Not run yet.
+All locally, QEMU (TCG), 2026-12-26.
+
+- **`smoke-print` is green**, all arms P1 to P12, 159 s, on its first run (with `printd.c` compiled at `-O2`; it is `-Os` since, 11 KB smaller).
+- **CUPS' reference printer** (`ippeveprinter` 2.4, Letter, 300 dpi, `sgray_8`, without the service discovery that this machine cannot run): the text of P1 arrived as a 388,050-byte raster in which the checker finds every dot right, and the JPEG byte for byte. All 34 answers were `successful-ok`. CUPS' own library reads the raster's header and all lines too (tried at 600 dpi in color, on the host).
+- `kernel.bin` is 1,818,280 B, 45,056 B more than before; with `LOCKDEP=1` 1,846,952 B, 53,592 B under the limit. No warnings.
+- To let the gate type commands, `boot_test.sh` takes a FIFO for the serial console (`QEMU_SERIAL_IN`), and another root image than that of `smoke-aether-sfsroot` (`QEMU_SFSROOT_IMG`). Without them nothing changes.
+- PT1 to PT13: not run yet.
