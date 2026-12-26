@@ -1414,11 +1414,16 @@ static void fs_list(cap_t cap, int mnt, const char *path) {
     kputs(path);
     kputs(":\r\n");
     for (int i = 0; i < 32 && vfs_readdir(cap, mnt, path, i, name, &sz) == 0; i++) {
-        kputs("    ");
-        kputs(name);
-        kputs("  ");
-        kputdec(sz);
-        kputs(" bytes\r\n");
+        /* DDR-1237 A1: one write, or another task's output can split the line. */
+        char line[4 + VFS_NAME_MAX + 2 + 10 + 8];
+        uint32_t n = 0, d = 1;
+        for (int k = 0; k < 4; k++) line[n++] = ' ';
+        for (const char *c = name; *c; c++) line[n++] = *c;
+        line[n++] = ' '; line[n++] = ' ';
+        while (sz / d >= 10) d *= 10;
+        for (; d; d /= 10) line[n++] = (char)('0' + sz / d % 10);
+        for (const char *c = " bytes\r\n"; *c; c++) line[n++] = *c;
+        kwrite(line, n);
     }
 }
 

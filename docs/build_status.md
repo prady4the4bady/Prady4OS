@@ -9760,6 +9760,15 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
 
+## 2026-12-26 — DDR-1237 A1: a listing line is one write
+
+- `smoke-fs-ext4` went red once in CI, in a run whose change it does not use
+  (run 52000132007): another program's exit line stood between a file's name and
+  its size. The boot listing printed each entry with five console writes.
+- `fs_list` now builds the line and writes it once. `smoke-fs` had the same
+  weakness. Not gated: nothing can force the split.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-10-20 — DDR-1180 step 2 (C6.2: icon gate, one seed icon)
 
 - **`ci-icon-check`** (`tools/brand/icon_check.py`, python3 stdlib only) runs in the CI `shard-check` job and in `tools/ci/hygiene_check.sh`. Arms: A manifest/files, B SVG subset, C 24-unit grid, D renders at 16/24/32/64 px, E originality marker.
