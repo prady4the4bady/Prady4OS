@@ -253,6 +253,7 @@ The real compositor and the two windows of `surfacetest`, with a GPU of two outp
 | K4 | the other window is dragged to the second output and maximized | asked for 984 wide; its left end is at the second output's |
 | K5 | the second output goes | desktop 1280 by 800; the window is on the first output, with the size of its work area |
 | K6 | the first output becomes 800 by 600 | the squares at its right end; the window fits again |
+| K7 | before K4: the window, not maximized, is dragged to the second output, and that output goes | the window's right end is at the first output's right end. Then the output comes back |
 
 The backdrop's glow tints the bar, so the test is that every pixel of it is bright.
 
@@ -266,7 +267,9 @@ The backdrop's glow tints the bar, so the test is that every pixel of it is brig
 | DM4 | the panel is at the desktop's right end | K2 |
 | DM5 | the dock is at the desktop's bottom | K3 |
 | DM6 | maximize always fills the first output | K4 |
-| DM7 | windows are not moved after a switch | K5 |
+| DM7 | windows are not moved after a switch | K7 |
 | DM8 | a maximized window is not fitted again | K5 |
+
+K7 was added after the first run of the mutants. DM7 was green there: in K5 and K6 the only window that has to move is maximized, and that is the other branch.
 
 Not gated: a switch that fails (QEMU does not refuse one), Manual's bars on two outputs, and a window across two outputs.
