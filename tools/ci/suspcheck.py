@@ -74,6 +74,9 @@ class Check:
             self.say("S9 as many sleeps as QEMU saw",
                      None if len(down) == len(up) == said else
                      "%d said, %d down, %d up" % (said, len(down), len(up)))
+            late = self.qmp.cmd("human-monitor-command", **{"command-line": "xp /1bx 0x10010"})
+            late = int(late.split()[1], 16)
+            self.say("S13 no CPU ran what lay at 0x10000", "%d times" % late if late else None)
         self.qmp.click()
 
 
