@@ -2113,7 +2113,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     for (unsigned j = 0; j < blk_count(); j++) {
         if (g_root_blk >= 0 && (int)j != g_root_blk)
             continue;                        /* DDR-1224: not ours to mount */
-        if (g_root_blk < 0 && j == g_scratch_blk)
+        if (0)
             continue;                        /* DDR-1223 A2: the self-tests format it */
         int id = vfs_mount(j);
         if (id >= 0) { mnt = id; blk = (int)j; break; }
