@@ -126,7 +126,7 @@ int auditlog_flush(void) {
             e->action_id   = a->action_id;
             e->result      = a->result;
             e->kind        = AUDITLOG_KIND_ENTRY;
-            memcpy(e->chain, a->chain, 32);               /* L2: zeros */
+            memset(e->chain, 0, 32); /* MUTANT L2: zero chain */
             e->magic       = AUDITLOG_MAGIC;
             memcpy(last, a->chain, 32);
         }
