@@ -56,8 +56,9 @@ the same place as one that woke up. The devices were reset either way.
    register, control registers and MSRs come back (EFER, STAR, LSTAR, SFMASK,
    FS, GS and kernel GS base, PAT, SPEC_CTRL where there is one, the machine
    check banks), then the saved stack.
-2. PCI configuration first (the firmware restores only the ECAM window), then
-   PIC, PIT, I/O APIC, local APIC and its timer, serial line, keyboard.
+2. The chipset first, through the old ports 0xCF8 and 0xCFC (section 4.1), then
+   PCI configuration, PIC, PIT, I/O APIC, local APIC and its timer, serial line,
+   keyboard.
 3. **The clock.** The TSC may have started again at 0, or may have gone on. The
    monotonic clock continues at the value it had before the sleep; the real-time
    clock moves by what the clock chip says. A thread's running slice starts
@@ -68,6 +69,26 @@ the same place as one that woke up. The devices were reset either way.
    buffers handed over again, interrupt vectors set. The display makes its host
    resources again and sends the whole picture without waiting for a program.
 6. The hold ends.
+
+### 4.1 What the firmware does not do
+
+Measured with SeaBIOS as shipped with QEMU 8.2.2: after a wake it gives the CPU
+back at once. The window for PCI configuration (ECAM) is off, so every read
+gives 0 and no device starts. The ports of ACPI (PMBASE) are gone as well: they
+read as all ones, so a second "sleep" would return at once, and the wake reason
+could not be read. The kernel therefore saves and restores, for the Q35 chipset:
+
+| Device | Registers |
+|---|---|
+| host bridge (0:0.0, 8086:29C0) | 0x60, 0x64: ECAM; the half with the switch last |
+| ICH9 (0:31.0, 8086:2918) | 0x40 PMBASE, 0x44 ACPI_CNTL, 0x60 and 0x68 interrupt lines, 0xF0 RCBA |
+
+Another chipset is left alone. If configuration space does not answer after the
+wake, the kernel says so and `SYS_POWER` returns `-EIO`. If the port for the
+sleep reads all ones, the machine is reported as not able to sleep.
+
+`acpi.c` read the second control port (PM1b_CNT) from offset 66 of the FADT,
+which is the middle of PM1a_CNT; it is 68. QEMU has no second port.
 
 ## 5. `SYS_POWER` (159)
 
@@ -92,12 +113,12 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 | S3 | a file written before is there; one written after is there and `fsync` returns 0 |
 | S4 | four threads, one on each CPU, count on after the wake |
 | S5 | a thread that sleeps 500 ms across the suspend wakes on time (measured on the monotonic clock); a sleep of 50 ms after the wake is one |
-| S6 | a UDP echo over the network answers after the wake |
+| S6 | a TCP connection opened before the sleep still carries data after it |
 | S7 | the picture is the same before and after, pixel for pixel, with no program drawing |
 | S8 | the pointer moves and a key arrives (as the right letter) after the wake |
-| S9 | ten sleeps in a row while four threads read and write files: every byte right, no error |
+| S9 | ten sleeps in a row while four threads read and write files: every byte right, no error; the kernel counts as many sleeps as QEMU |
 | S10 | not sovereign: `-EPERM`; 86,400 s and an unknown op: `-EINVAL` |
-| S11 | no alarm: QEMU's wake request wakes it, reported as "other" |
+| S11 | no alarm: QEMU's wake request wakes it, reported as "power button": QEMU sets that bit |
 | S12 | with an NVMe disk attached: `-ENODEV`, named, and the system goes on (until P2) |
 
 ## 7. Mutants
@@ -108,17 +129,21 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 | PW2 | the real-time clock is not moved | S1 |
 | PW3 | FS base not restored | S2 |
 | PW4 | SSE registers not restored | S2 |
-| PW5 | the other CPUs are not started again | S4 |
-| PW6 | one-shot timers are not set again | S5 |
+| PW5 | the other CPUs are not started again | S1 (`r=-5`), S4 |
+| PW6 | the timer of the local APIC is not started again | S5 |
 | PW7 | the network's receive buffers are not handed over again | S6 |
 | PW8 | the display does not send the picture | S7 |
 | PW9 | the keyboard controller's mode is not restored | S8 |
 | PW10 | step 4 (drain) does not wait for the disk | S9 |
 | PW11 | no check of the caller | S10 |
 | PW12 | a driver that cannot start again does not prevent the sleep | S12 |
+| PW13 | the ICH9's registers are not restored | S9 (count), S11 |
 
 ## 8. Limits
 
+- Only the Q35 chipset's registers are restored (section 4.1). On other hardware
+  the firmware must do it, as ACPI asks.
+- The lease of the network address does not run while the machine sleeps.
 - Not verified on real hardware. There, the chipset's own set-up through
   `\_PTS` and `\_WAK` is missing, which needs the AML interpreter of the
   battery's DDR. The kernel says so when the firmware has these methods.
