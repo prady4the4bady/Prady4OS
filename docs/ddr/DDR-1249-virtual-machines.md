@@ -132,7 +132,7 @@ VT-x without "unrestricted guest" has the same rule for another reason, so P3 ca
 
 ## 8. Part 2: `VMM.ELF`, checkpoint and restore
 
-Status: design, before code.
+Status: built on branch `c52-vmm`; gate `smoke-vmm` below.
 
 **No new system call.** A guest is its `struct vm_state`, its pages, and the state of its devices. The first comes from `GET`. `READ` returns how many of the pages it was asked for exist, so asked page by page it also says which ones need saving. The devices are the monitor's own.
 
@@ -143,7 +143,7 @@ Status: design, before code.
 - `run /VMM.ELF <guest.elf> [MiB]` starts a guest, 32 MiB unless told otherwise.
 - `run /VMM.ELF -r <file>` goes on with a saved one.
 - **Ctrl-]** is the monitor's key: then `s` saves to the guest's name with the ending `.SAV` and stops, `q` stops without saving, Ctrl-] sends a Ctrl-]. Every other byte goes to the guest.
-- The console has no way to ask whether input is there, so a second thread waits in `read` and hands bytes over. It ends with the process.
+- The console has no way to ask whether input is there, so a second thread waits in `read` and hands bytes over. It ends with the process. A thread that is being killed must not take a byte from the console along, because that byte was typed for the next reader. So `read` on the console asks for signals **before** it takes a byte, a pending `SIGKILL` included.
 - Its exit code is the guest's, or 125 for an error of its own.
 
 **A guest is a static 64-bit ELF file**, not a disk image as section 2 said. A boot sector starts in real mode, which section 5.1 forbids in QEMU, and expects a firmware, which there is not. The monitor checks each segment (inside the memory, above 0x10000, file part inside the file, no overlap), loads it at its physical address and starts it in 64-bit mode at the entry point, interrupts off, with its memory mapped one to one below 0x10000, a flat code and data segment, and the memory size in `RDI`.
@@ -164,7 +164,7 @@ At most one timer interrupt waits. If the guest was too slow for several, it get
 
 A header (magic, version, memory size, `struct vm_state`, device state, number of pages), then for each page its address and its 4096 bytes in rising order, then the CRC-32 of everything before it. Pages of zeroes are left out.
 
-- **Saving** writes `<name>.TMP`, calls `fsync`, and only then renames it. A crash or a full disk leaves the older file as it was. A write refused by the rate limit (`-EAGAIN`) is tried again.
+- **Saving** writes `<name>.TMP`, calls `fsync`, and only then renames it. A full disk leaves the older file as it was. On FAT a rename removes the older name first, so a crash exactly between the two leaves only `<name>.TMP`, which is complete. A write refused by the rate limit (`-EAGAIN`) is tried again.
 - **The guest is stopped first**, with a run that takes no more input. A port read that has no answer yet is saved as not executed (section 3.2), a waiting interrupt as waiting.
 - **Restoring** reads everything into a new guest and checks it before the guest runs one instruction: magic, version, sizes, addresses (whole pages, rising, inside the memory), length and CRC. Otherwise nothing runs.
 - The CRC finds damage, not malice. Who can write the file can write the guest. It is made with mode 0600.
@@ -184,7 +184,21 @@ A header (magic, version, memory size, `struct vm_state`, device state, number o
 | W6 | the shell works afterwards and gets every byte typed at it: the reader is gone, and so is the guest (four free) |
 | W7 | saving over an older file with the disk full leaves the older one, and it still restores |
 
-**Mutants:** VM1 device state not saved (W3 ticks); VM2 the guest's FPU state left out of the file (W3 registers); VM3 the last page left out (W3 pattern); VM4 CRC not compared (W4); VM5 page address not checked (W4); VM6 features not compared (W4); VM7 the segment check left out (W5); VM8 written straight to its name (W7); VM9 the reader's thread is not ended, by leaving with `thread_exit` only (W6).
+The second boot has four processors in one emulator thread (section 5.1, last part).
+
+| Mutant | What it breaks | Red on |
+|---|---|---|
+| VM1 | device state not saved | W3, tick numbers |
+| VM2 | the guest's FPU state left out of the file | W3, registers |
+| VM3 | one page in use left out | W2, number of pages; W3, memory |
+| VM4 | CRC not compared | W4, changed byte |
+| VM5 | page address not checked | W4, order |
+| VM6 | processor features not compared | W4, processor |
+| VM7 | the segment check left out | W5: the monitor's own message is missing (the kernel still refuses the write) |
+| VM8 | written straight to its name | W7 |
+| VM9 | the monitor leaves with `thread_exit` only, so its reader stays | W5, exit code; W6 |
+
+**Not gated:** the order in the console's `read` (8.1): losing a byte needs the kill to arrive between two of its lines. A waiting interrupt that a save would lose, and a port answer already taken from the console when Ctrl-] arrives.
 
 ### 8.4 Limits
 
