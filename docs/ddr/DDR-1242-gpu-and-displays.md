@@ -153,3 +153,81 @@ So ten callers at once cost two frames, and none is refused.
 **Not gated:** a refused image transfer; a lost interrupt of the pointer queue; the order between the end of the transfer and the command. QEMU works through the first queue at once, so a too early command would not show here.
 
 **Limits:** one image at a time, chosen by whoever may flush. Other shapes for window edges need a tip that is not at the top left; no program asks for one yet.
+
+## 6. P3: sizes, several outputs, plugging
+
+**Today** the framebuffer is one block of at most 1024 by 768 pixels, made at boot and never changed. The device's first output shows it. Other outputs are ignored, and so is the device's message that something was plugged in or resized.
+
+**P3** is the kernel's part, with a test program. The desktop uses it in P4.
+
+**One desktop.** All outputs in use stand side by side, in the device's order, with their upper edges in line. The framebuffer covers all of them: its width is the sum, its height the largest. Each output shows its own part of the same host resource. So a program still draws into one framebuffer, and a rectangle may cross from one output to the next.
+
+**Which outputs.** Up to four. Each at the size that the device reports, from 320 by 240 to 4096 by 2160. An output is used while the whole stays within 16 MiB; those after it stay dark. If none can be used, the first one is, at 1024 by 768, as today.
+
+**Noticing.** The device's configuration interrupt goes to the same vector 52. The handler reads the event bits on every interrupt, because two messages can arrive as one. For a display event it asks the device for its outputs. The answer is kept, and a counter goes up when it differs from the one before. Nothing on the screen changes yet.
+
+**Switching** is a program's decision, because only it can draw the new picture: `SYS_DISPLAY` op 3. The kernel then
+
+1. makes a new framebuffer and its two host resources, while the old picture stays;
+2. lets the frame at the device end, and starts no other;
+3. takes the new framebuffer, sets every output, and shows it: black until the program draws;
+4. removes the old host resources and lets go of the old memory.
+
+If step 1 fails, everything stays as it was and the caller gets `-ENOMEM` or `-EIO`. Two switches at once: the second gets `-EBUSY`. When nothing differs, op 3 does nothing and returns 0. The program then calls `SYS_FB_INFO` and `SYS_FB_MAP` again.
+
+**Memory.** The framebuffer is made of single pages, each with a count of its users (as `MAP_SHARED` memory, DDR-1178). The kernel holds one count, each program that maps it another. A program that still draws into the old framebuffer after a switch does no harm: it writes to memory that nobody shows, and which is freed when the last user has gone. `SYS_FB_MAP` puts the new pages in place of the old. A GOP framebuffer stays as it is: device memory without a count.
+
+**Waiting callers** of `SYS_FB_FLUSH` go on as in P1. During steps 2 and 3 they wait for the first frame of the new framebuffer. Rectangles are checked under the lock, against the size that holds at that moment.
+
+**The pointer** moves over the whole desktop. It is shown by the output that it is on, and hidden on the one that it left. Below the lower edge of a smaller output there is no picture, so it stops at that edge.
+
+**Calls** (for root, as before):
+
+| Op of `SYS_DISPLAY` | What |
+|---|---|
+| 0 | the counters of P1, and `changes`: how often the device's outputs were different |
+| 2 | `(ptr, size)`: for each of the four outputs its place on the desktop, `0 0 0 0` when it is dark |
+| 3 | switch to what the device reports now |
+
+**The size at boot** stays at 1024 by 768 at most in P3, so no existing gate sees another screen.
+
+### 6.1 Gate
+
+`smoke-monitors`: a GPU with two outputs and a VNC server on each. A VNC client may ask for another size; QEMU passes that to the guest exactly as a window that is resized, or as a monitor that is plugged in. `dispcheck.py` does so, and compares screenshots of both outputs.
+
+| Arm | What | Expected |
+|---|---|---|
+| H1 | boot | one output, 1024 by 768 |
+| H2 | output 0 becomes 1280 by 800 | `changes` goes up, the framebuffer is as before; after op 3 it is 1280 by 800, and the screenshot is as drawn |
+| H3 | output 1 is plugged in, 800 by 600 | 2080 by 800; each output shows its own part |
+| H4 | one small area across the border is drawn and flushed | both outputs show their part of it; an area drawn but not flushed is not shown |
+| H5 | a second process maps the framebuffer before a switch and draws after it | it goes on running; the screen does not show it |
+| H6 | the pointer goes from output 0 to output 1 and below its edge | commands: hidden on 0, shown on 1 at the right place; stops at 599 |
+| H7 | output 1 is unplugged | 1280 by 800, output 1 dark, output 0 as drawn |
+| H8 | a rectangle of the old, larger desktop; op 3 again; op 3 not root | `-22`, `0` with no frame, `-1` |
+| H9 | four processes flush all the time during four switches | no call fails |
+| H10 | at the end, back at 1024 by 768 | as many free pages as before H2 |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| MN1 | the event bits are not read | H2 |
+| MN2 | every output shows the desktop from its left edge | H3 |
+| MN3 | the second output is not set | H3 |
+| MN4 | only the first output's part is flushed | H4 |
+| MN5 | the old memory is freed at once, whoever maps it | H5 or H10 |
+| MN6 | the old memory is never freed | H10 |
+| MN7 | the pointer stays on the first output | H6 |
+| MN8 | the pointer goes below the edge | H6 |
+| MN9 | rectangles are checked against the size at boot | H8 |
+| MN10 | a frame may start between two sizes | H9 |
+| MN11 | a dark output is not switched off | H7 |
+
+**Not gated:** more than two outputs; a desktop above 16 MiB; no memory for the new framebuffer; a device that refuses a new resource.
+
+**Limits:** the device's sizes only, no choice by the user; outputs only side by side. A tablet's whole surface stands for the whole desktop, also when its window is only one of the outputs.
+
+## 7. P4: the desktop follows the outputs
+
+The compositor looks at `changes` four times a second and switches (op 3), first when it starts. So it runs at the output's own size from then on. The bar, the panel and the dock stay on the first output; the wallpaper covers all; a window may be moved to any. A window that would be outside after a switch is moved back in.
+
+Every gate that takes its pixel positions from a screen of 1024 by 768 then has to ask for one: `virtio-gpu-pci,xres=1024,yres=768`. That is the same screen as today, so no gate is loosened. P4's gate and arms are designed with P4, once P3 has run.
