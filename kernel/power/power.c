@@ -25,6 +25,8 @@
 #define TRIES      3
 #define QUIET_TICKS 500                 /* for the devices to finish */
 #define DOWN_NS    5000000000ull        /* for the machine to go down */
+#define FW_START   0x10000u             /* where SeaBIOS starts the other CPUs */
+#define FW_HALT    0xFDEBF4FAull        /* cli; 1: hlt; jmp 1b */
 
 static struct power_driver g_drv[DRIVERS];
 static unsigned g_ndrv;
@@ -224,6 +226,7 @@ static int machine_down(uint32_t seconds, int *rc) {
     struct percpu *pc = this_cpu();
     struct cpu_ctx *c = &g_cpu_ctx[pc->cpu_idx];
     smp_trampoline(pc->cpu_idx, cpu_wake, (uint64_t)(uintptr_t)(g_wake_stack + 128));
+    *(volatile uint64_t *)(uintptr_t)FW_START = FW_HALT;    /* section 4.2: a late one stops */
     save_msrs(c);
     acpi_s3_arm(SMP_TRAMP);
     if (seconds)

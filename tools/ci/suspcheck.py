@@ -44,6 +44,16 @@ class Check:
             self.qmp.cmd("system_wakeup")
             self.woken = True
 
+    def silent(self):
+        """The kernel writes a line at least every five seconds that it runs."""
+        for name in ("SUSPEND", "WAKEUP"):
+            print("[suspend] %s at %s" % (name, ["%.3f" % t for t in self.events(name)]))
+        print("[suspend] silent at %.3f, %s" % (time.time(), self.qmp.cmd("query-status")))
+        for _ in range(3):
+            print(self.qmp.cmd("human-monitor-command", **{"command-line": "info registers -a"}))
+            time.sleep(0.2)
+        sys.stdout.flush()
+
     def shot(self, n, text):
         self.qmp.cmd("screendump", filename=os.path.abspath(SHOT), device="gpu0", head=0)
         err = compare(bytes(self.want), SHOT)
@@ -73,7 +83,7 @@ def main():
     open(LOG, "w").close()
     env = dict(os.environ, QEMU_GATE_QMP=sock, SERIAL_LOG=LOG, KEEP_SERIAL="1")
     boot = subprocess.Popen(["bash", "tools/qemu_runner/boot_test.sh", sys.argv[1]], env=env)
-    check, seen, fail = None, [], 0
+    check, seen, fail, size, since = None, [], 0, 0, time.time()
     try:
         while boot.poll() is None and not os.path.exists(sock):
             time.sleep(0.2)
@@ -81,6 +91,11 @@ def main():
             check = check or Check(Qmp(sock))
             with open(LOG, "rb") as f:
                 text = f.read()
+            if len(text) != size:
+                size, since = len(text), time.time()
+            elif since and time.time() > since + 40:
+                check.silent()
+                since = 0                       # once
             check.look(text)
             for n in [int(n) for n in re.findall(rb"PRADYOS_SUS_SHOT n=(\d+) \.", text)][len(seen):]:
                 seen.append(n)
