@@ -30,11 +30,16 @@ An operator who loads an access policy (DDR-1225 P6) can take the first list awa
 
 ## 2. P1: an agent is never root
 
-**2.1** `cred_is_root()`, the one test behind all of these calls, is false for an agent and for every process that descends from one (`is_agent`, or `agent_depth` above 0, which `fork` hands on and `execve` keeps). The same holds for changing user ids. A refusal goes into the audit log as `AR_CAP_DENIED`, as every other refusal of an agent does.
+**2.1** `cred_is_root()`, the one test behind all of these calls, is false for an agent and for every process that descends from one (`is_agent`, or `agent_depth` above 0, which `fork` hands on and `execve` keeps). The same holds for `SYS_UNSHARE` and `SYS_USERMAP`, which ask the same question under a lock. A refusal goes into the audit log as `AR_CAP_DENIED`, as every other refusal of an agent does.
 
 **2.2** `SYS_SURFACE_POLL` lists all windows for root and only the caller's own for everybody else. The desktop runs as root.
 
-**2.3 What stays.** An agent of user 0 still owns user 0's files. What it may open is decided by its user and its access profile (DDR-1222, DDR-1225), and P4 gives it a file tree of its own. Calls that ask for `is_sovereign` were never open to it.
+**2.3 What stays, and is not closed by this part.** Two powers of user 0 do not go through `cred_is_root()`:
+
+- the file permissions let user 0 through everywhere, so an agent of user 0 can still open every file;
+- user 0 may signal every process, so such an agent can end the desktop.
+
+An access profile (DDR-1225 P6) limits both, and P4 gives a shell a file tree of its own. The full answer is a user of its own for every agent. That changes DDR-1222 A3 ("the spawner's ids") and what agents can do on the FAT volume, where only user 0 may create or remove a file, so it needs its own design. `SYS_SETRESUID` stays as it is: from user 0 it leads only to fewer rights. Calls that ask for `is_sovereign` were never open to an agent.
 
 ### Gate `smoke-agent-root`
 
@@ -56,7 +61,7 @@ The calls: `INPUT_POLL`, `KEY_POLL`, `MOUSE_POLL`, `INPUT_HELP`, `SURFACE_CMAP`,
 | AR3 | `SYS_SURFACE_POLL` lists every window for everybody | D |
 | AR4 | it lists only the caller's own for root too | D, `all` |
 
-**Not gated:** the audit record, and that an agent cannot change its user.
+**Not gated:** the audit record, and `SYS_UNSHARE` and `SYS_USERMAP`.
 
 ## 3. P2: reading the state of the windows
 
