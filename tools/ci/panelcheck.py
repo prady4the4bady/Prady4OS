@@ -135,6 +135,14 @@ class Graphs(Panel):
             if bad:
                 return "G8: %d pixels of the window are something else" % bad
 
+    @staticmethod
+    def few(look):
+        for _ in range(5):
+            err = look()
+            if not err:
+                return
+        raise RuntimeError(err)
+
     def press_all(self, *keys):
         for down in (True, False):
             self.qmp.cmd("input-send-event", events=[
@@ -154,12 +162,7 @@ class Graphs(Panel):
         if busy:
             raise RuntimeError("G4: the cards %s are not empty" % busy)
         self.say("G4")
-        for left in range(4, -1, -1):           # the machine's own second and ours may meet badly
-            err = self.pair()
-            if not err:
-                break
-            if not left:
-                raise RuntimeError(err)
+        self.few(self.pair)                     # the machine's own second and ours may meet badly
         self.say("G6")
         for times in 1, 2:
             at = len(self.text())
@@ -176,7 +179,7 @@ class Graphs(Panel):
         time.sleep(1)
         self.button(False)
         self.wait(r"PRADYOS_DRAG id=1 x=11[45]\d ", at)
-        self.until(self.covered)
+        self.few(self.covered)                  # until() would outlast the boot
         self.say("G8")
         self.end()
 
