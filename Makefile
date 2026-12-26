@@ -2209,7 +2209,7 @@ smoke-uefi: esp-image
 # address. Arm B boots the BIOS image and requires "[fb] gop none". M2 (stride
 # ignored) is UNDETECTABLE on this proxy -- its mode has stride == width.
 smoke-gop: esp-image $(IMG) fat-image sfs-image
-	TIMEOUT_S=200 bash tools/ci/gop_gate.sh $(ESP_IMG) $(IMG)
+	TIMEOUT_S=300 bash tools/ci/gop_gate.sh $(ESP_IMG) $(IMG)
 
 # DDR-1078: the FIRST gate ever to exercise DDR-885's remote-steal pass.
 # `rq_steal` tries same-node victims first and then anywhere, and until now the

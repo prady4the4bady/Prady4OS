@@ -34,6 +34,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | BIOS MBR + stage2 boot | gated | `smoke` (every gate boots this) | Boot on legacy firmware and in QEMU |
 | UEFI loader | gated | `smoke-uefi` | Boot on modern firmware |
 | UEFI GOP framebuffer | gated | `smoke-gop` | Display on UEFI machines without a GPU driver |
+| Mouse pointer without a GPU driver | gated | `smoke-gop` (M1 to M4) | DDR-1252; painted by the compositor |
 | Hybrid ISO (BIOS + UEFI) | gated | `smoke-iso-x86`, `smoke-iso-userspace` | Bootable release media; live OS on SFS root |
 | Install to disk | gated | `smoke-install` | Install from the live ISO and boot the installed disk |
 | Buddy PMM, poison | gated | `smoke-pmm-poison` | Physical memory; catches use-after-free |

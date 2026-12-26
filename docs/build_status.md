@@ -10651,3 +10651,13 @@ QEMU (TCG) only, not verified on real hardware.
 - New gate `smoke-taskbar` (T1 to T7), green locally on the first run.
 - `kernel.bin` stays at 1,846,952 B; no warnings. Mutants TB1 to TB9: not run yet.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1252 (C6.1): a pointer on screens without a GPU
+
+- On the firmware's framebuffer, so on every real machine, the desktop showed no mouse
+  pointer except while a window was dragged. The compositor paints the arrow there now and
+  keeps what is under it.
+- `smoke-gop` gets a tablet and the arms M1 to M4, green locally. The first run was red on
+  M3: the checker looked for the part of the arrow that is below the screen's edge.
+- `kernel.bin` 1,851,048 B; no warnings. Mutants PO1 to PO6: not run yet.
+  OVMF under QEMU (TCG) only, not verified on real hardware.

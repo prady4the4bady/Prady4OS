@@ -151,11 +151,11 @@ static void osk_release(void) {
     osk_held = osk_took = 0;
 }
 
-/* Paint and show the panel alone, with the pointer there if a tap was. */
-static void osk_show(int x, int y) {
+/* Paint and show the panel alone. */
+static void osk_show(void) {
     if (!osk_shown()) return;
+    pointer_off();
     osk_paint_panel();
-    if (x >= 0) draw_cursor(x, y);
     present_part(osk_panel());
 }
 
@@ -181,7 +181,7 @@ static void osk_look(void) {
     bar = h.waiting != osk_help.waiting || h.staying != osk_help.staying;
     osk_help = h;
     if (bar) recompose_scene();
-    else osk_show(-1, -1);
+    else osk_show();
 }
 
 /* The button went down. 1: here. */
@@ -204,7 +204,7 @@ static int osk_tap(int x, int y) {
         osk_switch(k->code);
     } else if (osk_mod(k->code)) {
         osk_marks ^= osk_mod(k->code);
-        osk_show(x, y);
+        osk_show();
     } else {
         osk_release();
         for (unsigned m = 0; m < 4; m++)
@@ -213,7 +213,7 @@ static int osk_tap(int x, int y) {
         osk_held = k->code;
         osk_took = osk_marks;
         osk_marks = 0;
-        if (osk_took) osk_show(x, y);
+        if (osk_took) osk_show();
     }
     return 1;
 }

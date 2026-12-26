@@ -21,6 +21,7 @@
 #      mapping; a wrong user mapping leaves the kernel's pattern on the screen.
 #   P  nothing can set the firmware's framebuffer up again, so the machine must
 #      not sleep (DDR-1243).
+#   M  M1 to M4: without a GPU the compositor paints the pointer (DDR-1252).
 #   B  the BIOS path says "[fb] gop none" (INV.13: stated, not inherited).
 #
 # No virtio-gpu is attached, so GOP is the only display the kernel can use.
@@ -53,13 +54,14 @@ timeout "$TIMEOUT_S" qemu-system-x86_64 -M q35 -m 512M \
     -drive "if=none,format=raw,file=$ESP,id=esp" -device virtio-blk-pci,drive=esp,bootindex=0 \
     -drive if=none,format=raw,file=build/fat.img,id=d1 -device virtio-blk-pci,drive=d1 \
     -drive if=none,format=raw,file=build/sfs.img,id=d2 -device virtio-blk-pci,drive=d2 \
+    -device virtio-tablet-pci \
     -fw_cfg name=opt/org.pradyos/probes,string=gop \
     -fw_cfg name=opt/org.pradyos/testdisks,string=1 \
     -qmp "unix:$SOCK,server,nowait" \
     -no-reboot -display none -monitor none -serial "file:$LOG" 2>"$OUT/gop.qemu.err" &
 qpid=$!
 
-got=0
+got=0; ptr=1
 for _ in $(seq 1 $((TIMEOUT_S * 10))); do
     if grep -aq '\[fb\] gop pattern drawn\|\[fb\] gop none\|\[fb\] gop rejected\|used=0' "$LOG" 2>/dev/null; then
         got=1; break
@@ -95,6 +97,7 @@ if [ "$got" -eq 1 ] && grep -aq '\[fb\] gop pattern drawn' "$LOG"; then
         sleep 0.1
     done
     grep -aq 'PRADYOS_AMBIANCE_OK' "$LOG" && sleep 1 && screendump "$DUMP2"
+    python3 tools/ci/softptrcheck.py "$SOCK" "$LOG" "$qpid"; ptr=$?
 fi
 kill "$qpid" 2>/dev/null; wait "$qpid" 2>/dev/null
 rm -f "$SOCK"
@@ -150,6 +153,9 @@ else
     echo "[gop] arm C FAIL -- compositor never reached PRADYOS_AMBIANCE_OK"; fail=1
 fi
 
+if [ "$ptr" -eq 0 ]; then echo "[gop] arm M PASS"
+else echo "[gop] arm M FAIL -- the painted pointer"; fail=1; fi
+
 if [ "$fail" -ne 0 ]; then
     echo "[gop] capture tail:"; tail -20 "$LOG"
 fi
@@ -163,4 +169,4 @@ else
     echo "[gop] arm B FAIL"; tail -15 "$OUT/gop_bios.out"; fail=1
 fi
 
-[ "$fail" -eq 0 ] && echo "[gop] PASS (G, P, S, C, B)" || { echo "[gop] FAIL"; exit 1; }
+[ "$fail" -eq 0 ] && echo "[gop] PASS (G, P, S, C, M, B)" || { echo "[gop] FAIL"; exit 1; }

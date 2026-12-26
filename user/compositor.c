@@ -770,7 +770,9 @@ static void render_manual(void) {
     }
 }
 
+static void pointer_off(void);                   /* DDR-1252 */
 static void render(int mode) {
+    pointer_off();
     if (!g_part) g_frame++;
     if (!mode) {                 /* DDR-893: Manual is its own desktop */
         render_manual();
@@ -1224,33 +1226,73 @@ static void publish_dock(const struct surface_info *sf, long n) {
 
 
 /* DDR-1242 P2: with a virtio GPU the device draws the pointer, and the kernel
- * moves it. Without one a small white block is painted, at (x,y), clamped to the
- * screen. */
-static int g_hw_pointer;
+ * moves it. DDR-1252: without one it is painted here. What paints calls
+ * pointer_off() first, what shows calls pointer_on() last. */
+#define ARROW_W 12
+#define ARROW_H 19
+static const char *const g_arrow[ARROW_H] = {
+    "#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#",
+    "#.......#", "#........#", "#.........#", "#......#####", "#...#..#",
+    "#..##..#", "#.#  #..#", "##   #..#", "#     #..#", "      #..#", "       ##",
+};
+static int g_hw_pointer, g_ptr_on;               /* on: painted, and g_under is good */
+static int g_ptr_x = -1, g_ptr_y;                /* -1: there was no mouse yet */
+static unsigned char g_under[ARROW_H * ARROW_W * 4];
 static void set_pointer(void) {
-    static const char *const arrow[19] = {
-        "#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#",
-        "#.......#", "#........#", "#.........#", "#......#####", "#...#..#",
-        "#..##..#", "#.#  #..#", "##   #..#", "#     #..#", "      #..#", "       ##",
-    };
     static unsigned char img[DISP_POINTER_BYTES];
-    for (int y = 0; y < 19; y++)
-        for (int x = 0; arrow[y][x]; x++) {
+    for (int y = 0; y < ARROW_H; y++)
+        for (int x = 0; g_arrow[y][x]; x++) {
             unsigned char *p = img + (y * DISP_POINTER_SIDE + x) * 4;
-            if (arrow[y][x] == ' ') continue;
-            p[0] = p[1] = p[2] = arrow[y][x] == '.' ? 0xFF : 0x20;
+            if (g_arrow[y][x] == ' ') continue;
+            p[0] = p[1] = p[2] = g_arrow[y][x] == '.' ? 0xFF : 0x20;
             p[3] = 0xFF;
         }
     g_hw_pointer = nsi(SYS_DISPLAY, DISP_POINTER, (long)img, sizeof img) == 0;
     printf("PRADYOS_POINTER hw=%d\n", g_hw_pointer);
     fflush(stdout);
 }
-static void draw_cursor(int x, int y) {
-    if (g_hw_pointer) return;
-    if (x < 0) x = 0; if (y < 0) y = 0;
-    if ((unsigned)x > g_fi.width - 12) x = (int)g_fi.width - 12;
-    if ((unsigned)y > g_fi.height - 12) y = (int)g_fi.height - 12;
-    fill_rect((unsigned)x, (unsigned)y, 12, 12, 0xFF, 0xFF, 0xFF);
+/* Every pixel of the arrow's box that is on the screen: from or to g_under. */
+static void pointer_box(int save) {
+    for (int y = 0; y < ARROW_H && g_ptr_y + y < (int)g_fi.height; y++)
+        for (int x = 0; x < ARROW_W && g_ptr_x + x < (int)g_fi.width; x++) {
+            unsigned char *u = g_under + (y * ARROW_W + x) * 4;
+            unsigned char *p = g_fb + (unsigned long)(g_ptr_y + y) * g_fi.stride + (unsigned long)(g_ptr_x + x) * 4;
+            for (int k = 0; k < 4; k++)
+                if (save) u[k] = p[k]; else p[k] = u[k];
+        }
+}
+static void pointer_off(void) {
+    if (!g_ptr_on) return;
+    g_ptr_on = 0;
+    pointer_box(0);
+}
+static void pointer_on(void) {
+    if (g_hw_pointer || g_ptr_on || g_ptr_x < 0) return;
+    g_ptr_on = 1;
+    pointer_box(1);
+    for (int y = 0; y < ARROW_H; y++)
+        for (int x = 0; g_arrow[y][x]; x++)
+            if (g_arrow[y][x] != ' ') {
+                unsigned char c = g_arrow[y][x] == '.' ? 0xFF : 0x20;
+                put_px((unsigned)(g_ptr_x + x), (unsigned)(g_ptr_y + y), c, c, c);
+            }
+}
+static struct disp_rect pointer_place(void) {
+    return (struct disp_rect){ (unsigned)g_ptr_x, (unsigned)g_ptr_y,
+        (unsigned)min2(ARROW_W, (int)g_fi.width - g_ptr_x), (unsigned)min2(ARROW_H, (int)g_fi.height - g_ptr_y) };
+}
+/* The mouse is at (x, y), which is on the screen. */
+static void pointer_to(int x, int y) {
+    if (g_hw_pointer || (x == g_ptr_x && y == g_ptr_y)) return;
+    struct disp_rect at[2];
+    int first = g_ptr_x < 0;
+    if (!first) at[0] = pointer_place();
+    pointer_off();
+    g_ptr_x = x;
+    g_ptr_y = y;
+    pointer_on();
+    at[1] = pointer_place();
+    nsi(SYS_FB_FLUSH, (long)(at + first), 2 - first, 0);
 }
 
 static void recompose_scene(void);
@@ -1261,6 +1303,7 @@ static int present(void) {
     osk_paint();                                  /* DDR-1245 */
     osk_say();
     ask_paint();                                  /* DDR-1248: above everything */
+    pointer_on();                                 /* DDR-1252: but for this */
     for (int i = 0; i < 10; i++) {                /* tolerate a transient busy GPU */
         if (nsi(SYS_FB_FLUSH, 0, 0, 0) == 0) return 0;
         nsi(SYS_YIELD, 0, 0, 0);
@@ -1269,6 +1312,7 @@ static int present(void) {
 }
 /* Show only this part. */
 static void present_part(struct disp_rect a) {
+    pointer_on();
     if (nsi(SYS_FB_FLUSH, (long)&a, 1, 0))
         present();
 }
@@ -1438,6 +1482,7 @@ static void click_ripple(int cx, int cy) {
     for (int f = 0; f < 4; f++) {
         int r = 6 + f * 6;
         float a = 0.5f - 0.1f * (float)f;
+        pointer_off();
         for (int dx = -r; dx <= r; dx++) {          /* 1px ring via dy from r^2-dx^2 */
             int dy2 = r * r - dx * dx;
             int dy = 0;
@@ -1516,6 +1561,7 @@ static void ask_paint(void) {
 
 static void ask_open(int key) {
     struct disp_rect b = ask_box();
+    pointer_off();
     g_ask = key;
     if (key == 'm') g_ask_mode = !nsi(SYS_GET_MODE, 0, 0, 0);
     ask_paint();
@@ -1637,10 +1683,9 @@ static long paint_scene(struct surface_info sf[16]) {
     draw_dock(sf, n);                    /* DDR-1008: overlay, above the windows */
     return n;
 }
-static void recompose_drag(int cx, int cy) {
+static void recompose_drag(void) {
     struct surface_info sf[16];
     paint_scene(sf);
-    draw_cursor(cx, cy);
     present();
 }
 
@@ -2221,6 +2266,7 @@ int main(void) {
                 printf("PRADYOS_INPUT_READY\n");
                 fflush(stdout);
             }
+            pointer_to(ms.x, ms.y);
             if (ms.wheel && focus_id >= 0) {             /* DDR-725: scroll to focus —
                                                           * type 2, delta in arg1
                                                           * (a3 packs arg0<<16|arg1) */
@@ -2388,7 +2434,7 @@ int main(void) {
                         if (rz >= 0) {
                             resizing = 1; rs_id = rz;
                         } else {                             /* plain click (DDR-705) */
-                            recompose_drag(ms.x, ms.y);
+                            recompose_drag();
                             printf("PRADYOS_MOUSE_OK %d %d\n", ms.x, ms.y);
                             fflush(stdout);
                         }
@@ -2396,19 +2442,19 @@ int main(void) {
                 }
             } else if (dragging && ms.buttons) {             /* drag-move */
                 nsi(SYS_SURFACE_MOVE, drag_id, ms.x - drag_ox, ms.y - drag_oy);
-                recompose_drag(ms.x, ms.y);
+                recompose_drag();
             } else if (resizing && ms.buttons) {             /* resize-drag (DDR-718) */
                 if (!rs_moved && (ms.x != rs_px || ms.y != rs_py)) {
                     rs_moved = 1;                            /* DDR-997 §9.8 */
                     printf("PRADYOS_RESIZE_TRACK id=%d x=%d y=%d\n", rs_id, ms.x, ms.y);
                     fflush(stdout);
                 }
-                recompose_drag(ms.x, ms.y);                  /* cursor tracks the corner */
+                recompose_drag();                  /* cursor tracks the corner */
             } else if (up && dragging) {                     /* drop */
                 dragging = 0;
                 printf("PRADYOS_DRAG id=%d x=%d y=%d\n", drag_id, ms.x - drag_ox, ms.y - drag_oy);
                 fflush(stdout);
-                recompose_drag(ms.x, ms.y);
+                recompose_drag();
             } else if (up && resizing) {                     /* resize commit (DDR-718) */
                 resizing = 0;
                 int x0 = rs_bx, y0 = rs_by, w0 = rs_w0, h0 = rs_h0;
