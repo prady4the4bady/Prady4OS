@@ -10609,7 +10609,7 @@ QEMU (TCG) only, not verified on real hardware.
 - Reading the console asks for signals before it takes a byte, `SIGKILL` included, so a
   thread that is being ended no longer swallows a byte typed for the next program.
 - New gate `smoke-vmm` (shard 1, arms W1 to W7, two boots with one disk). Mutants VM1 to
-  VM9: not run yet.
+  VM9: all red locally on their own arms. The gate itself was green 3 of 3.
 - Its second boot failed at random at first. The cause is the emulator (DDR-1249 5.1,
   last part), so that boot runs its four processors in one emulator thread.
 - `kernel.bin` is unchanged at 1,842,856 B; no warnings. QEMU (TCG) only, not verified on
