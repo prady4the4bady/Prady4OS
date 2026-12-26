@@ -94,7 +94,7 @@ It has to repeat: the daemon starts it long before the desktop's loop takes its 
 sample. A graph covers two whole rounds.
 
 The gate starts it through `/etc/aether/config` on its own SFS root (`task=load`,
-`slot=2`), as a person would configure an agent.
+`slot=1`: there are stars behind that card), as a person would configure an agent.
 
 ### 2.6 Gate
 
@@ -125,7 +125,7 @@ instead of a part, shows there.
 | AP3 | memory: every card has its own scale from its newest sample | G2 |
 | AP4 | actions: the total and not the difference | G3 |
 | AP5 | a sample at every frame and not at every second | G1 or G5 |
-| AP6 | every card shows the third place's graphs | G4 |
+| AP6 | every card shows the graphs of the loaded place | G4 |
 | AP7 | the repaint moves the particles on | G6 |
 | AP8 | the partial repaint leaves the windows out | G8 |
 | AP9 | a new pid keeps the old counts | G7, at the second click |
