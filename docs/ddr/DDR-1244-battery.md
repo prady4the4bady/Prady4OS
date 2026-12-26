@@ -181,3 +181,56 @@ after free; a leak) were each found within 3,000 versions.
 - No action when the battery is nearly empty; that is for a program.
 - `Load` is not there: a table that is loaded by AML is not seen.
 - Everything about real embedded controllers is not verified.
+
+## 9. P2: the firmware's part in a sleep, and the battery on the desktop
+
+### 9.1 `\_PTS` and `\_WAK`
+
+A notebook's firmware may have something to do before a sleep and after it. ACPI
+gives it two methods. `power_sleep` (DDR-1243) runs them on the thread `acpi`:
+
+| When | Method |
+|---|---|
+| after the files are written, before the threads are held | `\_PTS(3)` |
+| after the threads run again, also when the sleep did not happen | `\_WAK(3)` |
+
+A method that is not there is no error. One that fails is reported on the console,
+and the sleep goes on, as in other systems: a machine that refuses to sleep because of
+an error in its firmware would be worse. From `\_PTS` to the end of `\_WAK`, nothing
+else is evaluated: a question about the battery waits until then.
+
+### 9.2 An answer without waiting
+
+An answer from the controller can take seconds when the controller is broken. The
+desktop must not stand still for that. So `SYS_POWER` gets one more operation:
+
+| Op | Call | Result |
+|---|---|---|
+| 3 `POWER_BATTERY_SEEN` | as op 2 | the last answer that is known, at once; `-EAGAIN`: none yet. When it is older than one second, the thread `acpi` is told to get a new one |
+
+### 9.3 The desktop
+
+The compositor asks every 2 s and shows the first battery that is present, in both
+of its layouts, at the right end of the first screen's top line: a symbol whose
+filled part is as wide as the battery is full, and the number. The filled part is
+red at 10 % or less while the battery is being used. A bolt-like bar on the left says
+that the mains is there. No battery: nothing is drawn. Unknown values: the empty
+symbol.
+
+### 9.4 Arms and mutants
+
+| Arm | Checks |
+|---|---|
+| B10 | a sleep of 2 s: the checker's controller gets the note of `\_PTS(3)` before QEMU says that the machine sleeps, and that of `\_WAK(3)` after it woke up, each once; the battery's values come again afterwards |
+| B11 | the desktop: screenshot, the symbol's filled part and the mains bar are exact at 87 % with mains |
+| B12 | the same at 8 % without mains: another width, red, no bar |
+| B13 | the controller goes silent: each of the compositor's questions is answered in less than 100 ms, and the symbol becomes empty |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| BB1 | `\_PTS` is not run | B10 |
+| BB2 | `\_WAK` is run before the sleep | B10 |
+| BB3 | the compositor uses op 2 | B13 |
+| BB4 | an old answer does not ask for a new one | B12 |
+| BB5 | the filled part is computed from 90 instead of 100 | B11 |
+| BB6 | the colour does not depend on the value | B12 |
