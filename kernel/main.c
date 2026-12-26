@@ -2167,10 +2167,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
 
     /* DDR-768: cross-reboot persistence proof. A host mkfs.sfs image (attached
      * LAST via QEMU_SFS2/QEMU_SFSROOT) is peeked at the highest blk index — block
-     * 0 for the SFS magic (the blank in-kernel SFS disk isn't formatted until
-     * below, so this only fires for a PRE-formatted host image) — then mounted
+     * 0 for the SFS magic — then mounted
      * and read back, proving the kernel decodes a host-authored SFS volume. */
-    if (blk_count() >= 1) {
+    if (blk_count() >= 1 && blk_count() - 1 == g_scratch_blk) {
+        /* DDR-1223 A1: from its second boot on an image, that disk holds an SFS
+         * too. The self-tests below format it, so nobody may have it mounted. */
+        kline k; kline_init(&k);
+        kline_s(&k, "[fs] no /persist: blk="); kline_d(&k, g_scratch_blk);
+        kline_s(&k, " is the scratch disk .\r\n");
+        kline_emit(&k);
+    } else if (blk_count() >= 1) {
         unsigned pi = blk_count() - 1;
         uint8_t sb0[512];
         uint64_t magic = 0;

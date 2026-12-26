@@ -58,4 +58,38 @@ Disks: 0 the boot image, 1 blank, 2 blank, 3 a fresh `mkfs_sfs` image. Disk 3 is
 
 No key, secret, trust root, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened: one gate, one shard line and one opt-in runner variable are added, and `smoke-probepack`'s exact count goes from 15 to 16 because the pack gains a probe. No on-disk format change, no system call, no V1 scope or checklist-order change.
 
+## 7. Amendment 1: the scratch disk is never `/persist`
+
+Status: design, before code.
+
+**The defect.** Section 2 left one case open: "disk 2 is still reformatted under a live
+mount". [Certain] from the code and from a red boot. Boot takes the last disk as
+`/persist` when it starts with the SFS magic. The comment there says that the scratch
+disk is still blank at that point. That holds only for the first boot with an image. On
+a second boot with the same image and no fourth disk, the last disk is the scratch disk
+and holds the SFS of the first boot. So it becomes `/persist`, and then the self-tests
+format it, several times, while that mount is live.
+
+**Why now.** On `dev/phase1` nothing writes through that mount, so nothing was seen. The
+audit log (DDR-1221, not merged yet) does: it writes to `/persist` every few seconds.
+Seen in the third boot of `smoke-battery` (DDR-1244, not merged yet): `[fs] persist blk=2`,
+then `[sfs] lz4+tags FAIL`, `[sfs] churn FAIL op=write iter=0 rc=-5`, `BIGWRITE FAIL`.
+
+**Change.** The last disk is not looked at when it is the scratch disk
+(`g_scratch_blk`). Boot says so in one line: `[fs] no /persist: blk=2 is the scratch disk .`
+On an installed system and on the ISO the scratch disk is a RAM disk or not there, so
+nothing changes for them.
+
+**Gate.** A second boot in `smoke-dmount`, whose disk 2 is a fresh `mkfs.sfs` image and
+the last disk:
+
+| Arm | Line | What it shows |
+|---|---|---|
+| B4 | `[fs] no /persist: blk=2 is the scratch disk .`, and `[fs] persist blk=` is forbidden | an SFS on the scratch disk is not used as `/persist` |
+
+Without the change the forbidden line is printed (`blk=2 mounts=1`). Mutant DM3 takes the
+change away; target arm B4.
+
+**Limits.** `sfs_format` itself does not look for live mounts.
+
 QEMU (TCG) only, not verified on real hardware.
