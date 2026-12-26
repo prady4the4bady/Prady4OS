@@ -198,7 +198,7 @@ If step 1 fails, everything stays as it was and the caller gets `-ENOMEM` or `-E
 |---|---|---|
 | H1 | boot | one output, 1024 by 768 |
 | H2 | output 0 becomes 1280 by 800 | `changes` goes up, the framebuffer is as before; after op 3 it is 1280 by 800, and the screenshot is as drawn |
-| H3 | output 1 is plugged in, 800 by 600 | 2080 by 800; each output shows its own part |
+| H3 | output 1 is plugged in, 800 by 600 | 2080 by 800; each output shows its own part (the pattern does not repeat every 256 pixels: 1280 is 5 times 256, and MN2 was red on H4 only) |
 | H4 | one small area across the border is drawn and flushed | both outputs show their part of it; an area drawn but not flushed is not shown |
 | H5 | a second process maps the framebuffer before a switch and draws after it | it goes on running; the screen does not show it |
 | H6 | the pointer goes from output 0 to output 1 and below its edge | commands: hidden on 0, shown on 1 at the right place; stops at 599 |
