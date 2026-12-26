@@ -10437,7 +10437,7 @@ QEMU (TCG) only, not verified on real hardware.
 
 - **What:** one framebuffer covers up to four outputs that stand side by side, each at the size that the device reports. The device's message that an output was plugged in, resized or unplugged is read by interrupt. `SYS_DISPLAY` op 3 switches to the outputs as they are; op 2 says where each one stands. The framebuffer is made of counted pages, so a program that still maps an old one does no harm. The pointer goes from output to output.
 - **Gate:** `smoke-monitors` (shard 5), arms H1 to H10. Two VNC clients ask for other sizes; screenshots of both outputs are compared exactly.
-- **Mutants:** MN1 to MN10: not run yet.
+- **Mutants:** MN1 to MN10, each red locally: MN1 to MN4, MN7 to MN10 on the arm they are meant for, MN6 on H10 and H9, MN5 by a kernel panic at the first switch (DDR-1242, table of P3). MN2 was first red on H4 only, because the test picture repeated every 256 pixels; since `9593b0ab` it is red on H3.
 - **Size:** default `kernel.bin` 1686776 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. The desktop does not use it yet (P4).
 
@@ -10445,9 +10445,9 @@ QEMU (TCG) only, not verified on real hardware.
 
 - **What:** the compositor looks four times a second whether the outputs changed, switches, and draws at the new size. The bar, the agent panel and the dock are on the first output, the wallpaper is on all, windows may be on any. A window whose title bar went dark is moved back; a maximized one is fitted again. Until now the desktop was 1024 by 768 on every screen.
 - **Also fixed:** a new window that got the number of a closed one could start as maximized or minimized.
-- **Gates:** the GUI gates ask QEMU for a screen of 1024 by 768, the size they had. New: `smoke-desktop` (K1 to K6, shard 3).
+- **Gates:** the GUI gates ask QEMU for a screen of 1024 by 768, the size they had. New: `smoke-desktop` (K1 to K7, shard 3).
 - **Limits:** a window has at most 1024 by 1024 pixels, so a maximized one does not fill a wider output. Not gated: a switch that fails, Manual's bars on two outputs, a window across two outputs.
-- **Mutants:** DM1 to DM8: not run yet.
+- **Mutants** (local boots): DM1 and DM3 red on K1, DM2 and DM4 on K2 (no square at the right end), DM5 on K3 (tile at 805,32074), DM6 on K4, DM8 on K5 (25 pixels of the bar dark). DM7 (a window is not moved after a switch) was green: the only window that had to move was maximized. K7 was added for it, and DM7 is red on it (the window stays beyond the right end).
 - QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-26 — DDR-1243 P1: suspend to RAM

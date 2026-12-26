@@ -301,7 +301,7 @@ class Monitors:
 
 
 class Desktop:
-    """The arms K1 to K6 of DDR-1242 section 7."""
+    """The arms K1 to K7 of DDR-1242 section 7."""
     LAMPS = {(0x40, 0xE0, 0x40), (0xE0, 0xC0, 0x40), (0x30, 0x80, 0x30), (0x50, 0x50, 0x50)}
 
     def __init__(self, qmp, vnc, log, boot):
@@ -434,12 +434,25 @@ class Desktop:
             raise RuntimeError("the tile is at %s, not %s" % (tile, want))      # K3
         print("[display] K3 ok", flush=True)
 
-        def drag():
+        def drag():                                 # below the squares: it comes back at the right end
             self.mouse(self.spot("BETA", "dg"), True)
             for x in (1000, 1400, 1600):
-                self.mouse((x * 32767 // (self.size[0] - 1), 14000))
+                self.mouse((x * 32767 // (self.size[0] - 1), 20000))
                 time.sleep(0.5)
-            self.mouse((1600 * 32767 // (self.size[0] - 1), 14000), False)
+            self.mouse((1600 * 32767 // (self.size[0] - 1), 20000), False)
+        at = len(self.text())
+        self.wait(r"PRADYOS_DRAG id=1 x=1[56]\d\d ", at, 3, drag)
+        time.sleep(1)
+        at = len(self.text())
+        self.keep.append(asks_size(self.vnc[1], 0, 0))
+        self.desk(at, big)
+        self.wait(r"PRADYOS_WM_GEOM id=1 title=BETA .*rze=%d," %
+                  ((1280 - 7) * 32767 // (self.size[0] - 1)), at)               # K7
+        print("[display] K7 ok", flush=True)
+
+        at = len(self.text())
+        self.keep.append(asks_size(self.vnc[1], *two[2:]))
+        self.desk(at, big, two)
         at = len(self.text())
         self.wait(r"PRADYOS_DRAG id=1 x=1[56]\d\d ", at, 3, drag)
         time.sleep(1)
