@@ -448,6 +448,7 @@ extern const unsigned char swaptest_elf[], swaptest_elf_end[];     /* DDR-1190 A
 extern const unsigned char memtest_elf[], memtest_elf_end[];       /* DDR-1190 A2 */
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void uiread_grant(struct tcb *t);                     /* DDR-1254 */
+void uiinput_grant(struct tcb *t);
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
 void exec_grant(struct tcb *t);                       /* DDR-1034: sys_experiment.c */
@@ -1315,6 +1316,8 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
         aether_budget_arm(ut, b);
     if (b && (b->flags & TASK_FLAG_UI_READ))                    /* DDR-1254; UR5: 0 && */
         uiread_grant(ut);
+    if (b && (b->flags & TASK_FLAG_UI_INPUT))
+        uiinput_grant(ut);
     sched_unblock(ut);                 /* elf_load returns the thread BLOCKED */
     return (long)ut->pid;
 }
@@ -3907,6 +3910,26 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         if (part[i] == 'h')
                             wt->is_uiread = 0;
                         sched_unblock(wt);
+                    }
+                }
+                if (probe_enabled("agenttype")) {
+                    /* DDR-1254 P3: a window, the operator, an agent that may only read,
+                     * and the agent under test. */
+                    static const char part[] = "wonb";
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'T', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        struct tcb *yt = probe_spawn_args("agenttype", "AGENTTYPE", &ea);
+                        if (!yt)
+                            break;
+                        yt->is_sovereign = part[i] == 'o';
+                        if (part[i] == 'n' || part[i] == 'b') {
+                            yt->is_agent = 1;
+                            uiread_grant(yt);
+                        }
+                        if (part[i] == 'b')
+                            uiinput_grant(yt);
+                        sched_unblock(yt);
                     }
                 }
                 if (probe_enabled("agentroot")) {

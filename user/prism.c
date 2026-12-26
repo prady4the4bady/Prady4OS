@@ -1016,6 +1016,31 @@ int main(void) {
                 while (*s >= '0' && *s <= '9') id = id * 10 + (*s++ - '0');
                 long r = nsi(SYS_POLL_RESULT, id, 0, 0);
                 printf("action poll %ld -> %ld\n", id, r);
+            } else if (argc >= 3 && !strcmp(argv[1], "show")) {     /* DDR-1254 4.4 */
+                static struct { unsigned long id; unsigned type, agent, status, pad;
+                                unsigned char data[512]; } a;
+                a.id = 0;
+                for (const char *s = argv[2]; *s >= '0' && *s <= '9'; s++)
+                    a.id = a.id * 10 + (unsigned long)(*s - '0');
+                long r = nsi(162 /* SYS_UI */, 3 /* UI_ACTION */, (long)&a, sizeof a);
+                if (r != 0) {
+                    printf("ACTION SHOW DENIED rc=%ld\n", r);
+                } else {
+                    unsigned i = 0, n = 512;
+                    printf("action show: id %lu agent %u type %u state %u ", a.id, a.agent, a.type, a.status);
+                    if (a.type == 22) {                     /* ACTION_UI_INPUT: window, gen, text */
+                        printf("window %u ", (unsigned)a.data[0]);
+                        i = 8;
+                        n = 40;
+                    }
+                    while (n > i && !a.data[n - 1]) n--;
+                    printf("[");
+                    for (; i < n; i++) {
+                        if (a.data[i] >= ' ' && a.data[i] <= '~' && a.data[i] != '\\') printf("%c", a.data[i]);
+                        else printf("\\x%02x", a.data[i]);
+                    }
+                    printf("]\n");
+                }
             } else if (argc >= 3 && !strcmp(argv[1], "approve")) {
                 long id = 0; const char *s = argv[2];
                 while (*s >= '0' && *s <= '9') id = id * 10 + (*s++ - '0');
@@ -1023,7 +1048,7 @@ int main(void) {
                 if (r == 0) printf("action approve: %ld ok\n", id);
                 else        printf("ACTION APPROVE DENIED rc=%ld\n", r);
             } else {
-                printf("action: usage: action submit <type> [payload] | poll <id> | approve <id>\n");
+                printf("action: usage: action submit <type> [payload] | poll <id> | show <id> | approve <id>\n");
             }
         } else if (!strcmp(cmd, "jobs")) {                   /* DDR-881 */
             int any = 0;

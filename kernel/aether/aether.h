@@ -65,7 +65,8 @@ enum aether_action {
      * host 0 and the port. Always written together (aether_audit_net). */
     ACTION_NET_ADDR6_HI,
     ACTION_NET_ADDR6_LO,
-    ACTION_FIREWALL              /* DDR-1240: the rules, never submitted */
+    ACTION_FIREWALL,             /* DDR-1240: the rules, never submitted */
+    ACTION_UI_INPUT              /* DDR-1254: struct ui_text, typed by SYS_UI */
 };
 
 /* Wire-format pins for the pre-existing action types (DDR-832 discipline). */
@@ -142,13 +143,15 @@ _Static_assert(ACTION_BROWSE_WEB         == 18, "action wire format: BROWSE_WEB 
 _Static_assert(ACTION_NET_ADDR6_HI       == 19, "action wire format: NET_ADDR6_HI is 19");
 _Static_assert(ACTION_NET_ADDR6_LO       == 20, "action wire format: NET_ADDR6_LO is 20");
 _Static_assert(ACTION_FIREWALL           == 21, "action wire format: FIREWALL is 21");
+_Static_assert(ACTION_UI_INPUT           == 22, "action wire format: user/agenttype.c hardcodes 22");
 
 /* DDR-842: never auto-approved, even in sovereign mode (S4 — the human gate is
  * structural). ONE list, used by the queue, so there are not two that must
  * agree. */
 static inline int aether_action_forces_pending(uint32_t t) {
     return t == ACTION_SPAWN_PROCESS || t == ACTION_DELETE_FILE ||
-           t == ACTION_REWRITE_AGENT_CODE || t == ACTION_EVOLVE_GENOME;
+           t == ACTION_REWRITE_AGENT_CODE || t == ACTION_EVOLVE_GENOME ||
+           t == ACTION_UI_INPUT /* DDR-1254 4.3; UT1: delete */;
 }
 
 /* audit `result` codes (what happened to an action / a process). */
@@ -230,7 +233,9 @@ enum aether_result {
     /* DDR-1254. APPENDED per DDR-832. An agent got the list of windows
      * (action_id = how many). A refused SYS_UI is AR_CAP_DENIED with
      * action_id = 162. */
-    AR_UI_READ
+    AR_UI_READ,
+    /* DDR-1254 P3: approved text was typed: action_id = window << 32 | characters. */
+    AR_UI_INPUT
 };
 
 /* DDR-832 — THIS ENUM IS APPEND-ONLY WIRE FORMAT.
@@ -259,6 +264,7 @@ _Static_assert(AR_MAC_DENIED       == 31, "audit wire format: user/mactest.c har
 _Static_assert(AR_FW_SET           == 32, "audit wire format: user/fwtest.c hardcodes 32");
 _Static_assert(AR_FW_BLOCKED       == 33, "audit wire format: user/fwtest.c hardcodes 33");
 _Static_assert(AR_UI_READ          == 34, "audit wire format: user/agentui.c hardcodes 34");
+_Static_assert(AR_UI_INPUT         == 35, "audit wire format: user/agenttype.c hardcodes 35");
 
 /* DDR-800/801: destination packed into the audit record's action_id. The field
  * is 64-bit and unused on the egress path, so no struct change is needed. */
@@ -314,6 +320,12 @@ long aether_approve(uint64_t action_id, int approve);          /* approve=1 / re
 int  aether_action_type_of(uint64_t action_id, uint32_t *type_out);
 void aether_drop_pid(uint32_t pid);            /* free a killed agent's queue slots */
 void aether_owner_gone(uint32_t pid);          /* DDR-1253: an agent has ended */
+/* DDR-1254 P3. take: the content of the caller's approved action; the entry is
+ * given back once it is decided. 0 | -EAGAIN not decided | -EACCES rejected or
+ * expired | -ESRCH. look: any action, for the operator. */
+struct ui_action { uint64_t id; uint32_t type, agent, status, _pad; uint8_t data[512]; };
+long aether_take(uint32_t agent_pid, uint64_t action_id, uint32_t type, void *out, uint32_t len);
+int  aether_look(struct ui_action *a);         /* a->id in; 0 | -ESRCH */
 
 /* --- audit log (aether_audit.c) -------------------------------------------- */
 struct aether_audit_entry_pub {                /* the shape SYS_READ_AUDIT returns */
@@ -419,6 +431,7 @@ struct task_budget {
 };
 #define TASK_FLAG_ROLLBACK  1u  /* DDR-1171: undo the task's FS effects on rejection */
 #define TASK_FLAG_UI_READ   2u  /* DDR-1254: the task may list the windows */
+#define TASK_FLAG_UI_INPUT  4u  /* DDR-1254: and propose to type into one */
 void aether_set_spawn_hook(long (*fn)(const char *task, const struct task_budget *b));
 
 /* --- DDR-1170 per-task budgets (aether_mem.c) ------------------------------ */

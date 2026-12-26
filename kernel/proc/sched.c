@@ -1991,6 +1991,8 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->browse_cap = CAP_NULL;
     t->is_uiread = 0;              /* DDR-1254 */
     t->uiread_cap = CAP_NULL;
+    t->is_uiinput = 0;
+    t->uiinput_cap = CAP_NULL;
     t->is_memory = 0;              /* DDR-836: no CAP_MEMORY unless granted; kmalloc does
                                     * not zero, so every new field needs this line    */
     t->checkpointed = 0;           /* DDR-837: not frozen                             */
@@ -4283,6 +4285,21 @@ struct tcb *sched_find_pid(uint32_t pid) {
         t = t->next;
     } while (t != current_thread);
     return 0;
+}
+
+/* DDR-1254 4.5: who may not signal a program must not steer it either, and
+ * nobody steers a sovereign one: it could approve the agent's own actions. */
+int sched_may_steer(uint32_t tgid) {
+    struct cred me;
+    cred_snap(current_thread->cred, &me);
+    uint64_t fl = irq_save();
+    struct tcb *t = sched_find_pid(tgid);
+    int ok = t &&
+             !t->is_sovereign &&                                /* UT8: delete */
+             cred_may_signal(&me, t->cred) &&                   /* UT9: delete */
+             mac_sig_ok(mac_prof(&me), mac_prof(t->cred));
+    irq_restore(fl);
+    return ok;
 }
 
 static struct tcb *find_num_locked(uint32_t num, int user);   /* below */

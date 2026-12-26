@@ -100,7 +100,10 @@ struct surface_info { uint32_t id, w, h; int32_t x, y, z; uint32_t focused; char
 /* DDR-1254 P2: what an agent gets of a window. user/agentui.c and
  * user/agent_base.c have a copy. */
 struct ui_window { uint32_t id, gen; int32_t x, y, z; uint32_t w, h, focused; char title[16]; };
-#define UI_LIST 1
+struct ui_text { uint32_t window, gen; char text[32]; };     /* ACTION_UI_INPUT's content */
+#define UI_LIST   1
+#define UI_TYPE   2
+#define UI_ACTION 3
 _Static_assert(sizeof(struct ui_window) == 48, "SYS_UI's record is an ABI");
 int uiread_ok(struct tcb *t);                   /* sys_aether.c */
 
@@ -609,13 +612,12 @@ MM_LOCKED_SYSCALL(sys_surface_resize)
 
 /* DDR-1254 P2: an agent with CAP_UI_READ reads the state of the windows: no
  * pixels, no keys, not whose they are. */
-static long sys_ui(long op, long ptr, long len, long a4, long a5, long a6) {
-    (void)a4; (void)a5; (void)a6;
+static long ui_list(long ptr, long len) {
     if (!uiread_ok(current_thread))
         return -EPERM;
     if (!mac_may(MAC_WINDOW))
         return -EPERM;
-    if (op != UI_LIST || len < 0)
+    if (len < 0)
         return -EINVAL;
     struct surface_info s[SURFACE_MAX];
     struct ui_window w[SURFACE_MAX];
@@ -632,6 +634,90 @@ static long sys_ui(long op, long ptr, long len, long a4, long a5, long a6) {
         return -EFAULT;
     aether_audit(current_thread->pid, 0, (uint64_t)n, AR_UI_READ);
     return n;
+}
+
+/* The window an action named, not one that got its number later (DDR-998). */
+static struct surface *ui_window_locked(const struct ui_text *t) {
+    struct surface *s = &g_surf[t->window];
+    return s->used && s->committed && s->gen == t->gen ? s : 0;                 /* UT4: no gen */
+}
+
+/* DDR-1254 P3: the text comes from the approved action, never from the caller. */
+static long ui_type(uint64_t action) {
+    struct ui_text t;
+    struct surface *s;
+    uint64_t fl;
+    uint32_t owner = 0, n = 0;
+    long r = aether_take(current_thread->pid, action, ACTION_UI_INPUT, &t, sizeof t);
+    if (r < 0)
+        return r;
+    for (; n < sizeof t.text && t.text[n]; n++) {
+        char c = t.text[n];
+        if (!((c >= ' ' && c <= '~') || c == '\n' || c == '\t' || c == '\b'))      /* UT6: 0 && */
+            return -EINVAL;
+    }
+    if (n == 0 || n == sizeof t.text)
+        return -EINVAL;
+    if (t.window >= SURFACE_MAX)
+        return -ENOENT;
+    fl = spin_lock_irqsave(&g_surf_lock);
+    if ((s = ui_window_locked(&t)))
+        owner = s->owner_pid;
+    spin_unlock_irqrestore(&g_surf_lock, fl);
+    if (!owner)
+        return -ENOENT;
+    int may = mac_may(MAC_WINDOW) && sched_may_steer(owner);     /* takes other locks */
+    fl = spin_lock_irqsave(&g_surf_lock);
+    s = ui_window_locked(&t);
+    if (!s) {
+        r = -ENOENT;
+    } else if (!may) {
+        r = -EPERM;
+    } else if (!s->focused) {                                                   /* UT5: 0 && */
+        r = -EBUSY;
+    } else if (n > (uint32_t)((s->kq_tail + SURFACE_KQ - 1 - s->kq_head) % SURFACE_KQ)) {
+        r = -ENOSPC;                                                            /* UT7: cut n */
+    } else {
+        for (uint32_t i = 0; i < n; i++) {
+            s->kq[s->kq_head] = (uint8_t)t.text[i];
+            s->kq_head = (uint8_t)((s->kq_head + 1) % SURFACE_KQ);
+        }
+        r = (long)n;
+    }
+    spin_unlock_irqrestore(&g_surf_lock, fl);
+    if (r > 0)
+        aether_audit(current_thread->pid, ACTION_UI_INPUT, (uint64_t)t.window << 32 | n, AR_UI_INPUT);   /* UT12 */
+    else if (r == -EPERM)
+        aether_audit(current_thread->pid, 0, SYS_UI, AR_CAP_DENIED);
+    return r;
+}
+
+/* DDR-1254 4.4: the operator sees what an action contains. */
+static long ui_action(long ptr, long len) {
+    struct ui_action a;
+    if (!current_thread->is_sovereign) {                                        /* UT10: 0 && */
+        aether_audit(current_thread->pid, 0, SYS_UI, AR_CAP_DENIED);
+        return -EPERM;
+    }
+    if (len != (long)sizeof a)
+        return -EINVAL;
+    if (copyin(&a.id, (const void __user *)ptr, sizeof a.id) < 0)
+        return -EFAULT;
+    int r = aether_look(&a);
+    if (r == 0 && copyout((void __user *)ptr, &a, sizeof a) < 0)
+        return -EFAULT;
+    return r;
+}
+
+static long sys_ui(long op, long ptr, long len, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    if (op == UI_LIST)
+        return ui_list(ptr, len);
+    if (op == UI_TYPE)
+        return ui_type((uint64_t)ptr);
+    if (op == UI_ACTION)
+        return ui_action(ptr, len);
+    return -EINVAL;
 }
 
 void sys_surface_register(void) {

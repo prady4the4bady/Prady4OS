@@ -72,6 +72,7 @@ typedef uint64_t cap_t;
 
 /* DDR-1254 (C7.1): the desktop, for an agent. */
 #define CAP_UI_READ       (1u << 28)  /* list the windows (SYS_UI)          */
+#define CAP_UI_INPUT      (1u << 29)  /* propose ACTION_UI_INPUT            */
 
 /* Resource types a capability can refer to. */
 #define RES_NONE   0u

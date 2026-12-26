@@ -358,6 +358,8 @@ struct tcb {
     void      *sig_fpu;          /* DDR-1250 A1: a page for the registers a handler interrupts */
     uint32_t   is_uiread;        /* DDR-1254: may list the windows. Set by the    */
     cap_t      uiread_cap;       /*   kernel at spawn; fork hands on neither.     */
+    uint32_t   is_uiinput;       /* DDR-1254 P3: may propose ACTION_UI_INPUT      */
+    cap_t      uiinput_cap;
 };
 
 /* DDR-1188 Amendment 4 (C1.5 P3). */
@@ -533,6 +535,8 @@ void        sched_slice_restart(void);          /* each CPU, after the TSC jumpe
 
 int         sched_unblock(struct tcb *t);   /* mark a blocked thread ready; 1 = it waits for this CPU (A11) */
 void        sched_oneshot_preempt(void);    /* DDR-1188 A11: from the timer vector */
+/* DDR-1254 P3: may the caller type into a window of this process? */
+int sched_may_steer(uint32_t tgid);
 struct tcb *sched_find_pid(uint32_t pid);                       /* DDR-837: live thread by pid, or NULL */
 
 /* DDR-1159 (Fix 3): find a live USER thread by pid and act on it ENTIRELY under

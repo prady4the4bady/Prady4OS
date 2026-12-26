@@ -10720,3 +10720,14 @@ QEMU (TCG) only, not verified on real hardware.
 - Gate `smoke-agent-ui`, green locally on the first boot. `n=88` test programs.
 - `kernel.bin` 1,855,144 B; no warnings. Mutants UR1 to UR7: not run yet.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1254 P3 (C7.1): an agent may type into a window, after a human has seen the text
+
+- New action `ACTION_UI_INPUT` (22) and capability `CAP_UI_INPUT`. It waits for a human in
+  Sovereign mode too. The kernel types what was approved, once, taken from the queue's entry.
+- Only into a window that still exists, has the focus, belongs to a program the agent may
+  signal, and is not sovereign. All characters or none.
+- `SYS_UI` 3 and PRISM's `action show <id>`: the operator can read what an action contains.
+- Granted with `ui=read,input` in `/etc/aether/config`. `n=90` test programs.
+- `kernel.bin` 1,863,336 B; no warnings. Gate `smoke-agent-type`: not run yet.
+  Mutants UT1 to UT12: not run yet. QEMU (TCG) only, not verified on real hardware.

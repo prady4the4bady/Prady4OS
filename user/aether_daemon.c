@@ -27,6 +27,7 @@
 #define SYS_SPAWN_AGENT 35
 #define SYS_SPAWN_TASK 107
 #define TASK_FLAG_UI_READ 2u                  /* kernel/aether/aether.h */
+#define TASK_FLAG_UI_INPUT 4u
 #define SYS_NET_ALLOW6  154
 #define SYS_FIREWALL    156
 #define WNOHANG         1
@@ -41,8 +42,8 @@ static inline long nsi(long n, long a1, long a2, long a3) {
 
 /* DDR-732/761 — boot policy from /etc/aether/config on the SFS root (DDR-761
  * moved it off the FAT boot volume). key=value lines:
- * mode=sovereign|manual, task=<str>, slot=<0..7>, ui=read (DDR-1254: the agent may
- * list the windows); unknown keys ignored). Filled
+ * mode=sovereign|manual, task=<str>, slot=<0..7>, ui=read or ui=read,input (DDR-1254:
+ * the agent may list the windows, and propose to type); unknown keys ignored). Filled
  * with the compiled defaults first, so a missing/garbled file changes nothing —
  * the daemon must never fail to boot over config. Returns 1 iff the file was
  * read and at least one key parsed (the CFG_OK/CFG_DEFAULT distinction). */
@@ -121,8 +122,8 @@ static int cfg_load(struct aether_cfg *c) {
                 c->nnet++;
                 parsed = 1;
             }
-        } else if (!strcmp(ln, "ui=read")) {
-            c->ui = TASK_FLAG_UI_READ;
+        } else if (!strcmp(ln, "ui=read") || !strcmp(ln, "ui=read,input")) {
+            c->ui = TASK_FLAG_UI_READ | (ln[7] ? TASK_FLAG_UI_INPUT : 0);
             parsed = 1;
         } else if (!strncmp(ln, "fw=", 3)) {
             fw_cfg_add(&c->fw, &ln[3]);

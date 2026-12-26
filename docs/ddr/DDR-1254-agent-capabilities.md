@@ -134,7 +134,7 @@ One boot with the desktop, in Sovereign mode. `user/agenttype.c` is four process
 
 | Arm | Shows | Expected |
 |---|---|---|
-| T1 | it waits although the mode is Sovereign, then types: 9 characters; the operator saw the same text; NOTE got them | `early=-11 r=9`, `saw=Rhi there`, `got=Rhi there` |
+| T1 | it waits although the mode is Sovereign, then types: 10 characters with Enter; the operator saw the same text; NOTE got them | `early=-11 r=10`, `saw=Rhi there mode=1`, `got=Rhi there` |
 | T2 | the same number again; a rejected one | `again=-3 no=-13` |
 | T3 | wrong generation; a window without the focus; a control character; no character | `gen=-2 focus=-16 ctl=-22 empty=-22` |
 | T4 | a second text does not fit: nothing of it is typed | `first=20 second=-28 kept=20` |

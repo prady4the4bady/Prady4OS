@@ -261,3 +261,38 @@ void aether_owner_gone(uint32_t pid) {
             g_queue[i].orphan = 1;
     spin_unlock_irqrestore(&g_queue_lock, fl);
 }
+
+_Static_assert(sizeof(((struct ui_action *)0)->data) == AETHER_PAYLOAD_MAX, "all of the content");
+
+/* DDR-1254 P3: what was approved, once. */
+long aether_take(uint32_t agent_pid, uint64_t action_id, uint32_t type, void *out, uint32_t len) {
+    uint64_t fl = spin_lock_irqsave(&g_queue_lock);
+    struct aether_action_entry *e = entry_of(action_id);
+    long r = -ESRCH;
+    if (e && e->agent_pid == agent_pid && e->action_type == type) {
+        expire_if_due(e);
+        r = e->status == AE_PENDING ? -EAGAIN :
+            e->status == AE_APPROVED ? 0 : -EACCES;             /* UT3: 0 */
+        if (r == 0)
+            memcpy(out, e->payload, len);
+        if (r != -EAGAIN)
+            e->status = AE_FREE;                                /* UT2: delete */
+    }
+    spin_unlock_irqrestore(&g_queue_lock, fl);
+    return r;
+}
+
+int aether_look(struct ui_action *a) {
+    uint64_t fl = spin_lock_irqsave(&g_queue_lock);
+    struct aether_action_entry *e = entry_of(a->id);
+    if (e) {
+        expire_if_due(e);
+        a->type = e->action_type;
+        a->agent = e->agent_pid;
+        a->status = e->status;
+        a->_pad = 0;
+        memcpy(a->data, e->payload, sizeof a->data);
+    }
+    spin_unlock_irqrestore(&g_queue_lock, fl);
+    return e ? 0 : -ESRCH;
+}
