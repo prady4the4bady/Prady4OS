@@ -10629,3 +10629,15 @@ QEMU (TCG) only, not verified on real hardware.
 - `smoke-guest` and `smoke-vmm` are green again on the moved code. `VMM.ELF` itself has not
   run on VT-x.
 - `kernel.bin` is 1,855,144 B; no warnings. Emulators only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1251 P1 (C6.1): graphs in the agents' cards
+
+- Each card shows processor time, memory and actions of the last 24 seconds. A second
+  boot of `smoke-agentpanel` reads them back from the picture (G1 to G8). Green locally on
+  the first run.
+- Only the cards that changed are painted (`repaint`), so the stars stand still between
+  two full pictures.
+- `agent_base` has a new task `load` with a known load. It runs only if it is configured.
+- The compositor is compiled with `-Os`. Every existing test of the desktop runs with
+  that from here on. `kernel.bin` is 1,846,952 B, 8,192 B less than before; no warnings.
+- Mutants AP1 to AP9: not run yet. QEMU (TCG) only, not verified on real hardware.

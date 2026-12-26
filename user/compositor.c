@@ -170,8 +170,17 @@ static const struct disp_rect *lit(int x, int y) {
     return 0;
 }
 
+/* DDR-1251: nothing is painted outside this. It is the screen, but for repaint(). */
+static struct { int x0, y0, x1, y1; } g_clip;
+static int g_part;                           /* in repaint() */
+static int clipped(int x, int y) {
+    return x < g_clip.x0 || y < g_clip.y0 || x >= g_clip.x1 || y >= g_clip.y1;
+}
+static int max2(int a, int b) { return a > b ? a : b; }
+static int min2(int a, int b) { return a < b ? a : b; }
+
 static void put_px(unsigned x, unsigned y, unsigned char b, unsigned char gg, unsigned char r) {
-    if (x >= g_fi.width || y >= g_fi.height) return;
+    if (clipped((int)x, (int)y)) return;
     unsigned char *p = g_fb + (unsigned long)y * g_fi.stride + (unsigned long)x * 4;
     p[0] = b; p[1] = gg; p[2] = r; p[3] = 0xFF;
 }
@@ -196,9 +205,10 @@ static int tab_y(int py) {
 
 static void fill_rect(unsigned x0, unsigned y0, unsigned w, unsigned h,
                       unsigned char b, unsigned char gg, unsigned char r) {
-    for (unsigned y = y0; y < y0 + h; y++)
-        for (unsigned x = x0; x < x0 + w; x++)
-            put_px(x, y, b, gg, r);
+    int x1 = min2((int)(x0 + w), g_clip.x1), y1 = min2((int)(y0 + h), g_clip.y1);
+    for (int y = max2((int)y0, g_clip.y0); y < y1; y++)
+        for (int x = max2((int)x0, g_clip.x0); x < x1; x++)
+            put_px((unsigned)x, (unsigned)y, b, gg, r);
 }
 
 static void draw_char(char c, unsigned x, unsigned y, unsigned scale,
@@ -249,7 +259,7 @@ static unsigned lcg15(void) { p_lcg = p_lcg * 1103515245u + 12345u; return (p_lc
 /* Alpha-composite one pixel over the framebuffer (a in [0,1]); B,G,R like put_px.
  * Used for particles only (a few hundred px/frame, so the FB reads stay cheap). */
 static void blend_px(unsigned x, unsigned y, unsigned char b, unsigned char gg, unsigned char r, float a) {
-    if (x >= g_fi.width || y >= g_fi.height) return;
+    if (clipped((int)x, (int)y)) return;
     unsigned char *p = g_fb + (unsigned long)y * g_fi.stride + (unsigned long)x * 4;
     p[0] = (unsigned char)(p[0] * (1.0f - a) + b  * a);
     p[1] = (unsigned char)(p[1] * (1.0f - a) + gg * a);
@@ -262,10 +272,8 @@ static void blend_px(unsigned x, unsigned y, unsigned char b, unsigned char gg, 
  * nodes, the DUSK sun-bloom, and the NIGHT nebulas. */
 static void radial_glow(int cx, int cy, int r,
                         unsigned char cr, unsigned char cg, unsigned char cb, float base_a) {
-    int x0 = cx - r, x1 = cx + r, y0 = cy - r, y1 = cy + r;
-    if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
-    if (x1 > (int)g_fi.width)  x1 = (int)g_fi.width;
-    if (y1 > (int)g_fi.height) y1 = (int)g_fi.height;
+    int x0 = max2(cx - r, g_clip.x0), x1 = min2(cx + r, g_clip.x1);
+    int y0 = max2(cy - r, g_clip.y0), y1 = min2(cy + r, g_clip.y1);
     float r2 = (float)r * (float)r;
     for (int y = y0; y < y1; y++) {
         for (int x = x0; x < x1; x++) {
@@ -306,16 +314,14 @@ static void horizon_band(int cy, int half,
      * after, is the only comparison that isolates THIS draw. Caught by reading
      * the assertion against render()'s gradient, before the gate was ever run. */
     g_hz_pre = fb_sample((unsigned)(g_fi.width / 2), (unsigned)cy);
-    int y0 = cy - half, y1 = cy + half;
-    if (y0 < 0) y0 = 0;
-    if (y1 > (int)g_fi.height) y1 = (int)g_fi.height;
+    int y0 = max2(cy - half, g_clip.y0), y1 = min2(cy + half, g_clip.y1);
     float h2 = (float)half * (float)half;
     for (int y = y0; y < y1; y++) {
         float dy = (float)(y - cy);
         float a = peak_a * (1.0f - (dy * dy) / h2);
         if (a <= 0.0f) continue;
-        for (unsigned x = 0; x < g_fi.width; x++)
-            blend_px(x, (unsigned)y, cb, cg, cr, a);
+        for (int x = g_clip.x0; x < g_clip.x1; x++)
+            blend_px((unsigned)x, (unsigned)y, cb, cg, cr, a);
     }
     /* AFTER the band and before any caller draws over it -- DUSK's sun-bloom is
      * laid down next and would otherwise contaminate the reading. */
@@ -383,7 +389,7 @@ static void render_backdrop(void) {
 }
 
 /* DDR-722: separable in-place box blur (radius 4) + saturation boost over a
- * framebuffer rect — the real frosted-glass backdrop (brief §9). */
+ * framebuffer rect, which must not lie partly outside g_clip — the real frosted-glass backdrop (brief §9). */
 #define BLUR_R 4
 static void blur_rect(unsigned x0, unsigned y0, unsigned w, unsigned h) {
     if (!g_fb || w == 0 || h == 0) return;
@@ -442,6 +448,9 @@ static void blur_rect(unsigned x0, unsigned y0, unsigned w, unsigned h) {
  * then a translucent tint + 1px accent border go over it (brief §9). */
 static void glass_card(unsigned x, unsigned y, unsigned w, unsigned h) {
     static int blur_said;
+    if ((int)x >= g_clip.x1 || (int)(x + w) <= g_clip.x0 ||
+        (int)y >= g_clip.y1 || (int)(y + h) <= g_clip.y0)
+        return;
     blur_rect(x, y, w, h);
     if (!blur_said) {
         blur_said = 1;
@@ -476,6 +485,7 @@ static void render_particles(void) {
     case 2:  n = 60;  dx = 0.0f;  dy = -0.12f; pr = 0xFF; pg = 0x78; pb = 0x28; base_a = 0.35f; break; /* DUSK embers */
     default: n = 200; dx = 0.02f; dy = 0.03f;  pr = 0xFF; pg = 0xFF; pb = 0xFF; base_a = 0.40f; break; /* NIGHT stars */
     }
+    if (g_part) dx = dy = 0;                         /* the moment of the last whole frame */
     for (int i = 0; i < n && i < PARTICLE_MAX; i++) {
         p_x[i] += dx; p_y[i] += dy;
         if (p_x[i] < 0) p_x[i] += g_fi.width;  if (p_x[i] >= g_fi.width)  p_x[i] -= g_fi.width;
@@ -544,26 +554,83 @@ static int ambiance_for_secs(long secs) {           /* §1 boundaries by hour */
  * from SYS_AGENT_METRICS (which subsumes the roster — state >= 1 IS the DDR-730
  * lazy-liveness bit). Status dot by state: green = running/ready, amber =
  * blocked, dim green = ran-and-exited (retained pid, state 0), gray = never
- * spawned. Up to 4 activity pips show submitted actions (font-free; DDR-735's
+ * spawned. DDR-1251: below them the graphs. Up to 4 activity pips show submitted actions (font-free; DDR-735's
  * post-mortem retention keeps them lit after the agent completes). */
 static int g_manual_announced;   /* DDR-893: Manual sentinels print once */
+
+/* DDR-1251: the graphs of a card: processor, memory, actions, one sample a second. */
+static unsigned long long vdso_ns(void);
+#define GRAPH_N 24                           /* samples, two pixels each */
+#define GRAPH_H 14
+static unsigned char g_bar[8][3][GRAPH_N];   /* heights, the newest last */
+
+static struct disp_rect card_place(int i) {
+    return (struct disp_rect){ g_top.x + g_top.w - 210, 70 + (unsigned)i * 44, 200, 36 };
+}
+
+/* Take a sample if it is time. The result has a bit for each card that looks different. */
+static unsigned graph_sample(void) {
+    static unsigned long long at;
+    static struct { unsigned pid; unsigned long ticks, actions; } was[8];
+    static unsigned long val[8][3][GRAPH_N];
+    struct agent_metric m[8] = {0};
+    unsigned long long now = vdso_ns(), ms = (now - at) / 1000000;
+    unsigned long scale = 64;
+    unsigned changed = 0;
+    if (ms < 1000) return 0;
+    at = now;
+    nsi(SYS_AGENT_METRICS, (long)m, 8, 0);
+    for (int i = 0; i < 8; i++) {
+        if (m[i].pid != was[i].pid) was[i].ticks = was[i].actions = 0;
+        for (int k = 0; k < 3; k++)
+            memmove(val[i][k], val[i][k] + 1, sizeof val[i][k] - sizeof val[i][k][0]);
+        val[i][0][GRAPH_N - 1] = (m[i].run_ticks - was[i].ticks) * 1000 / ms;   /* a tick is 10 ms */
+        val[i][1][GRAPH_N - 1] = m[i].mem_used / 1024;
+        val[i][2][GRAPH_N - 1] = m[i].actions - was[i].actions;
+        was[i].pid = m[i].pid;
+        was[i].ticks = m[i].run_ticks;
+        was[i].actions = m[i].actions;
+        for (int c = 0; c < GRAPH_N; c++)
+            while (scale < val[i][1][c]) scale *= 2;
+    }
+    for (int i = 0; i < 8; i++)
+        for (int k = 0; k < 3; k++)
+            for (int c = 0; c < GRAPH_N; c++) {
+                unsigned long full = k == 0 ? 100 : k == 1 ? scale : 7, v = val[i][k][c];
+                if (v > full) v = full;
+                unsigned h = (unsigned)((v * GRAPH_H + full / 2) / full);
+                if (v && !h) h = 1;
+                if (g_bar[i][k][c] != h) changed |= 1u << i;
+                g_bar[i][k][c] = (unsigned char)h;
+            }
+    return changed;
+}
 
 static void render_agent_panel(void) {
     struct agent_metric m[8] = {0};
     nsi(SYS_AGENT_METRICS, (long)m, 8, 0);
     if (g_top.w < 220) return;
-    unsigned px = g_top.x + g_top.w - 210;
     for (int i = 0; i < 8; i++) {
-        unsigned py = 70 + (unsigned)i * 44;
-        glass_card(px, py, 200, 36);                             /* DDR-712: frosted glass */
-        draw_str(g_agents[i], px + 10, py + 14, 1, 0xE0, 0xE0, 0xF0);
+        struct disp_rect at = card_place(i);
+        unsigned px = at.x, py = at.y;
+        glass_card(px, py, at.w, at.h);                          /* DDR-712: frosted glass */
+        draw_str(g_agents[i], px + 10, py + 5, 1, 0xE0, 0xE0, 0xF0);
         if (m[i].state == 1)      fill_rect(px + 178, py + 12, 12, 12, 0x40, 0xE0, 0x40);  /* run/ready */
         else if (m[i].state == 2) fill_rect(px + 178, py + 12, 12, 12, 0x40, 0xC0, 0xE0);  /* blocked = amber */
         else if (m[i].pid)        fill_rect(px + 178, py + 12, 12, 12, 0x30, 0x80, 0x30);  /* ran, done = dim green */
         else                      fill_rect(px + 178, py + 12, 12, 12, 0x50, 0x50, 0x50);  /* empty = gray */
         unsigned pips = m[i].actions > 4 ? 4u : (unsigned)m[i].actions;   /* DDR-737 activity meter */
         for (unsigned p = 0; p < pips; p++)
-            fill_rect(px + 118 + p * 8, py + 26, 5, 5, 0xC0, 0xC0, 0x60);
+            fill_rect(px + 118 + p * 8, py + 8, 5, 5, 0xC0, 0xC0, 0x60);
+        for (int k = 0; k < 3; k++) {                            /* DDR-1251 */
+            static const unsigned char bgr[3][3] =
+                { { 0x50, 0xD0, 0x50 }, { 0xF0, 0xA0, 0x50 }, { 0x30, 0xB0, 0xF0 } };
+            unsigned gx = px + 10 + (unsigned)k * 52, gy = py + 19 + GRAPH_H;
+            fill_rect(gx, gy, GRAPH_N * 2, 1, 0x80, 0x78, 0x78);
+            for (unsigned c = 0; c < GRAPH_N; c++)
+                fill_rect(gx + c * 2, gy - g_bar[i][k][c], 2, g_bar[i][k][c],
+                          bgr[k][0], bgr[k][1], bgr[k][2]);
+        }
     }
 }
 
@@ -571,10 +638,9 @@ static void render_agent_panel(void) {
  * render_agent_panel (cards at x=right end-210, y=70+i*44, 200x36). */
 static int agent_card_hit(int x, int y) {
     if (g_top.w < 220) return -1;
-    int px = (int)(g_top.x + g_top.w) - 210;
     for (int i = 0; i < 8; i++) {
-        int py = 70 + i * 44;
-        if (x >= px && x < px + 200 && y >= py && y < py + 36)
+        struct disp_rect at = card_place(i);
+        if (x >= (int)at.x && x < (int)(at.x + at.w) && y >= (int)at.y && y < (int)(at.y + at.h))
             return i;
     }
     return -1;
@@ -610,7 +676,6 @@ static int agent_card_hit(int x, int y) {
 #define MANUAL_MENUBAR_H 18
 
 /* DDR-1244 section 9.3: the first battery that is there. */
-static unsigned long long vdso_ns(void);
 static void draw_str_inter(const char *s, int x, int y,
                            unsigned char b, unsigned char g2, unsigned char r);
 static struct battery_info g_bat;
@@ -702,7 +767,6 @@ static void render_manual(void) {
     draw_str("CONSORT", X + 24, MANUAL_MENUBAR_H + 10, 2,
              g_ac[2], g_ac[1], g_ac[0]);
 
-    g_frame++;
     if (!g_manual_announced) {
         /* Sentinels naming the STRUCTURE, so a gate can tell the two layouts
          * apart rather than reading a title string that either could print. */
@@ -715,6 +779,7 @@ static void render_manual(void) {
 }
 
 static void render(int mode) {
+    if (!g_part) g_frame++;
     if (!mode) {                 /* DDR-893: Manual is its own desktop */
         render_manual();
         return;
@@ -724,7 +789,7 @@ static void render(int mode) {
      * darkened toward the bottom. Per-row color, one fill per row. */
     {
         unsigned hh = g_fi.height ? g_fi.height : 1;
-        for (unsigned y = 0; y < hh; y++) {
+        for (unsigned y = (unsigned)g_clip.y0; y < (unsigned)g_clip.y1; y++) {
             /* stops: 0.0 -> bg, 0.35 -> bg*1.25 (lightened), 1.0 -> bg*0.55 */
             unsigned char c[3];
             float t = (float)y / (float)hh;
@@ -747,7 +812,6 @@ static void render(int mode) {
              g_ac[2], g_ac[1], g_ac[0]);
     render_agent_panel();                                                /* DDR-707 (glass cards) */
     render_battery(1);
-    g_frame++;
     if (!g_visual_announced) {                                           /* DDR-712 sentinels (once) */
         printf("PRADYOS_PARTICLES_OK n=%d\n", g_particle_n);
         printf("PRADYOS_GLASS_OK\n");
@@ -758,15 +822,12 @@ static void render(int mode) {
 
 /* Blit a client surface (mapped at sva, w x h BGRA) onto the FB at (dx,dy). */
 static void blit_surface(const unsigned char *sva, unsigned w, unsigned h, int dx, int dy) {
-    for (unsigned yy = 0; yy < h; yy++) {
-        for (unsigned xx = 0; xx < w; xx++) {
-            int px = dx + (int)xx, py = dy + (int)yy;
-            if (px < 0 || py < 0 || (unsigned)px >= g_fi.width || (unsigned)py >= g_fi.height)
-                continue;
-            const unsigned char *s = sva + ((unsigned long)yy * w + xx) * 4;
-            put_px((unsigned)px, (unsigned)py, s[0], s[1], s[2]);
+    int x1 = min2(dx + (int)w, g_clip.x1), y1 = min2(dy + (int)h, g_clip.y1);
+    for (int y = max2(dy, g_clip.y0); y < y1; y++)
+        for (int x = max2(dx, g_clip.x0); x < x1; x++) {
+            const unsigned char *s = sva + ((unsigned long)(y - dy) * w + (unsigned long)(x - dx)) * 4;
+            put_px((unsigned)x, (unsigned)y, s[0], s[1], s[2]);
         }
-    }
 }
 
 /* A window = its client surface content + a title-bar decoration above it
@@ -976,8 +1037,15 @@ static void bring_back(const struct surface_info *s) {
 
 /* DDR-1242 P4: use the outputs as they are now, if they changed. 1: they did. */
 static unsigned g_dock_pub_mask = 0xFFFFu;      /* force a first publish */
+static void whole_screen(void) {
+    g_part = 0;
+    g_clip.x0 = g_clip.y0 = 0;
+    g_clip.x1 = (int)g_fi.width;
+    g_clip.y1 = (int)g_fi.height;
+}
 static int map_screen(void) {
     if (nsi(SYS_FB_INFO, (long)&g_fi, 0, 0)) return -1;
+    whole_screen();
     long va = nsi(SYS_FB_MAP, 0, 0, 0);
     if (va < 0) return (int)va;
     g_fb = (unsigned char *)va;
@@ -1530,8 +1598,7 @@ static int shortcut(const struct key_ev *e) {
 
 /* Re-render the whole scene during a drag: desktop + z-ordered windows (with
  * title bars, minimized skipped — DDR-717) + the cursor (DDR-710). */
-static void recompose_drag(int cx, int cy) {
-    struct surface_info sf[16];
+static long paint_scene(struct surface_info sf[16]) {
     long n = nsi(SYS_SURFACE_POLL, (long)sf, 16, 0);
     render((int)nsi(SYS_GET_MODE, 0, 0, 0));
     for (long i = 0; i < n; i++) {
@@ -1540,21 +1607,42 @@ static void recompose_drag(int cx, int cy) {
         if (sva > 0) draw_window((const unsigned char *)sva, &sf[i]);
     }
     draw_dock(sf, n);                    /* DDR-1008: overlay, above the windows */
+    return n;
+}
+static void recompose_drag(int cx, int cy) {
+    struct surface_info sf[16];
+    paint_scene(sf);
     draw_cursor(cx, cy);
     present();
+}
+
+/* DDR-1251: the same in one part of the screen. What it touches of a glass_card()
+ * must be the whole card, since the blur reads the pixels beside those it writes. */
+static void repaint(struct disp_rect r) {
+    struct surface_info sf[16];
+    g_part = 1;
+    g_clip.x0 = (int)r.x;
+    g_clip.y0 = (int)r.y;
+    g_clip.x1 = min2((int)(r.x + r.w), (int)g_fi.width);
+    g_clip.y1 = min2((int)(r.y + r.h), (int)g_fi.height);
+    paint_scene(sf);
+    osk_paint();
+    ask_paint();
+    whole_screen();
+    present_part(r);
+}
+
+static void graph_tick(void) {
+    unsigned changed = graph_sample();
+    if (g_top.w < 220 || !nsi(SYS_GET_MODE, 0, 0, 0)) return;
+    for (int i = 0; i < 8; i++)
+        if (changed >> i & 1) repaint(card_place(i));
 }
 
 /* Repaint everything: the desktop, its windows, the dock (DDR-717, DDR-1248). */
 static void recompose_scene(void) {
     struct surface_info sf[16];
-    long n = nsi(SYS_SURFACE_POLL, (long)sf, 16, 0);
-    render((int)nsi(SYS_GET_MODE, 0, 0, 0));
-    for (long i = 0; i < n; i++) {
-        if (g_min_mask & (1u << sf[i].id)) continue;
-        long sva = nsi(SYS_SURFACE_CMAP, (long)sf[i].id, 0, 0);
-        if (sva > 0) draw_window((const unsigned char *)sva, &sf[i]);
-    }
-    draw_dock(sf, n);                    /* DDR-1008: overlay, above the windows */
+    long n = paint_scene(sf);
     present();
     publish_dock(sf, n);                 /* DDR-1008 §3: latched on g_min_mask */
 }
@@ -1900,6 +1988,7 @@ int main(void) {
             composited = ns;
             last_focus = cur_focus;
         }
+        graph_tick();
         /* DDR-1248: shortcuts and text from the one queue that has their order. */
         loopstamp("pre-keys");
         {

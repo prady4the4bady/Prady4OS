@@ -735,7 +735,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/agent_base.o $(MUSL_LIB) -o $(USER_AGENT_ELF)
 	$(CC) $(USER_C_CFLAGS) -c $(USER_INPUT_SRC) -o build/inputtest.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/inputtest.o $(MUSL_LIB) -o $(USER_INPUT_ELF)
-	$(CC) $(USER_SHIP_CFLAGS) -c $(USER_COMP_SRC) -o build/compositor.o
+	$(CC) $(USER_SHIP_CFLAGS) -Os -c $(USER_COMP_SRC) -o build/compositor.o   # DDR-1251 2.1
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/compositor.o $(MUSL_LIB) -o $(USER_COMP_ELF)
 	$(CC) $(USER_C_CFLAGS) -c $(USER_SURF_SRC) -o build/surfacetest.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/surfacetest.o $(MUSL_LIB) -o $(USER_SURF_ELF)
@@ -6756,10 +6756,14 @@ smoke-agentmetrics: $(IMG) fat-image sfs-image
 # one-shot AGENT_PANEL witness keyed on the post-mortem-stable fact (pid
 # retained + dispatches captured at exit, DDR-735) — deterministic regardless of
 # frame cadence on TCG. Needs the GPU (the compositor is the witness).
-smoke-agentpanel: $(IMG) fat-image sfs-image
+smoke-agentpanel: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	TIMEOUT_S=150 QEMU_GPU=1 \
 	EXTRA_SENTINEL="$$(printf 'AGENT_PANEL KRYOS act=\nPRADYOS_AGENT_PANEL_METRICS_OK')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=240 QEMU_SMP=4 QEMU_GPU=1 QEMU_GPU_SIZE=xres=1280,yres=800 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_COMPOSITOR_OK 1280x800\nPRADYOS_AETHER_CFG_OK mode=sovereign task=load slot=1\nPRADYOS_COMPOSITOR_EXIT')" \
+	    python3 tools/ci/panelcheck.py $(IMG)
 
 # AETHER boot-config gate (DDR-732/761): the daemon reads /etc/aether/config off
 # the SFS root (kernel-provisioned, DDR-760/761) and applies mode/task/slot from

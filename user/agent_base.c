@@ -161,6 +161,15 @@ static void agent_exec_fail(const char *step, long rc) {
 }
 #endif
 
+static long load_map(long mib) {               /* DDR-1251: private and anonymous */
+    long r;
+    register long r10 __asm__("r10") = 0x22, r8 __asm__("r8") = -1, r9 __asm__("r9") = 0;
+    __asm__ volatile("syscall" : "=a"(r)
+                     : "a"(12 /* SYS_MMAP */), "D"(0), "S"(mib << 20), "d"(3), "r"(r10), "r"(r8), "r"(r9)
+                     : "rcx", "r11", "memory");
+    return r;
+}
+
 int main(int argc, char **argv) {
     /* DDR-1085: argv[1], not argv[2].
      *
@@ -205,6 +214,26 @@ int main(int argc, char **argv) {
         printf("PRADYOS_BUDTASK_DONE task=bud-actions\n");
         fflush(stdout);
         nsi(SYS_EXIT, 0, 0, 0);
+    }
+
+    /* DDR-1251: a known load for smoke-agentpanel, only if the configuration names it:
+     * 6 s of computing with 1 MiB, three actions, 6 s of sleep with 3 MiB, and again. */
+    if (strcmp(task, "load") == 0) {
+        volatile unsigned long long *clock = (volatile unsigned long long *)0x00007FFFFFF00000ull;
+        long more = load_map(1);
+        for (;;) {
+            for (unsigned long long t = *clock; more > 0 && *clock - t < 6000000000ull; ) { }
+            more = load_map(2);
+            for (int i = 0; i < 3; i++) {
+                static const char pl[] = "load";
+                long id = nsi(SYS_SUBMIT_ACTION, ACTION_WRITE_FILE, (long)pl, sizeof pl);
+                while (id >= 0 && nsi(SYS_POLL_RESULT, id, 0, 0) == AE_PENDING)
+                    nsi(SYS_YIELD, 0, 0, 0);
+            }
+            long six[2] = { 6, 0 };
+            nsi(121 /* SYS_NANOSLEEP */, (long)six, 0, 0);
+            nsi(13 /* SYS_MUNMAP */, more, 2 << 20, 0);
+        }
     }
 
     /* DDR-1171: rollback tasks, reached only through sovereign SYS_SPAWN_TASK.

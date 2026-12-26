@@ -780,6 +780,10 @@ fi
 if [ -n "${QEMU_TOUCH:-}" ]; then
     QMPOPT+=(-device virtio-multitouch-pci)
 fi
+# DDR-1251: the machine's clock at the start of the boot, as in 2026-01-01T00:30:00.
+if [ -n "${QEMU_RTC:-}" ]; then
+    QMPOPT+=(-rtc "base=${QEMU_RTC}")
+fi
 # DDR-1242: a second QMP socket for a gate's own checker, and a tablet whose
 # button that checker presses.
 if [ -n "${QEMU_GATE_QMP:-}" ]; then

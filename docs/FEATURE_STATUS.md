@@ -147,7 +147,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Four ambiances + Regalia/Consort palettes | gated | `smoke-ambiance` | Visual theme |
 | Horizon bands | partial | `smoke-horizon` | Animated mesh not built |
 | Alt+Tab, Ctrl+Alt+T terminal window | gated | `smoke-alttab`, `smoke-ctrlaltt` | Switching, terminal |
-| Live agent panel (4 pips) | partial | `smoke-agentpanel`, `smoke-agentmetrics` | CPU% sparkline, memory graph, action histogram not built |
+| Live agent panel (4 pips, graphs of processor, memory, actions) | gated | `smoke-agentpanel` (G1 to G8), `smoke-agentmetrics` | DDR-1251 P1; memory is only what an agent maps itself |
 | Taskbar magnify | not started | none | — |
 
 ## AETHER agent layer (kernel)
