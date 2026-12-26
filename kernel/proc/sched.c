@@ -1624,7 +1624,8 @@ static void cur_reader(void *arg) {
             for (int i = 0; i < 32; i++)
                 if (current_thread != me)
                     __atomic_add_fetch(&g_cur.wrong, 1, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&g_cur.moves, 1, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&me->on_cpu, __ATOMIC_RELAXED) != cpu)
+            __atomic_add_fetch(&g_cur.moves, 1, __ATOMIC_RELAXED);
     }
     __atomic_sub_fetch(&g_cur.left, 1, __ATOMIC_RELEASE);
 }
