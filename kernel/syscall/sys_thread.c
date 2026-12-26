@@ -195,6 +195,8 @@ static long sys_sched_cpu(long a_op, long a_cpu, long a3, long a4, long a5, long
         return g_sched_probe ? sched_lost() : -ENOSYS;
     case 11: case 12: case 13:                  /* DDR-1238, arm C6 */
         return g_sched_probe ? sched_ended_op((int)a_op, a_cpu) : -ENOSYS;
+    case 14:                                    /* DDR-1188 A13 I43, arm C7: current_thread */
+        return g_sched_probe ? sched_cur_test() : -ENOSYS;
     }
     return -EINVAL;
 }

@@ -1070,3 +1070,31 @@ The count is now operation 10. Number 9 stays without a meaning, and the source 
 Now `sched_ring_unlink` adds one to a counter before it takes a thread off, and `sched_free_tcb` subtracts it after the wait. The answer is the sum of both. For a thread that ends as it should, that is a few instructions, or at most until the waiting thread has its next turn. The arm asks again until the answer is 0.
 
 Not gated: no mutant can lose exactly an ended thread. It was checked once, in a kernel that leaves the mark of one ended thread on purpose. None of the arm's 1,000 looks said 0, so the arm failed. The ring alone said 0 in 426 of them, from the first look to the last: without the counter the arm would have passed. In the other looks, programs that call `yield` in a loop were in the middle of a switch.
+
+## Amendment 13 (2026-12-25): `current_thread` in one load
+
+Design, written before the kernel change. It closes I33 and the first part of what I28 leaves open: CodeRabbit asked for both on #254.
+
+**I40. The gap.** `current_thread` stands for `this_cpu()->current`, which is two loads: the address of this CPU's record, then the thread in it. If the thread is interrupted between the two and goes on on another CPU, the second load still reads the old CPU's record. That names whichever thread runs there now.
+
+It can happen wherever the kernel runs with interrupts on: in kernel threads. System calls and interrupt handlers run with interrupts off. Among the places are `kmutex_lock` (the wrong thread would own the lock), `yield`, the checks in `vfs_write`, and `thread_trampoline`, which would call another thread's function. No failure is known from it. A test kernel counted 17.3 million such reads in one ordinary boot with four CPUs, and none was wrong.
+
+**I41. The change.** One instruction reads the thread through `%gs`: `mov %gs:8, %rax`. An interrupt comes before it or after it. Before or after, the record of the CPU that a thread runs on names that thread. So the answer is right, and unlike the number of a CPU it stays right after a move.
+
+`current_thread` becomes `(*(struct tcb *volatile __seg_gs *)8)`. The compiler makes one load or one store of it, also without optimisation. `percpu.c` already asserts that the field is at offset 8. No user of the name changes, `thread_trampoline` included.
+
+**I42. The other uses of `this_cpu()`.** I read all of them. Nearly all run with interrupts off, or in the idle loop, which never moves. The rest use the number of the CPU as a hint: which queue gets a new thread, which idle CPU gets a kick. A stale number does no harm there. `synchronize_rcu` leaves out the CPU it reads there, and that CPU was outside every read section at that moment, which is all the step needs.
+
+One use is wrong. `synchronize_rcu` first checks that it is not called inside a read section. It reads the number of its CPU and then that CPU's count, with interrupts on. After a move between the two it reads the count of a CPU that may be in a read section by right, and prints `RCU FAIL`. Since I37 that line makes `smoke-schedclass` red too. The check now reads the count with interrupts off.
+
+**I43. Gate.** `smoke-schedclass`, arm C7, after C5 (C6 belongs to DDR-1238). `SYS_SCHED_CPU` operation 14 starts four kernel threads that do nothing but compare `current_thread` with their own record. It answers only in the test boot, like the others. Operations 11 to 13 belong to DDR-1238.
+
+Each of the threads pins itself to the next CPU while it runs. So the end of its slice moves it there, and every preemption is a move. The operation ends after 400 moves, or after 20 s. `PRADYOS_SCHED_C7 wrong=0 moved_ok=1`: no read gave another thread, and there were 400 moves.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| CU1 | `current_thread` is `this_cpu()->current` again | C7 `wrong` above 0 |
+
+**I44. Not gated:** the check in `synchronize_rcu`. It needs a move between two given instructions while the other CPU is in a read section, which takes a few microseconds per tick.
+
+**I45. Stop-list check.** No trust root, key, boot loader, KASLR, workflow, branch-protection or merge-setting change. No gate is loosened. No change to V1 scope or checklist order.
