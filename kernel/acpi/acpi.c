@@ -3,6 +3,7 @@
 #include "powerctl.h"
 #include "console.h"
 #include "string.h"
+#include "errno.h"
 #include "io.h"
 
 struct rsdp {
@@ -108,18 +109,21 @@ void acpi_init(uint64_t rsdp_hint) {
     kputs(")\r\n");
 }
 
-const struct acpi_sdt_header *acpi_find_table(const char sig[4]) {
-    if (!g_root)
+const struct acpi_sdt_header *acpi_table(uint32_t i) {
+    if (!g_root || i >= g_count)
         return 0;
     const uint8_t *ents = (const uint8_t *)g_root + sizeof(struct acpi_sdt_header);
-    for (uint32_t i = 0; i < g_count; i++) {
-        uint64_t addr = g_use_xsdt
-            ? ((const uint64_t *)ents)[i]
-            : (uint64_t)((const uint32_t *)ents)[i];
-        const struct acpi_sdt_header *h = (const struct acpi_sdt_header *)(uintptr_t)addr;
+    uint64_t addr = g_use_xsdt
+        ? ((const uint64_t *)ents)[i]
+        : (uint64_t)((const uint32_t *)ents)[i];
+    return (const struct acpi_sdt_header *)(uintptr_t)addr;
+}
+
+const struct acpi_sdt_header *acpi_find_table(const char sig[4]) {
+    const struct acpi_sdt_header *h;
+    for (uint32_t i = 0; (h = acpi_table(i)) != 0; i++)
         if (memcmp(h->signature, sig, 4) == 0)
             return h;
-    }
     return 0;
 }
 
@@ -264,6 +268,35 @@ void acpi_power_init(void) {
 int acpi_power_available(void) { return g_s5_ok; }
 
 int acpi_s3_available(void) { return g_s3_ok; }
+
+unsigned acpi_s3_type(void) { return g_s3_typa; }
+
+const struct acpi_sdt_header *acpi_dsdt(void) {
+    const struct acpi_sdt_header *fadt = acpi_find_table("FACP");
+    if (!fadt)
+        return 0;
+    uint64_t at = acpi_rd32(fadt, 40);
+    if (!at && fadt->length >= 148)
+        at = acpi_rd32(fadt, 140) | (uint64_t)acpi_rd32(fadt, 144) << 32;
+    return (const struct acpi_sdt_header *)(uintptr_t)at;
+}
+
+/* The lock that the firmware shares with us, ACPI 6 section 5.2.10.1: bit 0
+ * somebody waits, bit 1 somebody has it. */
+int acpi_global_lock(int take) {
+    if (!g_facs)
+        return 0;
+    volatile uint32_t *at = (volatile uint32_t *)(volatile void *)(g_facs + 16);
+    uint32_t old = *at, new;
+    do
+        new = take ? (old & ~1u) | 2 | (old >> 1 & 1) : old & ~3u;
+    while (!__atomic_compare_exchange_n(at, &old, new, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    if (take)
+        return new & 1 ? -EBUSY : 0;
+    if (old & 1)                                    /* the firmware waits: tell it */
+        outw(g_pm1a_cnt, (uint16_t)(inw(g_pm1a_cnt) | 4));
+    return 0;
+}
 
 /* ---- DDR-1243: suspend to RAM (S3) ---------------------------------------- */
 #define PM1_BUTTON (1u << 8)

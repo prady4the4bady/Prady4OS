@@ -27,7 +27,7 @@ struct mcfg {
 
 static uint64_t g_ecam_phys;
 static uint64_t g_ecam_virt;
-static uint8_t  g_start_bus;
+static uint8_t  g_start_bus, g_last_bus;
 static struct pcie_device g_devs[PCIE_REG_MAX];
 static unsigned g_count;
 
@@ -54,6 +54,11 @@ void pcie_write32(uint8_t bus, uint8_t dev, uint8_t func, uint16_t off, uint32_t
     uint64_t a = g_ecam_virt + ((uint64_t)(bus - g_start_bus) << 20)
                + ((uint64_t)dev << 15) + ((uint64_t)func << 12) + off;
     *(volatile uint32_t *)(uintptr_t)a = val;
+}
+
+uint64_t pcie_cfg_phys(uint8_t bus) {
+    return g_ecam_phys && bus >= g_start_bus && bus <= g_last_bus
+        ? g_ecam_phys + ((uint64_t)(bus - g_start_bus) << 20) : 0;
 }
 
 unsigned pcie_device_count(void) { return g_count; }
@@ -116,6 +121,7 @@ void pcie_init(void) {
 
     g_ecam_phys = m->allocs[0].base;
     g_start_bus = m->allocs[0].start_bus;
+    g_last_bus = m->allocs[0].end_bus;
     g_ecam_virt = ECAM_VBASE;
 
     kputs("PCIe: ECAM ");

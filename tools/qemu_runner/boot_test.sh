@@ -778,6 +778,14 @@ if [ -n "${QEMU_GATE_VNC:-}" ]; then
     QMPOPT+=(-vnc "unix:${QEMU_GATE_VNC},display=gpu0"
              -trace virtio_gpu_update_cursor -D "${QEMU_GATE_TRACE:?}")
 fi
+# DDR-1244: a battery's table, and its embedded controller at a serial port whose
+# other end is the gate. The trace has the command bytes, which the port ignores.
+if [ -n "${QEMU_BATTERY:-}" ]; then
+    QMPOPT+=(-acpitable file=build/battery.aml
+             -chardev "socket,id=ec,path=${QEMU_BATTERY},server=on,wait=off"
+             -device isa-serial,iobase=0x2e8,chardev=ec
+             -trace serial_write -D "${QEMU_GATE_TRACE:?}")
+fi
 # DDR-1242 P3: the GPU has two outputs, and this one shows the second.
 if [ -n "${QEMU_GATE_VNC2:-}" ]; then
     QMPOPT+=(-vnc "unix:${QEMU_GATE_VNC2},display=gpu0,head=1")

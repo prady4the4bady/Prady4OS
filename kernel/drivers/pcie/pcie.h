@@ -15,6 +15,7 @@ struct pcie_device {
 
 void     pcie_init(void);
 uint32_t pcie_read32(uint8_t bus, uint8_t dev, uint8_t func, uint16_t off);
+uint64_t pcie_cfg_phys(uint8_t bus);         /* its configuration space, or 0 (DDR-1244) */
 void     pcie_write32(uint8_t bus, uint8_t dev, uint8_t func, uint16_t off, uint32_t val);
 unsigned pcie_device_count(void);
 const struct pcie_device *pcie_device_get(unsigned i);

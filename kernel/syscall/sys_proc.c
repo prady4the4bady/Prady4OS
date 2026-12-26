@@ -16,6 +16,7 @@
 #include "rtc.h"               /* rtc_now for SYS_CLOCK (DDR-709)          */
 #include "metric_page.h"   /* DDR-812: shutdown commit */
 #include "power.h"             /* power_sleep / power_info (DDR-1243) */
+#include "acpi_os.h"           /* acpi_battery (DDR-1244) */
 #include "acpi.h"              /* acpi_poweroff / acpi_power_available (DDR-746) */
 #include "lapic.h"             /* lapic_cpu_count (DDR-748)                        */
 #include "irq.h"               /* g_ticks (DDR-748)                               */
@@ -124,9 +125,16 @@ static long sys_poweroff(long a1, long a2, long a3, long a4, long a5, long a6) {
     acpi_poweroff();                              /* no return */
 }
 
-/* SYS_POWER (DDR-1243). */
+/* SYS_POWER (DDR-1243, op 2 DDR-1244). */
 static long sys_power(long op, long a, long size, long a4, long a5, long a6) {
-    (void)a4; (void)a5; (void)a6;
+    (void)a5; (void)a6;
+    if (op == POWER_BATTERY) {
+        struct battery_info b;
+        if (a4 != (long)sizeof b || a < 0)
+            return -EINVAL;
+        int r = acpi_battery((unsigned long)a, &b);
+        return r ? r : copyout((void __user *)(uintptr_t)size, &b, sizeof b) < 0 ? -EFAULT : 0;
+    }
     if (op == POWER_INFO) {
         struct power_info i;
         if (size != (long)sizeof i)

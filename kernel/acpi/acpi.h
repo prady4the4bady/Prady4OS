@@ -34,6 +34,13 @@ void acpi_power_init(void);
 int  acpi_power_available(void);
 __attribute__((noreturn)) void acpi_poweroff(void);
 
+/* DDR-1244, for acpi_os.c. acpi_table: the i-th table, 0 behind the last.
+ * acpi_global_lock: -EBUSY: the firmware has it. */
+const struct acpi_sdt_header *acpi_dsdt(void);
+const struct acpi_sdt_header *acpi_table(uint32_t i);
+unsigned acpi_s3_type(void);
+int      acpi_global_lock(int take);
+
 /* DDR-892: was \_S3_ found? DDR-1243: and all that a sleep needs? */
 int  acpi_s3_available(void);
 int  acpi_s3_ready(void);

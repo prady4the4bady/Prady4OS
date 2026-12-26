@@ -43,5 +43,6 @@
 #define ETAMPER       133  /* DDR-812: record hash failed verification */
 #define ENOKEY        126  /* DDR-834: key derivation failed (Linux value) */
 #define ETIMEDOUT     110  /* DDR-955: timed-block wait expired */
+#define EILSEQ         84   /* not a valid byte code (DDR-1244)     */
 #define ELOOP          40  /* DDR-1034: bounded executor hit its step cap  */
 #define EOVERFLOW      75  /* DDR-1034: operand stack would overflow       */

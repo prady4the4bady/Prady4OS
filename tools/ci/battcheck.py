@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""DDR-1244, gate smoke-battery.
+  battcheck.py <image>       boot; be the embedded controller on a serial port
+  battcheck.py host <prog>   run tools/ci/amltest.c: Intel's results, random changes
+  battcheck.py aml <out>     the table as a file
+  battcheck.py hex <aml>     tools/ci/battery.hex from a compiled battery.asl
+  battcheck.py ref           tools/ci/battery.ref from Intel's acpiexec
+
+user/batterytest.c prints "PRADYOS_BAT_STEP n=<n> ." and waits until it sees the
+values of that step. boot_test.sh judges its lines from EXTRA_SENTINEL. The kernel
+sends a read as an address and a write as address and value; the command bytes go to
+a port that nobody listens at, so they come from QEMU's trace."""
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+HEX, REF = "tools/ci/battery.hex", "tools/ci/battery.ref"
+LOG, TRACE = "build/gatelogs/smoke-battery-serial.log", "build/gatelogs/battery-trace.log"
+ECHO, DSGN, VOLT = 0x0C, 8, 10
+IN, MAINS, DISCHARGING, CHARGING = 1, 2, 16, 32
+CHANGES = 5000                      # for each of the two widths
+
+
+def table():
+    with open(HEX) as f:
+        return bytes.fromhex(f.read())
+
+
+def as_dsdt(aml, revision):
+    """The same table as a DSDT; its revision says how wide an integer is."""
+    b = bytearray(b"DSDT" + aml[4:8] + bytes([revision, 0]) + aml[10:])
+    b[9] = -sum(b) & 255
+    return bytes(b)
+
+
+def write(path, data):
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+# ---- on the build machine ---------------------------------------------------
+
+def intel(raw):
+    """acpiexec's output as {name: value}, values written as amltest.c does."""
+    out, name, stack, buf = {}, None, [], None
+    for line in raw.split("\n"):
+        m = re.match(r"- execute (\S+)", line)
+        if m:
+            name, stack = m[1], []
+            continue
+        m = re.match(r"( *)\[(\w+)\]\s*(.*)", line)
+        if m and name:
+            depth, kind, rest = len(m[1]), m[2], m[3]
+            data = re.search(r"0000: ((?:[0-9A-F]{2} )+)", rest)
+            value = {"Package": [], "Buffer": ("<", data[1].split() if data else [])}.get(kind)
+            if value is None:
+                value = rest.split("= ", 1)[1]
+                if kind == "Integer":
+                    value = "%X" % int(value, 16)
+            buf = value[1] if kind == "Buffer" else None
+            while stack and stack[-1][0] >= depth:
+                stack.pop()
+            if stack:
+                stack[-1][1].append(value)
+            elif name not in out:
+                out[name] = value
+            if kind == "Package":
+                stack.append((depth, value))
+            continue
+        m = re.match(r" +[0-9A-F]{4}: ((?:[0-9A-F]{2} )+)", line)
+        if m and buf is not None:
+            buf += m[1].split()
+
+    def text(v):
+        if isinstance(v, list):
+            return "{%s}" % ", ".join(text(x) for x in v)
+        return "<%s>" % " ".join(v[1]) if isinstance(v, tuple) else v
+    return {k: text(v) for k, v in out.items()}
+
+
+def names():
+    with open("tools/ci/battery.asl") as f:
+        return ["\\" + n for n in re.findall(r"Method \((T\d+),", f.read())]
+
+
+def make_ref():
+    lines = []
+    for bits, revision in ((32, 1), (64, 2)):
+        path = write("build/battery-%d.aml" % bits, as_dsdt(table(), revision))
+        raw = subprocess.run(["acpiexec", "-da", path], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             input="".join("execute %s\n" % n for n in names()) + "quit\n", text=True).stdout
+        got = intel(raw)
+        for n in names():
+            v = got.get(n, "error")
+            if bits == 32:                      # it leaves unused upper bits in results
+                v = re.sub(r"\bFFFFFFFF([0-9A-F]{8})\b", r"\1", v)
+            lines.append("%d %s = %s\n" % (bits, n, v))
+    with open(REF, "w") as f:
+        f.writelines(lines)
+
+
+# The specification allows a store to DerefOf (Local0). Intel's program does not: it
+# reports an error and goes on without the store.
+ALLOWED = {"\\T035": "{6}"}
+
+
+def host(prog):
+    bad, count, tables = 0, 0, {}
+    with open(REF) as f:
+        ref = [re.match(r"(\d+) (\S+) = (.*)", line).groups() for line in f]
+    for bits, revision in ((32, 1), (64, 2)):
+        path = tables[bits] = write("build/battery-%d.aml" % bits, as_dsdt(table(), revision))
+        out = subprocess.run([prog, "run", path, "--"] + names(), stdout=subprocess.PIPE, text=True)
+        got = dict(re.findall(r"^(\S+) = (.*)$", out.stdout, re.M))
+        for _, n, want in [r for r in ref if int(r[0]) == bits]:
+            count += 1
+            want = ALLOWED.get(n, want)
+            if got.get(n) != want:
+                bad += 1
+                print("[battery] %d bit %s\n  is   %s\n  want %s" % (bits, n, got.get(n), want))
+        if out.returncode or "blocks: 0 more" not in out.stdout or " errors=0" not in out.stdout:
+            bad += 1
+            print("[battery] FAIL - exit %d:\n%s" % (out.returncode, out.stdout[-400:]))
+    print("[battery] %d results compared with Intel's, %d bad" % (count, bad), flush=True)
+    runs = [subprocess.Popen([prog, "fuzz", str(CHANGES), str(1000000 * bits), path])
+            for bits, path in tables.items()]
+    bad += sum(1 for r in runs if r.wait())
+    print("[battery] host test: %s" % ("FAIL" if bad or count != 2 * len(names()) else "PASS"))
+    sys.exit(1 if bad or count != 2 * len(names()) else 0)
+
+
+# ---- the boot ---------------------------------------------------------------
+
+class Controller(threading.Thread):
+    """The other end of the serial line."""
+
+    def __init__(self, path):
+        super().__init__(daemon=True)
+        self.s = socket.socket(socket.AF_UNIX)
+        self.s.connect(path)
+        self.regs, self.silent = bytearray(256), False
+        self.reads = self.writes = self.wrong = 0
+        self.step(1)
+
+    def step(self, n):
+        #      flags              mode rate  left  full
+        flags, mode, rate, left, full = {
+            1: (IN | DISCHARGING, 0, 1500, 3000, 4000),
+            2: (IN | MAINS | CHARGING, 0, 1000, 3500, 4000),
+            3: (MAINS, 0, 0, 0, 0),
+            5: (IN | MAINS, 0, 0, 4000, 4000),
+            6: (IN | MAINS, 0, 0, 4000, 4000),
+        }.get(n, (IN | DISCHARGING, 0, 1500, 3000, 4000))
+        if n in (7, 9, 11, 13, 15):
+            mode = (n - 5) // 2
+        new = bytearray(self.regs)
+        new[0], new[1] = flags, mode
+        for at, v in ((2, rate), (4, left), (6, full), (DSGN, 5000 + n), (VOLT, 11400)):
+            new[at:at + 2] = v.to_bytes(2, "little")
+        self.regs = new
+        if self.silent:
+            self.s.send(b"\xee")            # a late answer: nobody must take it for the next
+        self.silent = n == 5
+
+    def run(self):
+        written = None
+        while True:
+            try:
+                got = self.s.recv(64)
+            except OSError:
+                return
+            if not got:
+                return
+            for b in got:
+                if written is not None:
+                    self.writes += 1
+                    self.wrong += b != ~self.regs[VOLT] & 255
+                    written = None
+                elif b == ECHO:
+                    written = b
+                else:
+                    self.reads += 1
+                    if not self.silent:
+                        self.s.send(self.regs[b:b + 1])
+
+
+def boot(image):
+    from dispcheck import Qmp
+    tmp = tempfile.mkdtemp()                    # a socket path has at most 107 bytes
+    line, sock = os.path.join(tmp, "ec"), os.path.join(tmp, "qmp")
+    open(LOG, "w").close()
+    write("build/battery.aml", table())
+    env = dict(os.environ, QEMU_BATTERY=line, QEMU_GATE_TRACE=TRACE, QEMU_GATE_QMP=sock,
+               SERIAL_LOG=LOG, KEEP_SERIAL="1")
+    run = subprocess.Popen(["bash", "tools/qemu_runner/boot_test.sh", image], env=env)
+    ec, seen, fail, memory = None, 1, 0, None
+    try:
+        while run.poll() is None and not (os.path.exists(line) and os.path.exists(sock)):
+            time.sleep(0.05)
+        if run.poll() is None:
+            ec = Controller(line)
+            ec.start()
+            qmp = Qmp(sock)
+        while run.poll() is None:
+            with open(LOG, "rb") as f:
+                text = f.read()
+            for n in [int(n) for n in re.findall(rb"PRADYOS_BAT_STEP n=(\d+) \.", text) if int(n) > seen]:
+                seen = n
+                ec.step(n)
+                if n == 10:                     # the method has tried to write there
+                    memory = qmp.cmd("human-monitor-command", **{"command-line": "xp /1wx 0xf00000"}).split()[1]
+            time.sleep(0.05)
+    except (OSError, RuntimeError, ValueError) as e:
+        if seen != 16:
+            print("[battery] FAIL - %s" % e)
+            fail = 1
+    rc = run.wait()
+    for path in (line, sock):
+        if os.path.exists(path):
+            os.unlink(path)
+    os.rmdir(tmp)
+    with open(TRACE) as f:
+        sent = re.findall(r"serial_write.* addr 0x05 val 0x(\w+)", f.read())
+    checks = [("B1 every step came", seen == 16, "the last was %d" % seen)]
+    if ec:
+        checks += [("B4 the controller's commands", ec.reads and ec.writes and set(sent) == {"80", "81"}
+                    and sent.count("80") == ec.reads and sent.count("81") == ec.writes,
+                    "%d reads and %d writes came, the commands were %s" % (ec.reads, ec.writes,
+                     {v: sent.count(v) for v in set(sent)})),
+                   ("B4 what was written", not ec.wrong, "%d of %d wrong" % (ec.wrong, ec.writes))]
+    checks.append(("B6 the kernel's memory", memory not in (None, "0x5a5a5a5a"), str(memory)))
+    for what, ok, err in checks:
+        print("[battery] %s: %s" % (what, "ok" if ok else "FAIL - " + err), flush=True)
+        fail |= not ok
+    if rc or fail:
+        sys.exit(rc or 1)
+    print("[battery] PASS")
+
+
+def main():
+    if sys.argv[1] == "host":
+        host(sys.argv[2])
+    elif sys.argv[1] == "aml":
+        write(sys.argv[2], table())
+    elif sys.argv[1] == "ref":
+        make_ref()
+    elif sys.argv[1] == "hex":
+        with open(sys.argv[2], "rb") as f, open(HEX, "w") as out:
+            data = f.read()
+            out.writelines(data[i:i + 32].hex() + "\n" for i in range(0, len(data), 32))
+    else:
+        boot(sys.argv[1])
+
+
+main()

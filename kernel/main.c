@@ -32,6 +32,7 @@
 #include "syscall.h"
 #include "string.h"
 #include "acpi.h"
+#include "acpi_os.h"
 #include "lapic.h"
 #include "ioapic.h"        /* DDR-874: I/O APIC + GSI routing */
 #include "ahci.h"          /* DDR-875: AHCI SATA */
@@ -3861,6 +3862,14 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     else
                         sched_unblock(dt);
                 }
+                /* DDR-1244: C4.5, gate smoke-battery. */
+                if (probe_enabled("battery")) {
+                    struct tcb *bt = probe_spawn("batterytest", "BATTTEST");
+                    if (!bt)
+                        kputs("[user] battery probe FAILED to load\r\n");
+                    else
+                        sched_unblock(bt);
+                }
                 /* DDR-1243: C4.5, gate smoke-suspend. */
                 if (probe_enabled("suspend") || probe_enabled("sususb")) {
                     /* S13: lock inc byte [cs:0x10]; cli; 1: hlt; jmp 1b */
@@ -4732,6 +4741,7 @@ static void sched_demo(void) {
     /* DDR-949: same class as the bench spawn above — an unchecked NULL here
      * means the blk self-test silently never runs and its absence reads as
      * "no output", not as "failed to start". */
+    acpi_os_start();                     /* DDR-1244 */
     if (!sched_create(blk_test_thread, 0, "blk"))
         kputs("[blk] FAILED to spawn blk_test_thread\r\n");
     sched_start_reaper();                     /* 5b-9: reclaim orphaned zombie procs */
@@ -5584,6 +5594,7 @@ __attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
      * the 8259 PIC stays in charge — this does not disturb the existing
      * routing, it adds the table per-CPU affinity will be expressed in. */
     ioapic_init();
+    acpi_os_init(bi);           /* DDR-1244 */
     acpi_power_init();          /* DDR-746: parse FADT + \_S5_ for SYS_POWEROFF */
 
     /* DDR-892 (item 27). MUST follow acpi_power_init(): that is what scans the
