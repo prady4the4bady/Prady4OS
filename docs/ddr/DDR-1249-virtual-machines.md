@@ -217,3 +217,57 @@ The second boot has four processors in one emulator thread (section 5.1, last pa
 - No disk and no network for guests, so what runs is written for these devices.
 - One console, so one guest in front at a time.
 - Not saved while running: the guest stands still from the key until the file is written.
+
+## 9. Part 3: VT-x behind the same calls
+
+Status: design, before code. Branch `c52-vtx`. Reference: Intel's manual (SDM), volume 3, chapters 24 to 31.
+
+`SYS_VM`, its structures and `VMM.ELF` do not change. `INFO` says kind 2. A saved guest names its processor's vendor (8.2), so it does not go on under the other kind.
+
+### 9.1 What the processor must have
+
+VMX not switched off by the firmware (`IA32_FEATURE_CONTROL`; if the firmware left it unlocked, the kernel switches VMX on and locks it, on each processor), nested tables of four levels with write-back memory, `INVEPT`, the "true" control registers, `EFER` and `PAT` switched by the processor, and an entry without exits on `CR3`. That is every Intel processor with nested tables since 2008. Anything less is `-ENODEV`.
+
+**"Unrestricted guest"** (2010) lets a guest run without paging. Without it such a guest cannot run at all, so there `paged = 1`, with the same rule as in 5.1. The test of 5.1 runs only where a guest may have paging off.
+
+### 9.2 Shared and separate
+
+Shared, moved out of `svm.c` into `kernel/virt/vm.c`: what `CPUID` shows, which MSRs a guest has and which values they take, the guest's FPU and `XCR0`, `DR0` to `DR3`. The same rule then holds for both kinds because it is the same code. Separate: `svm.c` and `vmx.c`, each with init, get, set, one turn.
+
+### 9.3 A turn
+
+Nothing of VMX stays on between turns, as with `EFER.SVME` in section 4. A processor in VMX operation ignores `INIT`, so one that kept it could not be started again after sleep.
+
+1. `CR4.VMXE` and `CR0.NE` on, `VMXON` with a page of the guest's own, `VMPTRLD`.
+2. The host's part of the VMCS is written each time: the thread may be on another processor than last time.
+3. `INVEPT` for everything. Without a processor number of its own (VPID), a guest's other translations go at every entry and exit anyway.
+4. `VMLAUNCH`. After the exit the processor has loaded the host's segments, stack, `CR0`, `CR3`, `CR4`, `EFER`, `PAT` and, from a list, `STAR`, `LSTAR`, `CSTAR`, `SFMASK` and `KERNEL_GS_BASE`.
+5. What it does not put back is put back by hand: the limits of `GDTR` and `IDTR` (it sets 0xFFFF), `LDTR`, `DS`, `ES`, `FS` and `GS` selectors, `CR2`.
+6. The exit is handled, then `VMCLEAR`, `VMXOFF`, and `CR4` and `CR0` as before.
+
+`GET` and `SET` do steps 1 and 6 around their work.
+
+**The level-1 cache.** On processors with the "L1 terminal fault" (CVE-2018-3646) a guest can read whatever the host left in that cache, whatever its tables say. If the processor offers the flush command and does not say that it is free of the fault, the cache is flushed before each entry.
+
+### 9.4 Where VT-x differs from AMD-V
+
+| | AMD-V | VT-x here |
+|---|---|---|
+| `CR0.CD`, `NW` | per guest | the guest's bits would stay set in the processor after the exit. They belong to the host; the guest sees what it wrote |
+| `CR0.NE`, `CR4.VMXE` | free | must be 1; the guest sees its own `NE`, and `VMXE` as 0. Setting `VMXE` is a `#GP` |
+| `CR8` | the processor keeps it and holds back interrupts | each access ends the turn; the kernel compares classes |
+| waiting interrupt | the processor delivers it when it can | the kernel injects it when flag, shadow and class allow, else asks for an exit as soon as they do |
+| PAE paging without long mode | page-directory pointers read at entry | the kernel reads them, at the first turn after `SET` and when it carries out a write to `CR0` |
+| `RDTSCP`, `INVPCID`, `XSAVES` | intercepted | switched off, so `#UD` by itself |
+| `#DB` | state is already updated | the kernel puts the cause into `DR6` first |
+| `INIT` during a turn | waits | is lost. PRADYOS sends one only when it starts processors, and there is no guest then |
+
+An event that was on its way in is kept in `vm_state.event` in AMD-V's format for both, so that the monitor sees one.
+
+`FAIL` carries the processor's own number for the exit. An entry that is refused gives 0x10000 plus the instruction error, or the exit reason 33 or 34.
+
+### 9.5 Tests
+
+There is no gate: QEMU cannot emulate VT-x without KVM (section 1). By hand, under Bochs 2.7 as a Haswell, a kernel that contains `guesttest` runs arms V1 to V10; and as a Ryzen, for the start in real mode that section 5.1 leaves open. The result goes into this section. `smoke-guest` and `smoke-vmm` run again because the shared part moves.
+
+**All of VT-x is therefore "not gated", and neither side has run on real hardware.**
