@@ -1,5 +1,5 @@
-/* user/displaytest.c -- DDR-1242 P1 (C4.5): what SYS_FB_FLUSH sends and who
- * waits for it, gate smoke-display. This program draws and prints SHOT lines;
+/* user/displaytest.c -- DDR-1242 (C4.5). "d": what SYS_FB_FLUSH sends and who
+ * waits for it, gate smoke-display. "p": the device's pointer, smoke-pointer. This program draws and prints SHOT lines;
  * tools/ci/dispcheck.py takes a screenshot at each, compares it with the same
  * areas and patterns, and answers with a click. Keep AREA and the pattern equal
  * there. The image is one read-only segment, so every buffer is on the stack. */
@@ -170,7 +170,49 @@ static void checks(void) {
         { " over=", over }, { " ptr=", ptr }, { " plain=", child_code(pid) });
 }
 
-__attribute__((noreturn, force_align_arg_pointer, used)) void display_main(void) {
+static long pointer(const unsigned char *img, long len) {
+    return nsi(SYS_DISPLAY, DISP_POINTER, (long)img, len);
+}
+/* The same as image() in dispcheck.py. */
+static long show_image(unsigned char *img, unsigned seed) {
+    for (unsigned k = 0; k < DISP_POINTER_BYTES; k++)
+        img[k] = (unsigned char)(k * 7 + (k >> 8) * 31 + seed);
+    return pointer(img, DISP_POINTER_BYTES);
+}
+
+static void pointer_part(void) {
+    unsigned char img[DISP_POINTER_BYTES];
+    shot(10);                                   /* the checker connects first */
+    long r = show_image(img, 1);
+    SAY({ "PRADYOS_PTR_C1 r=", r });
+    shot(11);
+    unsigned long f = info().frames;
+    shot(12);
+    SAY({ "PRADYOS_PTR_C2 frames=", (long)(info().frames - f) });
+    nsi(SYS_DISPLAY, DISP_HOLD, 1, 0);
+    shot(13);
+    nsi(SYS_DISPLAY, DISP_HOLD, 0, 0);
+    shot(14);
+    long len = pointer(img, DISP_POINTER_BYTES - 4);
+    long ptr = pointer((const unsigned char *)0x10, DISP_POINTER_BYTES);
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (!pid) {
+        nsi(SYS_SETRESUID, 1000, 1000, 1000);
+        nsi(SYS_EXIT, pointer(img, DISP_POINTER_BYTES) == -1 && pointer(0, 0) == -1, 0, 0);
+    }
+    SAY({ "PRADYOS_PTR_C6 len=", len }, { " ptr=", ptr }, { " plain=", child_code(pid) });
+    shot(15);
+    r = show_image(img, 2);
+    SAY({ "PRADYOS_PTR_C4 r=", r });
+    shot(16);
+    r = pointer(0, 0);
+    shot(17);
+    SAY({ "PRADYOS_PTR_C5 hide=", r }, { " show=", show_image(img, 3) });
+    shot(18);
+    SAY({ "PRADYOS_PTR_DONE", NONE });
+}
+
+__attribute__((noreturn, force_align_arg_pointer, used)) void display_main(const char *arg) {
     struct screen s = { 0, { 0, 0, 0, 0 } };
     long r = nsi(SYS_FB_INFO, (long)&s.i, 0, 0);
     s.at = (unsigned char *)nsi(SYS_FB_MAP, 0, 0, 0);
@@ -180,6 +222,11 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void display_main(void)
 
     struct disp_info a = info();
     draw(&s, (struct disp_rect){ 0, 0, s.i.width, s.i.height }, 1);
+    if (*arg == 'p') {
+        flush(0, 0);
+        pointer_part();
+        nsi(SYS_EXIT, 0, 0, 0);
+    }
     /* The second flush brings the other host resource level: after a flush of
      * everything it still lacks everything. */
     long g1 = flush(0, 0) | flush(&AREA[0], 1);
@@ -234,6 +281,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void display_main(void)
 
 __asm__(".globl _start\n"
         "_start:\n"
+        "  mov 16(%rsp), %rdi\n"        /* argv[1] */
         "  and $-16, %rsp\n"
         "  call display_main\n"
         "  ud2\n");

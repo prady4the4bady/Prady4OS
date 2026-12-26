@@ -3,6 +3,7 @@
  * The state was part of virtio_input.c until a second driver needed it. */
 #include "pointer.h"
 #include "display.h"
+#include "virtio_gpu.h"
 #include "irq.h"                         /* g_ticks */
 
 extern uint32_t sys_mouse_poll_count(void);        /* kernel/syscall/sys_input.c */
@@ -32,8 +33,15 @@ static uint32_t pixel(uint32_t at, uint32_t size) {
     return (uint32_t)((uint64_t)at * size >> 31);
 }
 
+void pointer_moved(void) {
+    uint32_t size[2];
+    screen(size);
+    virtio_gpu_pointer_at(pixel(g_at[0], size[0]), pixel(g_at[1], size[1]));
+}
+
 void pointer_start(void) {
     __atomic_store_n(&g_there, 1, __ATOMIC_RELEASE);
+    pointer_moved();
 }
 
 void pointer_to(int axis, uint32_t step) {

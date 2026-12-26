@@ -771,6 +771,12 @@ fi
 if [ -n "${QEMU_GATE_QMP:-}" ]; then
     QMPOPT+=(-qmp "unix:${QEMU_GATE_QMP},server,nowait" -device virtio-tablet-pci)
 fi
+# DDR-1242 P2: a VNC server on the GPU's own screen, and a file with one line for
+# each pointer command that the device carries out.
+if [ -n "${QEMU_GATE_VNC:-}" ]; then
+    QMPOPT+=(-vnc "unix:${QEMU_GATE_VNC},display=gpu0"
+             -trace virtio_gpu_update_cursor -D "${QEMU_GATE_TRACE:?}")
+fi
 
 timeout "${TIMEOUT_S}" qemu-system-x86_64 \
     -machine "$QEMU_MACHINE" \

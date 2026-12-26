@@ -281,3 +281,4 @@
 6	smoke-nvme-irq	210	strict
 9	smoke-audio	150	strict
 5	smoke-display	60	strict
+5	smoke-pointer	60	strict

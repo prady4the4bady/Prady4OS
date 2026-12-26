@@ -7,6 +7,7 @@
  * NOT wlroots/Wayland — built directly on SYS_FB_* + SYS_INPUT_POLL.
  */
 #include <stdio.h>
+#include "../kernel/dispctl.h"
 
 #define SYS_YIELD       3
 #define SYS_EXIT        4
@@ -20,6 +21,7 @@
 #define SYS_FB_INFO     43
 #define SYS_FB_MAP      44
 #define SYS_FB_FLUSH    45
+#define SYS_DISPLAY     158  /* DDR-1242 */
 #define SYS_INPUT_POLL  46
 #define SYS_KEY_POLL    96          /* DDR-991: structured key events */
 
@@ -976,8 +978,30 @@ static void publish_dock(const struct surface_info *sf, long n) {
 }
 
 
-/* A small white cursor block at (x,y), clamped to the screen. */
+/* DDR-1242 P2: with a virtio GPU the device draws the pointer, and the kernel
+ * moves it. Without one a small white block is painted, at (x,y), clamped to the
+ * screen. */
+static int g_hw_pointer;
+static void set_pointer(void) {
+    static const char *const arrow[19] = {
+        "#", "##", "#.#", "#..#", "#...#", "#....#", "#.....#", "#......#",
+        "#.......#", "#........#", "#.........#", "#......#####", "#...#..#",
+        "#..##..#", "#.#  #..#", "##   #..#", "#     #..#", "      #..#", "       ##",
+    };
+    static unsigned char img[DISP_POINTER_BYTES];
+    for (int y = 0; y < 19; y++)
+        for (int x = 0; arrow[y][x]; x++) {
+            unsigned char *p = img + (y * DISP_POINTER_SIDE + x) * 4;
+            if (arrow[y][x] == ' ') continue;
+            p[0] = p[1] = p[2] = arrow[y][x] == '.' ? 0xFF : 0x20;
+            p[3] = 0xFF;
+        }
+    g_hw_pointer = nsi(SYS_DISPLAY, DISP_POINTER, (long)img, sizeof img) == 0;
+    printf("PRADYOS_POINTER hw=%d\n", g_hw_pointer);
+    fflush(stdout);
+}
 static void draw_cursor(int x, int y) {
+    if (g_hw_pointer) return;
     if (x < 0) x = 0; if (y < 0) y = 0;
     if ((unsigned)x > g_fi.width - 12) x = (int)g_fi.width - 12;
     if ((unsigned)y > g_fi.height - 12) y = (int)g_fi.height - 12;
@@ -990,6 +1014,14 @@ static int present(void) {
         nsi(SYS_YIELD, 0, 0, 0);
     }
     return -1;
+}
+/* Show only the square of side 2r + 1 around (cx, cy). */
+static void present_around(int cx, int cy, int r) {
+    int x0 = cx > r ? cx - r : 0, x1 = cx + r + 1 < (int)g_fi.width ? cx + r + 1 : (int)g_fi.width;
+    int y0 = cy > r ? cy - r : 0, y1 = cy + r + 1 < (int)g_fi.height ? cy + r + 1 : (int)g_fi.height;
+    struct disp_rect a = { (unsigned)x0, (unsigned)y0, (unsigned)(x1 - x0), (unsigned)(y1 - y0) };
+    if (nsi(SYS_FB_FLUSH, (long)&a, 1, 0))
+        present();
 }
 
 /* Transition the ambiance bg+accent to AMB[idx] over `frames`, OKLab-interpolated.
@@ -1161,7 +1193,7 @@ static void click_ripple(int cx, int cy) {
             blend_px((unsigned)(cx + dx), (unsigned)(cy + dy), 255, 255, 255, a);
             blend_px((unsigned)(cx + dx), (unsigned)(cy - dy), 255, 255, 255, a);
         }
-        present();
+        present_around(cx, cy, r + 1);       /* dy rounds up */
     }
     recompose_scene();
     if (!ripple_said) {
@@ -1259,6 +1291,7 @@ int main(void) {
     printf("PRADYOS_FB_DRAW_OK %ux%u\n", g_fi.width, g_fi.height);
     printf("PRADYOS_COMPOSITOR_OK %ux%u\n", g_fi.width, g_fi.height);
     fflush(stdout);
+    set_pointer();
 
     /* DDR-709: one-time demo cycle through the 4 ambiances (OKLab transitions),
      * then settle on the time-of-day ambiance from the RTC. */

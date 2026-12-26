@@ -6,6 +6,9 @@
 struct disp_rect { unsigned int x, y, w, h; };
 
 #define DISP_INFO  0            /* (struct disp_info *, size) -> 0 */
+#define DISP_POINTER 1          /* (image, DISP_POINTER_BYTES); (0, 0) hides it */
+#define DISP_POINTER_SIDE  64   /* BGRA; the tip is the first pixel */
+#define DISP_POINTER_BYTES (DISP_POINTER_SIDE * DISP_POINTER_SIDE * 4)
 
 /* Only with the probe "display" (smoke-display). */
 #define DISP_HOLD  90           /* (1: do not look at the device's answers, 0: do) */

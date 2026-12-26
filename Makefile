@@ -3651,6 +3651,7 @@ smoke-mouse: $(IMG) fat-image sfs-image
 	    -qmp unix:/tmp/pmouse.sock,server,nowait \
 	    -serial file:build/mouse.log -display none -no-reboot || true
 	@grep -q "\[input\] virtio pointer up" build/mouse.log || { echo "[mouse] FAIL — pointer driver did not come up"; tail -20 build/mouse.log; exit 1; }
+	@grep -q "PRADYOS_POINTER hw=1" build/mouse.log || { echo "[mouse] FAIL — the device does not draw the pointer (DDR-1242)"; grep -a PRADYOS_POINTER build/mouse.log; exit 1; }
 	@# ORDER MATTERS. This kernel-side arm runs BEFORE the PRADYOS_MOUSE_OK arm
 	@# below, and that is what keeps both of them live. mouse_ok>=1 IMPLIES
 	@# mbtn>=1, so with the ring-3 arm first the kernel one can never be the
@@ -4143,6 +4144,14 @@ smoke-display: $(IMG) fat-image sfs-image
 	TIMEOUT_S=120 QEMU_SMP=4 QEMU_GPU=1 QEMU_PROBES=display \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_GPU_FB_OK 1024x768 BGRA scanout0 msix=1 resources=2\nPRADYOS_DSP_G0 r=0 w=1024 h=768 .\nPRADYOS_DSP_G5 r=0 frames=5 kicks=5 irq=5 hand=0 .\nPRADYOS_DSP_G6 ok=5 frames=2 early=0 slept=5 .\nPRADYOS_DSP_G7 r=0 hand=1 second=1 .\nPRADYOS_DSP_G8 r=-5,0,0 .\nPRADYOS_DSP_G9 many=-22 none=-22 wide=-22 over=-22 ptr=-14 plain=1 .\nPRADYOS_DSP_DONE .')" \
 	    python3 tools/ci/dispcheck.py $(IMG)
+
+# DDR-1242 P2: the pointer that the device draws. dispcheck.py moves the mouse,
+# gets the pointer's image as a VNC client and reads QEMU's trace of the commands.
+smoke-pointer: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=120 QEMU_SMP=4 QEMU_GPU=1 QEMU_PROBES=pointer \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_GPU_FB_OK 1024x768 BGRA scanout0 msix=1 resources=2 pointer=1\nPRADYOS_PTR_C1 r=0 .\nPRADYOS_PTR_C2 frames=0 .\nPRADYOS_PTR_C6 len=-22 ptr=-14 plain=1 .\nPRADYOS_PTR_C4 r=0 .\nPRADYOS_PTR_C5 hide=0 show=0 .\nPRADYOS_PTR_DONE .')" \
+	    python3 tools/ci/dispcheck.py $(IMG) pointer
 
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
 # here. Discriminating on SURVIVAL, not on exit status: the kernel sets

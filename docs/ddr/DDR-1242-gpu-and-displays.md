@@ -115,7 +115,7 @@ So ten callers at once cost two frames, and none is refused.
 
 **Moving.** The input drivers call `pointer_moved()` once per report, not once per axis; else a diagonal step would show a corner that the mouse never was at. At most one pointer command is at the device. While one is there, only the newest position is kept, and the interrupt that ends the command sends it. So a fast mouse cannot fill the queue, and the last position always arrives.
 
-**A lost interrupt** of this queue: every further move looks at the answers itself.
+**A lost interrupt** of this queue: every further move looks at the answers itself. The same holds on a device without MSI-X; there the last step of a movement can come late, with the next move.
 
 **Which display.** Without a virtio GPU op 1 returns `-ENODEV`. The compositor then paints the block as before.
 

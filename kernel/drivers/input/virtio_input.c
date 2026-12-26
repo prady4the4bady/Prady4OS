@@ -62,7 +62,10 @@ static void fold_event(const struct virtio_input_event *e) {
             g_held = now;
         }
         break;
-    default: break;                       /* EV_SYN etc.: state already coherent */
+    case EV_SYN:
+        pointer_moved();                  /* the report is complete (DDR-1242) */
+        break;
+    default: break;
     }
 }
 

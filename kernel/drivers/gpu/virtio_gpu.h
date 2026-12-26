@@ -14,5 +14,13 @@ uint8_t *virtio_gpu_fb(uint32_t *w, uint32_t *h, uint32_t *stride);
  * n = 0. Sleeps until the device has shown it. 0 or -EIO. */
 int virtio_gpu_present(const struct disp_rect *r, unsigned n);
 
+/* The pointer that the device draws over the picture. image(): the memory for
+ * DISP_POINTER_BYTES, or 0 without a device; show() sends it, sleeps, and
+ * returns 0 or -EIO. at() may be called in an interrupt. */
+uint8_t *virtio_gpu_pointer_image(void);
+int virtio_gpu_pointer_show(void);
+void virtio_gpu_pointer_hide(void);
+void virtio_gpu_pointer_at(uint32_t x, uint32_t y);
+
 void virtio_gpu_info(struct disp_info *i);
 long virtio_gpu_test(long op, long arg);        /* DISP_HOLD and above */

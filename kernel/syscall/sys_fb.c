@@ -97,7 +97,21 @@ static long sys_display(long op, long ptr, long len, long a4, long a5, long a6) 
         virtio_gpu_info(&i);
         return copyout((void __user *)ptr, &i, sizeof i) < 0 ? -EFAULT : 0;
     }
-    if (op >= DISP_HOLD && probe_enabled("display"))
+    if (op == DISP_POINTER) {
+        uint8_t *image = virtio_gpu_pointer_image();
+        if (!image)
+            return -ENODEV;
+        if (!ptr && !len) {
+            virtio_gpu_pointer_hide();
+            return 0;
+        }
+        if (len != DISP_POINTER_BYTES)
+            return -EINVAL;
+        if (copyin(image, (const void __user *)ptr, DISP_POINTER_BYTES) < 0)
+            return -EFAULT;
+        return virtio_gpu_pointer_show() == 0 ? 0 : -EIO;
+    }
+    if (op >= DISP_HOLD && (probe_enabled("display") || probe_enabled("pointer")))
         return virtio_gpu_test(op, ptr);
     return -EINVAL;
 }

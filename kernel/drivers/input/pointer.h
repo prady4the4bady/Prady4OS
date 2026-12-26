@@ -11,6 +11,8 @@ void pointer_start(void);                /* a device is there. Any CPU. */
  * their interrupts, and none of this has a lock. */
 void pointer_to(int axis, uint32_t step);          /* axis 0 across, 1 down */
 void pointer_by(int dx, int dy);                   /* pixels, right and down */
+/* A report has been read: show the pointer where it is now. */
+void pointer_moved(void);
 void pointer_wheel(int steps);                     /* up is positive */
 void pointer_buttons(uint32_t was, uint32_t now);  /* what this device held, and holds */
 

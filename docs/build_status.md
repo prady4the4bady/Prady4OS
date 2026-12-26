@@ -10424,3 +10424,11 @@ QEMU (TCG) only, not verified on real hardware.
 - **Mutants:** GP1 to GP12: not run yet.
 - **Size:** default `kernel.bin` 1678424 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. 3D is not built: there is no render node here or in CI to test it with.
+
+## 2026-12-26 — DDR-1242 P2: the device draws the pointer
+
+- **What:** the virtio GPU draws the mouse pointer over the picture, and the kernel moves it in the mouse's interrupt, also when no program runs. Until now the compositor painted a white block, only after a click or during a drag. `SYS_DISPLAY` op 1 sets the image; the compositor sets an arrow. A click's ripple sends only its own square.
+- **Gate:** `smoke-pointer` (shard 5), arms C1 to C7. The pointer's image comes from QEMU's VNC server and its places from QEMU's trace, compared exactly. `smoke-mouse` also wants the compositor to use it.
+- **Mutants:** CP1 to CP8: not run yet.
+- **Size:** default `kernel.bin` 1678424 B, 0 warnings.
+- **Labels:** gated in QEMU (TCG) only, not verified on real hardware.
