@@ -4224,7 +4224,7 @@ smoke-guest: $(IMG) fat-image sfs-image
 	TIMEOUT_S=150 QEMU_CPU=qemu64,+npt QEMU_PROBES=guest \
 	EXTRA_SENTINEL="$$(printf '$(VM_SENT)')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	TIMEOUT_S=150 QEMU_CPU=max QEMU_SMP=4 QEMU_PROBES=guest \
+	TIMEOUT_S=150 QEMU_CPU=max QEMU_SMP=4 QEMU_ONE_THREAD=1 QEMU_PROBES=guest \
 	EXTRA_SENTINEL="$$(printf '$(VM_SENT)\n[vm] avx=1 .\nPRADYOS_VM_V7 upper r=1 xcr0=3 avx=6 set=6 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	TIMEOUT_S=90 QEMU_CPU=qemu64,-svm QEMU_PROBES=guest \

@@ -241,6 +241,12 @@ SMPOPT=()
 if [ -n "${QEMU_SMP:-}" ]; then
     SMPOPT=(-smp "$QEMU_SMP")
 fi
+# DDR-1249 5.1: every processor in one emulator thread. Only for gates that run
+# guests: QEMU 8.2.2 loses CPU 0's nested-paging flag when another thread
+# restores its FPU state.
+if [ -n "${QEMU_ONE_THREAD:-}" ]; then
+    SMPOPT+=(-accel tcg,thread=single)
+fi
 
 # DDR-886 (item 22): boot via OVMF instead of the legacy MBR path. The image
 # argument is then an ESP (FAT) rather than a disk with a boot sector, so the

@@ -10591,6 +10591,9 @@ QEMU (TCG) only, not verified on real hardware.
 - New gate `smoke-guest` (shard 1, arms V1 to V12, three boots). The first boot (one
   processor) is green. The second (four processors, XSAVE) found DDR-1250. Mutants GV1
   to GV16: not run yet.
+- The second boot runs all processors in one emulator thread (`QEMU_ONE_THREAD=1`): QEMU
+  8.2.2 changes CPU 0's nested-paging flag from other threads without a lock (DDR-1249
+  5.1). Guests on two processors truly at once are not gated.
 - `kernel.bin` is 1,842,856 B; no warnings.
 - Not gated: a guest that starts in real mode, and `#UD` for `RDTSCP` (QEMU does not
   stop there). Not there yet: Intel VT-x, checkpoint and
