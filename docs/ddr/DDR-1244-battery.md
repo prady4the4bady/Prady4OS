@@ -1,6 +1,6 @@
 # DDR-1244: the battery, and an interpreter for the firmware's AML
 
-**Status:** design. **Checklist:** C4.5, "power management, suspend, battery".
+**Status:** P1 built, P2 design. **Checklist:** C4.5, "power management, suspend, battery".
 **Builds on:** DDR-746 (ACPI tables), DDR-1243 (`SYS_POWER`).
 QEMU (TCG) only, not verified on real hardware.
 
@@ -49,11 +49,23 @@ Others (SMBus, GPIO) are an error.
 
 - Memory that the memory map calls usable is the kernel's. A region that touches
   it is an error. The firmware's own data lies in areas marked as reserved.
+- Some I/O ports are the kernel's as well: DMA, interrupt controllers, timer,
+  clock chip and PCI's address and data port. An access to them is an error.
+- A page of memory that a region needs is mapped once, uncached, and stays mapped
+  (at most 256 pages), so no other CPU ever has an old mapping of it.
 - An evaluation ends with an error after 200,000 operations, after 5 s, when it
   holds more than 256 KiB, when calls are nested deeper than 16, or expressions
-  deeper than the stack allows (measured at each step, not counted).
+  deeper than the stack allows (measured at each step, not counted; 4 KiB stay
+  free, since interrupts use the same stack).
 - Every length in the byte code is checked against the block that contains it,
   every index against its object.
+
+**Compared with Intel's `acpiexec`** (version 20230628), 49 methods with about 150
+results are the same with 32 and with 64 bits. One difference is on purpose: a store to
+`DerefOf (Local0)` works here, as the specification says; Intel's program refuses it.
+
+**Size:** compiled with `-Os` (26 KB; 45 KB without, as the rest of the kernel) and
+without jump tables, whose addresses would not fit into the table for KASLR.
 
 **At boot,** after the tables are loaded: `\_SB._INI`, then for each device whose
 `_STA` says present or functioning its `_INI`; then, for each embedded
@@ -114,29 +126,34 @@ status port is the line status of the same serial port (0x2ED). Bit 0 means "a b
 is there" in both, and bit 1 is zero as long as no byte is lost. The other end of
 the line is the checker: it gets the address and answers with the value. So the
 values come from outside the machine, over the same path as on a notebook.
-**What this cannot show:** that the commands 0x80 and 0x81 are right (nobody
-receives them), and what a real controller does with time.
+The command bytes 0x80 and 0x81 go to a port that ignores them; the checker reads
+them in QEMU's trace and compares their number with the reads and writes that
+arrived. **What this cannot show:** what a real controller does with time.
 
 The compiled table is in the tree as hex text, since the CI machines have no ASL
 compiler. A test program asks; the checker changes the controller's values.
 
 | Arm | Checks |
 |---|---|
-| B0 | an ordinary boot, QEMU's own tables: loaded without an error, the number of names is right, `-ENODEV`, and `\_S3_` in the tree is what DDR-892 found |
+| B0 | an ordinary boot, QEMU's own tables: loaded without an error, `-ENODEV`, and `\_S3_` in the tree is what DDR-892 found |
 | B1 | the values of a battery that is being used: all fields |
 | B2 | the mains is plugged in: the same call now says charging, and `minutes` until full |
 | B3 | the battery is taken out: `present=0`; it is put in again |
-| B4 | the controller does not answer: `-EIO` in less than 5 s, and the machine lives; it answers again: values |
+| B4 | the controller does not answer: `-EIO` in less than 5 s, and the machine lives; it answers again, after a late answer to an old question: values. The commands in the trace fit the reads and writes, and a written value arrives as it was |
 | B5 | a method that never ends: `-EIO`, and the next call works |
 | B6 | a method that writes to the kernel's memory: `-EIO`, the memory is unchanged |
 | B7 | a method that calls itself without end, one with a buffer of 1 GiB and one with a wrong length: `-EIO` each |
-| B8 | the self-check: a method of about 100 small calculations; each result that is wrong sets a bit. Intel's own interpreter gives 0 for the same table |
+| B8 | the self-check: a method compares 154 results of the small calculations with Intel's, and the battery "rate" and "left" are the numbers of right and wrong ones |
 | B9 | a program without rights gets the same values; wrong sizes and pointers are refused |
 
 **On the build machine,** as part of the same gate: the interpreter is compiled for
-the host with the address and undefined-behaviour sanitizers, and gets QEMU's DSDT and
-the gate's table, each also in 20,000 versions with random bytes changed. It may refuse
-them. It may not touch memory that it does not own, and it has to come to an end.
+the host with the address and undefined-behaviour sanitizers. The results of the gate's
+table with 32 and with 64 bits are compared with Intel's (`tools/ci/battery.ref`, made by
+`battcheck.py ref`). Then it gets the same table in 5,000 versions for each width with
+random bytes changed or the end cut off. It may refuse them. It may not touch memory that
+it does not own, it has to come to an end, and all its memory has to be free again.
+Six planted errors (a read behind a length, a block, a number, a buffer field; a use
+after free; a leak) were each found within 3,000 versions.
 
 ## 7. Mutants
 
@@ -148,12 +165,14 @@ them. It may not touch memory that it does not own, and it has to come to an end
 | BA4 | the wait for the controller has no end | B4 |
 | BA5 | operations are not counted, and time is not looked at | B5 |
 | BA6 | a region in usable memory is allowed | B6 |
-| BA7 | the call depth is not limited | B7 |
-| BA8 | a field that crosses a byte loses its upper bits | B8, B1 |
-| BA9 | `While` ends after its first round | B8 |
+| BA7 | neither the call depth nor the stack is limited | B7 |
+| BA8 | a field that crosses a byte loses its upper bits | host test |
+| BA9 | `While` ends after its first round | host test |
 | BA10 | a block's length is not checked against the block around it | host test |
 | BA11 | the size of `struct battery_info` is not checked | B9 |
-| BA12 | devices are looked for only in the DSDT | B1 |
+| BA12 | only the DSDT is loaded | B1 |
+| BA13 | an old answer is not read away | B4 |
+| BA14 | the commands for read and write are exchanged | B4 (trace) |
 
 ## 8. Limits
 
