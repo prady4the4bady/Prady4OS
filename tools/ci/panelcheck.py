@@ -127,7 +127,8 @@ class Graphs(Panel):
         if heights(a, LOAD)[0] == heights(b, LOAD)[0]:
             return "G8: the graph beside the window stands still"
         for pic in a, b:
-            bad = sum(pixel(pic, x, y) != BETA for y in range(168, 194) for x in range(1158, 1208))
+            bad = sum(pixel(pic, x, y) != BETA for y in range(70 + 44 * LOAD, 70 + 44 * LOAD + 36)
+                      for x in range(1158, 1208))
             if bad:
                 return "G8: %d pixels of the window are something else" % bad
 
@@ -168,7 +169,7 @@ class Graphs(Panel):
         self.go((x, y))
         self.button(True)
         self.wait("PRADYOS_DRAG_START id=1", at)
-        self.go((x + 1010 * 32767 // (W - 1), y + 20 * 32767 // (H - 1)))
+        self.go((x + 1010 * 32767 // (W - 1), y - 35 * 32767 // (H - 1)))
         time.sleep(1)
         self.button(False)
         self.wait(r"PRADYOS_DRAG id=1 x=11[45]\d ", at)
