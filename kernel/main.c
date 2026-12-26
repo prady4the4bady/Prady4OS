@@ -2451,9 +2451,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * spawned compositor even initializes, so the compositor never saw
                  * the 3-surface set and smoke-winops' SURFACE_GONE never fired. The
                  * desktop-first order is also the natural one. */
-                user_boot_from_sfs(cap, smnt, "COMPOSIT.ELF",
-                                   compositor_elf, compositor_elf_end,
-                                   1 /* CAP_SOVEREIGN before first run */);
+                if (!probe_enabled("display"))   /* smoke-display draws alone (DDR-1242) */
+                    user_boot_from_sfs(cap, smnt, "COMPOSIT.ELF",
+                                       compositor_elf, compositor_elf_end,
+                                       1 /* CAP_SOVEREIGN before first run */);
                 /* L7 (DDR-706): a client window — creates + commits a surface that
                  * the compositor composites onto the desktop. Exercised by smoke-surface. */
                 user_boot_from_sfs(cap, smnt, "SURFTEST.ELF", surfacetest_elf, surfacetest_elf_end, 0);
@@ -3838,6 +3839,14 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     uint64_t ddl = g_ticks + 20000;
                     while (sched_find_pid(apid) && g_ticks < ddl)
                         yield();
+                }
+                /* DDR-1242: C4.5, gate smoke-display. */
+                if (probe_enabled("display")) {
+                    struct tcb *dt = probe_spawn("displaytest", "DISPTEST");
+                    if (!dt)
+                        kputs("[user] display probe FAILED to load\r\n");
+                    else
+                        sched_unblock(dt);
                 }
                 /* DDR-1225 P6a: C3.2, gate smoke-mac. One program on the SFS
                  * disk, three times in turn: sovereign, to load the policy and

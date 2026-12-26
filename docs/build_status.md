@@ -10415,3 +10415,12 @@ QEMU (TCG) only, not verified on real hardware.
 - **Mutants:** AU1 to AU14: not run yet.
 - **Size:** default `kernel.bin` 1,674,328 B, 17,472 B more than before, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1242 P1: the display driver sleeps until the frame is shown
+
+- **What:** a frame for the virtio GPU is one batch with one notification, and its callers sleep until the MSI-X interrupt ends it. A second caller no longer gets an error; its changes go into the next frame. `SYS_FB_FLUSH` takes up to 16 rectangles, so only what changed is sent. `SYS_DISPLAY` (158) returns counters. The compositor still sends everything; that is P2.
+- **Was wrong before:** the "busy" flag had no lock, and one request page was used again after a timeout while the device could still answer into it (found by reading; no gate showed it).
+- **Gate:** `smoke-display` (shard 5), arms G1 to G9. `tools/ci/dispcheck.py` compares six screenshots of the emulated display with the drawn picture, pixel by pixel.
+- **Mutants:** GP1 to GP12: not run yet.
+- **Size:** default `kernel.bin` 1678424 B, 0 warnings.
+- **Labels:** gated in QEMU (TCG) only, not verified on real hardware. 3D is not built: there is no render node here or in CI to test it with.

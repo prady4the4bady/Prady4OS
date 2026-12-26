@@ -285,6 +285,8 @@ USER_FW_SRC     := user/fwtest.c         # DDR-1240 P1: the firewall
 USER_FW_ELF     := build/fwtest.elf
 USER_AUDIO_SRC  := user/audiotest.c      # DDR-1241 P2: sound output
 USER_AUDIO_ELF  := build/audiotest.elf
+USER_DISP_SRC   := user/displaytest.c    # DDR-1242 P1: what a flush sends
+USER_DISP_ELF   := build/displaytest.elf
 USER_MAC_SRC    := user/mactest.c        # DDR-1225 P6a: access profiles
 USER_MAC_ELF    := build/mactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
@@ -308,7 +310,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) \
   shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) \
   ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF) ptrtest=$(USER_PTR_ELF) \
-  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) audiotest=$(USER_AUDIO_ELF) \
+  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) audiotest=$(USER_AUDIO_ELF) displaytest=$(USER_DISP_ELF) \
   accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) actiondeltest=$(USER_ADEL_ELF) \
   actionexptest=$(USER_AEXP_ELF) actionhypotest=$(USER_AHYP_ELF) actionipctest=$(USER_AIPC_ELF) \
   actionquerytest=$(USER_AQRY_ELF) actionreadtest=$(USER_AREAD_ELF) actionspawntest=$(USER_ASPW_ELF) \
@@ -843,6 +845,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_FW_ELF) build/fwtest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_AUDIO_SRC) -o build/audiotest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_AUDIO_ELF) build/audiotest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_DISP_SRC) -o build/displaytest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_DISP_ELF) build/displaytest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_MAC_SRC) -o build/mactest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_MAC_ELF) build/mactest.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
@@ -4132,6 +4136,14 @@ smoke-audio: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_AUD_A8 info=-19 open=-19 op=-19 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
+# DDR-1242 P1 (C4.5): what a flush sends to the screen. user/displaytest.c draws,
+# and tools/ci/dispcheck.py compares screenshots of the emulated display.
+smoke-display: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=120 QEMU_SMP=4 QEMU_GPU=1 QEMU_PROBES=display \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_GPU_FB_OK 1024x768 BGRA scanout0 msix=1 resources=2\nPRADYOS_DSP_G0 r=0 w=1024 h=768 .\nPRADYOS_DSP_G5 r=0 frames=5 kicks=5 irq=5 hand=0 .\nPRADYOS_DSP_G6 ok=5 frames=2 early=0 slept=5 .\nPRADYOS_DSP_G7 r=0 hand=1 second=1 .\nPRADYOS_DSP_G8 r=-5,0,0 .\nPRADYOS_DSP_G9 many=-22 none=-22 wide=-22 over=-22 ptr=-14 plain=1 .\nPRADYOS_DSP_DONE .')" \
+	    python3 tools/ci/dispcheck.py $(IMG)
+
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
 # here. Discriminating on SURVIVAL, not on exit status: the kernel sets
 # exit_status = -1 for every default-terminate signal and records no signal
@@ -5032,7 +5044,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=79\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=80\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

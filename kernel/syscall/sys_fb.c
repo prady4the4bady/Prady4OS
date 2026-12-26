@@ -14,6 +14,8 @@
 #include "vmm.h"
 #include "pmm.h"          /* PAGE_SIZE */
 #include "display.h"    /* DDR-1142: virtio-gpu or GOP */
+#include "virtio_gpu.h" /* DDR-1242: counters and the gate's ops */
+#include "fwcfg.h"      /* probe_enabled */
 
 #define FB_USER_VA 0x8700000000ull   /* below the mmap arena (VMM_MMAP_BASE) */
 
@@ -60,14 +62,44 @@ static long sys_fb_map_locked(long a1, long a2, long a3, long a4, long a5, long 
     return (long)(FB_USER_VA + off);
 }
 
+/* (rects, n): show what changed; n = 0 is everything (DDR-1242). */
 static long sys_fb_flush(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
-    (void)a1; (void)a2; (void)a3; (void)a4;
+    (void)a3; (void)a4;
+    struct disp_rect r[DISP_RECTS_MAX];
+    uint32_t w, h;
     if (!cred_is_root())
         return -EPERM;                       /* DDR-1222 A4 */
-    if (!display_fb(0, 0, 0, 0))
+    if (!display_fb(&w, &h, 0, 0))
         return -ENODEV;
-    return (display_present() == 0) ? 0 : -EIO;
+    if (a2 < 0 || a2 > DISP_RECTS_MAX)
+        return -EINVAL;
+    unsigned n = (unsigned)a2;
+    if (n && copyin(r, (const void __user *)a1, n * sizeof r[0]) < 0)
+        return -EFAULT;
+    for (unsigned k = 0; k < n; k++)
+        if (!r[k].w || !r[k].h || r[k].x >= w || r[k].w > w - r[k].x ||
+            r[k].y >= h || r[k].h > h - r[k].y)
+            return -EINVAL;
+    return display_present(r, n) == 0 ? 0 : -EIO;
+}
+
+static long sys_display(long op, long ptr, long len, long a4, long a5, long a6) {
+    (void)a4; (void)a5; (void)a6;
+    struct disp_info i = { 0 };
+    if (!cred_is_root())
+        return -EPERM;
+    if (!display_fb(&i.width, &i.height, 0, 0))
+        return -ENODEV;
+    if (op == DISP_INFO) {
+        if (len != (long)sizeof i)
+            return -EINVAL;
+        virtio_gpu_info(&i);
+        return copyout((void __user *)ptr, &i, sizeof i) < 0 ? -EFAULT : 0;
+    }
+    if (op >= DISP_HOLD && probe_enabled("display"))
+        return virtio_gpu_test(op, ptr);
+    return -EINVAL;
 }
 
 /* DDR-1181 §3.3: mapping the framebuffer changes the caller's address space. */
@@ -85,4 +117,5 @@ void sys_fb_register(void) {
     syscall_register(SYS_FB_INFO,  sys_fb_info);
     syscall_register(SYS_FB_MAP,   sys_fb_map);
     syscall_register(SYS_FB_FLUSH, sys_fb_flush);
+    syscall_register(SYS_DISPLAY,  sys_display);
 }

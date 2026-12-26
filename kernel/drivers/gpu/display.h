@@ -7,6 +7,7 @@
  */
 #pragma once
 #include <stdint.h>
+#include "dispctl.h"
 
 /* Read the loader's boot_fb block. Call once, early, while the low page is
  * still exactly as the loader left it. Records only; maps nothing. */
@@ -23,6 +24,7 @@ void display_init(void);
 uint8_t *display_fb(uint32_t *w, uint32_t *h, uint32_t *stride_bytes,
                     uint64_t *phys);
 
-/* Push the framebuffer to the scanout. 0 on success. A GOP framebuffer IS the
- * scanout, so there is nothing to push and it always succeeds. */
-int display_present(void);
+/* Push what changed to the scanout: n rectangles that lie on the screen, or
+ * everything with n = 0. 0 on success. A GOP framebuffer IS the scanout, so
+ * there is nothing to push and it always succeeds. */
+int display_present(const struct disp_rect *r, unsigned n);

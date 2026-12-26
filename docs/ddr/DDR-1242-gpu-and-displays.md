@@ -39,8 +39,8 @@ None of these was seen in a failing run.
 **What changed.** `SYS_FB_FLUSH(rects, n)` takes up to 16 rectangles `{x, y, w, h}`. `(0, 0)` means everything, as every caller says today. The two host resources (DDR-721) are filled in turn, so each keeps a list of its own of what it lacks: a new rectangle goes into both lists, and a frame empties the list of the resource it fills. A list holds 4 rectangles; when a fifth comes, all become the one rectangle that contains them.
 
 **Waiting.** A caller adds its rectangles and needs the first frame that starts after that.
-1. If no frame is at the device, start one.
-2. Otherwise its rectangles wait for the next frame. The interrupt that ends a frame starts the next one at once, if a list is not empty.
+1. If no frame is at the device, it starts one.
+2. Otherwise its rectangles wait for the next frame. The interrupt that ends a frame starts the next one at once, if a caller still waits.
 3. The caller sleeps until its frame has ended.
 
 So ten callers at once cost two frames, and none is refused.
@@ -57,7 +57,7 @@ So ten callers at once cost two frames, and none is refused.
 
 | Op | What |
 |---|---|
-| 90 | hold: completions are not looked at, so a frame stays at the device. A second call lets go |
+| 90 | 1: completions are not looked at, so a frame stays at the device. 0: let go |
 | 91 | switch the device's interrupt off or on |
 | 92 | the next transfer names a resource that does not exist, so the device refuses it |
 
@@ -65,18 +65,18 @@ So ten callers at once cost two frames, and none is refused.
 
 ## 3. P1: the gate
 
-`smoke-display` boots with four CPUs, `virtio-gpu-pci` and the opt-in probe `display`, which starts `displaytest` in place of the compositor. The program draws, flushes, prints `SHOT <n>` and waits for a key. `tools/ci/dispcheck.py` sees the line, takes a screenshot through QMP, compares it, and sends the key. A screenshot shows what the device displays, not what the kernel wrote.
+`smoke-display` boots with four CPUs, `virtio-gpu-pci` and the opt-in probe `display`, which starts `displaytest` in place of the compositor. The program draws, flushes, prints a `SHOT` line and waits for a click. `tools/ci/dispcheck.py` sees the line, takes a screenshot through QMP, compares every pixel, and clicks on a tablet that only this gate attaches. Not a key: `inputtest` reads those. A screenshot shows what the device displays, not what the kernel wrote.
 
 | Arm | What | Expected |
 |---|---|---|
-| G1 | a pattern on the whole screen, flushed with `(0, 0)` | every pixel as drawn |
+| G1 | a pattern on the whole screen, flushed with `(0, 0)`, then a flush of one small area, so that the other host resource gets everything too | every pixel as drawn |
 | G2 | two areas are drawn, only the first is flushed | the first is new, the second still old |
 | G3 | then a third area is drawn and flushed | first and third new, second old |
 | G4 | six small areas in one call | all six new, the second area still old |
 | G5 | counters over G1 to G4 | one notification per frame; no frame ended by hand |
 | G6 | hold; one process flushes, then four more draw and flush; let go | all return 0; two frames; none of the four returned before the second frame ended; they slept; the screenshot shows all five areas |
 | G7 | interrupt off, flush | 0, ended by hand, after 1 s to 4 s |
-| G8 | the device refuses a transfer; then a flush of one small area | `-EIO`, then 0, and the screenshot shows the whole screen as drawn |
+| G8 | the device refuses the transfer of an area; then two more small areas, one flush each | `-EIO`, 0, 0, and the screenshot shows the whole screen as drawn, G2's second area too. Two flushes, because the resource that missed the area is filled again only by the second |
 | G9 | 17 rectangles; width 0; one column too wide; `x + w` over 32 bits; a bad pointer; not root | `-22 -22 -22 -22 -14 -1` |
 
 **Mutants:**

@@ -126,8 +126,8 @@ uint8_t *display_fb(uint32_t *w, uint32_t *h, uint32_t *stride_bytes,
     return g_gop_kva;
 }
 
-int display_present(void) {
+int display_present(const struct disp_rect *r, unsigned n) {
     if (virtio_gpu_fb(0, 0, 0))
-        return virtio_gpu_present();
+        return virtio_gpu_present(r, n);
     return g_gop_used ? 0 : -1;
 }

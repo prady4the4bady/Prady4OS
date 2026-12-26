@@ -1,11 +1,10 @@
-/* kernel/drivers/gpu/virtio_gpu.c — VirtIO-GPU 2D framebuffer bring-up (ADR-028).
+/* kernel/drivers/gpu/virtio_gpu.c — VirtIO-GPU 2D framebuffer (ADR-028, DDR-1242).
  *
- * Slice 0 of Layer 7: the first display-output path. Reuses the shared
- * virtio_pci/virtq transport (like virtio-blk/net). Bring-up runs once in kmain
- * and POLLS the control queue (no IRQ dependency). Proves the full 2D path —
- * GET_DISPLAY_INFO -> CREATE_2D -> ATTACH_BACKING -> SET_SCANOUT -> TRANSFER ->
- * FLUSH — and presents a linear BGRA framebuffer. Headless QEMU still ACKs every
- * command, so the path is verifiable without a display (smoke-gpu).
+ * GET_DISPLAY_INFO -> CREATE_2D -> ATTACH_BACKING -> SET_SCANOUT in the boot
+ * thread, one command at a time. After that a frame is one batch: transfers of
+ * what changed, SET_SCANOUT, FLUSH. The interrupt ends it and starts the next.
+ * At most one frame is at the device, and a buffer stays the device's until its
+ * answer has come, however late.
  */
 #include "virtio_gpu.h"
 #include "virtio.h"
@@ -13,6 +12,11 @@
 #include "pmm.h"
 #include "console.h"
 #include "string.h"
+#include "errno.h"
+#include "irq.h"
+#include "lapic.h"
+#include "sched.h"
+#include "spinlock.h"
 
 /* ---- 2D control protocol (virtio 1.1 §5.7) -------------------------------- */
 #define VIRTIO_GPU_CMD_GET_DISPLAY_INFO       0x0100
@@ -30,255 +34,424 @@ struct gpu_ctrl_hdr {
     uint64_t fence_id;
     uint32_t ctx_id, padding;
 };
-struct gpu_rect { uint32_t x, y, width, height; };
-
-struct gpu_disp_one { struct gpu_rect r; uint32_t enabled, flags; };
+struct gpu_disp_one { struct disp_rect r; uint32_t enabled, flags; };
 struct gpu_resp_display_info { struct gpu_ctrl_hdr hdr; struct gpu_disp_one pmodes[16]; };
 struct gpu_create_2d { struct gpu_ctrl_hdr hdr; uint32_t resource_id, format, width, height; };
 struct gpu_attach_backing { struct gpu_ctrl_hdr hdr; uint32_t resource_id, nr_entries;
                             uint64_t addr; uint32_t length, padding; };
-struct gpu_set_scanout { struct gpu_ctrl_hdr hdr; struct gpu_rect r; uint32_t scanout_id, resource_id; };
-struct gpu_transfer_2d { struct gpu_ctrl_hdr hdr; struct gpu_rect r; uint64_t offset;
+struct gpu_set_scanout { struct gpu_ctrl_hdr hdr; struct disp_rect r; uint32_t scanout_id, resource_id; };
+struct gpu_transfer_2d { struct gpu_ctrl_hdr hdr; struct disp_rect r; uint64_t offset;
                          uint32_t resource_id, padding; };
-struct gpu_resource_flush { struct gpu_ctrl_hdr hdr; struct gpu_rect r; uint32_t resource_id, padding; };
+struct gpu_resource_flush { struct gpu_ctrl_hdr hdr; struct disp_rect r; uint32_t resource_id, padding; };
 
-#define GPU_RESOURCE_ID  1
-#define GPU_RESOURCE_ID2 2   /* DDR-721: second host resource for page flips */
-static int g_res2_ok;        /* second resource created (double-buffer active) */
-#define GPU_REQ_OFF     0u      /* request region within the scratch page */
-#define GPU_RESP_OFF    1024u   /* response region */
+/* ---- requests -------------------------------------------------------------- */
+#define GPU_VECTOR  52u
+#define SLOTS       8u                  /* a frame needs LIST + 2 */
+#define SLOT_BYTES  512u
+#define ANSWER_OFF  64u                 /* no request is longer */
+#define ANSWER_MAX  (SLOT_BYTES - ANSWER_OFF)
+_Static_assert(sizeof(struct gpu_transfer_2d) <= ANSWER_OFF, "request fits");
+_Static_assert(sizeof(struct gpu_resp_display_info) <= ANSWER_MAX, "answer fits");
+_Static_assert(SLOTS * SLOT_BYTES <= PAGE_SIZE, "slots fit into a page");
 
-struct vgpu {
+#define LIST        4u                  /* rectangles a resource can lack */
+#define WAIT_TICKS  500u                /* 5 s */
+#define PIECE       100u                /* 1 s, then the caller looks itself */
+
+struct slot { uint8_t *mem; int head; };        /* head -1: free */
+
+struct lack { struct disp_rect r[LIST]; unsigned n; };
+
+/* A sleeping caller, on its own stack. got: 1, or -EIO. */
+struct note { struct note *next; struct tcb *t; uint64_t need; int got; };
+
+static struct {
     struct virtio_pci_dev dev;
-    struct virtq vq;            /* control queue (0) */
-    uint64_t scratch;           /* one PMM page: request @+0, response @+1024 */
+    struct virtq vq;                    /* control queue (0) */
+    spinlock_t lk;                      /* all below */
+    struct slot slot[SLOTS];
     uint8_t *fb;
     uint32_t w, h, stride;
-};
-static struct vgpu g_gpu;
-static int g_up;
+    int up, msix;
+    unsigned nres;                      /* host resources 1..nres (DDR-721) */
+    unsigned next;                      /* index of the one the next frame fills */
+    struct lack lack[2];                /* what each does not have yet */
+    unsigned open;                      /* unanswered commands */
+    int bad;                            /* one of the frame's was refused */
+    uint64_t started, ended;            /* frames */
+    struct note *notes;
+    uint64_t transfers, kicks, by_irq, by_hand;
+    int hold, spoil;                    /* the gate's */
+} G;
 
-/* Submit a request (req_len bytes at scratch) + a response buffer (resp_len at
- * scratch+1024), poll for completion, return the device-written response type. */
-static uint32_t gpu_cmd(struct vgpu *g, uint32_t req_len, uint32_t resp_len) {
-    volatile struct gpu_ctrl_hdr *resp =
-        (volatile struct gpu_ctrl_hdr *)(uintptr_t)(g->scratch + GPU_RESP_OFF);
-    resp->type = 0;
-    struct virtq_buf bufs[2] = {
-        { g->scratch + GPU_REQ_OFF,  req_len,  0 },   /* device reads the request  */
-        { g->scratch + GPU_RESP_OFF, resp_len, 1 },   /* device writes the response */
-    };
-    int head = virtq_add(&g->vq, bufs, 2);
-    if (head < 0)
+static struct slot *slot_get(void) {
+    for (unsigned k = 0; k < SLOTS; k++)
+        if (G.slot[k].head < 0)
+            return &G.slot[k];
+    return 0;
+}
+
+/* An empty request in slot s. */
+static void *request(struct slot *s, uint32_t type) {
+    memset(s->mem, 0, SLOT_BYTES);
+    ((struct gpu_ctrl_hdr *)(void *)s->mem)->type = type;
+    return s->mem;
+}
+
+/* Put slot s's request into the queue. The device sees it after kick(). */
+static int put(struct slot *s, uint32_t len, uint32_t answer) {
+    uint64_t at = (uint64_t)(uintptr_t)s->mem;
+    struct virtq_buf bufs[2] = { { at, len, 0 }, { at + ANSWER_OFF, answer, 1 } };
+    s->head = virtq_add(&G.vq, bufs, 2);
+    if (s->head < 0)
+        return -EIO;
+    virtq_publish(&G.vq, s->head);
+    G.open++;
+    return 0;
+}
+
+static void kick(void) {
+    G.kicks++;
+    virtio_pci_notify(&G.dev, &G.vq, 0);
+}
+
+/* The next answer: its type, or 0 when there is none. */
+static uint32_t answer(void) {
+    uint32_t len;
+    int h = virtq_pop_used(&G.vq, &len);
+    if (h < 0)
         return 0;
-    virtq_publish(&g->vq, head);
-    virtio_pci_notify(&g->dev, &g->vq, 0);
-    /* Wait on the used ring with HLT so QEMU's single-threaded TCG can process the
-     * kick (a busy spin starves the backend; ADR-028). HLT needs IF=1, but this
-     * runs both at boot (IF=1) and inside SYS_FB_FLUSH (IF=0 via SFMASK) — so save
-     * the caller's RFLAGS, enable for each HLT, and restore on return. The PIT
-     * (100 Hz) bounds each wait; INTx is acked so the shared line never storms. */
-    uint64_t saved_fl;
-    __asm__ volatile("pushfq; pop %0" : "=r"(saved_fl) :: "memory");
-    uint32_t rtype = 0;
-    for (uint64_t tick = 0; tick < 2000; tick++) {   /* ~20 s cap @ 10 ms/PIT */
-        uint32_t len;
-        int h = virtq_pop_used(&g->vq, &len);
-        if (h >= 0) {
-            virtq_free_chain(&g->vq, h);
-            rtype = resp->type;
-            break;
+    virtq_free_chain(&G.vq, h);
+    G.open--;
+    for (unsigned k = 0; k < SLOTS; k++) {
+        if (G.slot[k].head == h) {
+            G.slot[k].head = -1;
+            return ((volatile struct gpu_ctrl_hdr *)(void *)(G.slot[k].mem + ANSWER_OFF))->type;
         }
-        (void)virtio_pci_isr_ack(&g->dev);            /* deassert any shared INTx */
-        __asm__ volatile("sti; hlt; cli");
     }
-    __asm__ volatile("push %0; popfq" :: "r"(saved_fl) : "memory", "cc");
-    if (!rtype)
-        kputs("virtio-gpu: cmd poll timeout\r\n");
-    return rtype;
+    return 1;                                   /* no slot of ours: not a success */
 }
 
-static void hdr_set(uint32_t type) {
-    struct gpu_ctrl_hdr *h = (struct gpu_ctrl_hdr *)(uintptr_t)(g_gpu.scratch + GPU_REQ_OFF);
-    memset(h, 0, 64);
-    h->type = type;
+/* ---- frames ---------------------------------------------------------------- */
+static void lacks_all(struct lack *l) {
+    l->r[0] = (struct disp_rect){ 0, 0, G.w, G.h };
+    l->n = 1;
 }
 
-void virtio_gpu_init(uint8_t bus, uint8_t dev, uint8_t func) {
-    struct vgpu *g = &g_gpu;
-    if (virtio_pci_attach(&g->dev, bus, dev, func) != 0) {
-        kputs("virtio-gpu: attach failed\r\n");
-        return;
-    }
-    if (!(virtio_pci_negotiate(&g->dev, VIRTIO_F_VERSION_1) & VIRTIO_F_VERSION_1)) {
-        kputs("virtio-gpu: modern negotiation failed\r\n");
-        return;
-    }
-    if (virtio_pci_setup_queue(&g->dev, &g->vq, 0) != 0) {   /* control queue */
-        kputs("virtio-gpu: control queue setup failed\r\n");
-        return;
-    }
-    /* Bring-up polls the used ring; suppress this queue's used interrupt so the
-     * GPU never storms its (shared) INTx line while we wait. */
-    g->vq.avail->flags = 1;                                  /* VIRTQ_AVAIL_F_NO_INTERRUPT */
-    g->scratch = pmm_alloc_page();
-    if (!g->scratch) { kputs("virtio-gpu: no scratch page\r\n"); return; }
-    virtio_pci_driver_ok(&g->dev);
+static void join(struct disp_rect *a, const struct disp_rect *b) {
+    uint32_t x2 = a->x + a->w > b->x + b->w ? a->x + a->w : b->x + b->w;
+    uint32_t y2 = a->y + a->h > b->y + b->h ? a->y + a->h : b->y + b->h;
+    if (b->x < a->x) a->x = b->x;
+    if (b->y < a->y) a->y = b->y;
+    a->w = x2 - a->x;
+    a->h = y2 - a->y;
+}
 
-    /* 1) Query the display. Use scanout 0's mode if sane, else 1024x768. */
-    hdr_set(VIRTIO_GPU_CMD_GET_DISPLAY_INFO);
-    g->w = 1024; g->h = 768;
-    if (gpu_cmd(g, sizeof(struct gpu_ctrl_hdr),
-                sizeof(struct gpu_resp_display_info)) == VIRTIO_GPU_RESP_OK_DISPLAY_INFO) {
-        struct gpu_resp_display_info *di =
-            (struct gpu_resp_display_info *)(uintptr_t)(g->scratch + GPU_RESP_OFF);
-        uint32_t w = di->pmodes[0].r.width, h = di->pmodes[0].r.height;
-        if (di->pmodes[0].enabled && w >= 320 && w <= 1024 && h >= 240 && h <= 768) {
-            g->w = w; g->h = h;
+static void lacks(struct lack *l, const struct disp_rect *r) {
+    if (l->n < LIST) {
+        l->r[l->n++] = *r;
+        return;
+    }
+    while (l->n > 1)
+        join(&l->r[0], &l->r[--l->n]);
+    join(&l->r[0], r);
+}
+
+/* Send what the next resource lacks and show it. lk held, no frame at the
+ * device, so every slot is free. */
+static void frame_start(void) {
+    struct lack *l = &G.lack[G.next];
+    uint32_t res = G.next + 1;
+    int bad = 0;
+    for (unsigned k = 0; k < l->n; k++) {
+        struct slot *s = slot_get();
+        struct gpu_transfer_2d *t = request(s, VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
+        t->r = l->r[k];
+        t->offset = (uint64_t)t->r.y * G.stride + (uint64_t)t->r.x * 4;
+        t->resource_id = G.spoil ? 99 : res;
+        G.spoil = 0;
+        G.transfers++;
+        bad |= put(s, sizeof *t, sizeof(struct gpu_ctrl_hdr));
+    }
+    l->n = 0;
+    if (G.nres == 2) {                          /* DDR-721: a flip, no tearing */
+        struct slot *s = slot_get();
+        struct gpu_set_scanout *c = request(s, VIRTIO_GPU_CMD_SET_SCANOUT);
+        c->r = (struct disp_rect){ 0, 0, G.w, G.h };
+        c->resource_id = res;
+        bad |= put(s, sizeof *c, sizeof(struct gpu_ctrl_hdr));
+        G.next ^= 1;
+    }
+    struct slot *s = slot_get();
+    struct gpu_resource_flush *f = request(s, VIRTIO_GPU_CMD_RESOURCE_FLUSH);
+    f->r = (struct disp_rect){ 0, 0, G.w, G.h };
+    f->resource_id = res;
+    bad |= put(s, sizeof *f, sizeof(struct gpu_ctrl_hdr));
+    G.bad = bad;
+    G.started++;
+    kick();
+}
+
+/* The device has answered all of the frame's commands. lk held. */
+static void frame_end(void) {
+    G.ended++;
+    if (G.bad) {
+        lacks_all(&G.lack[0]);
+        lacks_all(&G.lack[1]);
+    }
+    struct note **p = &G.notes;
+    while (*p) {
+        struct note *n = *p;
+        if (n->need > G.ended) {
+            p = &n->next;
+            continue;
+        }
+        *p = n->next;
+        n->got = G.bad ? -EIO : 1;
+        sched_unblock(n->t);
+    }
+    if (G.notes)
+        frame_start();
+}
+
+/* Look at the answers. lk held. */
+static void reap(uint64_t *who) {
+    uint32_t type;
+    while (!G.hold && (type = answer()) != 0) {
+        if (type != VIRTIO_GPU_RESP_OK_NODATA)
+            G.bad = 1;
+        if (!G.open) {
+            (*who)++;
+            frame_end();
         }
     }
-    g->stride = g->w * 4;
+}
 
-    /* Framebuffer: w*h*4 from the PMM pool (phys==virt, identity-mapped). */
-    uint64_t fb_bytes = (uint64_t)g->stride * g->h;
-    unsigned order = 0;
-    while (((uint64_t)4096u << order) < fb_bytes && order < 10) order++;
-    uint64_t fb = pmm_alloc_pages(order);
-    if (!fb) { kputs("virtio-gpu: no framebuffer\r\n"); return; }
-    g->fb = (uint8_t *)(uintptr_t)fb;
+static void gpu_isr(void) {
+    uint64_t fl = spin_lock_irqsave(&G.lk);
+    if (G.up)
+        reap(&G.by_irq);
+    spin_unlock_irqrestore(&G.lk, fl);
+}
 
-    /* 2) Create a 2D BGRA resource. */
-    hdr_set(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
-    struct gpu_create_2d *c = (struct gpu_create_2d *)(uintptr_t)(g->scratch + GPU_REQ_OFF);
-    c->resource_id = GPU_RESOURCE_ID;
-    c->format = VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM;
-    c->width = g->w; c->height = g->h;
-    if (gpu_cmd(g, sizeof *c, sizeof(struct gpu_ctrl_hdr)) != VIRTIO_GPU_RESP_OK_NODATA) {
-        kputs("virtio-gpu: create_2d failed\r\n"); return;
+int virtio_gpu_present(const struct disp_rect *r, unsigned n) {
+    if (!G.up)
+        return -EIO;
+    uint64_t fl = spin_lock_irqsave(&G.lk);
+    for (unsigned res = 0; res < 2; res++) {
+        if (!n)
+            lacks_all(&G.lack[res]);
+        for (unsigned k = 0; k < n; k++)
+            lacks(&G.lack[res], &r[k]);
     }
-
-    /* 3) Attach the framebuffer as the resource's backing store. */
-    hdr_set(VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING);
-    struct gpu_attach_backing *a = (struct gpu_attach_backing *)(uintptr_t)(g->scratch + GPU_REQ_OFF);
-    a->resource_id = GPU_RESOURCE_ID;
-    a->nr_entries = 1;
-    a->addr = fb;
-    a->length = (uint32_t)fb_bytes;
-    if (gpu_cmd(g, sizeof *a, sizeof(struct gpu_ctrl_hdr)) != VIRTIO_GPU_RESP_OK_NODATA) {
-        kputs("virtio-gpu: attach_backing failed\r\n"); return;
+    struct note me = { G.notes, current_thread, G.started + 1, 0 };
+    G.notes = &me;
+    if (!G.open)
+        frame_start();
+    uint64_t end = g_ticks + WAIT_TICKS;
+    while (!me.got && g_ticks < end) {
+        if (sched_block_timeout(&G.lk, &me.got, G.msix ? PIECE : 1) == -ETIMEDOUT)
+            reap(&G.by_hand);                   /* the interrupt was lost */
     }
-
-    /* 4) Bind the resource to scanout 0 (mode-set). */
-    hdr_set(VIRTIO_GPU_CMD_SET_SCANOUT);
-    struct gpu_set_scanout *s = (struct gpu_set_scanout *)(uintptr_t)(g->scratch + GPU_REQ_OFF);
-    s->r.x = 0; s->r.y = 0; s->r.width = g->w; s->r.height = g->h;
-    s->scanout_id = 0; s->resource_id = GPU_RESOURCE_ID;
-    if (gpu_cmd(g, sizeof *s, sizeof(struct gpu_ctrl_hdr)) != VIRTIO_GPU_RESP_OK_NODATA) {
-        kputs("virtio-gpu: set_scanout failed\r\n"); return;
+    if (!me.got) {
+        struct note **p = &G.notes;
+        while (*p != &me)
+            p = &(*p)->next;
+        *p = me.next;
     }
-
-    /* 5) Draw a deterministic test pattern (diagonal gradient) and present it. */
-    for (uint32_t y = 0; y < g->h; y++) {
-        uint8_t *row = g->fb + (uint64_t)y * g->stride;
-        for (uint32_t x = 0; x < g->w; x++) {
-            row[x * 4 + 0] = (uint8_t)(x);            /* B */
-            row[x * 4 + 1] = (uint8_t)(y);            /* G */
-            row[x * 4 + 2] = (uint8_t)((x + y) >> 1); /* R */
-            row[x * 4 + 3] = 0xFF;                    /* A */
-        }
-    }
-    hdr_set(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
-    struct gpu_transfer_2d *t = (struct gpu_transfer_2d *)(uintptr_t)(g->scratch + GPU_REQ_OFF);
-    t->r.x = 0; t->r.y = 0; t->r.width = g->w; t->r.height = g->h;
-    t->offset = 0; t->resource_id = GPU_RESOURCE_ID;
-    if (gpu_cmd(g, sizeof *t, sizeof(struct gpu_ctrl_hdr)) != VIRTIO_GPU_RESP_OK_NODATA) {
-        kputs("virtio-gpu: transfer_2d failed\r\n"); return;
-    }
-    hdr_set(VIRTIO_GPU_CMD_RESOURCE_FLUSH);
-    struct gpu_resource_flush *f = (struct gpu_resource_flush *)(uintptr_t)(g->scratch + GPU_REQ_OFF);
-    f->r.x = 0; f->r.y = 0; f->r.width = g->w; f->r.height = g->h;
-    f->resource_id = GPU_RESOURCE_ID;
-    if (gpu_cmd(g, sizeof *f, sizeof(struct gpu_ctrl_hdr)) != VIRTIO_GPU_RESP_OK_NODATA) {
-        kputs("virtio-gpu: resource_flush failed\r\n"); return;
-    }
-
-    /* DDR-721: a SECOND host resource attached to the SAME guest pages —
-     * flushes then transfer into the off-screen one and flip scanout to it,
-     * so the displayed resource is always a complete frame (no tearing).
-     * Failure is non-fatal: g_res2_ok=0 keeps the single-buffer path. */
-    hdr_set(VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
-    c = (struct gpu_create_2d *)(uintptr_t)(g->scratch + GPU_REQ_OFF);
-    c->resource_id = GPU_RESOURCE_ID2;
-    c->format = VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM;
-    c->width = g->w; c->height = g->h;
-    if (gpu_cmd(g, sizeof *c, sizeof(struct gpu_ctrl_hdr)) == VIRTIO_GPU_RESP_OK_NODATA) {
-        hdr_set(VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING);
-        a = (struct gpu_attach_backing *)(uintptr_t)(g->scratch + GPU_REQ_OFF);
-        a->resource_id = GPU_RESOURCE_ID2;
-        a->nr_entries = 1;
-        a->addr = fb;
-        a->length = (uint32_t)fb_bytes;
-        if (gpu_cmd(g, sizeof *a, sizeof(struct gpu_ctrl_hdr)) == VIRTIO_GPU_RESP_OK_NODATA)
-            g_res2_ok = 1;
-    }
-
-    g_up = 1;
-    kputs("PRADYOS_GPU_FB_OK ");
-    kputdec(g->w); kputs("x"); kputdec(g->h);
-    kputs(" BGRA scanout0\r\n");
+    static int said;
+    int say = me.got == 1 && G.nres == 2 && G.ended >= 2 && !said;
+    said |= say;
+    spin_unlock_irqrestore(&G.lk, fl);
+    if (say)
+        kputs("[gpu] page-flip OK\r\n");        /* both resources were shown */
+    return me.got == 1 ? 0 : -EIO;
 }
 
 uint8_t *virtio_gpu_fb(uint32_t *w, uint32_t *h, uint32_t *stride) {
-    if (!g_up) return 0;
-    if (w) *w = g_gpu.w;
-    if (h) *h = g_gpu.h;
-    if (stride) *stride = g_gpu.stride;
-    return g_gpu.fb;
+    if (!G.up) return 0;
+    if (w) *w = G.w;
+    if (h) *h = G.h;
+    if (stride) *stride = G.stride;
+    return G.fb;
 }
 
-/* Present the whole framebuffer (TRANSFER_TO_HOST_2D + RESOURCE_FLUSH). Callable
- * from a syscall (SYS_FB_FLUSH); gpu_cmd handles the IF=0 wait. A single-flight
- * guard prevents control-queue reentrancy if a flush is preempted mid-wait. */
-int virtio_gpu_present(void) {
-    static volatile int g_busy;
-    if (!g_up) return -1;
-    if (g_busy) return -1;
-    g_busy = 1;
-    int rc = -1;
-    /* DDR-721: flip target — transfer into the resource NOT being scanned out,
-     * then move the scanout to it. Falls back to the single resource if the
-     * second one wasn't created. */
-    static uint32_t g_frame;
-    static int g_flip_said;
-    uint32_t res = (g_res2_ok && (g_frame & 1)) ? GPU_RESOURCE_ID2 : GPU_RESOURCE_ID;
-    hdr_set(VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
-    struct gpu_transfer_2d *t = (struct gpu_transfer_2d *)(uintptr_t)(g_gpu.scratch + GPU_REQ_OFF);
-    t->r.x = 0; t->r.y = 0; t->r.width = g_gpu.w; t->r.height = g_gpu.h;
-    t->offset = 0; t->resource_id = res;
-    if (gpu_cmd(&g_gpu, sizeof *t, sizeof(struct gpu_ctrl_hdr)) == VIRTIO_GPU_RESP_OK_NODATA) {
-        int ok = 1;
-        if (g_res2_ok) {                      /* flip the scanout to the fresh frame */
-            hdr_set(VIRTIO_GPU_CMD_SET_SCANOUT);
-            struct gpu_set_scanout *s = (struct gpu_set_scanout *)(uintptr_t)(g_gpu.scratch + GPU_REQ_OFF);
-            s->r.x = 0; s->r.y = 0; s->r.width = g_gpu.w; s->r.height = g_gpu.h;
-            s->scanout_id = 0; s->resource_id = res;
-            ok = (gpu_cmd(&g_gpu, sizeof *s, sizeof(struct gpu_ctrl_hdr)) == VIRTIO_GPU_RESP_OK_NODATA);
-        }
-        if (ok) {
-            hdr_set(VIRTIO_GPU_CMD_RESOURCE_FLUSH);
-            struct gpu_resource_flush *f = (struct gpu_resource_flush *)(uintptr_t)(g_gpu.scratch + GPU_REQ_OFF);
-            f->r.x = 0; f->r.y = 0; f->r.width = g_gpu.w; f->r.height = g_gpu.h;
-            f->resource_id = res;
-            if (gpu_cmd(&g_gpu, sizeof *f, sizeof(struct gpu_ctrl_hdr)) == VIRTIO_GPU_RESP_OK_NODATA) {
-                rc = 0;
-                g_frame++;
-                if (g_res2_ok && g_frame >= 2 && !g_flip_said) {
-                    g_flip_said = 1;          /* both resources have been presented */
-                    kputs("[gpu] page-flip OK\r\n");
-                }
-            }
+void virtio_gpu_info(struct disp_info *i) {
+    uint64_t fl = spin_lock_irqsave(&G.lk);
+    i->frames = G.ended;
+    i->transfers = G.transfers;
+    i->kicks = G.kicks;
+    i->by_irq = G.by_irq;
+    i->by_hand = G.by_hand;
+    for (struct note *n = G.notes; n; n = n->next)
+        i->waiting++;
+    spin_unlock_irqrestore(&G.lk, fl);
+}
+
+long virtio_gpu_test(long op, long arg) {
+    static uint64_t released;
+    long r = 0;
+    uint64_t fl = spin_lock_irqsave(&G.lk);
+    if (!G.up) {
+        r = -ENODEV;
+    } else if (op == DISP_HOLD) {
+        G.hold = arg != 0;
+        reap(&released);
+    } else if (op == DISP_IRQ) {
+        G.vq.avail->flags = arg ? 0 : 1;        /* VIRTQ_AVAIL_F_NO_INTERRUPT */
+    } else if (op == DISP_SPOIL) {
+        G.spoil = 1;
+    } else {
+        r = -EINVAL;
+    }
+    spin_unlock_irqrestore(&G.lk, fl);
+    return r;
+}
+
+/* ---- bring-up, in the boot thread ------------------------------------------ */
+
+/* One command. Waits with hlt so that a single-threaded QEMU gets to run
+ * (ADR-028). The type of the answer, or 0 after 20 s: then the caller gives up,
+ * and the slot stays the device's. */
+static uint32_t boot_cmd(struct slot *s, uint32_t len, uint32_t answer_len) {
+    if (put(s, len, answer_len))
+        return 0;
+    kick();
+    uint64_t fl;
+    __asm__ volatile("pushfq; pop %0" : "=r"(fl) :: "memory");
+    uint32_t type = 0;
+    for (unsigned t = 0; t < 2000 && !(type = answer()); t++) {
+        (void)virtio_pci_isr_ack(&G.dev);       /* a shared INTx line must not stay up */
+        __asm__ volatile("sti; hlt; cli");
+    }
+    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    if (!type)
+        kputs("virtio-gpu: no answer\r\n");
+    return type;
+}
+
+/* Host resource `id` with the framebuffer as its memory. */
+static int make_resource(uint32_t id, uint32_t bytes) {
+    struct slot *s = slot_get();
+    struct gpu_create_2d *c = request(s, VIRTIO_GPU_CMD_RESOURCE_CREATE_2D);
+    c->resource_id = id;
+    c->format = VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM;
+    c->width = G.w;
+    c->height = G.h;
+    if (boot_cmd(s, sizeof *c, sizeof(struct gpu_ctrl_hdr)) != VIRTIO_GPU_RESP_OK_NODATA)
+        return -EIO;
+    struct gpu_attach_backing *a = request(s, VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING);
+    a->resource_id = id;
+    a->nr_entries = 1;
+    a->addr = (uint64_t)(uintptr_t)G.fb;
+    a->length = bytes;
+    return boot_cmd(s, sizeof *a, sizeof(struct gpu_ctrl_hdr)) == VIRTIO_GPU_RESP_OK_NODATA
+         ? 0 : -EIO;
+}
+
+/* A gradient, sent and shown: the first picture, before any program runs. */
+static int first_picture(void) {
+    for (uint32_t y = 0; y < G.h; y++) {
+        uint8_t *row = G.fb + (uint64_t)y * G.stride;
+        for (uint32_t x = 0; x < G.w; x++) {
+            row[x * 4 + 0] = (uint8_t)x;                /* B */
+            row[x * 4 + 1] = (uint8_t)y;                /* G */
+            row[x * 4 + 2] = (uint8_t)((x + y) >> 1);   /* R */
+            row[x * 4 + 3] = 0xFF;
         }
     }
-    g_busy = 0;
-    return rc;
+    const struct disp_rect all = { 0, 0, G.w, G.h };
+    struct slot *s = slot_get();
+    struct gpu_set_scanout *c = request(s, VIRTIO_GPU_CMD_SET_SCANOUT);
+    c->r = all;
+    c->resource_id = 1;
+    if (boot_cmd(s, sizeof *c, sizeof(struct gpu_ctrl_hdr)) != VIRTIO_GPU_RESP_OK_NODATA)
+        return -EIO;
+    struct gpu_transfer_2d *t = request(s, VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D);
+    t->r = all;
+    t->resource_id = 1;
+    if (boot_cmd(s, sizeof *t, sizeof(struct gpu_ctrl_hdr)) != VIRTIO_GPU_RESP_OK_NODATA)
+        return -EIO;
+    struct gpu_resource_flush *f = request(s, VIRTIO_GPU_CMD_RESOURCE_FLUSH);
+    f->r = all;
+    f->resource_id = 1;
+    return boot_cmd(s, sizeof *f, sizeof(struct gpu_ctrl_hdr)) == VIRTIO_GPU_RESP_OK_NODATA
+         ? 0 : -EIO;
+}
+
+void virtio_gpu_init(uint8_t bus, uint8_t dev, uint8_t func) {
+    if (G.fb)
+        return;                                 /* one device */
+    if (virtio_pci_attach(&G.dev, bus, dev, func) != 0) {
+        kputs("virtio-gpu: attach failed\r\n");
+        return;
+    }
+    if (!(virtio_pci_negotiate(&G.dev, VIRTIO_F_VERSION_1) & VIRTIO_F_VERSION_1)) {
+        kputs("virtio-gpu: modern negotiation failed\r\n");
+        return;
+    }
+    if (virtio_pci_setup_queue(&G.dev, &G.vq, 0) != 0) {
+        kputs("virtio-gpu: control queue setup failed\r\n");
+        return;
+    }
+    G.vq.avail->flags = 1;                      /* no interrupts while booting */
+    uint64_t page = pmm_alloc_page();
+    if (!page) { kputs("virtio-gpu: no memory for requests\r\n"); return; }
+    for (unsigned k = 0; k < SLOTS; k++) {
+        G.slot[k].mem = (uint8_t *)(uintptr_t)page + k * SLOT_BYTES;
+        G.slot[k].head = -1;
+    }
+    msix_register(GPU_VECTOR, gpu_isr);
+    G.msix = virtio_pci_msix_setup(&G.dev, GPU_VECTOR, lapic_id(), 1) == 0;
+    virtio_pci_driver_ok(&G.dev);
+
+    /* Scanout 0's size if we can use it, else 1024x768. */
+    struct slot *s = slot_get();
+    G.w = 1024;
+    G.h = 768;
+    (void)request(s, VIRTIO_GPU_CMD_GET_DISPLAY_INFO);
+    uint32_t type = boot_cmd(s, sizeof(struct gpu_ctrl_hdr), sizeof(struct gpu_resp_display_info));
+    if (!type)
+        return;
+    if (type == VIRTIO_GPU_RESP_OK_DISPLAY_INFO) {
+        const struct gpu_disp_one *m =
+            &((struct gpu_resp_display_info *)(void *)(s->mem + ANSWER_OFF))->pmodes[0];
+        if (m->enabled && m->r.w >= 320 && m->r.w <= 1024 && m->r.h >= 240 && m->r.h <= 768) {
+            G.w = m->r.w;
+            G.h = m->r.h;
+        }
+    }
+    G.stride = G.w * 4;
+
+    /* The framebuffer comes from the PMM pool (phys == virt). */
+    uint32_t bytes = G.stride * G.h;
+    unsigned order = 0;
+    while ((PAGE_SIZE << order) < bytes)
+        order++;
+    G.fb = (uint8_t *)(uintptr_t)pmm_alloc_pages(order);
+    if (!G.fb) { kputs("virtio-gpu: no framebuffer\r\n"); return; }
+
+    if (make_resource(1, bytes) || first_picture()) {
+        kputs("virtio-gpu: bring-up failed\r\n");
+        return;
+    }
+    /* DDR-721: a second host resource over the same memory. Frames fill the one
+     * that is not shown, then switch to it. Without it frames go into the first. */
+    G.nres = make_resource(2, bytes) ? 1 : 2;
+    G.next = G.nres - 1;
+    lacks_all(&G.lack[1]);
+    if (G.open)
+        return;                                 /* an answer is still missing */
+
+    uint64_t fl = spin_lock_irqsave(&G.lk);
+    G.up = 1;
+    if (G.msix)
+        G.vq.avail->flags = 0;
+    spin_unlock_irqrestore(&G.lk, fl);
+
+    kline k; kline_init(&k);
+    kline_s(&k, "PRADYOS_GPU_FB_OK "); kline_d(&k, G.w); kline_s(&k, "x"); kline_d(&k, G.h);
+    kline_s(&k, " BGRA scanout0 msix="); kline_d(&k, (uint64_t)G.msix);
+    kline_s(&k, " resources="); kline_d(&k, G.nres);
+    kline_s(&k, "\r\n"); kline_emit(&k);
 }

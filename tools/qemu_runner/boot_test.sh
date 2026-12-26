@@ -231,7 +231,7 @@ fi
 # other gate boots without a display device.
 GPUDEV=()
 if [ -n "${QEMU_GPU:-}" ]; then
-    GPUDEV=(-device virtio-gpu-pci)
+    GPUDEV=(-device virtio-gpu-pci,id=gpu0)
 fi
 
 # Optional SMP (ADR-029) — the smoke-smp gate boots multiple vCPUs; every other
@@ -765,6 +765,11 @@ QMP_SOCK=""
 if [ -n "${QEMU_QMP_DIAG:-}" ]; then
     QMP_SOCK="$(mktemp -u /tmp/pradyos_qmp.XXXXXX)"
     QMPOPT=(-qmp "unix:${QMP_SOCK},server,nowait")
+fi
+# DDR-1242: a second QMP socket for a gate's own checker, and a tablet whose
+# button that checker presses.
+if [ -n "${QEMU_GATE_QMP:-}" ]; then
+    QMPOPT+=(-qmp "unix:${QEMU_GATE_QMP},server,nowait" -device virtio-tablet-pci)
 fi
 
 timeout "${TIMEOUT_S}" qemu-system-x86_64 \

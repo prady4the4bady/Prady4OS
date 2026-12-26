@@ -57,7 +57,7 @@
 /* Ring-3 framebuffer surface (Layer 7, DDR-702). Append-only after 42. */
 #define SYS_FB_INFO        43  /* (struct fb_info*) -> 0 | -ENODEV                  */
 #define SYS_FB_MAP         44  /* () -> user VA | -ENODEV                           */
-#define SYS_FB_FLUSH       45  /* () -> 0 | -ENODEV  (present the framebuffer)      */
+#define SYS_FB_FLUSH       45  /* (rects, n) -> 0 | -errno; n = 0: everything       */
 #define SYS_INPUT_POLL     46  /* (buf, max) -> count of keyboard bytes (DDR-703)   */
 #define SYS_MOUSE_POLL     47  /* (struct mouse_state*) -> 0 | -ENODEV (DDR-705)    */
 /* Per-client surfaces (Layer 7, DDR-706). Append-only after 47. */
@@ -235,6 +235,7 @@
 #define SYS_DNS_RESOLVE6   155 /* (name, uint8_t out[16], resolver) -> as SYS_DNS_RESOLVE, the IPv6 address */
 #define SYS_FIREWALL       156 /* DDR-1240: (op, ptr, n) 1: n struct fw_rule replace the list -> 0; 2: copy at most n out -> how many there are; 3: uint64_t[2] packets dropped in, out -> 0 | -EPERM|-EINVAL|-EFAULT|-ENOMEM */
 #define SYS_AUDIO          157 /* DDR-1241: (op, a, b, c), struct and ops below -> op's result | -ENODEV without a card */
+#define SYS_DISPLAY        158 /* DDR-1242: (op, ptr, len), ops in dispctl.h -> 0 | -errno */
 #define SYS_LINK           132 /* DDR-1213 P5.1: (old, new) -> 0 | -ENOENT|-EEXIST|-EPERM|-EXDEV|-EROFS|-EMLINK|-EIO */
 #define SYS_LEDGER         106 /* DDR-1150: (op, buf, len) sovereign-only; audit-head signing */
 #define SYS_DNS_RESOLVE    103 /* (name, uint32_t *out, resolver) -> 0 | -EPERM|-EFAULT|-EINVAL|-ENAMETOOLONG|-ENODEV|-ENOENT|-ETIMEDOUT|-EAGAIN */
