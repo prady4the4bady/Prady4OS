@@ -283,3 +283,4 @@
 5	smoke-display	60	strict
 5	smoke-pointer	60	strict
 5	smoke-monitors	90	strict
+3	smoke-desktop	120	fast

@@ -151,6 +151,18 @@ static const unsigned char *glyph(char c) {
 /* ---- framebuffer drawing ---------------------------------------------------- */
 static unsigned char *g_fb;
 static struct fb_info g_fi;
+/* DDR-1242 P4: each output's part of the desktop (w 0: dark). The bar, the panel
+ * and the dock are on g_top, the first that is lit. */
+static struct disp_rect g_out[DISP_OUTPUTS], g_top;
+
+/* The output at a place, or 0. */
+static const struct disp_rect *lit(int x, int y) {
+    for (int k = 0; k < DISP_OUTPUTS; k++)
+        if (x >= (int)g_out[k].x && x < (int)(g_out[k].x + g_out[k].w) &&
+            y >= (int)g_out[k].y && y < (int)(g_out[k].y + g_out[k].h))
+            return &g_out[k];
+    return 0;
+}
 
 static void put_px(unsigned x, unsigned y, unsigned char b, unsigned char gg, unsigned char r) {
     if (x >= g_fi.width || y >= g_fi.height) return;
@@ -533,8 +545,8 @@ static int g_manual_announced;   /* DDR-893: Manual sentinels print once */
 static void render_agent_panel(void) {
     struct agent_metric m[8] = {0};
     nsi(SYS_AGENT_METRICS, (long)m, 8, 0);
-    if (g_fi.width < 220) return;
-    unsigned px = g_fi.width - 210;
+    if (g_top.w < 220) return;
+    unsigned px = g_top.x + g_top.w - 210;
     for (int i = 0; i < 8; i++) {
         unsigned py = 70 + (unsigned)i * 44;
         glass_card(px, py, 200, 36);                             /* DDR-712: frosted glass */
@@ -550,10 +562,10 @@ static void render_agent_panel(void) {
 }
 
 /* DDR-713: which agent card (0..7) is under (x,y), or -1. Mirrors the layout in
- * render_agent_panel (cards at x=width-210, y=70+i*44, 200x36). */
+ * render_agent_panel (cards at x=right end-210, y=70+i*44, 200x36). */
 static int agent_card_hit(int x, int y) {
-    if (g_fi.width < 220) return -1;
-    int px = (int)g_fi.width - 210;
+    if (g_top.w < 220) return -1;
+    int px = (int)(g_top.x + g_top.w) - 210;
     for (int i = 0; i < 8; i++) {
         int py = 70 + i * 44;
         if (x >= px && x < px + 200 && y >= py && y < py + 36)
@@ -592,36 +604,35 @@ static int agent_card_hit(int x, int y) {
 #define MANUAL_MENUBAR_H 18
 
 static void render_manual(void) {
-    unsigned W = g_fi.width, H = g_fi.height;
+    unsigned X = g_top.x, W = g_top.w, H = g_top.h;
     if (!W || !H)
         return;
 
     /* Flat desktop fill. Deliberately one fill, not a per-row gradient. */
-    fill_rect(0, 0, W, H, (unsigned char)(g_bg[2] * 0.85f),
-                          (unsigned char)(g_bg[1] * 0.85f),
-                          (unsigned char)(g_bg[0] * 0.85f));
+    fill_rect(0, 0, g_fi.width, g_fi.height, (unsigned char)(g_bg[2] * 0.85f),
+              (unsigned char)(g_bg[1] * 0.85f), (unsigned char)(g_bg[0] * 0.85f));
 
     /* Top menu bar. */
-    fill_rect(0, 0, W, MANUAL_MENUBAR_H, 40, 40, 44);
-    draw_str("File  Edit  View  Window  Help", 8, 4, 1, 220, 220, 226);
+    fill_rect(X, 0, W, MANUAL_MENUBAR_H, 40, 40, 44);
+    draw_str("File  Edit  View  Window  Help", X + 8, 4, 1, 220, 220, 226);
 
     /* Bottom taskbar with a start button, then one button per window slot. */
     unsigned ty = (H > MANUAL_TASKBAR_H) ? H - MANUAL_TASKBAR_H : 0;
-    fill_rect(0, ty, W, MANUAL_TASKBAR_H, 32, 32, 36);
-    fill_rect(0, ty, W, 1, g_ac[2], g_ac[1], g_ac[0]);      /* 1px accent edge */
+    fill_rect(X, ty, W, MANUAL_TASKBAR_H, 32, 32, 36);
+    fill_rect(X, ty, W, 1, g_ac[2], g_ac[1], g_ac[0]);      /* 1px accent edge */
 
-    fill_rect(6, ty + 5, 72, MANUAL_TASKBAR_H - 10, g_ac[2], g_ac[1], g_ac[0]);
-    draw_str("START", 16, ty + 9, 1, 20, 20, 24);
+    fill_rect(X + 6, ty + 5, 72, MANUAL_TASKBAR_H - 10, g_ac[2], g_ac[1], g_ac[0]);
+    draw_str("START", X + 16, ty + 9, 1, 20, 20, 24);
 
     for (int i = 0; i < 4; i++) {
         int bx = 88 + i * 104;
         if ((unsigned)(bx + 96) >= W)
             break;
-        fill_rect((unsigned)bx, ty + 5, 96, MANUAL_TASKBAR_H - 10, 58, 58, 64);
-        draw_str("Window", (unsigned)bx + 8, ty + 9, 1, 210, 210, 216);
+        fill_rect(X + (unsigned)bx, ty + 5, 96, MANUAL_TASKBAR_H - 10, 58, 58, 64);
+        draw_str("Window", X + (unsigned)bx + 8, ty + 9, 1, 210, 210, 216);
     }
 
-    draw_str("CONSORT", 24, MANUAL_MENUBAR_H + 10, 2,
+    draw_str("CONSORT", X + 24, MANUAL_MENUBAR_H + 10, 2,
              g_ac[2], g_ac[1], g_ac[0]);
 
     g_frame++;
@@ -661,11 +672,11 @@ static void render(int mode) {
         static int grad_said;
         if (!grad_said) { grad_said = 1; printf("PRADYOS_GRADIENT_OK\n"); fflush(stdout); }
     }
-    fill_rect(0, 0, g_fi.width, 6, g_ac[2], g_ac[1], g_ac[0]);            /* accent bar  */
+    fill_rect(g_top.x, 0, g_top.w, 6, g_ac[2], g_ac[1], g_ac[0]);         /* accent bar  */
     if (g_settled)                                                       /* DDR-716: backdrops */
         render_backdrop();                                               /* (skipped mid-lerp) */
     render_particles();                                                  /* DDR-712: particle field */
-    draw_str("REGALIA", 24, 24, 3,
+    draw_str("REGALIA", g_top.x + 24, 24, 3,
              g_ac[2], g_ac[1], g_ac[0]);
     render_agent_panel();                                                /* DDR-707 (glass cards) */
     g_frame++;
@@ -812,22 +823,23 @@ static int min_box_hit(const struct surface_info *s, int x, int y) {
  *   Manual    (mode == 0): MANUAL_MENUBAR_H on top, MANUAL_TASKBAR_H at the
  *                          bottom, and NO agent panel.
  *
+ * DDR-1242 P4: that is the first output; the others have no chrome.
+ *
  * Returns the area in framebuffer coordinates. Callers place window CONTENT
  * TITLEBAR px below ay, because draw_window puts the title bar at s->y - TITLEBAR. */
 #define WA_MARGIN 8
-static void work_area(int mode, int *ax, int *ay, int *aw, int *ah) {
-    int W = (int)g_fi.width, H = (int)g_fi.height;
-    int top, bot, right;
-    if (mode) {                                  /* Sovereign */
-        top   = 6;                               /* accent bar (render()) */
-        bot   = H;
-        right = (g_fi.width >= 220) ? W - 210 : W;   /* mirrors render_agent_panel */
-    } else {                                     /* Manual */
-        top   = MANUAL_MENUBAR_H;
-        bot   = H - MANUAL_TASKBAR_H;
-        right = W;
+static void work_area(int mode, const struct disp_rect *o, int *ax, int *ay, int *aw, int *ah) {
+    int top = 0, bot = (int)o->h, right = (int)(o->x + o->w);
+    if (o->x == g_top.x) {
+        if (mode) {                              /* Sovereign */
+            top = 6;                             /* accent bar (render()) */
+            if (g_top.w >= 220) right -= 210;    /* mirrors render_agent_panel */
+        } else {                                 /* Manual */
+            top  = MANUAL_MENUBAR_H;
+            bot -= MANUAL_TASKBAR_H;
+        }
     }
-    *ax = WA_MARGIN;
+    *ax = (int)o->x + WA_MARGIN;
     *ay = top + WA_MARGIN;
     *aw = right - *ax - WA_MARGIN;
     *ah = bot   - *ay - WA_MARGIN;
@@ -857,6 +869,76 @@ static int max_box_hit(const struct surface_info *s, int x, int y) {
     int ty = s->y - TITLEBAR;
     int bx = s->x + (int)s->w - 3 * CLOSEBOX - 8;    /* third box, 2px gaps */
     return x >= bx && x < bx + CLOSEBOX && y >= ty + 3 && y < ty + 3 + CLOSEBOX;
+}
+
+/* The output that a window is on. */
+static const struct disp_rect *output_of(const struct surface_info *s) {
+    const struct disp_rect *o = lit(s->x + (int)s->w / 2, s->y + (int)s->h / 2);
+    return o ? o : &g_top;
+}
+
+/* DDR-1007: fill the work area. The CONTENT origin is TITLEBAR below the area
+ * top, because the title bar is drawn above y. */
+static void fill_output(const struct surface_info *s) {
+    int ax, ay, aw, ah;
+    work_area((int)nsi(SYS_GET_MODE, 0, 0, 0), output_of(s), &ax, &ay, &aw, &ah);
+    int mw = wa_clamp(aw), mh = wa_clamp(ah - TITLEBAR);
+    nsi(SYS_SURFACE_SENDEV, (long)s->id, 1, ((long)mw << 16) | (long)mh);
+    nsi(SYS_SURFACE_MOVE, (long)s->id, ax, ay + TITLEBAR);
+    /* DDR-1007 §5: publish the size we ASKED for, so the gate asserts the
+     * client's ack against it instead of against a constant the gate already
+     * knew (§INV.5). */
+    printf("PRADYOS_WM_MAX id=%u w=%d h=%d\n", s->id, mw, mh);
+    fflush(stdout);
+}
+
+/* DDR-1242 P4: a window whose title bar is not on lit outputs from its left to
+ * its right end cannot be taken by the mouse: into its output. */
+static void bring_back(const struct surface_info *s) {
+    int ty = s->y - TITLEBAR / 2, x = s->x, y = s->y;
+    if (lit(s->x, ty) && lit(s->x + (int)s->w - 1, ty)) return;
+    const struct disp_rect *o = output_of(s);
+    int right = (int)(o->x + o->w) - (int)s->w, low = (int)o->h - (int)s->h;
+    if (x > right) x = right;
+    if (x < (int)o->x) x = (int)o->x;
+    if (y > low) y = low;
+    if (y < TITLEBAR) y = TITLEBAR;
+    nsi(SYS_SURFACE_MOVE, (long)s->id, x, y);
+}
+
+/* DDR-1242 P4: use the outputs as they are now, if they changed. 1: they did. */
+static unsigned g_dock_pub_mask = 0xFFFFu;      /* force a first publish */
+static int map_screen(void) {
+    if (nsi(SYS_FB_INFO, (long)&g_fi, 0, 0)) return -1;
+    long va = nsi(SYS_FB_MAP, 0, 0, 0);
+    if (va < 0) return (int)va;
+    g_fb = (unsigned char *)va;
+    if (nsi(SYS_DISPLAY, DISP_WHERE, (long)g_out, sizeof g_out))
+        g_out[0] = (struct disp_rect){ 0, 0, g_fi.width, g_fi.height };
+    for (int k = DISP_OUTPUTS - 1; k >= 0; k--)
+        if (g_out[k].w) g_top = g_out[k];
+    return 0;
+}
+static int follow_outputs(void) {
+    static unsigned long seen = ~0ul;
+    struct disp_info d;
+    if (nsi(SYS_DISPLAY, DISP_INFO, (long)&d, sizeof d) || d.changes == seen ||
+        nsi(SYS_DISPLAY, DISP_SWITCH, 0, 0) || map_screen())
+        return 0;
+    seen = d.changes;
+    p_init = 0;                                      /* the particles' places */
+    g_dock_pub_mask = ~g_min_mask;                   /* the dock may have moved */
+    printf("PRADYOS_DESK w=%u h=%u out=%u,%u,%u,%u %u,%u,%u,%u\n", g_fi.width, g_fi.height,
+           g_out[0].x, g_out[0].y, g_out[0].w, g_out[0].h,
+           g_out[1].x, g_out[1].y, g_out[1].w, g_out[1].h);
+    fflush(stdout);
+    struct surface_info sf[16];
+    long n = nsi(SYS_SURFACE_POLL, (long)sf, 16, 0);
+    for (long i = 0; i < n; i++) {
+        if (g_max_mask & (1u << sf[i].id)) fill_output(&sf[i]);
+        else bring_back(&sf[i]);
+    }
+    return 1;
 }
 
 /* ---- DDR-1008: the dock -- per-window restore -------------------------------
@@ -890,8 +972,8 @@ static int max_box_hit(const struct surface_info *s, int x, int y) {
 #define DOCK_GAP     4
 #define DOCK_MARGIN  8
 
-static int dock_tile_x(int slot) { return DOCK_MARGIN + slot * (DOCK_TILE_W + DOCK_GAP); }
-static int dock_tile_y(void)     { return (int)g_fi.height - DOCK_TILE_H - DOCK_MARGIN; }
+static int dock_tile_x(int slot) { return (int)g_top.x + DOCK_MARGIN + slot * (DOCK_TILE_W + DOCK_GAP); }
+static int dock_tile_y(void)     { return (int)g_top.h - DOCK_TILE_H - DOCK_MARGIN; }
 
 /* Fill `out` with the ids of minimized surfaces in ascending-id order; returns
  * the count. Ids come from the live poll, so a minimized surface that has since
@@ -913,7 +995,7 @@ static void draw_dock(const struct surface_info *sf, long n) {
     int ty = dock_tile_y();
     for (int k = 0; k < cnt; k++) {
         int tx = dock_tile_x(k);
-        if (tx + DOCK_TILE_W > (int)g_fi.width) break;      /* dock is full */
+        if (tx + DOCK_TILE_W > (int)(g_top.x + g_top.w)) break;      /* dock is full */
         glass_card((unsigned)tx, (unsigned)ty, DOCK_TILE_W, DOCK_TILE_H);
         for (long i = 0; i < n; i++)
             if (sf[i].id == ids[k] && sf[i].title[0])
@@ -932,7 +1014,7 @@ static int dock_hit(const struct surface_info *sf, long n, int x, int y) {
     if (y < ty || y >= ty + DOCK_TILE_H) return -1;
     for (int k = 0; k < cnt; k++) {
         int tx = dock_tile_x(k);
-        if (tx + DOCK_TILE_W > (int)g_fi.width) break;   /* same cut draw_dock makes */
+        if (tx + DOCK_TILE_W > (int)(g_top.x + g_top.w)) break;   /* same cut draw_dock makes */
         if (x >= tx && x < tx + DOCK_TILE_W)
             return (int)ids[k];
     }
@@ -952,7 +1034,6 @@ static int dock_hit(const struct surface_info *sf, long n, int x, int y) {
  * `n=` repeats on every line deliberately: it is what lets a gate assert that
  * restoring one window left the others minimized, which is the whole difference
  * between this and DDR-717's restore-all. */
-static unsigned g_dock_pub_mask = 0xFFFFu;      /* force a first publish */
 static void publish_dock(const struct surface_info *sf, long n) {
     if (g_min_mask == g_dock_pub_mask) return;
     g_dock_pub_mask = g_min_mask;
@@ -965,7 +1046,7 @@ static void publish_dock(const struct surface_info *sf, long n) {
         return;
     }
     for (int k = 0; k < cnt; k++) {
-        if (dock_tile_x(k) + DOCK_TILE_W > (int)g_fi.width) break;  /* undrawn */
+        if (dock_tile_x(k) + DOCK_TILE_W > (int)(g_top.x + g_top.w)) break;  /* undrawn */
         const char *t = "-";
         for (long i = 0; i < n; i++)
             if (sf[i].id == ids[k] && sf[i].title[0]) t = sf[i].title;
@@ -1273,13 +1354,13 @@ int main(void) {
         fflush(stdout);
         nsi(SYS_EXIT, 0, 0, 0);
     }
-    long va = nsi(SYS_FB_MAP, 0, 0, 0);
+    int va = map_screen();
     if (va < 0) {
-        printf("PRADYOS_COMPOSITOR_NODEV map_rc=%ld\n", va);
+        printf("PRADYOS_COMPOSITOR_NODEV map_rc=%d\n", va);
         fflush(stdout);
         nsi(SYS_EXIT, 1, 0, 0);
     }
-    g_fb = (unsigned char *)va;
+    follow_outputs();
 
     /* Render the first frame. fbtest (a one-shot FB consumer) may also be
      * presenting; the kernel's GPU single-flight guard serializes the two
@@ -1363,6 +1444,12 @@ int main(void) {
     for (;;) {
         g_loop_iter++;
         loopstamp("top");
+        static unsigned long long looked;                /* DDR-1242 P4 */
+        int geom_moved = 0;                              /* DDR-997 */
+        if (vdso_ns() - looked >= 250000000ull) {
+            looked = vdso_ns();
+            geom_moved = follow_outputs();
+        }
         /* DDR-709: real-time sun-driven ambiance — transition at hour boundaries. */
         int amb = ambiance_for_secs(nsi(SYS_CLOCK, 0, 0, 0));
         if (amb != g_cur_amb) set_ambiance(amb, 8);
@@ -1454,9 +1541,13 @@ int main(void) {
             int still_here = 0;
             for (long i = 0; i < ns; i++)
                 if (surfs[i].id == g_pub_id[pi]) { still_here = 1; break; }
-            if (!still_here)
+            if (!still_here) {
                 printf("PRADYOS_WM_GONE id=%u title=%s\n",
                        g_pub_id[pi], g_pub_title[pi][0] ? g_pub_title[pi] : "-");
+                /* The next window with this id starts neither maximized nor hidden. */
+                g_max_mask &= ~(1u << g_pub_id[pi]);
+                g_min_mask &= ~(1u << g_pub_id[pi]);
+            }
         }
         g_pub_n = ns < 16 ? ns : 16;
         for (long i = 0; i < g_pub_n; i++) {
@@ -1466,7 +1557,6 @@ int main(void) {
         }
         for (long i = 0; i < ns; i++) if (surfs[i].focused) cur_focus = (int)surfs[i].id;
         focus_id = cur_focus;
-        int geom_moved = 0;                            /* DDR-997 */
         for (long i = 0; i < ns && i < 16; i++) {
             if (pub_x[i] != (short)surfs[i].x || pub_y[i] != (short)surfs[i].y ||
                 pub_w[i] != (unsigned short)surfs[i].w ||
@@ -1845,28 +1935,17 @@ int main(void) {
                                     mx_x[id] = sf[i].x; mx_y[id] = sf[i].y;
                                     mx_w[id] = (unsigned short)sf[i].w;
                                     mx_h[id] = (unsigned short)sf[i].h;
-                                    /* DDR-1007: fill the work area. The CONTENT
-                                     * origin is TITLEBAR below the area top,
-                                     * because the title bar is drawn above y. */
-                                    int ax, ay, aw, ah;
-                                    work_area((int)nsi(SYS_GET_MODE, 0, 0, 0),
-                                              &ax, &ay, &aw, &ah);
-                                    int mw = wa_clamp(aw);
-                                    int mh = wa_clamp(ah - TITLEBAR);
-                                    nsi(SYS_SURFACE_SENDEV, (long)id, 1,
-                                        ((long)mw << 16) | (long)mh);
-                                    nsi(SYS_SURFACE_MOVE, (long)id, ax, ay + TITLEBAR);
+                                    fill_output(&sf[i]);
                                     g_max_mask |= 1u << id;
-                                    /* DDR-1007 §5: publish the size we ASKED
-                                     * for, so the gate asserts the client's ack
-                                     * against it instead of against a constant
-                                     * the gate already knew (§INV.5). */
-                                    printf("PRADYOS_WM_MAX id=%u w=%d h=%d\n", id, mw, mh);
                                 } else {                               /* restore */
                                     nsi(SYS_SURFACE_SENDEV, (long)id, 1,
                                         ((long)mx_w[id] << 16) | (long)mx_h[id]);
                                     nsi(SYS_SURFACE_MOVE, (long)id, mx_x[id], mx_y[id]);
                                     g_max_mask &= ~(1u << id);
+                                    struct surface_info was = sf[i];    /* that output may be gone */
+                                    was.x = mx_x[id]; was.y = mx_y[id];
+                                    was.w = mx_w[id]; was.h = mx_h[id];
+                                    bring_back(&was);
                                     printf("PRADYOS_WM_UNMAX id=%u\n", id);
                                 }
                                 fflush(stdout);

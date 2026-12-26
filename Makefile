@@ -2080,7 +2080,7 @@ smoke-iso-userspace: iso
 	  printf 'rm /ISOTEST.TXT\n'; sleep 0.8; \
 	  printf 'exit\n'; sleep 0.5 ) & \
 	timeout 180 qemu-system-x86_64 -machine q35 -cdrom $(ISO_IMG) -boot d \
-	    -device virtio-gpu-pci \
+	    -device $(GUI_GPU) \
 	    -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
 	    -no-reboot -display none -monitor none \
 	    -serial stdio < "$$SHIN" > build/iso_user.log 2>/dev/null || true; \
@@ -3268,6 +3268,9 @@ smoke-aether: $(IMG) fat-image sfs-image
 	FORBIDDEN_SENTINEL='AETHER_AGENT_EXEC_FAIL' \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
+# DDR-1242 7.2: gates have pixel positions, so they ask for a screen of this size.
+GUI_GPU := virtio-gpu-pci,xres=1024,yres=768
+
 # Layer-7 slice 0 GPU gate (ADR-028): boot with a virtio-gpu-pci device; the
 # kernel brings up scanout 0 over the 2D control queue (GET_DISPLAY_INFO ->
 # CREATE_2D -> ATTACH_BACKING -> SET_SCANOUT -> TRANSFER -> FLUSH) and presents a
@@ -3568,7 +3571,7 @@ smoke-compositor: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci \
+	    -device $(GUI_GPU) \
 	    -monitor unix:/tmp/pcomp.sock,server,nowait \
 	    -serial file:build/comp.log -display none -no-reboot || true
 	@grep -q PRADYOS_COMPOSITOR_OK build/comp.log || { echo "[comp] FAIL — compositor did not render"; tail -20 build/comp.log; exit 1; }
@@ -3595,7 +3598,7 @@ smoke-poweroff: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci \
+	    -device $(GUI_GPU) \
 	    -monitor unix:/tmp/ppower.sock,server,nowait \
 	    -serial file:build/power.log -display none -no-reboot; echo $$? > build/power.qemu_rc
 	@# PRE_LAUNCH_CHECKLIST §0 #51: the sentinels above print BEFORE the
@@ -3621,7 +3624,7 @@ smoke-reboot: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci \
+	    -device $(GUI_GPU) \
 	    -monitor unix:/tmp/preboot.sock,server,nowait \
 	    -serial file:build/reboot.log -display none -no-reboot; echo $$? > build/reboot.qemu_rc
 	@# PRE_LAUNCH_CHECKLIST §0 #51: the sentinels above print BEFORE the
@@ -3647,7 +3650,7 @@ smoke-mouse: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/pmouse.sock,server,nowait \
 	    -serial file:build/mouse.log -display none -no-reboot || true
 	@grep -q "\[input\] virtio pointer up" build/mouse.log || { echo "[mouse] FAIL — pointer driver did not come up"; tail -20 build/mouse.log; exit 1; }
@@ -3698,7 +3701,7 @@ smoke-agent-click: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/paclick.sock,server,nowait \
 	    -serial file:build/aclick.log -display none -no-reboot || true
 	@grep -q "PRADYOS_AGENT_TRIGGER name=PRAX slot=1" build/aclick.log || { echo "[aclick] FAIL — card click did not trigger the agent"; tail -20 build/aclick.log; exit 1; }
@@ -3725,7 +3728,7 @@ smoke-drag: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/pdrag.sock,server,nowait \
 	    -serial file:build/drag.log -display none -no-reboot || true
 	@grep -q PRADYOS_DRAG_START build/drag.log || { echo "[drag] FAIL — drag did not start on the title bar"; tail -20 build/drag.log; exit 1; }
@@ -3755,7 +3758,7 @@ smoke-wmorder: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -serial file:build/wmorder.log -display none -no-reboot || true
 	@grep -aq "PRADYOS_ZORDER 0 1 2" build/wmorder.log || { \
 	    echo "[wmorder] FAIL — the compositor never observed three surfaces."; \
@@ -4160,6 +4163,14 @@ smoke-monitors: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_MON_H1 r=0 0,0,1024,768 0,0,0,0 .\nPRADYOS_MON_H2 up=1 was=1024 r=0 0,0,1280,800 0,0,0,0 .\nPRADYOS_MON_H3 r=0 w=2080 h=800 0,0,1280,800 1280,0,800,600 .\nPRADYOS_MON_H4 r=0 .\nPRADYOS_MON_H5 code=7 .\nPRADYOS_MON_H6 x=1586 y=599 .\nPRADYOS_MON_H7 r=0 0,0,1280,800 0,0,0,0 .\nPRADYOS_MON_H8 out=-22 again=0 frames=0 plain=1 .\nPRADYOS_MON_H9 ok=4 switched=4 w=1024 .\nPRADYOS_MON_H10 r=0 kept=0 .\nPRADYOS_MON_DONE .')" \
 	    python3 tools/ci/dispcheck.py $(IMG) monitors
 
+# DDR-1242 P4: the desktop follows the outputs. The compositor and its two windows,
+# driven by the checker; it clicks the dock's tile when all is right.
+smoke-desktop: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=240 QEMU_SMP=4 QEMU_GPU=1 QEMU_GPU_SIZE=xres=1280,yres=800 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_COMPOSITOR_OK 1280x800\nPRADYOS_DESK w=1280 h=800 out=0,0,1280,800 0,0,0,0\nPRADYOS_DESK w=2280 h=900 out=0,0,1280,800 1280,0,1000,900\nPRADYOS_DESK w=800 h=600 out=0,0,800,600 0,0,0,0\nPRADYOS_WM_UNMIN id=0')" \
+	    python3 tools/ci/dispcheck.py $(IMG) desktop
+
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
 # here. Discriminating on SURVIVAL, not on exit status: the kernel sets
 # exit_status = -1 for every default-terminate signal and records no signal
@@ -4467,7 +4478,7 @@ smoke-ctrlaltt: $(IMG) fat-image sfs-image
 	@rm -f build/ctrlaltt.log /tmp/pcat.sock
 	@bash tools/qemu_runner/input_inject.sh build/ctrlaltt.log /tmp/pcat.sock \
 	    PRADYOS_AMBIANCE_OK "ctrl-alt-t alt-t u n a m e ret" &
-	@timeout 180 qemu-system-x86_64 -machine q35 $(TESTDISKS) -device virtio-gpu-pci \
+	@timeout 180 qemu-system-x86_64 -machine q35 $(TESTDISKS) -device $(GUI_GPU) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -4497,7 +4508,7 @@ smoke-superkey: $(IMG) fat-image sfs-image
 	@rm -f build/superkey.log /tmp/psuper.sock
 	@bash tools/qemu_runner/input_inject.sh build/superkey.log /tmp/psuper.sock \
 	    PRADYOS_AMBIANCE_OK "m meta_l-m ret meta_l-m esc meta_l-m ret ctrl-c" &
-	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) -device virtio-gpu-pci \
+	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) -device $(GUI_GPU) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
@@ -5261,7 +5272,7 @@ smoke-wmclose: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/pwmclose.sock,server,nowait \
 	    -serial file:build/wmclose.log -display none -no-reboot || true
 	@grep -q PRADYOS_TITLE_OK build/wmclose.log || { echo "[wmclose] FAIL — titles not set"; tail -20 build/wmclose.log; exit 1; }
@@ -5282,7 +5293,7 @@ smoke-wmmin: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/pwmmin.sock,server,nowait \
 	    -monitor unix:/tmp/pwmminh.sock,server,nowait \
 	    -serial file:build/wmmin.log -display none -no-reboot || true
@@ -5319,7 +5330,7 @@ smoke-perrestore: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/pperr.sock,server,nowait \
 	    -serial file:build/perrestore.log -display none -no-reboot || true
 	@grep -q "PRADYOS_WM_MIN id=1" build/perrestore.log || { echo "[perrestore] FAIL — BETA never minimized"; tail -20 build/perrestore.log; exit 1; }
@@ -5350,7 +5361,7 @@ smoke-wmmax: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/pwmmax.sock,server,nowait \
 	    -serial file:build/wmmax.log -display none -no-reboot || true
 	@grep -q "PRADYOS_WM_MAX id=1 w=" build/wmmax.log || { echo "[wmmax] FAIL — max box click did not maximize"; tail -20 build/wmmax.log; exit 1; }
@@ -5375,7 +5386,7 @@ smoke-evresize: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/pevrs.sock,server,nowait \
 	    -serial file:build/evresize.log -display none -no-reboot || true
 	@# DDR-937: dump the press-dispatch lines on failure. Every press branch
@@ -5503,7 +5514,7 @@ smoke-resizeall: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/prsall.sock,server,nowait \
 	    -serial file:build/resizeall.log -display none -no-reboot || true
 	@grep -q "PRADYOS_WM_GEOM id=1 .*rzw=" build/resizeall.log || { echo "[resizeall] FAIL — compositor never published the DDR-997 handles"; grep -aE 'PRADYOS_WM_GEOM|PRADYOS_COMPOSITOR_OK' build/resizeall.log | tail -5; exit 1; }
@@ -5536,7 +5547,7 @@ smoke-surfclose: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/psfcl.sock,server,nowait \
 	    -serial file:build/surfclose.log -display none -no-reboot || true
 	@python3 tools/qemu_runner/surfclose_check.py build/surfclose.log || { echo "--- close/geom lines ---"; grep -aE "PRADYOS_WM_GEOM|PRADYOS_WM_CLOSE|PRADYOS_SURF_SAVED|PRADYOS_MOUSE_OK|PRADYOS_SURFACE_GONE" build/surfclose.log || echo "(none)"; exit 1; }
@@ -5580,7 +5591,7 @@ smoke-ghostclick: $(IMG) fat-image sfs-image
 	@rm -f build/ghostclick.log build/ghostclick.inject.log build/ghostclick.close.log /tmp/pghost.sock
 	@# TWO injectors, sequential, and the first is not optional. The first draft of this gate had only the ghost injector and could never have worked: in this scenario ALPHA becomes a ghost BECAUSE an injector clicks its close box, so with only the waiting injector nothing ever closed ALPHA and the sentinel could not fire. The thing that creates the ghost is the click the gate is about to refuse to make.
 	@( GEOM_TITLE=ALPHA GEOM_FIELD=close bash tools/qemu_runner/mouse_inject.sh build/ghostclick.log /tmp/pghost.sock PRADYOS_AMBIANCE_OK "PRADYOS_WM_CLOSE id=0 owner=1" > build/ghostclick.close.log 2>&1; GEOM_TITLE=ALPHA GEOM_FIELD=close INJECT_TIMEOUT_S=25 READY_TIMEOUT_S=60 bash tools/qemu_runner/mouse_inject.sh build/ghostclick.log /tmp/pghost.sock "PRADYOS_WM_GONE id=0 title=ALPHA" > build/ghostclick.inject.log 2>&1 ) &
-	@timeout 180 qemu-system-x86_64 -machine q35 $(TESTDISKS) 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 	    -device virtio-gpu-pci -device virtio-tablet-pci 	    -qmp unix:/tmp/pghost.sock,server,nowait 	    -serial file:build/ghostclick.log -display none -no-reboot || true
+	@timeout 180 qemu-system-x86_64 -machine q35 $(TESTDISKS) 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 	    -device $(GUI_GPU) -device virtio-tablet-pci 	    -qmp unix:/tmp/pghost.sock,server,nowait 	    -serial file:build/ghostclick.log -display none -no-reboot || true
 	@wait
 	@grep -aq "PRADYOS_WM_GONE .*title=ALPHA" build/ghostclick.log || { 	    echo "[ghostclick] FAIL — the scenario never happened: no WM_GONE for ALPHA"; 	    grep -a "PRADYOS_WM_GONE" build/ghostclick.log || echo "(no WM_GONE lines at all)"; exit 1; }
 	@grep -aq "target gone title=ALPHA" build/ghostclick.inject.log || { 	    echo "[ghostclick] FAIL — injector did NOT refuse a ghost target (DDR-1036 parser half)"; 	    echo "--- injector output ---"; cat build/ghostclick.inject.log; exit 1; }
@@ -6358,7 +6369,7 @@ smoke-focus: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci \
+	    -device $(GUI_GPU) \
 	    -monitor unix:/tmp/pfocus.sock,server,nowait \
 	    -serial file:build/focus.log -display none -no-reboot || true
 	@grep -q PRADYOS_ZORDER build/focus.log || { echo "[focus] FAIL — no z-order composite"; tail -20 build/focus.log; exit 1; }
@@ -6389,7 +6400,7 @@ smoke-motion: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci \
+	    -device $(GUI_GPU) \
 	    -monitor unix:/tmp/pmotion.sock,server,nowait \
 	    -serial file:build/motion.log -display none -no-reboot || true
 	@grep -q PRADYOS_SPRING_OK build/motion.log || { echo "[motion] FAIL — no spring pulse"; tail -20 build/motion.log; exit 1; }
@@ -6409,7 +6420,7 @@ smoke-cadence: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci \
+	    -device $(GUI_GPU) \
 	    -monitor unix:/tmp/pcadence.sock,server,nowait \
 	    -serial file:build/cadence.log -display none -no-reboot || true
 	@grep -q PRADYOS_CADENCE_TEST build/cadence.log || { echo "[cadence] FAIL — test knob not armed"; tail -20 build/cadence.log; exit 1; }
@@ -6428,7 +6439,7 @@ smoke-scroll: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci -device virtio-tablet-pci \
+	    -device $(GUI_GPU) -device virtio-tablet-pci \
 	    -qmp unix:/tmp/pscroll.sock,server,nowait \
 	    -serial file:build/scroll.log -display none -no-reboot || true
 	@grep -q "PRADYOS_SCROLL d=" build/scroll.log || { echo "[scroll] FAIL — compositor saw no wheel"; tail -20 build/scroll.log; exit 1; }
@@ -6501,7 +6512,7 @@ smoke-alttab: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci \
+	    -device $(GUI_GPU) \
 	    -monitor unix:/tmp/palttab.sock,server,nowait \
 	    -serial file:build/alttab.log -display none -no-reboot || true
 	@n=$$(grep -ac PRADYOS_WM_CYCLE build/alttab.log || true); \
@@ -6515,7 +6526,7 @@ smoke-alttab: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
-	    -device virtio-gpu-pci \
+	    -device $(GUI_GPU) \
 	    -monitor unix:/tmp/palttab2.sock,server,nowait \
 	    -serial file:build/alttab-plain.log -display none -no-reboot || true
 	@# Arm B: DDR-720 swallowed every Tab unconditionally, so no application on

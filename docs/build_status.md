@@ -10440,3 +10440,12 @@ QEMU (TCG) only, not verified on real hardware.
 - **Mutants:** MN1 to MN10: not run yet.
 - **Size:** default `kernel.bin` 1686776 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. The desktop does not use it yet (P4).
+
+## 2026-12-26 — DDR-1242 P4: the desktop follows the outputs
+
+- **What:** the compositor looks four times a second whether the outputs changed, switches, and draws at the new size. The bar, the agent panel and the dock are on the first output, the wallpaper is on all, windows may be on any. A window whose title bar went dark is moved back; a maximized one is fitted again. Until now the desktop was 1024 by 768 on every screen.
+- **Also fixed:** a new window that got the number of a closed one could start as maximized or minimized.
+- **Gates:** the GUI gates ask QEMU for a screen of 1024 by 768, the size they had. New: `smoke-desktop` (K1 to K6, shard 3).
+- **Limits:** a window has at most 1024 by 1024 pixels, so a maximized one does not fill a wider output. Not gated: a switch that fails, Manual's bars on two outputs, a window across two outputs.
+- **Mutants:** DM1 to DM8: not run yet.
+- QEMU (TCG) only, not verified on real hardware.

@@ -247,12 +247,14 @@ The real compositor and the two windows of `surfacetest`, with a GPU of two outp
 
 | Arm | What | Right |
 |---|---|---|
-| K1 | the start | desktop 1280 by 800; the bar over the full width, the squares 32 pixels from the right end |
+| K1 | the start | the first frame and the desktop are 1280 by 800; a bar over the full width, the squares 32 pixels from the right end |
 | K2 | the second output comes, 1000 by 900 | desktop 2280 by 900; the squares stay on the first output, none on the second; the second has the wallpaper on every line and no bar |
 | K3 | a window is minimized | its tile is at the bottom of the first output, not of the desktop |
 | K4 | the other window is dragged to the second output and maximized | asked for 984 wide; its left end is at the second output's |
 | K5 | the second output goes | desktop 1280 by 800; the window is on the first output, with the size of its work area |
 | K6 | the first output becomes 800 by 600 | the squares at its right end; the window fits again |
+
+The backdrop's glow tints the bar, so the test is that every pixel of it is bright.
 
 ### 7.4 Mutants
 

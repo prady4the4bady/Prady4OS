@@ -231,7 +231,8 @@ fi
 # other gate boots without a display device.
 GPUDEV=()
 if [ -n "${QEMU_GPU:-}" ]; then
-    GPUDEV=(-device "virtio-gpu-pci,id=gpu0${QEMU_GATE_VNC2:+,max_outputs=2,xres=1024,yres=768}")
+    # The screen's size is fixed: gates have pixel positions (DDR-1242 7.2).
+    GPUDEV=(-device "virtio-gpu-pci,id=gpu0,${QEMU_GPU_SIZE:-xres=1024,yres=768}${QEMU_GATE_VNC2:+,max_outputs=2}")
 fi
 
 # Optional SMP (ADR-029) — the smoke-smp gate boots multiple vCPUs; every other

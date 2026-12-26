@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """DDR-1242: run one boot of user/displaytest.c and compare what the emulated
-display shows with what the program drew. Usage: dispcheck.py <image> [pointer|monitors]
+display shows with what the program drew. Usage: dispcheck.py <image> [pointer|monitors|desktop]
 
 The program prints "PRADYOS_DSP_SHOT n=<n> ." and waits. This looks, compares
 exactly, and answers with a click. The boot itself is judged by boot_test.sh from
 EXTRA_SENTINEL. With "pointer" the shots 10 to 18 are for the device's pointer:
 its image comes from QEMU's VNC server, its places from QEMU's trace. With
 "monitors" the shots 20 to 30 are for the outputs: two VNC servers, one for each,
-are asked for another size, as a user does who resizes a window."""
+are asked for another size, as a user does who resizes a window. With "desktop"
+the compositor runs, and this drives it by its own lines on the serial port."""
 import json
 import os
 import re
@@ -297,25 +298,208 @@ class Monitors:
         return err
 
 
+class Desktop:
+    """The arms K1 to K6 of DDR-1242 section 7."""
+    LAMPS = {(0x40, 0xE0, 0x40), (0xE0, 0xC0, 0x40), (0x30, 0x80, 0x30), (0x50, 0x50, 0x50)}
+
+    def __init__(self, qmp, vnc, log, boot):
+        self.qmp, self.vnc, self.log, self.boot, self.keep = qmp, vnc, log, boot, []
+        self.size = (0, 0)
+
+    def text(self):
+        with open(self.log, "rb") as f:
+            return f.read().decode(errors="replace")
+
+    def wait(self, pattern, since=0, tries=1, act=lambda: None):
+        """The first match after position `since`; `act` before each try of 20 s."""
+        for _ in range(tries):
+            act()
+            end = time.time() + (60 if tries == 1 else 20)
+            while time.time() < end:
+                over = self.boot.poll() is not None
+                m = re.compile(pattern).search(self.text(), since)
+                if m:
+                    return m
+                if over:
+                    break
+                time.sleep(0.1)
+        raise RuntimeError("no line %s" % pattern)
+
+    def spot(self, title, field):
+        """Where the newest line of this window says that its part is, for the tablet."""
+        at = re.findall(r"PRADYOS_WM_GEOM id=\d+ title=%s .*?\b%s=(\d+),(\d+)" % (title, field), self.text())
+        return tuple(map(int, at[-1]))
+
+    def mouse(self, at, down=None):
+        self.qmp.cmd("input-send-event", events=[
+            {"type": "abs", "data": {"axis": "x", "value": at[0]}},
+            {"type": "abs", "data": {"axis": "y", "value": at[1]}}])
+        time.sleep(0.2)
+        if down is not None:
+            self.qmp.cmd("input-send-event", events=[
+                {"type": "btn", "data": {"button": "left", "down": down}}])
+            time.sleep(0.2)
+
+    def press(self, title, field):
+        at = self.spot(title, field)
+        self.mouse(at, True)
+        self.mouse(at, False)
+
+    def desk(self, since, *out):
+        """The line for these outputs, then the picture of each that is lit."""
+        w, h = max(o[0] + o[2] for o in out), max(o[3] for o in out)
+        rest = [(0, 0, 0, 0)] * (2 - len(out))
+        self.wait("PRADYOS_DESK w=%d h=%d out=%s\\s" % (w, h, " ".join(
+            "%d,%d,%d,%d" % o for o in list(out) + rest)), since)
+        self.size = (w, h)
+        self.until(lambda: self.first(out[0][2:]))
+        if len(out) > 1:
+            self.until(lambda: self.second(out[1][2:]))
+
+    @staticmethod
+    def until(look):
+        for _ in range(100):                    # a frame may still be on its way
+            err = look()
+            if not err:
+                return
+            time.sleep(0.2)
+        raise RuntimeError(err)
+
+    def look(self, k, size):
+        path = "build/gatelogs/desktop-%d.ppm" % k
+        self.qmp.cmd("screendump", filename=os.path.abspath(path), device="gpu0", head=k)
+        got, pic = ppm(path)
+        if got != size:
+            raise RuntimeError("output %d is %s, not %s" % (k, got, size))
+        return pic
+
+    def lamps(self, pic, w):
+        """Of how many agents is the square where it belongs?"""
+        n = 0
+        for i in range(8):
+            seen = {bytes(pic[((82 + 44 * i + y) * w + w - 32 + x) * 3:][:3])
+                    for y in range(12) for x in range(12)}
+            n += len(seen) == 1 and tuple(seen.pop()) in self.LAMPS
+        return n
+
+    @staticmethod
+    def bright(pic, n):
+        """Of the first n pixels, how many are as bright as the bar?"""
+        return sum(max(pic[k:k + 3]) >= 0x60 for k in range(0, 3 * n, 3))
+
+    def first(self, size):
+        w, h = size
+        pic = self.look(0, size)
+        dull = 6 * w - self.bright(pic, 6 * w)
+        if dull:                                # the backdrop's glow tints it, so not one color
+            return "%d pixels of the bar are dark" % dull
+        if self.lamps(pic, w) != 8:
+            return "%d of 8 squares are at the right end" % self.lamps(pic, w)
+
+    def second(self, size):
+        w, h = size
+        pic = self.look(1, size)
+        if self.bright(pic, 6 * w) > 6 * w // 10:       # stars are
+            return "the second output has a bar"
+        dark = [y for y in range(h) if not any(pic[(y * w + x) * 3 + 2] for x in range(0, w, 7))]
+        if dark:
+            return "%d lines of the second output are black" % len(dark)
+        if self.lamps(pic, w):
+            return "the second output has %d squares" % self.lamps(pic, w)
+
+    def fits(self, since, w, h):
+        self.wait("PRADYOS_WM_MAX id=1 w=%d h=%d\\s" % (w, h), since)
+        self.wait("PRADYOS_EV_RESIZE_OK w=%d h=%d\\s" % (w, h), since)
+
+    def run(self):
+        big, two = (0, 0, 1280, 800), (1280, 0, 1000, 900)
+        self.wait("PRADYOS_COMPOSITOR_OK 1280x800")         # the first frame already
+        self.desk(0, big)                                                       # K1
+        print("[display] K1 ok", flush=True)
+        self.wait("PRADYOS_INPUT_READY")
+        self.wait("PRADYOS_WM_GONE id=2 title=GAMMA")
+        at = len(self.text())
+        self.keep.append(asks_size(self.vnc[1], *two[2:]))
+        self.desk(at, big, two)                                                 # K2
+        print("[display] K2 ok", flush=True)
+
+        at = len(self.text())
+        self.wait("PRADYOS_WM_MIN id=0", at, 3, lambda: self.press("ALPHA", "min"))
+        tile = self.wait(r"PRADYOS_WM_DOCK n=1 id=0 title=ALPHA tile=(\d+),(\d+)", at)
+        tile = tuple(map(int, tile.groups()))
+        want = (56 * 32767 // (self.size[0] - 1), 780 * 32767 // (self.size[1] - 1))
+        if tile != want:
+            raise RuntimeError("the tile is at %s, not %s" % (tile, want))      # K3
+        print("[display] K3 ok", flush=True)
+
+        def drag():
+            self.mouse(self.spot("BETA", "dg"), True)
+            for x in (1000, 1400, 1600):
+                self.mouse((x * 32767 // (self.size[0] - 1), 14000))
+                time.sleep(0.5)
+            self.mouse((1600 * 32767 // (self.size[0] - 1), 14000), False)
+        at = len(self.text())
+        self.wait(r"PRADYOS_DRAG id=1 x=1[56]\d\d ", at, 3, drag)
+        time.sleep(1)
+        at = len(self.text())
+        self.wait("PRADYOS_WM_MAX id=1 ", at, 3, lambda: self.press("BETA", "mx"))
+        self.fits(at, 984, 866)
+        self.left_end(at, 1288)                                                 # K4
+        print("[display] K4 ok", flush=True)
+
+        at = len(self.text())
+        self.keep.append(asks_size(self.vnc[1], 0, 0))
+        self.desk(at, big)
+        self.fits(at, 1024, 760)
+        self.left_end(at, 8)                                                    # K5
+        print("[display] K5 ok", flush=True)
+
+        at = len(self.text())
+        self.keep.append(asks_size(self.vnc[0], 800, 600))
+        self.desk(at, (0, 0, 800, 600))
+        self.fits(at, 574, 560)
+        self.left_end(at, 8)                                                    # K6
+        print("[display] K6 ok", flush=True)
+        at = len(self.text())
+        tile = re.findall(r"PRADYOS_WM_DOCK n=1 id=0 title=ALPHA tile=(\d+),(\d+)\s", self.text())[-1]
+
+        def show():
+            self.mouse(tuple(map(int, tile)), True)
+            self.mouse(tuple(map(int, tile)), False)
+        try:
+            self.wait("PRADYOS_WM_UNMIN id=0", at, 3, show)
+        except OSError:
+            pass                                # boot_test.sh ends QEMU at that line
+
+    def left_end(self, since, x):
+        """The window's left handle, 7 pixels in."""
+        want = (x + 7) * 32767 // (self.size[0] - 1)
+        self.wait(r"PRADYOS_WM_GEOM id=1 title=BETA .*rzw=%d," % want, since)
+
+
 def main():
-    monitors, pointer = (sys.argv[2:] == [k] for k in ("monitors", "pointer"))
+    monitors, pointer, desktop = (sys.argv[2:] == [k] for k in ("monitors", "pointer", "desktop"))
     tmp = tempfile.mkdtemp()                    # a socket path has at most 107 bytes
     sock, shot = os.path.join(tmp, "qmp"), "build/gatelogs/display.ppm"
     vnc, trace = os.path.join(tmp, "vnc"), "build/gatelogs/pointer-trace.log"
     log = "build/gatelogs/smoke-%s-serial.log" % (sys.argv[2] if sys.argv[2:] else "display")
-    shots = list(range(10, 19)) if pointer else sorted(Monitors.SHOTS if monitors else NEW)
+    shots = list(range(10, 19)) if pointer else sorted(Monitors.SHOTS if monitors else [] if desktop else NEW)
     open(log, "w").close()
     env = dict(os.environ, QEMU_GATE_QMP=sock, SERIAL_LOG=log, KEEP_SERIAL="1")
-    if pointer or monitors:
+    if pointer or monitors or desktop:
         open(trace, "w").close()
         env.update(QEMU_GATE_VNC=vnc, QEMU_GATE_TRACE=trace)
-    if monitors:
+    if monitors or desktop:
         env.update(QEMU_GATE_VNC2=vnc + "2")
     boot = subprocess.Popen(["bash", "tools/qemu_runner/boot_test.sh", sys.argv[1]], env=env)
     want = bytearray(W * H * 3)
     paint(want, 0, 0, W, H, 1)
     qmp, hand, seen, fail = None, None, [], 0
     try:
+        if desktop:
+            while boot.poll() is None and not (os.path.exists(sock) and os.path.exists(vnc + "2")):
+                time.sleep(0.2)
+            Desktop(Qmp(sock), [vnc, vnc + "2"], log, boot).run()
         while boot.poll() is None:
             time.sleep(0.05)
             with open(log, "rb") as f:
