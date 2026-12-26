@@ -203,7 +203,7 @@ int auditlog_init(cap_t cap, int mnt, int periodic) {
     kputs("[auditlog] on /persist/AUDIT.LOG header=");
     kputdec((g_alog_f.size / REC) - 1);
     kputs(periodic ? " periodic=1\r\n" : " periodic=0\r\n");
-    if (periodic) {                                     /* L6: never */
+    if (0) { /* MUTANT L6: no periodic thread */
         struct tcb *t = sched_create(auditlog_thread, 0, "auditlog");
         if (!t)
             kputs("[auditlog] no periodic thread\r\n");
