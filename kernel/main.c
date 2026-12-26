@@ -2455,7 +2455,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * desktop-first order is also the natural one. */
                 if (!probe_enabled("display") && !probe_enabled("pointer") &&
                     !probe_enabled("monitors") && !probe_enabled("suspend") &&
-                    !probe_enabled("sususb"))   /* they draw or read keys alone */
+                    !probe_enabled("sususb") && !probe_enabled("touch"))   /* they draw or read keys alone */
                     user_boot_from_sfs(cap, smnt, "COMPOSIT.ELF",
                                        compositor_elf, compositor_elf_end,
                                        1 /* CAP_SOVEREIGN before first run */);
@@ -3861,6 +3861,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] display probe FAILED to load\r\n");
                     else
                         sched_unblock(dt);
+                }
+                /* DDR-1245: C4.5, gate smoke-touch. */
+                if (probe_enabled("touch")) {
+                    struct tcb *tt = probe_spawn("touchtest", "TOUCHTST");
+                    if (!tt) {
+                        kputs("[user] touch probe FAILED to load\r\n");
+                    } else {
+                        tt->is_sovereign = 1;             /* only to suspend */
+                        sched_unblock(tt);
+                    }
                 }
                 /* DDR-1244: C4.5, gate smoke-battery. */
                 if (probe_enabled("battery") || probe_enabled("batsleep")) {

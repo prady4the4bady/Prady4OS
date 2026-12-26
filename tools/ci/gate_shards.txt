@@ -286,3 +286,4 @@
 5	smoke-monitors	90	strict
 3	smoke-desktop	120	fast
 8	smoke-battery	150	strict
+2	smoke-touch	90	strict

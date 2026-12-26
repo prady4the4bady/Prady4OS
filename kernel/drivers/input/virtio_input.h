@@ -1,5 +1,5 @@
-/* kernel/drivers/input/virtio_input.h — virtio-input pointer (DDR-705).
- * Absolute pointer (virtio-tablet) or mouse: IRQ-driven eventq -> pointer.c.
+/* kernel/drivers/input/virtio_input.h — virtio-input (DDR-705, DDR-1245).
+ * Tablets and mice -> pointer.c, touch screens -> touch.c, by interrupt.
  * Dispatched from kmain's PCIe scan for vendor 0x1AF4 class 0x09. */
 #pragma once
 #include <stdint.h>

@@ -91,7 +91,7 @@ static long sys_mouse_poll(long a1, long a2, long a3, long a4, long a5, long a6)
      * polls inside a window, against ~1,000 polls a second. The latch is
      * read-and-clear, so the edge is reported to exactly one poll and the next
      * one sees the live state again: a down followed by an up, i.e. one click. */
-    btn |= pointer_take_presses();
+    btn |= pointer_take_presses(&x, &y);  /* DDR-1245: with the press's own place */
     ms.x = x; ms.y = y; ms.buttons = btn;
     if (btn)
         __atomic_add_fetch(&g_mouse_poll_btn, 1, __ATOMIC_RELAXED);

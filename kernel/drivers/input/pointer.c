@@ -9,14 +9,17 @@
 extern uint32_t sys_mouse_poll_count(void);        /* kernel/syscall/sys_input.c */
 
 static volatile int g_there;
+static volatile int g_seen;              /* the picture follows the pointer */
 /* Across and down: 0 to 2^31 - 1 for the whole screen. It starts in the middle. */
 static volatile uint32_t g_at[2] = { 1u << 30, 1u << 30 };
 static volatile int      g_wheel;
 static uint32_t          g_holders[3];   /* devices that hold left, right, middle (M3) */
 static volatile uint32_t g_buttons;
 /* DDR-1026: SYS_MOUSE_POLL reads the state now, it is no queue. A press that is
- * over before the next poll is kept here, so that one poll still sees it. */
-static volatile uint32_t g_presses;
+ * over before the next poll is kept here, so that one poll still sees it.
+ * DDR-1245: with the place of the first: bits 0 to 2 buttons, then 29 bits of
+ * each of g_at. One word, since the poll runs on any CPU. */
+static volatile uint64_t g_presses;
 
 static volatile uint32_t g_edges, g_hold_max, g_polls_max;
 static uint64_t g_down_tick;
@@ -33,39 +36,60 @@ static uint32_t pixel(uint32_t at, uint32_t size) {
     return (uint32_t)((uint64_t)at * size >> 31);
 }
 
-void pointer_moved(void) {
+static void show(void) {
     uint32_t size[2];
     screen(size);
     virtio_gpu_pointer_at(pixel(g_at[0], size[0]), pixel(g_at[1], size[1]));
 }
 
-void pointer_screen(void) {
-    if (__atomic_load_n(&g_there, __ATOMIC_ACQUIRE))
-        pointer_moved();
+void pointer_moved(void) {
+    __atomic_store_n(&g_seen, 1, __ATOMIC_RELEASE);
+    show();
 }
 
-/* The pixel it is on. Below a smaller output there is no picture. */
-static void place(uint32_t at[2], const uint32_t size[2]) {
-    at[0] = pixel(g_at[0], size[0]);
-    at[1] = pixel(g_at[1], size[1]);
+void pointer_unseen(void) {
+    __atomic_store_n(&g_seen, 0, __ATOMIC_RELEASE);
+    virtio_gpu_pointer_gone();
+}
+
+void pointer_screen(void) {
+    if (__atomic_load_n(&g_seen, __ATOMIC_ACQUIRE))
+        show();
+}
+
+/* The pixel that `where` is on. Below a smaller output there is no picture. */
+static void place(uint32_t at[2], const volatile uint32_t where[2], const uint32_t size[2]) {
+    at[0] = pixel(where[0], size[0]);
+    at[1] = pixel(where[1], size[1]);
     virtio_gpu_inside(at);
 }
 
-void pointer_start(void) {
+static uint32_t from_step(uint32_t step) {
+    return (step < POINTER_STEPS ? step : POINTER_STEPS - 1) << 16;
+}
+
+void pointer_pixel(const uint32_t step[2], int px[2]) {
+    uint32_t size[2];
+    screen(size);
+    for (int a = 0; a < 2; a++)
+        px[a] = (int)pixel(from_step(step[a]), size[a]);
+}
+
+void pointer_start(int picture) {
     __atomic_store_n(&g_there, 1, __ATOMIC_RELEASE);
-    pointer_moved();
+    if (picture)
+        pointer_moved();
 }
 
 void pointer_to(int axis, uint32_t step) {
-    if (step >= POINTER_STEPS) step = POINTER_STEPS - 1;
-    g_at[axis] = step << 16;
+    g_at[axis] = from_step(step);
 }
 
 void pointer_by(int dx, int dy) {
     const int by[2] = { dx, dy };
     uint32_t size[2], at[2];
     screen(size);
-    place(at, size);
+    place(at, g_at, size);
     for (int a = 0; a < 2; a++) {
         if (!by[a]) continue;
         int64_t p = (int64_t)at[a] + by[a];
@@ -82,7 +106,10 @@ void pointer_wheel(int steps) {
 
 static void pressed(uint32_t bit) {
     __atomic_add_fetch(&g_edges, 1, __ATOMIC_RELAXED);
-    __atomic_or_fetch(&g_presses, bit, __ATOMIC_SEQ_CST);
+    uint64_t had = __atomic_load_n(&g_presses, __ATOMIC_SEQ_CST), all;
+    do
+        all = had ? had | bit : bit | (uint64_t)(g_at[0] >> 2) << 3 | (uint64_t)(g_at[1] >> 2) << 32;
+    while (!__atomic_compare_exchange_n(&g_presses, &had, all, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
     g_down_tick = g_ticks;
     g_polls_then = sys_mouse_poll_count();
     g_buttons |= bit;
@@ -113,16 +140,26 @@ int pointer_state(int *x, int *y, uint32_t *buttons) {
     if (!__atomic_load_n(&g_there, __ATOMIC_ACQUIRE))
         return -1;
     screen(size);
-    place(at, size);
+    place(at, g_at, size);
     *x = (int)at[0];
     *y = (int)at[1];
     *buttons = g_buttons;
     return 0;
 }
 
-uint32_t pointer_take_presses(void) {
-    return __atomic_exchange_n(&g_presses, 0, __ATOMIC_SEQ_CST);
+uint32_t pointer_take_presses(int *x, int *y) {
+    uint64_t p = __atomic_exchange_n(&g_presses, 0, __ATOMIC_SEQ_CST);
+    if (!p)
+        return 0;
+    const uint32_t was[2] = { (uint32_t)(p >> 3 & 0x1FFFFFFF) << 2, (uint32_t)(p >> 32) << 2 };
+    uint32_t size[2], at[2];
+    screen(size);
+    place(at, was, size);
+    *x = (int)at[0];
+    *y = (int)at[1];
+    return (uint32_t)p & 7;
 }
+
 int pointer_take_wheel(void) {
     return __atomic_exchange_n(&g_wheel, 0, __ATOMIC_SEQ_CST);
 }

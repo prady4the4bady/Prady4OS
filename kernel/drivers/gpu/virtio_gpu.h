@@ -33,6 +33,7 @@ uint8_t *virtio_gpu_pointer_image(void);
 int virtio_gpu_pointer_show(void);
 void virtio_gpu_pointer_hide(void);
 void virtio_gpu_pointer_at(uint32_t x, uint32_t y);
+void virtio_gpu_pointer_gone(void);      /* until the next _at (DDR-1245) */
 /* Move a place below a smaller output up to its lowest line. */
 void virtio_gpu_inside(uint32_t at[2]);
 

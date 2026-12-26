@@ -767,6 +767,11 @@ if [ -n "${QEMU_QMP_DIAG:-}" ]; then
     QMP_SOCK="$(mktemp -u /tmp/pradyos_qmp.XXXXXX)"
     QMPOPT=(-qmp "unix:${QMP_SOCK},server,nowait")
 fi
+# DDR-1245: a touch screen. QEMU gives a mouse button to the device that was started
+# last and knows buttons, and this one does: so it comes before the tablet.
+if [ -n "${QEMU_TOUCH:-}" ]; then
+    QMPOPT+=(-device virtio-multitouch-pci)
+fi
 # DDR-1242: a second QMP socket for a gate's own checker, and a tablet whose
 # button that checker presses.
 if [ -n "${QEMU_GATE_QMP:-}" ]; then

@@ -222,6 +222,13 @@ void virtio_gpu_pointer_at(uint32_t x, uint32_t y) {
     spin_unlock_irqrestore(&P.lk, fl);
 }
 
+void virtio_gpu_pointer_gone(void) {
+    uint64_t fl = spin_lock_irqsave(&P.lk);
+    P.there = 0;
+    pointer_reap();
+    spin_unlock_irqrestore(&P.lk, fl);
+}
+
 void virtio_gpu_inside(uint32_t at[2]) {
     uint32_t on[2] = { at[0], at[1] };
     uint64_t fl = spin_lock_irqsave(&P.lk);

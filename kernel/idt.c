@@ -27,6 +27,7 @@
 #include "cpu_mitigations.h"  /* DDR-1044: cpu_rdmsr for the #MC bank decode */
 #include "lock_stat.h"        /* DDR-1047: contended-lock dump on [apfreeze] */
 #include "virtio_blk.h"       /* DDR-1138: compl_lock owner dump on [apfreeze] */
+#include "touch.h"             /* DDR-1245: a finger that rests */
 #include "xhci.h"              /* DDR-1167: USB HID keyboard poll */
 #include "tlb.h"               /* DDR-1177: TLB shootdown IPI */
 #include <stdint.h>
@@ -385,6 +386,7 @@ static void timer_tick(struct regs *r) {
      * and single-writer. Move either off the BSP and a lock is owed here.
      * DDR-1235 V4: does nothing when the controller has its own vector. */
     xhci_poll();
+    touch_tick();                 /* DDR-1245: a finger that rests */
     audio_tick();                 /* DDR-1241 5.3: returns at once when nothing plays */
     if ((now % 10u) == 0)         /* NET-B: drive lwIP timers ~every 100 ms */
         net_poll_tick();

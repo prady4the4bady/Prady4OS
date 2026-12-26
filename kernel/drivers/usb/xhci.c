@@ -930,7 +930,7 @@ static int start(struct usbdev *d) {
     }
     for (uint32_t i = 0; i < d->n_hid; i++) {
         struct hid *h = &d->hid[i];
-        if (h->mouse) pointer_start();
+        if (h->mouse) pointer_start(1);
         uint64_t f = spin_lock_irqsave(&g_lock);
         ask(d, h);
         spin_unlock_irqrestore(&g_lock, f);

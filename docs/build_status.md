@@ -10478,3 +10478,20 @@ QEMU (TCG) only, not verified on real hardware.
 - **Mutants:** PU1 to PU8: not run yet.
 - **Size:** default `kernel.bin` 1715544 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. A real stick that loses its power in the sleep may say "medium may have changed" and must then be plugged in again.
+
+## 2026-12-26 — DDR-1245 P1: touch screens
+
+- **New** (`kernel/drivers/input/touch.c`): a tap is a left click, a resting
+  finger a right click, a moving one a drag, two fingers turn the wheel. A finger
+  that comes down is not a click yet, so scrolling never clicks.
+- `virtio_input.c` drives up to four devices, one of them a touch screen. Before,
+  a second device was ignored.
+- `SYS_MOUSE_POLL` reports a press with the place where it happened, not where the
+  pointer is when the program looks.
+- A mouse button that is held when the machine goes to sleep is released.
+  Before, it stayed pressed.
+- New gate `smoke-touch` (shard 2, arms T1 to T9), probe `touchtest` (pack: 83).
+  Mutants TC1 to TC10: not run yet.
+- `kernel.bin` is 1,765,032 B; no warnings. No real touch screen was tried: most
+  need I2C or USB drivers that do not exist here. QEMU (TCG) only, not verified
+  on real hardware.
