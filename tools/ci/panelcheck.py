@@ -15,8 +15,6 @@ import time
 from dispcheck import Qmp, ppm
 from screenkeyscheck import Panel
 
-LOG = "build/gatelogs/smoke-agentpanel-serial.log"
-SHOT = "build/gatelogs/agentpanel.ppm"
 ROOT = "build/panelroot.img"
 W, H = 1280, 800
 LOAD, OTHER, N, TALL = 1, 5, 24, 14
@@ -55,8 +53,10 @@ def runs(row, ok):
 
 
 class Graphs(Panel):
+    name = "agentpanel"
+
     def say(self, arm):
-        print("[agentpanel] %s ok" % arm, flush=True)
+        print("[%s] %s ok" % (self.name, arm), flush=True)
 
     def once(self, arm):
         if arm not in self.said:
@@ -64,8 +64,9 @@ class Graphs(Panel):
             self.say(arm)
 
     def shot(self):
-        self.qmp.cmd("screendump", filename=os.path.abspath(SHOT), device="gpu0", head=0)
-        size, pic = ppm(SHOT)
+        path = "build/gatelogs/%s.ppm" % self.name
+        self.qmp.cmd("screendump", filename=os.path.abspath(path), device="gpu0", head=0)
+        size, pic = ppm(path)
         if size != (W, H):
             raise RuntimeError("the picture is %s" % (size,))
         return bytes(pic)
@@ -165,30 +166,34 @@ class Graphs(Panel):
         self.wait(r"PRADYOS_DRAG id=1 x=11[45]\d ", at)
         self.until(self.covered)
         self.say("G8")
+        self.end()
+
+    def end(self):
         self.press_all("meta_l", "q")
         self.press_all("ret")
 
 
-def main():
-    cfg = "build/gatelogs/agentpanel.cfg"
+def main(kind, config):
+    """Boot the image with this configuration, and let `kind` look at it."""
+    cfg, log = "build/gatelogs/%s.cfg" % kind.name, "build/gatelogs/smoke-%s-serial.log" % kind.name
     with open(cfg, "w") as f:
-        f.write("mode=sovereign\ntask=load\nslot=%d\n" % LOAD)
+        f.write(config)
     subprocess.run(["build/mkfs.sfs", ROOT, "--blocks", "4096", "--file", "/etc/aether/config=" + cfg], check=True)
-    open(LOG, "w").close()
+    open(log, "w").close()
     check, fail = None, 1
     with tempfile.TemporaryDirectory() as tmp:  # a socket path has at most 107 bytes
         sock = os.path.join(tmp, "qmp")
-        env = dict(os.environ, QEMU_GATE_QMP=sock, SERIAL_LOG=LOG, KEEP_SERIAL="1", QEMU_SFSROOT="1",
+        env = dict(os.environ, QEMU_GATE_QMP=sock, SERIAL_LOG=log, KEEP_SERIAL="1", QEMU_SFSROOT="1",
                    QEMU_SFSROOT_IMG=ROOT, QEMU_RTC="2026-01-01T00:30:00")
         boot = subprocess.Popen(["bash", "tools/qemu_runner/boot_test.sh", sys.argv[1]], env=env)
         try:
             while boot.poll() is None and not os.path.exists(sock):
                 time.sleep(0.2)
-            check = Graphs(Qmp(sock), [], LOG, boot)
+            check = kind(Qmp(sock), [], log, boot)
             check.run()
             fail = 0
         except (OSError, RuntimeError, ValueError, IndexError) as e:
-            print("[agentpanel] FAIL - %s" % e, flush=True)
+            print("[%s] FAIL - %s" % (kind.name, e), flush=True)
             try:
                 check.qmp.cmd("quit")           # do not wait for the timeout
             except (AttributeError, OSError, ValueError):
@@ -196,8 +201,8 @@ def main():
         rc = boot.wait()
     if rc or fail:
         sys.exit(rc or 1)
-    print("[agentpanel] PASS")
+    print("[%s] PASS" % kind.name)
 
 
 if __name__ == "__main__":
-    main()
+    main(Graphs, "mode=sovereign\ntask=load\nslot=%d\n" % LOAD)

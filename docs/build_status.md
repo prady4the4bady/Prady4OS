@@ -10641,3 +10641,13 @@ QEMU (TCG) only, not verified on real hardware.
 - The compositor is compiled with `-Os`. Every existing test of the desktop runs with
   that from here on. `kernel.bin` is 1,846,952 B, 8,192 B less than before; no warnings.
 - Mutants AP1 to AP9: not run yet. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1251 P2 (C6.1): the taskbar
+
+- Manual's bar shows the windows that are open, and not four grey boxes. A click shows,
+  raises or hides one.
+- In both modes the tile under the pointer grows to 150 % and those beside it to 125 %, in
+  160 ms by the clock. The places that take a click do not move.
+- New gate `smoke-taskbar` (T1 to T7), green locally on the first run.
+- `kernel.bin` stays at 1,846,952 B; no warnings. Mutants TB1 to TB9: not run yet.
+  QEMU (TCG) only, not verified on real hardware.

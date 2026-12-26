@@ -748,21 +748,13 @@ static void render_manual(void) {
     draw_str("File  Edit  View  Window  Help", X + 8, 4, 1, 220, 220, 226);
     render_battery(0);
 
-    /* Bottom taskbar with a start button, then one button per window slot. */
+    /* Bottom taskbar with a start button. The windows' tiles: draw_dock(). */
     unsigned ty = (H > MANUAL_TASKBAR_H) ? H - MANUAL_TASKBAR_H : 0;
     fill_rect(X, ty, W, MANUAL_TASKBAR_H, 32, 32, 36);
     fill_rect(X, ty, W, 1, g_ac[2], g_ac[1], g_ac[0]);      /* 1px accent edge */
 
     fill_rect(X + 6, ty + 5, 72, MANUAL_TASKBAR_H - 10, g_ac[2], g_ac[1], g_ac[0]);
     draw_str("START", X + 16, ty + 9, 1, 20, 20, 24);
-
-    for (int i = 0; i < 4; i++) {
-        int bx = 88 + i * 104;
-        if ((unsigned)(bx + 96) >= W)
-            break;
-        fill_rect(X + (unsigned)bx, ty + 5, 96, MANUAL_TASKBAR_H - 10, 58, 58, 64);
-        draw_str("Window", X + (unsigned)bx + 8, ty + 9, 1, 210, 210, 216);
-    }
 
     draw_str("CONSORT", X + 24, MANUAL_MENUBAR_H + 10, 2,
              g_ac[2], g_ac[1], g_ac[0]);
@@ -1099,62 +1091,86 @@ static int follow_outputs(void) {
  *    a maximized window would resize itself whenever an unrelated window was
  *    minimized.
  *
- *  - SOVEREIGN ONLY. Manual already draws window buttons in its own taskbar
- *    (render_manual), so a second strip above the first would be two docks.
- *    Wiring those existing buttons to this same restore path is the Manual
- *    answer and is a separate change -- recorded as not done, not skipped. */
-#define DOCK_TILE_W  96
-#define DOCK_TILE_H  24
-#define DOCK_GAP     4
-#define DOCK_MARGIN  8
+ *  - DDR-1251: in Manual the tiles are the taskbar's, one for every window. */
+#define TILE_W   96
+#define TILE_GAP 4
+static unsigned short g_big[16];                 /* how much each place has grown: 256 is by half */
 
-static int dock_tile_x(int slot) { return (int)g_top.x + DOCK_MARGIN + slot * (DOCK_TILE_W + DOCK_GAP); }
-static int dock_tile_y(void)     { return (int)g_top.h - DOCK_TILE_H - DOCK_MARGIN; }
+static int tile_h(int mode)   { return mode ? 24 : MANUAL_TASKBAR_H - 10; }
+static int tile_low(int mode) { return (int)g_top.h - (mode ? 8 : 5); }
+static int tile_x(int mode, int k) { return (int)g_top.x + (mode ? 8 : 88) + k * (TILE_W + TILE_GAP); }
+/* Manual: before the on-screen keyboard's sign and what sticky keys hold there. */
+static int tile_end(int mode) { return (int)(g_top.x + g_top.w) - (mode ? 0 : 148); }
 
-/* Fill `out` with the ids of minimized surfaces in ascending-id order; returns
- * the count. Ids come from the live poll, so a minimized surface that has since
- * been destroyed contributes no tile. */
-static int dock_ids(const struct surface_info *sf, long n, unsigned *out, int max) {
+/* The windows that have a tile, by ascending id: how many, and in out[] where in sf. */
+static int tile_wins(int mode, const struct surface_info *sf, long n, int out[16]) {
     int cnt = 0;
-    for (unsigned id = 0; id < 16 && cnt < max; id++) {
-        if (!(g_min_mask & (1u << id))) continue;
+    for (unsigned id = 0; id < 16; id++) {
+        if (tile_x(mode, cnt) + 2 * TILE_W > tile_end(mode)) break;    /* full */
+        if (mode && !(g_min_mask >> id & 1)) continue;
         for (long i = 0; i < n; i++)
-            if (sf[i].id == id) { out[cnt++] = id; break; }
+            if (sf[i].id == id) { out[cnt++] = (int)i; break; }
     }
     return cnt;
 }
 
-static void draw_dock(const struct surface_info *sf, long n) {
-    if (!g_min_mask) return;
-    unsigned ids[16];
-    int cnt = dock_ids(sf, n, ids, 16);
-    int ty = dock_tile_y();
+/* Where the tiles are drawn. Those beside a grown one move aside; the weights keep the
+ * grown one over its own place, and make the way between two pointer places a steady one.
+ * There is a tile's room at the right end for that. At the left end the smaller one lies
+ * under the greater: its name begins where nothing covers it. */
+static void tile_places(int mode, int cnt, struct disp_rect out[16]) {
+    int aside[16], big = 0, sum = 0, all = 0;
     for (int k = 0; k < cnt; k++) {
-        int tx = dock_tile_x(k);
-        if (tx + DOCK_TILE_W > (int)(g_top.x + g_top.w)) break;      /* dock is full */
-        glass_card((unsigned)tx, (unsigned)ty, DOCK_TILE_W, DOCK_TILE_H);
-        for (long i = 0; i < n; i++)
-            if (sf[i].id == ids[k] && sf[i].title[0])
-                draw_str(sf[i].title, tx + 8, ty + 9, 1, 0xE0, 0xE0, 0xF0);
+        int more = TILE_W * g_big[k] / 512, h = tile_h(mode) + tile_h(mode) * g_big[k] / 512;
+        aside[k] = k ? aside[k - 1] + ((int)out[k - 1].w - TILE_W + more) / 2 : 0;
+        sum += g_big[k];
+        all += g_big[k] * aside[k];
+        if (g_big[k] > g_big[big]) big = k;
+        out[k] = (struct disp_rect){ 0, (unsigned)(tile_low(mode) - h), (unsigned)(TILE_W + more), (unsigned)h };
+    }
+    for (int k = 0; k < cnt; k++) {
+        int x = tile_x(mode, k) + TILE_W / 2 - (int)out[k].w / 2 + aside[k] - (sum ? all / sum : 0);
+        if (x < tile_x(mode, 0)) x = tile_x(mode, 0);
+        if (k > big) x = max2(x, (int)(out[k - 1].x + out[k - 1].w) + TILE_GAP);
+        out[k].x = (unsigned)x;
     }
 }
 
-/* Which dock tile is under (x,y), or -1. Mirrors draw_dock's layout exactly --
- * one expression per coordinate, shared with the renderer through dock_tile_x /
- * dock_tile_y so the clickable target cannot drift from the drawn one. */
-static int dock_hit(const struct surface_info *sf, long n, int x, int y) {
-    if (!g_min_mask) return -1;
-    unsigned ids[16];
-    int cnt = dock_ids(sf, n, ids, 16);
-    int ty = dock_tile_y();
-    if (y < ty || y >= ty + DOCK_TILE_H) return -1;
-    for (int k = 0; k < cnt; k++) {
-        int tx = dock_tile_x(k);
-        if (tx + DOCK_TILE_W > (int)(g_top.x + g_top.w)) break;   /* same cut draw_dock makes */
-        if (x >= tx && x < tx + DOCK_TILE_W)
-            return (int)ids[k];
-    }
+/* Which tile takes a click at (x,y), or -1. The place does not grow with the tile. */
+static int tile_hit(int mode, int cnt, int x, int y) {
+    if (y < tile_low(mode) - tile_h(mode) || y >= tile_low(mode)) return -1;
+    for (int k = 0; k < cnt; k++)
+        if (x >= tile_x(mode, k) && x < tile_x(mode, k) + TILE_W) return k;
     return -1;
+}
+
+static void draw_dock(const struct surface_info *sf, long n) {
+    int mode = (int)nsi(SYS_GET_MODE, 0, 0, 0), wins[16];
+    int cnt = tile_wins(mode, sf, n, wins);
+    struct disp_rect at[16];
+    tile_places(mode, cnt, at);
+    for (unsigned done = 0; done != (1u << cnt) - 1; ) {
+        int k = -1;                              /* the greatest last */
+        for (int c = 0; c < cnt; c++)
+            if (!(done >> c & 1) && (k < 0 || g_big[c] < g_big[k])) k = c;
+        done |= 1u << k;
+        const struct surface_info *w = &sf[wins[k]];
+        struct disp_rect t = at[k];
+        int hidden = g_min_mask >> w->id & 1, dim = hidden && !mode;
+        unsigned char c = dim ? 0x80 : 0xE0;
+        if (mode) glass_card(t.x, t.y, t.w, t.h);
+        else fill_rect(t.x, t.y, t.w, t.h, dim ? 44 : 58, dim ? 44 : 58, dim ? 48 : 64);
+        int x0 = g_clip.x0, x1 = g_clip.x1;      /* a title ends where its tile does */
+        g_clip.x0 = max2(x0, (int)t.x + 2);
+        g_clip.x1 = min2(x1, (int)(t.x + t.w) - 2);
+        const char *name = w->title[0] ? w->title : "Window";
+        if (g_big[k] >= 128) draw_str_inter(name, (int)t.x + 8, (int)(t.y + t.h / 2) - 9, c, c, c);
+        else draw_str(name, t.x + 8, t.y + (t.h - 6) / 2, 1, c, c, c);
+        g_clip.x0 = x0;
+        g_clip.x1 = x1;
+        if (!mode && w->focused && !hidden)
+            fill_rect(t.x + 2, t.y + t.h - 2, t.w - 4, 2, g_ac[2], g_ac[1], g_ac[0]);
+    }
 }
 
 /* DDR-1008 §3: publish tile centres in TABLET coordinates (§INV.5), latched on
@@ -1170,28 +1186,40 @@ static int dock_hit(const struct surface_info *sf, long n, int x, int y) {
  * `n=` repeats on every line deliberately: it is what lets a gate assert that
  * restoring one window left the others minimized, which is the whole difference
  * between this and DDR-717's restore-all. */
+static int osk_same(const void *a, const void *b, unsigned n);
 static void publish_dock(const struct surface_info *sf, long n) {
-    if (g_min_mask == g_dock_pub_mask) return;
-    g_dock_pub_mask = g_min_mask;
-    unsigned ids[16];
-    int cnt = dock_ids(sf, n, ids, 16);
-    int ty = dock_tile_y();
-    if (cnt == 0) {
-        printf("PRADYOS_WM_DOCK n=0\n");
+    static unsigned bar_was[17];                 /* Manual: what each tile said */
+    int mode = (int)nsi(SYS_GET_MODE, 0, 0, 0), wins[16];
+    int cnt = tile_wins(mode, sf, n, wins), hidden = 0, y = tab_y(tile_low(mode) - tile_h(mode) / 2);
+    unsigned now = g_min_mask ? g_min_mask | (unsigned)!mode << 16 : 0, bar[17] = { 0 };
+    for (int k = 0; k < cnt; k++) hidden += g_min_mask >> sf[wins[k]].id & 1;
+    if (now != g_dock_pub_mask) {
+        g_dock_pub_mask = now;
+        if (!hidden) printf("PRADYOS_WM_DOCK n=0\n");
+        for (int k = 0; k < cnt; k++) {
+            const struct surface_info *w = &sf[wins[k]];
+            if (g_min_mask >> w->id & 1)
+                printf("PRADYOS_WM_DOCK n=%d id=%u title=%s tile=%d,%d\n", hidden, w->id,
+                       w->title[0] ? w->title : "-", tab_x(tile_x(mode, k) + TILE_W / 2), y);
+        }
         fflush(stdout);
-        return;
     }
-    for (int k = 0; k < cnt; k++) {
-        if (dock_tile_x(k) + DOCK_TILE_W > (int)(g_top.x + g_top.w)) break;  /* undrawn */
-        const char *t = "-";
-        for (long i = 0; i < n; i++)
-            if (sf[i].id == ids[k] && sf[i].title[0]) t = sf[i].title;
-        printf("PRADYOS_WM_DOCK n=%d id=%u title=%s tile=%d,%d\n",
-               cnt, ids[k], t,
-               tab_x(dock_tile_x(k) + DOCK_TILE_W / 2),
-               tab_y(ty + DOCK_TILE_H / 2));
+    bar[16] = mode ? 0 : ((unsigned)tab_x(tile_x(0, 0)) * 40000u + (unsigned)y) * 17u + (unsigned)cnt + 1;
+    for (int k = 0; !mode && k < cnt; k++) {
+        const struct surface_info *w = &sf[wins[k]];
+        bar[k] = w->id | (g_min_mask >> w->id & 1) << 4 | (unsigned)!!w->focused << 5;
+        for (int c = 0; w->title[c]; c++) bar[k] = bar[k] * 31 + (unsigned char)w->title[c];
     }
-    fflush(stdout);
+    if (!osk_same(bar, bar_was, sizeof bar)) {
+        for (int k = 0; k < 17; k++) bar_was[k] = bar[k];
+        for (int k = 0; !mode && k < cnt; k++) {
+            const struct surface_info *w = &sf[wins[k]];
+            printf("PRADYOS_WM_BAR n=%d id=%u title=%s is=%s tile=%d,%d\n", cnt, w->id,
+                   w->title[0] ? w->title : "-", g_min_mask >> w->id & 1 ? "hidden" :
+                   w->focused ? "front" : "shown", tab_x(tile_x(mode, k) + TILE_W / 2), y);
+        }
+        fflush(stdout);
+    }
 }
 
 
@@ -1630,6 +1658,82 @@ static void repaint(struct disp_rect r) {
     ask_paint();
     whole_screen();
     present_part(r);
+}
+
+/* DDR-1008, DDR-1251: a click at (x,y). 1: it was on a tile. */
+static int tile_click(int x, int y) {
+    struct surface_info sf[16];
+    int mode = (int)nsi(SYS_GET_MODE, 0, 0, 0), wins[16];
+    int k = tile_hit(mode, tile_wins(mode, sf, nsi(SYS_SURFACE_POLL, (long)sf, 16, 0), wins), x, y);
+    if (k < 0) return 0;
+    const struct surface_info *w = &sf[wins[k]];
+    if (g_min_mask >> w->id & 1) {
+        /* Clear ONLY this window's bit. `g_min_mask = 0` here would be DDR-717's
+         * restore-all wearing this feature's name -- and would pass a gate that
+         * only checks the clicked window came back. See DDR-1008 §4. */
+        g_min_mask &= ~(1u << w->id);
+        /* NOT "PRADYOS_WM_RESTORE_ONE": DDR-717 already prints PRADYOS_WM_RESTORE,
+         * and `grep -q PRADYOS_WM_RESTORE` in smoke-wmmin would match that as a
+         * PREFIX. Named after UNMAX instead, which collides with nothing. */
+        printf("PRADYOS_WM_UNMIN id=%u\n", w->id);
+    } else if (w->focused) {
+        g_min_mask |= 1u << w->id;
+        printf("PRADYOS_WM_MIN id=%u\n", w->id);
+    } else {
+        printf("PRADYOS_WM_FRONT id=%u\n", w->id);
+    }
+    fflush(stdout);
+    if (!(g_min_mask >> w->id & 1)) nsi(SYS_SURFACE_RAISE, (long)w->id, 0, 0);   /* raise + focus */
+    recompose_scene();
+    return 1;
+}
+
+/* DDR-1251: the tile under the pointer grows by half, those beside it by a quarter, 160 ms
+ * for a half by the clock, however many steps that is. */
+#define TILE_GROW_NS 160000000ull
+static void tile_grow(int x, int y, int busy) {
+    static unsigned long long last, came;
+    static int at = -1, told;
+    struct surface_info sf[16];
+    int moving = 0, now = -1, seen = 0, wins[16];
+    for (int k = 0; k < 16; k++) moving |= g_big[k];
+    if (!moving && (busy || y < (int)g_top.h - 32)) {
+        at = -1;
+        return;
+    }
+    int mode = (int)nsi(SYS_GET_MODE, 0, 0, 0);
+    int cnt = tile_wins(mode, sf, nsi(SYS_SURFACE_POLL, (long)sf, 16, 0), wins);
+    if (!busy) now = tile_hit(mode, cnt, x, y);
+    unsigned long long t = vdso_ns(), step = (t - last) / (TILE_GROW_NS / 256);
+    if (now != at) {
+        at = now;
+        last = came = t;                         /* the time before it came is not its */
+        told = 0;
+        return;
+    }
+    last += step * (TILE_GROW_NS / 256);
+    if (step > 256) step = 256;
+    for (int k = 0; k < 16; k++) {
+        int want = k >= cnt || at < 0 ? 0 : k == at ? 256 : k == at - 1 || k == at + 1 ? 128 : 0;
+        unsigned was = TILE_W * g_big[k] / 512;
+        if (g_big[k] < want) g_big[k] = (unsigned short)min2(g_big[k] + (int)step, want);
+        else                 g_big[k] = (unsigned short)max2(g_big[k] - (int)step, want);
+        seen |= was != TILE_W * (unsigned)g_big[k] / 512;
+    }
+    if (seen) {
+        int high = tile_h(mode) * 3 / 2;
+        repaint((struct disp_rect){ (unsigned)tile_x(mode, 0), (unsigned)(tile_low(mode) - high),
+                                    (unsigned)(tile_end(mode) - tile_x(mode, 0)), (unsigned)high });
+    }
+    if (at >= 0 && !told && g_big[at] == 256) {
+        struct disp_rect is[16], b;
+        tile_places(mode, cnt, is);
+        b = is[at];
+        told = 1;
+        printf("PRADYOS_WM_BIG id=%u x=%u y=%u w=%u h=%u ms=%u .\n", sf[wins[at]].id, b.x, b.y, b.w, b.h,
+               (unsigned)((vdso_ns() - came) / 1000000));
+        fflush(stdout);
+    }
 }
 
 static void graph_tick(void) {
@@ -2147,29 +2251,9 @@ int main(void) {
                 /* DDR-1008: the dock is drawn OVER the windows and the agent
                  * panel, so it must be hit-tested first or a tile that is
                  * visibly on top would be unclickable wherever it overlaps. */
-                int dock_id = -1;
-                if (g_min_mask) {
-                    struct surface_info dsf[16];
-                    long dn = nsi(SYS_SURFACE_POLL, (long)dsf, 16, 0);
-                    dock_id = dock_hit(dsf, dn, ms.x, ms.y);
-                    if (dock_id >= 0) {
-                        /* Clear ONLY this window's bit. `g_min_mask = 0` here
-                         * would be DDR-717's restore-all wearing this feature's
-                         * name -- and would pass a gate that only checks the
-                         * clicked window came back. See DDR-1008 §4. */
-                        g_min_mask &= ~(1u << (unsigned)dock_id);
-                        nsi(SYS_SURFACE_RAISE, (long)dock_id, 0, 0);   /* raise + focus */
-                        /* NOT "PRADYOS_WM_RESTORE_ONE": DDR-717 already prints
-                         * PRADYOS_WM_RESTORE, and `grep -q PRADYOS_WM_RESTORE`
-                         * in smoke-wmmin would match that as a PREFIX. Named
-                         * after UNMAX instead, which collides with nothing. */
-                        printf("PRADYOS_WM_UNMIN id=%d\n", dock_id);
-                        fflush(stdout);
-                        recompose_scene();
-                    }
-                }
-                int card = (dock_id >= 0) ? -1 : agent_card_hit(ms.x, ms.y);  /* DDR-713 */
-                if (dock_id >= 0) {
+                int tile = tile_click(ms.x, ms.y);
+                int card = tile ? -1 : agent_card_hit(ms.x, ms.y);  /* DDR-713 */
+                if (tile) {
                     /* handled above; fall through to the frame's tail */
                 } else if (card >= 0) {                             /* trigger the agent via AETHER */
                     long pid = nsi(SYS_SPAWN_AGENT, 0, (long)g_agents[card], card);
@@ -2386,6 +2470,7 @@ int main(void) {
                 recompose_scene();                           /* client recommits async */
             }
             prev_btn = ms.buttons;
+            tile_grow(ms.x, ms.y, dragging || resizing || g_ask || osk_shown());
         }
         /* DDR-998: retire pending close requests. Three outcomes, and the third
          * is the one that needs the generation counter. */
