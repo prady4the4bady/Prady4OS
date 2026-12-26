@@ -4,6 +4,7 @@
  * read-only segment: what is written lives on the stack or in shared memory. */
 #include "pradyos.h"
 #include "../kernel/power/powerctl.h"
+#include "../kernel/audio.h"
 
 #define NONE (-999999)
 #define nsi pradyos_syscall
@@ -21,6 +22,7 @@ struct key { unsigned char code, mods, down, ascii; };
 
 /* What the children report. */
 struct shared {
+    volatile long frames, wrote;                        /* D4: the player */
     volatile long count[4], cpu[4], stop;
     volatile long slept, slept_end;                     /* ms: S5's child */
     volatile long loops[4], bad[4], go;
@@ -336,6 +338,43 @@ static void ten(struct shared *s, long h) {
     SAY({ "PRADYOS_SUS_S9 ok=", ok }, { " bad=", bad }, { " work=", work }, { " net=", echo(h, '3') });
 }
 
+/* ---- D4 and D5: a sleep in the middle of a sound ------------------------------- */
+/* The frames of pattern(1, 317, 96000) in tools/ci/wavcheck.py. */
+#define SOUND 96000L
+static void player(struct shared *s) {
+    short f[2048];
+    unsigned x = 1;
+    long h = nsi6(SYS_AUDIO, AUDIO_OPEN, 0, 0, 0, 0, 0), bad = h < 0;
+    while (!bad && s->frames < SOUND) {
+        long n = SOUND - s->frames < 1024 ? SOUND - s->frames : 1024;
+        for (long i = 0; i < 2 * n; i++) {
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            int v = (int)(x % 200) - 100;
+            f[i] = (short)((v >= 0 ? v + 1 : v) * 317);
+        }
+        bad = nsi6(SYS_AUDIO, AUDIO_WRITE, h, (long)f, n * 4, 0, 0) != n * 4;
+        s->frames += n;
+    }
+    bad |= nsi6(SYS_AUDIO, AUDIO_DRAIN, h, 0, 0, 0, 0) != 0;
+    nsi(SYS_EXIT, bad, 0, 0);
+}
+static void sound(struct shared *s) {
+    int st = -1;
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (!pid)
+        player(s);
+    while (s->frames < SOUND / 3)
+        nap(1);
+    s->wrote = s->frames;
+    long r = power(POWER_SLEEP, 2), then = s->frames;
+    nsi(SYS_WAIT4, pid, (long)&st, 0);
+    SAY({ "PRADYOS_SUS_D4 r=", r }, { " during=", s->wrote < SOUND && then < SOUND },
+        { " bad=", st }, { " sleeps=", info().sleeps });
+    nap(300);                                       /* the card stops */
+    SAY({ "PRADYOS_SUS_SOUND_DONE", NONE });
+    nsi(SYS_EXIT, 0, 0, 0);
+}
+
 __asm__(".globl _start\n"
         "_start:\n"
         "  and $-16, %rsp\n"
@@ -343,14 +382,20 @@ __asm__(".globl _start\n"
         "  ud2\n");
 __attribute__((noreturn, force_align_arg_pointer, used)) void suspend_main(void) {
     struct power_info i = info();
-    if (!i.can_sleep) {                             /* the boot with an NVMe disk */
+    if (!i.can_sleep) {                             /* the boot with USB */
         long r = power(POWER_SLEEP, 1);
-        long nvme = i.blocker[0] == 'n' && i.blocker[1] == 'v' && i.blocker[2] == 'm' &&
-                    i.blocker[3] == 'e' && !i.blocker[4];
+        long usb = i.blocker[0] == 'x' && i.blocker[1] == 'h' && i.blocker[2] == 'c' &&
+                   i.blocker[3] == 'i' && !i.blocker[4];
         nap(50);
-        SAY({ "PRADYOS_SUS_S12 r=", r }, { " nvme=", nvme }, { " sleeps=", info().sleeps });
+        SAY({ "PRADYOS_SUS_S12 r=", r }, { " usb=", usb }, { " sleeps=", info().sleeps });
         nsi(SYS_EXIT, 0, 0, 0);
     }
+    struct shared *s = (struct shared *)nsi6(SYS_MMAP, 0, 4096, 3, 0x21, -1, 0);
+    if ((long)s < 0)
+        nsi(SYS_EXIT, 1, 0, 0);
+    struct audio_info card;
+    if (!nsi6(SYS_AUDIO, AUDIO_INFO, (long)&card, 0, 0, 0, 0))
+        sound(s);
     long pid = nsi(SYS_FORK, 0, 0, 0);              /* a child is not sovereign */
     if (!pid)
         nsi(SYS_EXIT, power(POWER_SLEEP, 1) == -1, 0, 0);
@@ -360,9 +405,6 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void suspend_main(void)
         { " op=", power(7, 0) }, { " size=", nsi(SYS_POWER, POWER_INFO, (long)&i, 8) },
         { " sleeps=", info().sleeps });
 
-    struct shared *s = (struct shared *)nsi6(SYS_MMAP, 0, 4096, 3, 0x21, -1, 0);
-    if ((long)s < 0)
-        nsi(SYS_EXIT, 1, 0, 0);
     long h = -1;
     for (int k = 0; k < 60 && h < 0; k++) {
         h = nsi(SYS_SOCK_CONNECT, ECHO_HOST, 7, 0);

@@ -10459,3 +10459,12 @@ QEMU (TCG) only, not verified on real hardware.
 - **Mutants:** PW1 to PW13: not run yet.
 - **Size:** default `kernel.bin` 1707352 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. Only the Q35 chipset's registers are restored by the kernel; `_PTS` and `_WAK` are not run.
+
+## 2026-12-26 — DDR-1243 P2: disks, sound and the e1000e sleep too
+
+- **What:** the drivers of NVMe, AHCI, HD Audio and e1000e stop their device before a suspend and set it up again after it, so only a USB controller and a firmware framebuffer still prevent the sleep. NVMe gets a shutdown notification; a SATA disk a flush and a standby command. The sleep waits until the sound that was written has been played.
+- **Was wrong before:** AHCI built every command in the same slot without a lock, so two CPUs could mix up their commands (found by reading; no gate showed it). It has one now.
+- **Gate:** `smoke-suspend` gets two boots: D1 to D3, two threads for each disk write and compare during five sleeps, and an ARP request is answered after each wake; D4 and D5, a sleep in the middle of a sound, whose WAV file must have every frame once. S12 now uses a USB controller.
+- **Mutants:** PD1 to PD8: not run yet.
+- **Size:** default `kernel.bin` 1711448 B, 0 warnings.
+- **Labels:** gated in QEMU (TCG) only, not verified on real hardware. That the disks' own caches are written out is not gated.

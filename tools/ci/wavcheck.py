@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """DDR-1241 5.7: compare what the sound card played with what user/audiotest.c
-wrote. Usage: wavcheck.py <file.wav>
+wrote. Usage: wavcheck.py <file.wav> [suspend]
+
+With "suspend" (DDR-1243 9.3): the one sound of user/suspendtest.c.
 
 Silent frames are left out: a slow host can make the sound stop for a moment.
 Everything else must be there, in order, unchanged, once, and nothing more."""
@@ -81,6 +83,12 @@ class Tape:
 
 def main():
     tape = Tape(load(sys.argv[1]))
+    if sys.argv[2:] == ["suspend"]:
+        tape.match("D5", pattern(1, 317, 96000))
+        if tape.at != len(tape.f):
+            die("%d more frames after the sound" % (len(tape.f) - tape.at))
+        print("[wavcheck] PASS")
+        return
     tape.match("W1", pattern(1, 317, 48000))
 
     # W2: 256 times one pattern plus 1 to 100 of the other. Either can be absent.

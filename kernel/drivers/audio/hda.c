@@ -9,6 +9,7 @@
 #include "hda_codec.h"
 #include "../pcie/pcie.h"
 #include "console.h"
+#include "errno.h"
 #include "pmm.h"
 #include "vmm.h"
 
@@ -55,6 +56,8 @@ static struct {
     uint32_t sd;                /* the output stream's registers */
     uint8_t  cad;
     int16_t *ring;
+    uint64_t page, list;        /* of the command rings, of the stream's periods */
+    uint8_t  bus, dev, func;
 } H;
 
 static uint8_t  rd8(uint32_t o)  { return *(H.bar + o); }
@@ -158,10 +161,53 @@ static void say(const char *what, int pins) {
     kline_s(&k, "\r\n"); kline_emit(&k);
 }
 
+/* Out of reset. Which codecs answered; -1: the reset does not work. */
+static int card_on(void) {
+    pcie_intx_disable(H.bus, H.dev, H.func);
+    if ((pcie_read32(H.bus, H.dev, H.func, 0x00) & 0xFFFF) == 0x8086)
+        /* traffic class 0, so that reads see the caches */
+        pcie_write32(H.bus, H.dev, H.func, 0x44,
+                     pcie_read32(H.bus, H.dev, H.func, 0x44) & ~7u);
+    wr32(GCTL, 0);
+    if (wait32(GCTL, 1, 0) < 0)
+        return -1;
+    for (unsigned i = 0; i < 1000; i++)             /* the link needs 100 us in reset */
+        (void)rd32(GCTL);
+    wr32(GCTL, 1);
+    if (wait32(GCTL, 1, 1) < 0)
+        return -1;
+    uint16_t have = 0;
+    for (unsigned i = 0; i < SPINS && !have; i++) {
+        have = rd16(STATESTS) & 0x7FFF;
+        __asm__ volatile("pause");
+    }
+    for (unsigned i = 0; i < 5000; i++)             /* the slower ones: 521 us */
+        have |= rd16(STATESTS) & 0x7FFF;
+    wr32(INTCTL, 0);
+    return have;
+}
+
+/* ---- DDR-1243 §9: over a suspend ---- */
+static void hda_stop(void) {
+    hda_run(0);
+    wr8(CORBCTL, 0);
+    wr8(RIRBCTL, 0);
+    wr32(GCTL, 0);
+    (void)wait32(GCTL, 1, 0);
+}
+
+static int hda_start(void) {
+    int have = card_on();
+    if (have < 0 || !(have & (1 << H.cad)) || rings_start(H.page) != 0 ||
+        stream_setup((uint64_t)(uintptr_t)H.ring, (struct bdl *)(uintptr_t)H.list) != 0 ||
+        hda_codec_setup(verb, 0, TAG, FMT) <= 0)
+        return -EIO;
+    return 0;
+}
+
 void hda_init(uint8_t bus, uint8_t dev, uint8_t func) {
     if (H.ring)
         return;                                     /* one card */
-    uint32_t id = pcie_read32(bus, dev, func, 0x00);
     uint32_t lo = pcie_read32(bus, dev, func, 0x10);
     uint64_t base = lo & 0xFFFFFFF0u;
     if (((lo >> 1) & 3) == 2)
@@ -171,39 +217,24 @@ void hda_init(uint8_t bus, uint8_t dev, uint8_t func) {
         return;
     }
     pcie_write32(bus, dev, func, 0x04, pcie_read32(bus, dev, func, 0x04) | 6u);
-    pcie_intx_disable(bus, dev, func);
-    if ((id & 0xFFFF) == 0x8086)                    /* traffic class 0, so that reads see the caches */
-        pcie_write32(bus, dev, func, 0x44, pcie_read32(bus, dev, func, 0x44) & ~7u);
+    H.bus = bus;
+    H.dev = dev;
+    H.func = func;
     for (uint32_t off = 0; off < HDA_BAR_MAP; off += PAGE_SIZE)
         vmm_map(HDA_BAR_VBASE + off, base + off, VMM_RW | VMM_PCD);
     H.bar = (volatile uint8_t *)HDA_BAR_VBASE;
 
-    wr32(GCTL, 0);
-    if (wait32(GCTL, 1, 0) < 0) {
+    int have = card_on();
+    if (have < 0) {
         say("reset stuck", 0);
         return;
     }
-    for (unsigned i = 0; i < 1000; i++)             /* the link needs 100 us in reset */
-        (void)rd32(GCTL);
-    wr32(GCTL, 1);
-    if (wait32(GCTL, 1, 1) < 0) {
-        say("reset stuck", 0);
-        return;
-    }
-    uint16_t have = 0;
-    for (unsigned i = 0; i < SPINS && !have; i++) {
-        have = rd16(STATESTS) & 0x7FFF;
-        __asm__ volatile("pause");
-    }
-    for (unsigned i = 0; i < 5000; i++)             /* the slower ones: 521 us */
-        have |= rd16(STATESTS) & 0x7FFF;
     uint16_t cap = rd16(GCAP);
     if (!have || !(cap >> 12)) {
         say(have ? "no output stream" : "no codec", 0);
         return;
     }
     H.sd = 0x80u + 0x20u * ((cap >> 8) & 0xF);      /* the first one after the inputs */
-    wr32(INTCTL, 0);
 
     uint64_t page = pmm_alloc_page(), list = pmm_alloc_page();
     uint64_t ring = pmm_alloc_pages(4);             /* 64 KiB */
@@ -213,12 +244,15 @@ void hda_init(uint8_t bus, uint8_t dev, uint8_t func) {
         if (rings_start(page) == 0 &&
             stream_setup(ring, (struct bdl *)(uintptr_t)list) == 0) {
             for (; H.cad < 15; H.cad++) {
-                int pins = have & (1u << H.cad)
+                int pins = have & (1 << H.cad)
                          ? hda_codec_setup(verb, 0, TAG, FMT) : 0;
                 if (pins > 0) {
                     H.ring = (int16_t *)(uintptr_t)ring;
+                    H.page = page;
+                    H.list = list;
                     say("ready", pins);
-                    power_register(&(const struct power_driver){ .name = "hda" });   /* DDR-1243 P2 */
+                    power_register(&(const struct power_driver){
+                        "hda", audio_quiet, hda_stop, hda_start });
                     return;
                 }
             }

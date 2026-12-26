@@ -17,3 +17,5 @@ void power_register(const struct power_driver *d);
 
 int  power_sleep(uint32_t seconds);
 void power_info(struct power_info *i);
+
+void power_disk_probe(void);    /* a test: §9.3 */

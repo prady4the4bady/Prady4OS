@@ -179,6 +179,14 @@ void audio_tick(void) {
     spin_unlock_irqrestore(&g_lk, fl);
 }
 
+/* DDR-1243 §9.1: the card is stopped and stays so until a program writes. */
+int audio_quiet(void) {
+    uint64_t fl = spin_lock_irqsave(&g_lk);
+    int quiet = !A.active;
+    spin_unlock_irqrestore(&g_lk, fl);
+    return quiet;
+}
+
 /* A handle is the generation times 16 plus the slot. g_lk held. */
 static struct stream *find(long h) {
     if (h < 0)

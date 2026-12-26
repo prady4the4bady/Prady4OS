@@ -17,3 +17,5 @@ int  e1000e_up(void);                                       /* 1 once ready  */
 /* Driven from the timer path: this driver is polled, not interrupt-driven.
  * See the .c header for why that is a deliberate choice and not a shortcut. */
 void e1000e_poll(void);
+
+int  e1000e_arp(void);          /* a test: answers to one ARP request, or -1 */

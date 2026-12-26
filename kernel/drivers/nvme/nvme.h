@@ -13,3 +13,4 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func);
 /* DDR-1241 §3: smoke-nvme-irq. Both write to the disk, only to a test disk. */
 void nvme_io_probe(void);
 void nvme_slow_probe(void);
+void nvme_counts(uint32_t *irq, uint32_t *hand);

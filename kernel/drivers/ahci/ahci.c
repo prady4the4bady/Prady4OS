@@ -38,6 +38,9 @@
 #include "vmm.h"
 #include "console.h"
 #include "string.h"
+#include "errno.h"
+#include "spinlock.h"
+#include "vdso_page.h"   /* ktime_mono_ns */
 #include "rgroup.h"  /* DDR-1225 P5a: who read this */
 
 /* ---- HBA memory registers (offsets in the ABAR window) ------------------ */
@@ -61,9 +64,13 @@
 #define PxTFD           0x20
 #define PxSIG           0x24
 #define PxSSTS          0x28
+#define PxSCTL          0x2C
+#define PxSERR          0x30
 #define PxCI            0x38
 
 #define PxCMD_ST        (1u << 0)
+#define PxCMD_SUD       (1u << 1)   /* spin up  */
+#define PxCMD_POD       (1u << 2)   /* power on */
 #define PxCMD_FRE       (1u << 4)
 #define PxCMD_FR        (1u << 14)
 #define PxCMD_CR        (1u << 15)
@@ -78,6 +85,7 @@
 #define ATA_WRITE_DMA_EX 0x35
 #define ATA_IDENTIFY     0xEC
 #define ATA_FLUSH_EXT    0xEA             /* DDR-1143 §10.2: FLUSH CACHE EXT */
+#define ATA_STANDBY_NOW  0xE0             /* STANDBY IMMEDIATE */
 
 #define AHCI_MAX_PORTS  32
 #define AHCI_MAX_DISKS  4
@@ -112,8 +120,11 @@ struct hba_cmd_table {
 
 struct ahci_disk {
     volatile uint8_t *port;     /* MMIO base of this port's register block */
+    volatile uint8_t *abar;     /* and of its controller */
     struct hba_cmd_header *clb; /* command list (1 KiB aligned)            */
     struct hba_cmd_table  *ctb; /* command table for slot 0                */
+    uint64_t fis;
+    spinlock_t lk;              /* DDR-1243 §9.2: slot 0, from its first byte to the answer */
     struct blk_device bd;
 };
 
@@ -179,6 +190,7 @@ static int port_run(volatile uint8_t *p) {
  * `write` selects the direction bit in the command header. */
 static int issue(struct ahci_disk *d, uint8_t cmd, uint64_t lba,
                  uint64_t buf_phys, uint32_t sectors, int write) {
+    uint64_t fl = spin_lock_irqsave(&d->lk);
     memset(d->ctb, 0, sizeof *d->ctb);
 
     uint8_t *f = d->ctb->cfis;
@@ -206,7 +218,9 @@ static int issue(struct ahci_disk *d, uint8_t cmd, uint64_t lba,
     d->clb[0].prdtl = 1;
     d->clb[0].prdbc = 0;
 
-    return port_run(d->port);
+    int r = port_run(d->port);
+    spin_unlock_irqrestore(&d->lk, fl);
+    return r;
 }
 
 static int ahci_read(struct blk_device *bd, uint64_t lba, void *buf,
@@ -227,21 +241,86 @@ static int ahci_write(struct blk_device *bd, uint64_t lba, const void *buf,
 /* DDR-1143 §10.2: FLUSH CACHE EXT is a NON-DATA command, so it carries no
  * PRDT entry (prdtl = 0) and no direction bit. Reusing issue() would hand the
  * HBA a one-entry PRDT with a byte count of -1 for zero sectors. */
-static int ahci_flush(struct blk_device *bd) {
-    struct ahci_disk *d = (struct ahci_disk *)bd->drv;
+static int no_data(struct ahci_disk *d, uint8_t cmd) {
+    uint64_t fl = spin_lock_irqsave(&d->lk);
     memset(d->ctb, 0, sizeof *d->ctb);
     uint8_t *f = d->ctb->cfis;
     f[0] = 0x27;                     /* Register Host-to-Device */
     f[1] = 0x80;                     /* C bit */
-    f[2] = ATA_FLUSH_EXT;
+    f[2] = cmd;
     f[7] = 0x40;                     /* LBA mode */
     d->clb[0].flags = 5;             /* CFL=5 dwords, W=0 */
     d->clb[0].prdtl = 0;
     d->clb[0].prdbc = 0;
-    return port_run(d->port);
+    int r = port_run(d->port);
+    spin_unlock_irqrestore(&d->lk, fl);
+    return r;
 }
 
-static void port_setup(volatile uint8_t *pbase) {
+static int ahci_flush(struct blk_device *bd) {
+    return no_data((struct ahci_disk *)bd->drv, ATA_FLUSH_EXT);
+}
+
+static void port_addresses(const struct ahci_disk *d) {
+    uint64_t clb = (uint64_t)(uintptr_t)d->clb;
+    wr(d->port, PxCLB,  (uint32_t)(clb & 0xFFFFFFFFu));
+    wr(d->port, PxCLBU, (uint32_t)(clb >> 32));
+    wr(d->port, PxFB,   (uint32_t)(d->fis & 0xFFFFFFFFu));
+    wr(d->port, PxFBU,  (uint32_t)(d->fis >> 32));
+    wr(d->port, PxIE, 0);            /* polled; no interrupt wanted */
+}
+
+/* ---- DDR-1243 §9: over a suspend ---- */
+/* A command runs with interrupts off, so none is left once the threads are held. */
+static int ahci_idle(void) { return 1; }
+
+static void ahci_stop(void) {
+    for (unsigned i = 0; i < g_ndisks; i++) {
+        (void)no_data(&g_disks[i], ATA_FLUSH_EXT);
+        (void)no_data(&g_disks[i], ATA_STANDBY_NOW);
+        (void)port_stop(g_disks[i].port);
+    }
+}
+
+/* Until (reg & mask) == want, for at most `ms`. */
+static int port_wait(volatile uint8_t *p, uint32_t reg, uint32_t mask, uint32_t want, unsigned ms) {
+    uint64_t end = ktime_mono_ns() + ms * 1000000ull;
+    while ((rd(p, reg) & mask) != want) {
+        if (ktime_mono_ns() > end)
+            return -1;
+        __asm__ volatile("pause");
+    }
+    return 0;
+}
+
+static int ahci_start(void) {
+    int r = 0;
+    for (unsigned i = 0; i < g_ndisks; i++) {
+        volatile uint8_t *p = g_disks[i].port, *abar = g_disks[i].abar;
+        wr(abar, HBA_GHC, rd(abar, HBA_GHC) | GHC_AE);
+        if (port_stop(p) != 0) {
+            r = -EIO;
+            continue;
+        }
+        port_addresses(&g_disks[i]);
+        wr(p, PxCMD, rd(p, PxCMD) | PxCMD_SUD | PxCMD_POD);
+        if (port_wait(p, PxSSTS, 0xF, 3, 1000) < 0) {
+            uint64_t end = ktime_mono_ns() + 2000000ull;
+            wr(p, PxSCTL, (rd(p, PxSCTL) & ~0xFu) | 1u);    /* reset the link */
+            while (ktime_mono_ns() < end)
+                __asm__ volatile("pause");
+            wr(p, PxSCTL, rd(p, PxSCTL) & ~0xFu);
+            (void)port_wait(p, PxSSTS, 0xF, 3, 1000);
+        }
+        wr(p, PxSERR, 0xFFFFFFFFu);
+        port_start(p);
+        if (port_wait(p, PxTFD, TFD_BSY | TFD_DRQ, 0, 10000) < 0)   /* it spins up */
+            r = -EIO;
+    }
+    return r;
+}
+
+static void port_setup(volatile uint8_t *abar, volatile uint8_t *pbase) {
     if (g_ndisks >= AHCI_MAX_DISKS)
         return;
 
@@ -273,17 +352,15 @@ static void port_setup(volatile uint8_t *pbase) {
 
     struct ahci_disk *d = &g_disks[g_ndisks];
     d->port = pbase;
+    d->abar = abar;
     d->clb  = (struct hba_cmd_header *)(uintptr_t)clb_pg;
     d->ctb  = (struct hba_cmd_table *)(uintptr_t)ctb_pg;
 
+    d->fis  = fis_pg;
+
     d->clb[0].ctba  = (uint32_t)(ctb_pg & 0xFFFFFFFFu);
     d->clb[0].ctbau = (uint32_t)(ctb_pg >> 32);
-
-    wr(pbase, PxCLB,  (uint32_t)(clb_pg & 0xFFFFFFFFu));
-    wr(pbase, PxCLBU, (uint32_t)(clb_pg >> 32));
-    wr(pbase, PxFB,   (uint32_t)(fis_pg & 0xFFFFFFFFu));
-    wr(pbase, PxFBU,  (uint32_t)(fis_pg >> 32));
-    wr(pbase, PxIE, 0);              /* polled; no interrupt wanted */
+    port_addresses(d);
 
     port_start(pbase);
 
@@ -313,8 +390,8 @@ static void port_setup(volatile uint8_t *pbase) {
     d->bd.flush = ahci_flush;
     d->bd.drv   = d;
     blk_register(&d->bd);
-    g_ndisks++;
-    power_register(&(const struct power_driver){ .name = "ahci" });   /* DDR-1243 P2 */
+    if (g_ndisks++ == 0)
+        power_register(&(const struct power_driver){ "ahci", ahci_idle, ahci_stop, ahci_start });
 
     { kline k; kline_init(&k);                       /* DDR-1055 */
       kline_s(&k, "[ahci] port disk, sectors=");
@@ -349,7 +426,7 @@ void ahci_init(uint8_t bus, uint8_t dev, uint8_t func) {
     for (unsigned i = 0; i < AHCI_MAX_PORTS; i++) {
         if (!(pi & (1u << i)))
             continue;
-        port_setup(abar + HBA_PORT_BASE + i * HBA_PORT_SIZE);
+        port_setup(abar, abar + HBA_PORT_BASE + i * HBA_PORT_SIZE);
     }
 
     kputs("[ahci] controller ready, disks=");

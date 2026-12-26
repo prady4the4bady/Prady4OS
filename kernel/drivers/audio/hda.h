@@ -11,3 +11,4 @@ void     hda_init(uint8_t bus, uint8_t dev, uint8_t func);
 int16_t *hda_ring(void);        /* HDA_PERIODS periods, or 0: no card */
 void     hda_run(int on);       /* the caller serialises these two */
 unsigned hda_period(void);      /* the period that is playing */
+int      audio_quiet(void);     /* sys_audio.c: all that programs wrote was played */

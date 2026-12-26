@@ -27,6 +27,7 @@
 #include "spinlock.h"
 #include "errno.h"
 #include "string.h"
+#include "vdso_page.h"   /* ktime_mono_ns */
 
 /* BAR0-relative controller registers (NVMe 1.x). */
 #define NVME_CAP   0x00      /* u64: MQES[15:0], DSTRD[35:32], TO[31:24] */
@@ -39,6 +40,10 @@
 #define NVME_DBBASE 0x1000   /* doorbell array base */
 
 #define CC_EN      (1u << 0)
+#define CC_SHN        (3u << 14)       /* shutdown notification */
+#define CC_SHN_NORMAL (1u << 14)
+#define CSTS_SHST      (3u << 2)
+#define CSTS_SHST_DONE (2u << 2)
 #define CSTS_RDY   (1u << 0)
 
 /* Admin + I/O queues are 64 entries — one 4 KiB page holds both the 64-byte SQ
@@ -147,6 +152,7 @@ struct nvme {
     uint8_t  msix;
     uint8_t  can_sleep;             /* nvme_init has returned */
     volatile uint32_t *msix_entry;  /* its vector control is [3] */
+    uint8_t  bus, dev, func, msix_cap;
     uint64_t nsze;                  /* namespace size in LBAs */
     uint32_t lba_bytes;             /* logical block size */
     char     model[41];
@@ -178,6 +184,12 @@ static uint64_t nvme_bar_base(uint8_t bus, uint8_t dev, uint8_t func, uint8_t id
     return lo & 0xFFFFFFF0u;
 }
 
+static void nvme_msix_on(struct nvme *n) {
+    pcie_msix_program(n->bus, n->dev, n->func, n->msix_cap, n->msix_entry,
+                      (uint8_t)NVME_MSIX_VEC, lapic_id());
+    pcie_intx_disable(n->bus, n->dev, n->func);
+}
+
 /* Locate, map and program the controller's MSI-X entry 0 for NVME_MSIX_VEC.
  * Returns 0 on success. */
 static int nvme_msix_setup(struct nvme *n, uint8_t bus, uint8_t dev, uint8_t func) {
@@ -196,9 +208,9 @@ static int nvme_msix_setup(struct nvme *n, uint8_t bus, uint8_t dev, uint8_t fun
         (volatile uint32_t *)(uintptr_t)(NVME_MSIX_VBASE + ((bbase + table_off) & (PAGE_SIZE - 1)));
 
     msix_register(NVME_MSIX_VEC, nvme_msix_isr);
-    pcie_msix_program(bus, dev, func, cap, entry0, (uint8_t)NVME_MSIX_VEC, lapic_id());
-    pcie_intx_disable(bus, dev, func);
     n->msix_entry = entry0;
+    n->msix_cap = cap;
+    nvme_msix_on(n);
     return 0;
 }
 
@@ -275,7 +287,8 @@ static int nvme_next(struct nvme_queue *q, uint16_t *cid, uint16_t *status) {
     return 1;
 }
 
-/* One admin command, polled: only nvme_init uses it, one at a time. The CQE
+/* One admin command, polled: only one thread sends them, at boot or after a
+ * suspend. The CQE
  * status field (0 = success), or 0xFFFF when nothing came. */
 static uint16_t nvme_admin(struct nvme *n, uint8_t opcode, uint32_t nsid, uint64_t prp1,
                            uint32_t cdw10, uint32_t cdw11) {
@@ -439,6 +452,14 @@ static void slot_release(struct nvme *n, unsigned s) {
     spin_unlock_irqrestore(&n->lk, fl);
 }
 
+static void queue_empty(struct nvme_queue *q) {
+    zero_page(q->sq);
+    zero_page(q->cq);
+    q->sq_tail = 0;
+    q->cq_head = 0;
+    q->phase = 1;                       /* CQEs start phase 0 → first pass sets 1 */
+}
+
 /* Allocate + init a queue's SQ/CQ pages. Returns 0 on success, -1 on no memory. */
 static int queue_alloc(struct nvme_queue *q, uint16_t qid) {
     uint64_t sq_phys = pmm_alloc_page();
@@ -447,12 +468,8 @@ static int queue_alloc(struct nvme_queue *q, uint16_t qid) {
         return -1;
     q->sq = (struct nvme_sqe *)(uintptr_t)sq_phys;
     q->cq = (struct nvme_cqe *)(uintptr_t)cq_phys;
-    zero_page(q->sq);
-    zero_page(q->cq);
-    q->sq_tail = 0;
-    q->cq_head = 0;
-    q->phase = 1;                       /* CQEs start phase 0 → first pass sets 1 */
     q->qid = qid;
+    queue_empty(q);
     return 0;
 }
 
@@ -612,10 +629,96 @@ static void nvme_selftest(struct nvme *n) {
     kputs(g_nvme_irqs ? "PRADYOS_NVME_IRQ_OK\r\n" : "PRADYOS_NVME_IRQ_FAIL\r\n");
 }
 
+/* Clear EN, wait for RDY=0. */
+static int nvme_off(struct nvme *n) {
+    wr32(n, NVME_CC, rd32(n, NVME_CC) & ~CC_EN);
+    return wait_reg(n, NVME_CSTS, CSTS_RDY, 0);
+}
+
+/* The controller is off: give it the admin queue and enable it. */
+static int nvme_on(struct nvme *n) {
+    wr32(n, NVME_AQA, ((Q_DEPTH - 1) << 16) | (Q_DEPTH - 1));
+    wr64(n, NVME_ASQ, (uint64_t)(uintptr_t)n->admin.sq);
+    wr64(n, NVME_ACQ, (uint64_t)(uintptr_t)n->admin.cq);
+
+    /* Enable: IOCQES=4 (16B), IOSQES=6 (64B), MPS=0 (4 KiB), CSS=0 (NVM). */
+    wr32(n, NVME_CC, (4u << 20) | (6u << 16) | (0u << 7) | (0u << 4) | CC_EN);
+    return wait_reg(n, NVME_CSTS, CSTS_RDY, CSTS_RDY);
+}
+
+/* Create the I/O queue pair. MSI-X is armed before, so that the completion queue
+ * gets its interrupt. */
+static int nvme_io_queues(struct nvme *n) {
+    /* Create I/O Completion Queue (admin 0x05): PC=1, plus IEN + interrupt vector
+     * (cdw11 bit 1 and bits 31:16) once MSI-X is armed. */
+    uint32_t cq_cdw11 = 1u /*PC*/;
+    if (n->msix)
+        cq_cdw11 |= (1u << 1) | ((uint32_t)NVME_MSIX_ENTRY << 16); /* IEN | IV */
+    uint16_t st = nvme_admin(n, 0x05, 0, (uint64_t)(uintptr_t)n->io.cq,
+                             ((Q_DEPTH - 1) << 16) | IO_QID, cq_cdw11);
+    if (st != 0) {
+        kputs("[nvme] create-iocq failed status="); kputhex(st); kputs("\r\n");
+        return -1;
+    }
+    /* Create I/O Submission Queue (admin 0x01): PC=1, CQID=IO_QID. */
+    st = nvme_admin(n, 0x01, 0, (uint64_t)(uintptr_t)n->io.sq,
+                    ((Q_DEPTH - 1) << 16) | IO_QID, 1u | ((uint32_t)IO_QID << 16));
+    if (st != 0) {
+        kputs("[nvme] create-iosq failed status="); kputhex(st); kputs("\r\n");
+        return -1;
+    }
+    return 0;
+}
+
+/* ---- DDR-1243 §9: over a suspend ---- */
+/* The threads that wait for an answer are held, so this looks for it. */
+static int nvme_idle(void) {
+    struct nvme *n = &g_nvme;
+    int idle = 1;
+    uint64_t fl = spin_lock_irqsave(&n->lk);
+    n->by_hand += nvme_reap(n);
+    for (unsigned s = 0; s < n->nslot; s++)
+        idle &= n->slot[s].state != SLOT_SENT;
+    spin_unlock_irqrestore(&n->lk, fl);
+    return idle;
+}
+
+static void nvme_stop(void) {
+    struct nvme *n = &g_nvme;
+    uint64_t end = ktime_mono_ns() + 1000000000ull;
+    wr32(n, NVME_CC, (rd32(n, NVME_CC) & ~CC_SHN) | CC_SHN_NORMAL);
+    while ((rd32(n, NVME_CSTS) & CSTS_SHST) != CSTS_SHST_DONE && ktime_mono_ns() < end)
+        __asm__ volatile("pause");
+    (void)nvme_off(n);
+}
+
+static int nvme_start(void) {
+    struct nvme *n = &g_nvme;
+    uint64_t fl = spin_lock_irqsave(&n->lk);
+    queue_empty(&n->admin);
+    queue_empty(&n->io);
+    for (unsigned s = 0; s < n->nslot; s++)
+        if (n->slot[s].state == SLOT_LATE)
+            slot_put(n, s);                    /* its answer never comes now */
+    spin_unlock_irqrestore(&n->lk, fl);
+    n->io_ready = 0;
+    if (nvme_off(n) < 0 || nvme_on(n) < 0)
+        return -EIO;
+    if (n->msix)
+        nvme_msix_on(n);
+    if (nvme_io_queues(n) < 0)
+        return -EIO;
+    n->io_ready = 1;
+    return 0;
+}
+
 void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
     struct nvme *n = &g_nvme;
     if (n->ready)
         return;                          /* one controller this slice */
+    n->bus = bus;
+    n->dev = dev;
+    n->func = func;
 
     /* PCI command: enable memory space + bus master (DMA). */
     uint32_t cmd = pcie_read32(bus, dev, func, 0x04);
@@ -643,11 +746,7 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
     uint64_t cap = rd64(n, NVME_CAP);
     n->dstrd = (uint32_t)((cap >> 32) & 0xF);
 
-    /* Reset: clear EN, wait for RDY=0. */
-    uint32_t cc = rd32(n, NVME_CC);
-    cc &= ~CC_EN;
-    wr32(n, NVME_CC, cc);
-    if (wait_reg(n, NVME_CSTS, CSTS_RDY, 0) < 0) {
+    if (nvme_off(n) < 0) {
         kputs("[nvme] reset stuck\r\n");
         return;
     }
@@ -658,14 +757,7 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
     }
     n->cid = 0;
 
-    wr32(n, NVME_AQA, ((Q_DEPTH - 1) << 16) | (Q_DEPTH - 1));
-    wr64(n, NVME_ASQ, (uint64_t)(uintptr_t)n->admin.sq);
-    wr64(n, NVME_ACQ, (uint64_t)(uintptr_t)n->admin.cq);
-
-    /* Enable: IOCQES=4 (16B), IOSQES=6 (64B), MPS=0 (4 KiB), CSS=0 (NVM). */
-    cc = (4u << 20) | (6u << 16) | (0u << 7) | (0u << 4) | CC_EN;
-    wr32(n, NVME_CC, cc);
-    if (wait_reg(n, NVME_CSTS, CSTS_RDY, CSTS_RDY) < 0) {
+    if (nvme_on(n) < 0) {
         kputs("[nvme] controller not ready\r\n");
         return;
     }
@@ -744,24 +836,8 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
         kputs("[nvme] msix unavailable, polling only\r\n");
     }
 
-    /* Create I/O Completion Queue (admin 0x05): PC=1, plus IEN + interrupt vector
-     * (cdw11 bit 1 and bits 31:16) once MSI-X is armed. */
-    uint32_t cq_cdw11 = 1u /*PC*/;
-    if (n->msix)
-        cq_cdw11 |= (1u << 1) | ((uint32_t)NVME_MSIX_ENTRY << 16); /* IEN | IV */
-    st = nvme_admin(n, 0x05, 0, (uint64_t)(uintptr_t)n->io.cq,
-                    ((Q_DEPTH - 1) << 16) | IO_QID, cq_cdw11);
-    if (st != 0) {
-        kputs("[nvme] create-iocq failed status="); kputhex(st); kputs("\r\n");
+    if (nvme_io_queues(n) < 0)
         return;
-    }
-    /* Create I/O Submission Queue (admin 0x01): PC=1, CQID=IO_QID. */
-    st = nvme_admin(n, 0x01, 0, (uint64_t)(uintptr_t)n->io.sq,
-                    ((Q_DEPTH - 1) << 16) | IO_QID, 1u | ((uint32_t)IO_QID << 16));
-    if (st != 0) {
-        kputs("[nvme] create-iosq failed status="); kputhex(st); kputs("\r\n");
-        return;
-    }
     n->io_ready = 1;
 
     n->bd.name = "nvme0";
@@ -771,7 +847,7 @@ void nvme_init(uint8_t bus, uint8_t dev, uint8_t func) {
     n->bd.flush = nvme_bd_flush;
     n->bd.drv = n;
     blk_register(&n->bd);
-    power_register(&(const struct power_driver){ .name = "nvme" });   /* DDR-1243 P2 */
+    power_register(&(const struct power_driver){ "nvme", nvme_idle, nvme_stop, nvme_start });
     kputs("[nvme] registered nvme0 (");
     kputdec(n->nsze);
     kputs(" sectors)\r\n");
@@ -873,6 +949,12 @@ static int nvt_mem(void) {
 static void nvt_mask(int on) {
     if (g_nvme.msix_entry)
         g_nvme.msix_entry[3] = on ? 1u : 0u;
+}
+
+/* DDR-1243 §9.3: how many answers came by interrupt, and without one. */
+void nvme_counts(uint32_t *irq, uint32_t *hand) {
+    *irq = g_nvme.by_irq;
+    *hand = g_nvme.by_hand;
 }
 
 /* Boot 1: N1 to N6. */

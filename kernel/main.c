@@ -2587,6 +2587,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     nvme_io_probe();
                 if (probe_enabled("nvmeslow"))
                     nvme_slow_probe();
+                if (probe_enabled("susdisk")) {      /* DDR-1243 §9.3 */
+                    extern void power_disk_probe(void);
+                    power_disk_probe();
+                }
                 if (probe_enabled("iosched")) {      /* DDR-1219 A1 §7.3 */
                     extern void vblk_iosched_selftest(void);
                     vblk_iosched_selftest();

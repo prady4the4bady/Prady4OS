@@ -64,6 +64,8 @@
 #define E1000_RAL0      0x5400
 #define E1000_RAH0      0x5404
 
+#define RAH_AV          (1u << 31)  /* the address counts */
+
 #define CTRL_SLU        (1u << 6)   /* set link up */
 
 #define RCTL_EN         (1u << 1)
@@ -175,6 +177,58 @@ void e1000e_poll(void) {
     }
 }
 
+static void irqs_off_link_up(void) {
+    wr(E1000_IMC, 0xFFFFFFFFu);               /* polled: mask every interrupt */
+    (void)rd(E1000_ICR);                      /* read-to-clear anything pending */
+    wr(E1000_CTRL, rd(E1000_CTRL) | CTRL_SLU);
+}
+
+/* Both rings empty, and the NIC on them. */
+static void rings_on(void) {
+    uint64_t rx = (uint64_t)(uintptr_t)g_rx, tx = (uint64_t)(uintptr_t)g_tx;
+    memset(g_rx, 0, 4096);
+    memset(g_tx, 0, 4096);
+    for (unsigned i = 0; i < NRX; i++)
+        g_rx[i].addr = g_rxbuf[i];
+    g_rx_cur = g_tx_cur = 0;
+
+    wr(E1000_RDBAL, (uint32_t)(rx & 0xFFFFFFFFu));
+    wr(E1000_RDBAH, (uint32_t)(rx >> 32));
+    wr(E1000_RDLEN, NRX * (uint32_t)sizeof(struct rx_desc));   /* BYTES, note (2) */
+    wr(E1000_RDH, 0);
+    wr(E1000_RDT, NRX - 1);                   /* own all but one — note (1) */
+    wr(E1000_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
+
+    wr(E1000_TDBAL, (uint32_t)(tx & 0xFFFFFFFFu));
+    wr(E1000_TDBAH, (uint32_t)(tx >> 32));
+    wr(E1000_TDLEN, NTX * (uint32_t)sizeof(struct tx_desc));
+    wr(E1000_TDH, 0);
+    wr(E1000_TDT, 0);
+    wr(E1000_TCTL, TCTL_EN | TCTL_PSP);
+}
+
+/* ---- DDR-1243 §9: over a suspend ---- */
+static int e1000e_idle(void) {
+    for (unsigned i = 0; i < NTX; i++)
+        if (g_tx[i].cmd && !(*(volatile uint8_t *)&g_tx[i].status & TXD_STA_DD))
+            return 0;
+    return 1;
+}
+
+static void e1000e_stop(void) {
+    wr(E1000_RCTL, 0);
+    wr(E1000_TCTL, 0);
+}
+
+static int e1000e_start(void) {
+    irqs_off_link_up();
+    wr(E1000_RAL0, (uint32_t)g_mac[0] | (uint32_t)g_mac[1] << 8 |
+                   (uint32_t)g_mac[2] << 16 | (uint32_t)g_mac[3] << 24);
+    wr(E1000_RAH0, (uint32_t)g_mac[4] | (uint32_t)g_mac[5] << 8 | RAH_AV);
+    rings_on();
+    return 0;
+}
+
 void e1000e_init(uint8_t bus, uint8_t dev, uint8_t func) {
     if (g_mmio)
         return;                               /* one NIC is enough */
@@ -213,9 +267,7 @@ void e1000e_init(uint8_t bus, uint8_t dev, uint8_t func) {
     }
     g_mmio = (volatile uint8_t *)(uintptr_t)bar0;
 
-    wr(E1000_IMC, 0xFFFFFFFFu);               /* polled: mask every interrupt */
-    (void)rd(E1000_ICR);                      /* read-to-clear anything pending */
-    wr(E1000_CTRL, rd(E1000_CTRL) | CTRL_SLU);
+    irqs_off_link_up();
 
     uint32_t ral = rd(E1000_RAL0), rah = rd(E1000_RAH0);
     g_mac[0] = (uint8_t)(ral);       g_mac[1] = (uint8_t)(ral >> 8);
@@ -230,8 +282,6 @@ void e1000e_init(uint8_t bus, uint8_t dev, uint8_t func) {
         g_mmio = 0;
         return;
     }
-    memset((void *)(uintptr_t)rxpg, 0, 4096);
-    memset((void *)(uintptr_t)txpg, 0, 4096);
     g_rx = (struct rx_desc *)(uintptr_t)rxpg;
     g_tx = (struct tx_desc *)(uintptr_t)txpg;
 
@@ -239,30 +289,15 @@ void e1000e_init(uint8_t bus, uint8_t dev, uint8_t func) {
     for (unsigned i = 0; i < NRX; i++) {
         g_rxbuf[i] = netbuf_alloc();
         if (!g_rxbuf[i]) { kputs("[e1000e] netbuf exhausted\r\n"); g_mmio = 0; return; }
-        g_rx[i].addr = g_rxbuf[i];
-        g_rx[i].status = 0;
     }
     for (unsigned i = 0; i < NTX; i++) {
         g_txbuf[i] = netbuf_alloc();
         if (!g_txbuf[i]) { kputs("[e1000e] netbuf exhausted\r\n"); g_mmio = 0; return; }
     }
 
-    wr(E1000_RDBAL, (uint32_t)(rxpg & 0xFFFFFFFFu));
-    wr(E1000_RDBAH, (uint32_t)(rxpg >> 32));
-    wr(E1000_RDLEN, NRX * (uint32_t)sizeof(struct rx_desc));   /* BYTES, note (2) */
-    wr(E1000_RDH, 0);
-    wr(E1000_RDT, NRX - 1);                   /* own all but one — note (1) */
-    wr(E1000_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);
-
-    wr(E1000_TDBAL, (uint32_t)(txpg & 0xFFFFFFFFu));
-    wr(E1000_TDBAH, (uint32_t)(txpg >> 32));
-    wr(E1000_TDLEN, NTX * (uint32_t)sizeof(struct tx_desc));
-    wr(E1000_TDH, 0);
-    wr(E1000_TDT, 0);
-    wr(E1000_TCTL, TCTL_EN | TCTL_PSP);
-
+    rings_on();
     g_up = 1;
-    power_register(&(const struct power_driver){ .name = "e1000e" });   /* DDR-1243 P2 */
+    power_register(&(const struct power_driver){ "e1000e", e1000e_idle, e1000e_stop, e1000e_start });
 
     /* kputhex() prints a 16-digit 64-bit value — unreadable for a MAC, and a
      * gate cannot assert on it usefully. Two digits per octet, built here. */
@@ -303,7 +338,8 @@ static void selftest_rx(const uint8_t *frame, uint32_t len) {
         g_rx_seen++;
 }
 
-static void selftest(void) {
+/* Ask QEMU's user network who has 10.0.2.2. -1: not sent; else the frames that came. */
+int e1000e_arp(void) {
     uint8_t arp[42];
     memset(arp, 0, sizeof arp);
     for (int i = 0; i < 6; i++) arp[i] = 0xFF;          /* broadcast          */
@@ -319,13 +355,12 @@ static void selftest(void) {
 
     void (*saved)(const uint8_t *, uint32_t) = g_rx_cb;
     g_rx_cb = selftest_rx;
+    g_rx_seen = 0;
 
     if (e1000e_tx(arp, sizeof arp) != 0) {
-        kputs("[e1000e] TX failed\r\n");
         g_rx_cb = saved;
-        return;
+        return -1;
     }
-    kputs("[e1000e] TX OK\r\n");
 
     /* Bounded: a NIC that never answers must report a timeout, not spin. */
     for (unsigned i = 0; i < 20000000u && g_rx_seen == 0; i++) {
@@ -334,9 +369,19 @@ static void selftest(void) {
     }
 
     g_rx_cb = saved;
-    if (g_rx_seen) {
+    return (int)g_rx_seen;
+}
+
+static void selftest(void) {
+    int n = e1000e_arp();
+    if (n < 0) {
+        kputs("[e1000e] TX failed\r\n");
+        return;
+    }
+    kputs("[e1000e] TX OK\r\n");
+    if (n) {
         kputs("[e1000e] RX OK n=");
-        kputdec(g_rx_seen);
+        kputdec((uint64_t)n);
         kputs("\r\n");
     } else {
         kputs("[e1000e] RX timeout\r\n");
