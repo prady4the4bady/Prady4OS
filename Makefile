@@ -401,6 +401,9 @@ KINCLUDES   := -Ikernel -Ikernel/mm -Ikernel/proc -Ikernel/ipc -Ikernel/syscall 
                -Ikernel/acpi -Ikernel/drivers/pcie -Ikernel/drivers/virtio -Ikernel/drivers/rtc -Ikernel/drivers/fwcfg -Ikernel/probe -Ibuild/gen -Ikernel/crypto -Ikernel/drivers/rng \
                -Ikernel/drivers/blk -Ikernel/drivers/net -Ikernel/drivers/gpu -Ikernel/drivers/nvme -Ikernel/drivers/usb -Ikernel/drivers/ahci -Ikernel/drivers/audio -Ikernel/drivers/input -Ikernel/fs/vfs -Ikernel/fs/fat32 -Ikernel/fs/sfs -Ikernel/fs/pdrive \
                -Ikernel/fs/ext4 -Ikernel/exec -Ikernel/include -Ikernel/arch/x86_64 -Ikernel/vdso -Ikernel/aether -Ikernel/apic -Ikernel/power
+# DDR-1244 section 3.1: code that finds data relative to itself needs no entry in the
+# KASLR relocation table, whose size is fixed. For the file with the most entries.
+KREL        := -fpie -fdirect-access-external-data
 KCFLAGS     := --target=$(X64_TRIPLE) -ffreestanding -fno-pic -fno-pie \
                -mcmodel=kernel -mno-red-zone -mgeneral-regs-only \
                -fstack-protector-strong -mstack-protector-guard=global -fsanitize=kcfi -fno-omit-frame-pointer \
@@ -1012,7 +1015,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/usermode.asm      -o build/usermode.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/ap_boot.asm       -o build/ap_boot.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/cpu_ctx.asm       -o build/cpu_ctx.o
-	$(CC) $(KCFLAGS) -c kernel/main.c          -o build/main.o
+	$(CC) $(KCFLAGS) $(KREL) -c kernel/main.c  -o build/main.o
 	$(CC) $(KCFLAGS) -c kernel/console.c       -o build/console.o
 	$(CC) $(KCFLAGS) -c kernel/idt.c           -o build/idt.o
 	$(CC) $(KCFLAGS) -c kernel/irq.c           -o build/irq.o

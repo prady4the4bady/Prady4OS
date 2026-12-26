@@ -76,6 +76,21 @@ unknown system could not use.
 The kernel's own search for `\_S3_` and `\_S5_` stays: power-off must work on a
 machine whose AML this interpreter cannot read.
 
+### 3.1 The relocation table was full
+
+KASLR's table has a fixed place of 8,192 bytes (DDR-1179). Each absolute address in
+the kernel needs an entry of one to three bytes. With this part the `LOCKDEP=1`
+kernel's table no longer fits: with P2 it had 8,342 bytes. The place is not made
+larger, since KASLR is not to be changed here.
+
+Instead `kernel/main.c`, the file with the most entries (1,324), is compiled so that it
+finds its data relative to its own position (`-fpie -fdirect-access-external-data`).
+Only 27 of its entries stay. The table's format, its place, the loader and the
+kernel's position are the same; the build still proves the table complete by linking
+the kernel at a second address. For P2's kernel: 6,778 of 8,192 bytes with `LOCKDEP=1`,
+6,467 without. The rest of the kernel could follow: in a trial with all of its files,
+504 of 5,411 entries of the common kind were left.
+
 ## 4. The embedded controller (`kernel/acpi/ec.c`)
 
 Found as the device `PNP0C09`; `_CRS` gives its two ports. A read is: wait until
@@ -110,6 +125,8 @@ struct battery_info {
 
 Anyone may ask, as for op 0. An answer is kept for one second, so that a program
 that asks in a loop cannot keep the controller busy.
+
+A battery without a `_STA` cannot be taken out: it is there.
 
 `percent` is `left` of the last full charge, or of the design capacity when that
 is not known. The firmware's value 0xFFFFFFFF means "unknown" and stays that.

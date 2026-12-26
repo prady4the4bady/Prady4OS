@@ -56,7 +56,7 @@ int battery_read(unsigned long n, struct battery_info *b) {
     b->mains = mains();
     if (acpi_sta(g_bat[n], &sta))
         return -EIO;
-    if (!(sta & 0x10))
+    if (!(sta & 0x10) && aml_child(g_bat[n], "_STA"))    /* without: one that cannot be taken out */
         return 0;
     b->present = 1;
     int r = aml_child(g_bat[n], "_BIX") ? numbers(g_bat[n], "_BIX", 1, fixed, 5)
