@@ -112,7 +112,7 @@ the emulated display and knows nothing but the load above.
 | G5 | the graphs move one column to the left each second: two pictures 4 seconds apart |
 | G6 | between those two pictures no pixel differs that has no graph's color in either |
 | G7 | a click on another card starts its agent, and that card gets one action and at most 2 columns of processor time; the same again with a second click |
-| G8 | a window that is moved over a part of the card stays on top while the graph beside it goes on |
+| G8 | a window whose content is moved over a part of the busy card stays on top while the graph beside it goes on |
 
 G2 asked for one such picture at first, and AP3 stayed green: a scale that follows the
 newest sample is the right one for as long as the newest sample is the greatest, which is
@@ -138,6 +138,9 @@ instead of a part, shows there.
 Not covered by an arm: that a part holds the whole card. A part that cuts one would be
 wrong in the same way each time, so two pictures would agree. It holds because the only
 caller passes whole cards.
+
+AP8 first stayed green: the window's content lay over a card whose numbers did not change
+and which was therefore never painted again. The window now covers the busy card.
 
 ### 2.7 Limits
 
