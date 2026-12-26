@@ -129,3 +129,65 @@ VT-x without "unrestricted guest" has the same rule for another reason, so P3 ca
 - An ordinary operating system needs a firmware, an interrupt controller, a timer and a disk that it knows. Those are device models for the monitor. V1 has a serial port, a timer interrupt and a halt; what runs is a guest written for it.
 - **Not a defence against a hostile guest on real hardware.** Speculation attacks across the guest border (Spectre type 2, L1TF, MDS and their successors) need microcode-dependent steps at each switch that cannot be tested here. Until then guests are for code one would run as root anyway.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 8. Part 2: `VMM.ELF`, checkpoint and restore
+
+Status: design, before code.
+
+**No new system call.** A guest is its `struct vm_state`, its pages, and the state of its devices. The first comes from `GET`. `READ` returns how many of the pages it was asked for exist, so asked page by page it also says which ones need saving. The devices are the monitor's own.
+
+### 8.1 The monitor
+
+`VMM.ELF`, a shipped program on the disk, not in the kernel image. Root only, because `SYS_VM` is.
+
+- `run /VMM.ELF <guest.elf> [MiB]` starts a guest, 32 MiB unless told otherwise.
+- `run /VMM.ELF -r <file>` goes on with a saved one.
+- **Ctrl-]** is the monitor's key: then `s` saves to the guest's name with the ending `.SAV` and stops, `q` stops without saving, Ctrl-] sends a Ctrl-]. Every other byte goes to the guest.
+- The console has no way to ask whether input is there, so a second thread waits in `read` and hands bytes over. It ends with the process.
+- Its exit code is the guest's, or 125 for an error of its own.
+
+**A guest is a static 64-bit ELF file**, not a disk image as section 2 said. A boot sector starts in real mode, which section 5.1 forbids in QEMU, and expects a firmware, which there is not. The monitor checks each segment (inside the memory, above 0x10000, file part inside the file, no overlap), loads it at its physical address and starts it in 64-bit mode at the entry point, interrupts off, with its memory mapped one to one below 0x10000, a flat code and data segment, and the memory size in `RDI`.
+
+**Devices**, all by ports:
+
+| Port | |
+|---|---|
+| 0x3F8 to 0x3FF | a serial port as far as a polling or interrupt-driven driver needs one: data, line status, "data ready" interrupt enable. Vector 33 when input arrives |
+| 0x510, write 32 bits | a timer interrupt, vector 32, every so many ms, 1 to 60000; 0 stops it |
+| 0x514, write 32 bits | the guest is done; the low 8 bits are its exit code |
+
+Any other port reads as all ones and ignores writes, as on a PC. An address outside the memory, a triple fault or `FAIL` ends the guest with a line that says so.
+
+At most one timer interrupt waits. If the guest was too slow for several, it gets one: time in a guest that was stopped is not made up. The same holds after a restore.
+
+### 8.2 The file
+
+A header (magic, version, memory size, `struct vm_state`, device state, number of pages), then for each page its address and its 4096 bytes in rising order, then the CRC-32 of everything before it. Pages of zeroes are left out.
+
+- **Saving** writes `<name>.TMP`, calls `fsync`, and only then renames it. A crash or a full disk leaves the older file as it was. A write refused by the rate limit (`-EAGAIN`) is tried again.
+- **The guest is stopped first**, with a run that takes no more input. A port read that has no answer yet is saved as not executed (section 3.2), a waiting interrupt as waiting.
+- **Restoring** reads everything into a new guest and checks it before the guest runs one instruction: magic, version, sizes, addresses (whole pages, rising, inside the memory), length and CRC. Otherwise nothing runs.
+- The CRC finds damage, not malice. Who can write the file can write the guest. It is made with mode 0600.
+- A file goes on under the same kind of processor. The guest's `CPUID` is the machine's, less what section 5 hides, so another model may lack something the guest found. The file holds the processor's vendor and feature words, and a restore refuses if one is missing now.
+
+### 8.3 Gate `smoke-vmm`
+
+`user/vmguest.c`, a small guest: it prints numbered ticks, answers each line typed with the same line in capitals and the number of lines so far, and keeps a pattern in 4 MiB of memory and in its `XMM` registers that it checks at every tick. Two boots with the same disk, driven through the console.
+
+| Arm | Checks |
+|---|---|
+| W1 | the guest starts, ticks are numbered without a gap, a typed line comes back |
+| W2 | Ctrl-] `s` saves; the file has the pages in use and not the whole memory |
+| W3 | **after a reboot** the guest goes on: the next tick and line numbers, the pattern, the registers |
+| W4 | a file with one changed byte, one cut short, one with a page outside the memory, and one from a processor with more features are each refused, and the guest prints nothing |
+| W5 | ELF files with a segment outside the memory, or cut short, are refused; the guest's exit code reaches the shell |
+| W6 | the shell works afterwards and gets every byte typed at it: the reader is gone, and so is the guest (four free) |
+| W7 | saving over an older file with the disk full leaves the older one, and it still restores |
+
+**Mutants:** VM1 device state not saved (W3 ticks); VM2 the guest's FPU state left out of the file (W3 registers); VM3 the last page left out (W3 pattern); VM4 CRC not compared (W4); VM5 page address not checked (W4); VM6 features not compared (W4); VM7 the segment check left out (W5); VM8 written straight to its name (W7); VM9 the reader's thread is not ended, by leaving with `thread_exit` only (W6).
+
+### 8.4 Limits
+
+- No disk and no network for guests, so what runs is written for these devices.
+- One console, so one guest in front at a time.
+- Not saved while running: the guest stands still from the key until the file is written.
