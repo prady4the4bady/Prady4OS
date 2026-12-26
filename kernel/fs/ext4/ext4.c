@@ -2922,7 +2922,7 @@ static int ext4_readdir(void *ctx, const char *path, int index, char *name, uint
             uint16_t rec = rd16(bb, off + 4);
             uint8_t  nl  = bb[off + 6];
             if (!e4_rec_fits(off, rec, nl, c->block_size)) break;
-            if (dino != 0 && nl > 0) {                 /* LN2: && nl <= 15 */
+            if (dino != 0 && nl > 0 && nl <= 15) {
                 if (count == index) {
                     for (int i = 0; i < nl; i++) name[i] = (char)bb[off + 8 + i];
                     name[nl] = 0;
