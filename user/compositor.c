@@ -6,6 +6,7 @@
  * the Sovereign/Manual mode (SYS_SET_MODE, needs CAP_SOVEREIGN) and re-renders.
  * NOT wlroots/Wayland — built directly on SYS_FB_* + SYS_INPUT_POLL.
  */
+#include <errno.h>
 #include <stdio.h>
 #include "../kernel/dispctl.h"
 #include "../kernel/power/powerctl.h"
@@ -605,6 +606,66 @@ static int agent_card_hit(int x, int y) {
 #define MANUAL_TASKBAR_H 28
 #define MANUAL_MENUBAR_H 18
 
+/* DDR-1244 section 9.3: the first battery that is there. */
+static unsigned long long vdso_ns(void);
+static void draw_str_inter(const char *s, int x, int y,
+                           unsigned char b, unsigned char g2, unsigned char r);
+static struct battery_info g_bat;
+static int g_bat_shown;                          /* 1: draw it, 2: and it must be reported */
+
+/* Ask without waiting. 1: something to draw has changed. */
+static int battery_look(int *quick) {
+    struct battery_info b;
+    int shown = 0;
+    *quick = 1;
+    for (long n = 0; !shown; n++) {
+        unsigned long long t = vdso_ns();
+        long r;
+        register long size __asm__("r10") = sizeof b;
+        __asm__ volatile("syscall" : "=a"(r)
+                         : "a"(SYS_POWER), "D"(POWER_BATTERY_SEEN), "S"(n), "d"(&b), "r"(size)
+                         : "rcx", "r11", "memory");
+        if (vdso_ns() - t > 400000000ull) *quick = 0;
+        if (r == -EAGAIN) return 0;
+        if (r == -ENODEV) break;
+        if (r) b = (struct battery_info){ .present = 1, .mains = 2, .percent = 255 };
+        shown = b.present != 0;
+    }
+    if (shown == (g_bat_shown != 0) && (!shown || (b.percent == g_bat.percent &&
+        b.mains == g_bat.mains && (b.state & 1) == (g_bat.state & 1))))
+        return 0;
+    if (shown) g_bat = b;
+    g_bat_shown = 2 * shown;
+    return 1;
+}
+
+/* The symbol: a frame of 44 x 12 whose inside is 40 x 8, one column for 2.5 %. */
+#define BAT_FULL 40
+static void battery_place(int mode, unsigned *x, unsigned *y) {
+    *x = g_top.x + g_top.w - 58;
+    *y = mode ? 40 : 3;                          /* above the cards, or in the menu bar */
+}
+static void render_battery(int mode) {
+    unsigned x, y, full = g_bat.percent <= 100 ? g_bat.percent * BAT_FULL / 100 : 0;
+    if (!g_bat_shown || g_top.w < 220) return;
+    battery_place(mode, &x, &y);
+    fill_rect(x, y, BAT_FULL + 4, 12, 0xE0, 0xE0, 0xE0);
+    fill_rect(x + BAT_FULL + 4, y + 4, 2, 4, 0xE0, 0xE0, 0xE0);
+    fill_rect(x + 1, y + 1, BAT_FULL + 2, 10, 0x20, 0x20, 0x20);
+    if ((g_bat.state & 1) && g_bat.percent <= 10)
+        fill_rect(x + 2, y + 2, full, 8, 0x40, 0x40, 0xE0);
+    else
+        fill_rect(x + 2, y + 2, full, 8, 0x40, 0xE0, 0x40);
+    if (g_bat.mains == 1)
+        fill_rect(x - 6, y, 3, 12, 0x40, 0xE0, 0xE0);
+    if (g_bat.percent <= 100) {
+        char text[5] = { ' ', ' ', (char)('0' + g_bat.percent % 10), '%', 0 };
+        if (g_bat.percent >= 10) text[1] = (char)('0' + g_bat.percent / 10 % 10);
+        if (g_bat.percent >= 100) text[0] = '1';
+        draw_str_inter(text, (int)x - 50, (int)y - 3, 0xE0, 0xE0, 0xE0);
+    }
+}
+
 static void render_manual(void) {
     unsigned X = g_top.x, W = g_top.w, H = g_top.h;
     if (!W || !H)
@@ -617,6 +678,7 @@ static void render_manual(void) {
     /* Top menu bar. */
     fill_rect(X, 0, W, MANUAL_MENUBAR_H, 40, 40, 44);
     draw_str("File  Edit  View  Window  Help", X + 8, 4, 1, 220, 220, 226);
+    render_battery(0);
 
     /* Bottom taskbar with a start button, then one button per window slot. */
     unsigned ty = (H > MANUAL_TASKBAR_H) ? H - MANUAL_TASKBAR_H : 0;
@@ -681,6 +743,7 @@ static void render(int mode) {
     draw_str("REGALIA", g_top.x + 24, 24, 3,
              g_ac[2], g_ac[1], g_ac[0]);
     render_agent_panel();                                                /* DDR-707 (glass cards) */
+    render_battery(1);
     g_frame++;
     if (!g_visual_announced) {                                           /* DDR-712 sentinels (once) */
         printf("PRADYOS_PARTICLES_OK n=%d\n", g_particle_n);
@@ -1451,6 +1514,20 @@ int main(void) {
         if (vdso_ns() - looked >= 250000000ull) {
             looked = vdso_ns();
             geom_moved = follow_outputs();
+        }
+        static unsigned long long asked;                 /* DDR-1244 */
+        static int quick = 1;
+        if (g_bat_shown == 2) {                          /* it is on the screen now */
+            unsigned x, y;
+            battery_place((int)nsi(SYS_GET_MODE, 0, 0, 0), &x, &y);
+            printf("PRADYOS_DESK_BATTERY percent=%u mains=%u quick=%d x=%u y=%u\n",
+                   g_bat.percent, g_bat.mains, quick, x, y);
+            fflush(stdout);
+            g_bat_shown = 1;
+        }
+        if (vdso_ns() - asked >= 2000000000ull) {
+            asked = vdso_ns();
+            geom_moved |= battery_look(&quick);
         }
         /* DDR-709: real-time sun-driven ambiance — transition at hour boundaries. */
         int amb = ambiance_for_secs(nsi(SYS_CLOCK, 0, 0, 0));

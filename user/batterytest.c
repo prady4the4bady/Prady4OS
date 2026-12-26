@@ -84,13 +84,28 @@ static void show(const char *name, long r, const struct battery_info *b) {
         { " full=", (int)b->full }, { " mv=", (int)b->millivolt });
 }
 
+/* B10, with the right to suspend the machine. Then the desktop has the screen, and
+ * the checker looks at that. */
+__attribute__((noreturn)) static void asleep(void) {
+    struct battery_info b;
+    long before = battery(0, &b, sizeof b), r = nsi(SYS_POWER, POWER_SLEEP, 2, 0);
+    long after = battery(0, &b, sizeof b);
+    SAY({ "PRADYOS_BAT_B10 before=", before }, { " r=", r }, { " after=", after },
+        { " percent=", b.percent });
+    nsi(SYS_EXIT, 0, 0, 0);
+    __builtin_unreachable();
+}
+
 __asm__(".globl _start\n"
         "_start:\n"
+        "  mov %rsp, %rdi\n"
         "  and $-16, %rsp\n"
         "  call battery_main\n"
         "  ud2\n");
-__attribute__((noreturn, force_align_arg_pointer, used)) void battery_main(void) {
+__attribute__((noreturn, force_align_arg_pointer, used)) void battery_main(const long *sp) {
     struct battery_info b;
+    if (sp[0] == 2)
+        asleep();
     long r = battery(0, &b, sizeof b), slowest = 0;
     if (r == -19) {
         SAY({ "PRADYOS_BAT_B0 r=", r });

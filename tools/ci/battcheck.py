@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """DDR-1244, gate smoke-battery.
   battcheck.py <image>       boot; be the embedded controller on a serial port
+  battcheck.py <image> desktop   the same for a sleep and for the desktop's symbol
   battcheck.py host <prog>   run tools/ci/amltest.c: Intel's results, random changes
   battcheck.py aml <out>     the table as a file
   battcheck.py hex <aml>     tools/ci/battery.hex from a compiled battery.asl
@@ -21,7 +22,7 @@ import time
 
 HEX, REF = "tools/ci/battery.hex", "tools/ci/battery.ref"
 LOG, TRACE = "build/gatelogs/smoke-battery-serial.log", "build/gatelogs/battery-trace.log"
-ECHO, DSGN, VOLT = 0x0C, 8, 10
+ECHO, NOTE, DSGN, VOLT = 0x0C, 0x0D, 8, 10
 IN, MAINS, DISCHARGING, CHARGING = 1, 2, 16, 32
 CHANGES = 5000                      # for each of the two widths
 
@@ -146,6 +147,7 @@ class Controller(threading.Thread):
         self.s.connect(path)
         self.regs, self.silent = bytearray(256), False
         self.reads = self.writes = self.wrong = 0
+        self.notes = []                         # (time, value) from _PTS and _WAK
         self.step(1)
 
     def step(self, n):
@@ -156,6 +158,9 @@ class Controller(threading.Thread):
             3: (MAINS, 0, 0, 0, 0),
             5: (IN | MAINS, 0, 0, 4000, 4000),
             6: (IN | MAINS, 0, 0, 4000, 4000),
+            21: (IN | MAINS | CHARGING, 0, 1000, 3500, 4000),
+            22: (IN | DISCHARGING, 0, 1000, 340, 4000),
+            23: (IN | DISCHARGING, 0, 1000, 2000, 4000),
         }.get(n, (IN | DISCHARGING, 0, 1500, 3000, 4000))
         if n in (7, 9, 11, 13, 15):
             mode = (n - 5) // 2
@@ -180,9 +185,12 @@ class Controller(threading.Thread):
             for b in got:
                 if written is not None:
                     self.writes += 1
-                    self.wrong += b != ~self.regs[VOLT] & 255
+                    if written == NOTE:
+                        self.notes.append((time.time(), b))
+                    else:
+                        self.wrong += b != ~self.regs[VOLT] & 255
                     written = None
-                elif b == ECHO:
+                elif b in (ECHO, NOTE):
                     written = b
                 else:
                     self.reads += 1
@@ -190,7 +198,67 @@ class Controller(threading.Thread):
                         self.s.send(self.regs[b:b + 1])
 
 
-def boot(image):
+def symbol(percent, mains, red):
+    """What render_battery() in user/compositor.c draws: per row the mains bar, the rest."""
+    grey, dark, green, bar = b"\xe0\xe0\xe0", b"\x20\x20\x20", b"\x40\xe0\x40", b"\xe0\xe0\x40"
+    full, rows = percent * 40 // 100, []
+    for y in range(12):
+        inside = dark * 42
+        if 2 <= y < 10:
+            inside = dark + (b"\xe0\x40\x40" if red else green) * full + dark * (41 - full)
+        rows.append((bar if mains else None, grey * 44 if y in (0, 11) else grey + inside + grey))
+    return rows
+
+
+class Desktop:
+    """B10 to B13: what the controller says next, when the desktop shows the last."""
+    STEPS = [(21, 87, 1), (22, 8, 0), (5, 255, 2), (23, 50, 0)]
+
+    def __init__(self):
+        self.at, self.checks = -1, []
+
+    def look(self, text, ec, qmp):
+        qmp.cmd("query-status")                         # events come with an answer
+        if self.at < 0:
+            if b"PRADYOS_BAT_B10 " not in text:
+                return
+            self.slept(ec, qmp)
+        elif self.at < len(self.STEPS):
+            _, percent, mains = self.STEPS[self.at]
+            m = re.findall(rb"PRADYOS_DESK_BATTERY percent=(\d+) mains=(\d) quick=\d x=(\d+) y=(\d+)", text)
+            if not m or [int(v) for v in m[-1][:2]] != [percent, mains]:
+                return
+            if self.at < 2:
+                self.picture(qmp, percent, mains, int(m[-1][2]), int(m[-1][3]))
+        self.at += 1
+        if self.at < len(self.STEPS):
+            ec.step(self.STEPS[self.at][0])
+
+    def slept(self, ec, qmp):
+        at = {n: [e["timestamp"]["seconds"] + e["timestamp"]["microseconds"] / 1e6
+                  for e in qmp.events if e["event"] == n] for n in ("SUSPEND", "WAKEUP")}
+        notes = [v for _, v in ec.notes]
+        ok = notes == [0x13, 0x23] and len(at["SUSPEND"]) == len(at["WAKEUP"]) == 1 \
+            and ec.notes[0][0] < at["SUSPEND"][0] and ec.notes[1][0] > at["WAKEUP"][0]
+        self.checks.append(("B10 _PTS and _WAK", ok, "%s, events %s" % (ec.notes, at)))
+
+    def picture(self, qmp, percent, mains, x, y):
+        from dispcheck import ppm
+        name = "B1%d" % (self.at + 1)
+        path = os.path.abspath("build/gatelogs/battery-%s.ppm" % name)
+        time.sleep(1)
+        qmp.cmd("screendump", filename=path, device="gpu0", head=0)
+        (w, _), pic = ppm(path)
+        bad = 0
+        for row, (bar, frame) in enumerate(symbol(percent, mains, percent <= 10 and not mains)):
+            left = ((y + row) * w + x) * 3
+            is_bar = pic[left - 18:left - 9] == b"\xe0\xe0\x40" * 3
+            bad += pic[left:left + len(frame)] != frame or is_bar != bool(bar)
+        self.checks.append(("%s the symbol at %d %%" % (name, percent), not bad,
+                            "%d rows wrong, see %s" % (bad, path)))
+
+
+def boot(image, desktop=None):
     from dispcheck import Qmp
     tmp = tempfile.mkdtemp()                    # a socket path has at most 107 bytes
     line, sock = os.path.join(tmp, "ec"), os.path.join(tmp, "qmp")
@@ -215,9 +283,13 @@ def boot(image):
                 ec.step(n)
                 if n == 10:                     # the method has tried to write there
                     memory = qmp.cmd("human-monitor-command", **{"command-line": "xp /1wx 0xf00000"}).split()[1]
+            if desktop:
+                desktop.look(text, ec, qmp)
             time.sleep(0.05)
+    except FileNotFoundError:
+        pass                                    # a red boot: its log has another name now
     except (OSError, RuntimeError, ValueError) as e:
-        if seen != 16:
+        if desktop and desktop.at < 3 or not desktop and seen != 16:
             print("[battery] FAIL - %s" % e)
             fail = 1
     rc = run.wait()
@@ -228,13 +300,16 @@ def boot(image):
     with open(TRACE) as f:
         sent = re.findall(r"serial_write.* addr 0x05 val 0x(\w+)", f.read())
     checks = [("B1 every step came", seen == 16, "the last was %d" % seen)]
+    if desktop:
+        checks = desktop.checks + [("B11 both pictures", len(desktop.checks) == 3, "no")]
     if ec:
         checks += [("B4 the controller's commands", ec.reads and ec.writes and set(sent) == {"80", "81"}
                     and sent.count("80") == ec.reads and sent.count("81") == ec.writes,
                     "%d reads and %d writes came, the commands were %s" % (ec.reads, ec.writes,
                      {v: sent.count(v) for v in set(sent)})),
                    ("B4 what was written", not ec.wrong, "%d of %d wrong" % (ec.wrong, ec.writes))]
-    checks.append(("B6 the kernel's memory", memory not in (None, "0x5a5a5a5a"), str(memory)))
+    if not desktop:
+        checks.append(("B6 the kernel's memory", memory not in (None, "0x5a5a5a5a"), str(memory)))
     for what, ok, err in checks:
         print("[battery] %s: %s" % (what, "ok" if ok else "FAIL - " + err), flush=True)
         fail |= not ok
@@ -255,7 +330,7 @@ def main():
             data = f.read()
             out.writelines(data[i:i + 32].hex() + "\n" for i in range(0, len(data), 32))
     else:
-        boot(sys.argv[1])
+        boot(sys.argv[1], Desktop() if sys.argv[2:] == ["desktop"] else None)
 
 
 main()

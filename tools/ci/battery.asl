@@ -30,10 +30,10 @@ DefinitionBlock ("", "SSDT", 2, "PRADY", "BATTERY", 1)
     Method (FORI, 1) { }
     Scope (\_SB) {
         Device (DEVA) {
-            Name (_HID, EisaId ("PNP0C0A"))
+            Name (_HID, EisaId ("PRY0001"))
             Name (VALA, 1)
             Method (GETA, 0) { Return (VALA) }
-            Device (DEVB) { Name (_HID, "ACPI0003") Method (GETB, 0) { Return (VALA + ^^VALA) } }
+            Device (DEVB) { Name (_HID, "PRDY0002") Method (GETB, 0) { Return (VALA + ^^VALA) } }
         }
     }
     Method (T000, 0, Serialized) {
@@ -699,6 +699,9 @@ DefinitionBlock ("", "SSDT", 2, "PRADY", "BATTERY", 1)
     /* Physical memory that the memory map calls usable and the kernel never gives away. */
     OperationRegion (KRAM, SystemMemory, 0xF00000, 4)
     Field (KRAM, DWordAcc, NoLock, Preserve) { KMEM, 32 }
+    /* Around a sleep, DDR-1244 section 9.1. */
+    Method (_PTS, 1) { \_SB.BTEC.NOTE = 0x10 + Arg0 }
+    Method (_WAK, 1) { \_SB.BTEC.NOTE = 0x20 + Arg0; Return (0) }
     Method (DEEP, 1) { Return (DEEP (Arg0 + 1)) }
 
     Scope (\_SB)
@@ -713,7 +716,7 @@ DefinitionBlock ("", "SSDT", 2, "PRADY", "BATTERY", 1)
             Field (ECRM, ByteAcc, NoLock, Preserve)
             {
                 BAIN, 1, ACIN, 1, , 2, STAT, 3, , 1,
-                MODE, 8, RATE, 16, LEFT, 16, FULL, 16, DSGN, 16, VOLT, 16, ECHO, 8
+                MODE, 8, RATE, 16, LEFT, 16, FULL, 16, DSGN, 16, VOLT, 16, ECHO, 8, NOTE, 8
             }
         }
         Device (BTAC)

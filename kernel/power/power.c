@@ -5,6 +5,7 @@
 #include "power.h"
 #include "cpu_ctx.h"
 #include "cpu_mitigations.h"
+#include "acpi_os.h"
 #include "acpi.h"
 #include "console.h"
 #include "errno.h"
@@ -318,6 +319,9 @@ int power_sleep(uint32_t seconds) {
         return -EBUSY;
     int rc = vfs_sync_all();                /* a flat battery must not cost data */
     if (!rc)
+        acpi_sleep_prepare();               /* the firmware's part, DDR-1244 section 9 */
+    int told = !rc;
+    if (!rc)
         rc = sched_to_boot_cpu(&pin);
     if (!rc) {
         uint64_t end = g_ticks + QUIET_TICKS;
@@ -333,6 +337,8 @@ int power_sleep(uint32_t seconds) {
         }
         sched_unpin_to(pin);
     }
+    if (told)
+        acpi_sleep_done();
     __atomic_store_n(&g_busy, 0, __ATOMIC_RELEASE);
     return rc;
 }

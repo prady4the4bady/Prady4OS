@@ -10,8 +10,11 @@ struct boot_info;
 void acpi_os_init(const struct boot_info *bi);      /* keeps the memory map */
 void acpi_os_start(void);                           /* the thread; it loads the tables */
 
-/* From any thread. 0, -ENODEV, -EIO. */
-int  acpi_battery(unsigned long n, struct battery_info *out);
+/* From any thread. 0, -ENODEV, -EIO; without `wait` the last answer or -EAGAIN. */
+int  acpi_battery(unsigned long n, struct battery_info *out, int wait);
+/* Around a sleep: \_PTS and \_WAK. */
+void acpi_sleep_prepare(void);
+void acpi_sleep_done(void);
 
 /* Below: on the interpreter's thread only. */
 void acpi_wait_ms(unsigned ms);

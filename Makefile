@@ -4221,6 +4221,9 @@ smoke-battery: $(IMG) fat-image sfs-image
 	TIMEOUT_S=150 QEMU_SMP=4 QEMU_PROBES=battery \
 	EXTRA_SENTINEL="$$(printf 'errors=0 s3=1 ec=1 batteries=3 mains=1 \nPRADYOS_BAT_B1 r=0 present=1 mains=0 state=1 percent=75 minutes=120 unit=0 rate=1500 left=3000 full=4000 mv=11400 .\nPRADYOS_BAT_B1B r=0 present=1 mains=0 state=1 percent=50 minutes=-1 unit=1 rate=-1 left=2200 full=-1 mv=-1 .\nPRADYOS_BAT_B2 r=0 present=1 mains=1 state=2 percent=87 minutes=30 unit=0 rate=1000 left=3500 full=4000 mv=11400 .\nPRADYOS_BAT_B3 r=0 present=0 mains=1 again=0 present=1 .\nPRADYOS_BAT_B4 r=-5 fast=1 again=0 percent=100 .\nPRADYOS_BAT_B5 loop=-5 fast=1 again=0 .\nPRADYOS_BAT_B6 memory=-5 fast=1 again=0 .\nPRADYOS_BAT_B7 deep=-5 fast=1 again=0 .\nPRADYOS_BAT_B7 big=-5 fast=1 again=0 .\nPRADYOS_BAT_B7 index=-5 fast=1 again=0 .\nPRADYOS_BAT_B8 r=0 right=154 wrong=0 .\nPRADYOS_BAT_B9 size=-22 big=-22 null=-14 kernel=-14 none=-19 far=-19 minus=-22 .\nPRADYOS_BAT_DONE .')" \
 	    python3 tools/ci/battcheck.py $(IMG)
+	TIMEOUT_S=180 QEMU_SMP=4 QEMU_GPU=1 QEMU_PROBES=batsleep \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_BAT_B10 before=0 r=0 after=0 percent=75 .\nPRADYOS_DESK_BATTERY percent=87 mains=1 quick=1 \nPRADYOS_DESK_BATTERY percent=8 mains=0 quick=1 \nPRADYOS_DESK_BATTERY percent=255 mains=2 quick=1 \nPRADYOS_DESK_BATTERY percent=50 mains=0 quick=1 ')" \
+	    python3 tools/ci/battcheck.py $(IMG) desktop
 	TIMEOUT_S=90 QEMU_PROBES=battery \
 	EXTRA_SENTINEL="$$(printf 'errors=0 s3=1 ec=0 batteries=0 mains=0 \nPRADYOS_BAT_B0 r=-19 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)

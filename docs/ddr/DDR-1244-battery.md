@@ -224,7 +224,7 @@ symbol.
 | B10 | a sleep of 2 s: the checker's controller gets the note of `\_PTS(3)` before QEMU says that the machine sleeps, and that of `\_WAK(3)` after it woke up, each once; the battery's values come again afterwards |
 | B11 | the desktop: screenshot, the symbol's filled part and the mains bar are exact at 87 % with mains |
 | B12 | the same at 8 % without mains: another width, red, no bar |
-| B13 | the controller goes silent: each of the compositor's questions is answered in less than 100 ms, and the symbol becomes empty |
+| B13 | the controller goes silent: each of the compositor's questions is answered in less than 400 ms (one unanswered read takes 500), and the symbol becomes empty |
 
 | Mutant | Change | Red on |
 |---|---|---|

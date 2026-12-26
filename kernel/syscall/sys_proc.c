@@ -125,14 +125,14 @@ static long sys_poweroff(long a1, long a2, long a3, long a4, long a5, long a6) {
     acpi_poweroff();                              /* no return */
 }
 
-/* SYS_POWER (DDR-1243, op 2 DDR-1244). */
+/* SYS_POWER (DDR-1243, ops 2 and 3 DDR-1244). */
 static long sys_power(long op, long a, long size, long a4, long a5, long a6) {
     (void)a5; (void)a6;
-    if (op == POWER_BATTERY) {
+    if (op == POWER_BATTERY || op == POWER_BATTERY_SEEN) {
         struct battery_info b;
         if (a4 != (long)sizeof b || a < 0)
             return -EINVAL;
-        int r = acpi_battery((unsigned long)a, &b);
+        int r = acpi_battery((unsigned long)a, &b, op == POWER_BATTERY);
         return r ? r : copyout((void __user *)(uintptr_t)size, &b, sizeof b) < 0 ? -EFAULT : 0;
     }
     if (op == POWER_INFO) {

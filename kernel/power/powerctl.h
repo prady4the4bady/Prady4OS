@@ -7,6 +7,7 @@
 
 #define POWER_BATTERY 2         /* (n, struct battery_info *, size) -> 0; -ENODEV: no such
                                  * battery device; -EIO: the firmware's method failed (DDR-1244) */
+#define POWER_BATTERY_SEEN 3    /* the same, but at once: the last known answer, -EAGAIN: none */
 
 #define POWER_SLEEP_MAX 86399   /* the clock chip's alarm is a time of day */
 

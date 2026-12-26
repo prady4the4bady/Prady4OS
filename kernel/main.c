@@ -3863,12 +3863,17 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         sched_unblock(dt);
                 }
                 /* DDR-1244: C4.5, gate smoke-battery. */
-                if (probe_enabled("battery")) {
-                    struct tcb *bt = probe_spawn("batterytest", "BATTTEST");
-                    if (!bt)
+                if (probe_enabled("battery") || probe_enabled("batsleep")) {
+                    static const char sleeps[] = "BATTTEST\0S";
+                    const struct exec_args sa = { sleeps, sizeof sleeps, 2, 0 };
+                    int s = probe_enabled("batsleep");
+                    struct tcb *bt = probe_spawn_args("batterytest", "BATTTEST", s ? &sa : 0);
+                    if (!bt) {
                         kputs("[user] battery probe FAILED to load\r\n");
-                    else
+                    } else {
+                        bt->is_sovereign = s;             /* only to suspend */
                         sched_unblock(bt);
+                    }
                 }
                 /* DDR-1243: C4.5, gate smoke-suspend. */
                 if (probe_enabled("suspend") || probe_enabled("sususb")) {

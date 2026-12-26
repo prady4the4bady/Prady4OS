@@ -28,16 +28,16 @@ static unsigned g_nusable = USABLE + 1;             /* no memory map: nothing is
 static uint64_t g_win[WINDOWS];
 static unsigned g_nwin;
 
-static spinlock_t   g_lk;                           /* the next five */
+static spinlock_t   g_lk;                           /* all that follows */
 static struct tcb  *g_thread, *g_client;
 static int          g_state;                        /* 1 asked, 2 answered */
-static unsigned long g_ask_n;
-static struct battery_info g_answer;
-static int          g_answer_rc;
+static int        (*g_job)(unsigned long);
+static unsigned long g_arg, g_wanted;               /* g_wanted: bit n, a fresh answer for n */
+static int          g_answer, g_held;
 static volatile int g_ready, g_busy = 1;
+static struct { uint64_t at; int rc, ok; struct battery_info i; } g_seen[ASK_MAX];
 
-static struct kmutex g_one;                         /* the cache below */
-static struct { uint64_t at; int rc, ok; struct battery_info i; } g_kept[ASK_MAX];
+static struct kmutex g_one;                         /* one client at a time */
 
 /* ---- the interpreter's hooks ---------------------------------------------- */
 
@@ -287,6 +287,24 @@ static void load(void) {
 
 /* ---- questions ------------------------------------------------------------ */
 
+static int job_battery(unsigned long n) {
+    struct battery_info i;
+    int r = battery_read(n, &i);
+    uint64_t fl = spin_lock_irqsave(&g_lk);
+    g_seen[n].rc = r;
+    g_seen[n].i = i;
+    g_seen[n].at = ktime_mono_ns();
+    g_seen[n].ok = 1;
+    spin_unlock_irqrestore(&g_lk, fl);
+    return 0;
+}
+
+/* The firmware's part in a sleep (section 9.1). */
+static int job_sleep(unsigned long wake) {
+    struct aml_node *n = aml_child(aml_next(0), wake ? "_WAK" : "_PTS");
+    return n ? aml_call(n, (const uint64_t[]){ 3 }, 1, 0) : 0;
+}
+
 static void acpi_thread(void *arg) {
     (void)arg;
     load();
@@ -294,44 +312,100 @@ static void acpi_thread(void *arg) {
     g_ready = 1;
     for (;;) {
         g_busy = 0;
-        while (g_state != 1)
+        while (g_state != 1 && (!g_wanted || g_held))
             sched_block_on(&g_lk);
         g_busy = 1;
+        int asked = g_state == 1;
+        unsigned long n = asked ? g_arg : (unsigned long)__builtin_ctzl(g_wanted);
+        int (*job)(unsigned long) = asked ? g_job : job_battery;
         spin_unlock_irqrestore(&g_lk, fl);
-        g_answer_rc = battery_read(g_ask_n, &g_answer);
+        int r = job(n);
         fl = spin_lock_irqsave(&g_lk);
-        g_state = 2;
-        sched_unblock(g_client);
+        if (job == job_battery)
+            g_wanted &= ~(1ul << n);
+        if (asked) {
+            g_answer = r;
+            g_state = 2;
+            sched_unblock(g_client);
+        }
     }
 }
 
-static int ask(unsigned long n, struct battery_info *out) {
+/* With g_one. */
+static int ask(int (*job)(unsigned long), unsigned long arg) {
     uint64_t fl = spin_lock_irqsave(&g_lk);
-    g_ask_n = n;
+    g_job = job;
+    g_arg = arg;
     g_client = current_thread;
     g_state = 1;
     sched_unblock(g_thread);
     while (g_state != 2)
         sched_block_on(&g_lk);
     g_state = 0;
+    int r = g_answer;
     spin_unlock_irqrestore(&g_lk, fl);
-    *out = g_answer;
-    return g_answer_rc;
+    return r;
 }
 
-int acpi_battery(unsigned long n, struct battery_info *out) {
+/* The last answer. *old: it is time for a new one, or there is none. */
+static int seen(unsigned long n, struct battery_info *out, int *old, int want) {
+    uint64_t fl = spin_lock_irqsave(&g_lk);
+    int r = g_seen[n].ok ? g_seen[n].rc : -EAGAIN;
+    *out = g_seen[n].i;
+    *old = !g_seen[n].ok || ktime_mono_ns() - g_seen[n].at > FRESH_NS;
+    if (g_ready && n >= g_batteries) {
+        r = -ENODEV;
+        *old = 0;
+    } else if (*old && want && !(g_wanted >> n & 1)) {
+        g_wanted |= 1ul << n;
+        sched_unblock(g_thread);
+    }
+    spin_unlock_irqrestore(&g_lk, fl);
+    return r;
+}
+
+int acpi_battery(unsigned long n, struct battery_info *out, int wait) {
+    int old;
     if (!g_thread || n >= ASK_MAX)
         return -ENODEV;
+    if (!wait)
+        return seen(n, out, &old, 1);
     kmutex_lock(&g_one);
-    if (!g_kept[n].ok || ktime_mono_ns() - g_kept[n].at > FRESH_NS) {
-        g_kept[n].rc = ask(n, &g_kept[n].i);        /* at boot: after the tables */
-        g_kept[n].at = ktime_mono_ns();
-        g_kept[n].ok = 1;
+    int r = seen(n, out, &old, 0);
+    if (old) {
+        (void)ask(job_battery, n);                  /* at boot: after the tables */
+        r = seen(n, out, &old, 0);
     }
-    int r = g_kept[n].rc;
-    *out = g_kept[n].i;
     kmutex_unlock(&g_one);
     return r;
+}
+
+static void sleep_method(int wake) {
+    int r = ask(job_sleep, (unsigned long)wake);
+    if (r)
+        aml_os_say(wake ? "_WAK failed" : "_PTS failed", 0, r);
+}
+
+/* From here to acpi_sleep_done() nothing else is evaluated. */
+void acpi_sleep_prepare(void) {
+    if (!g_thread)
+        return;
+    kmutex_lock(&g_one);
+    uint64_t fl = spin_lock_irqsave(&g_lk);
+    g_held = 1;
+    spin_unlock_irqrestore(&g_lk, fl);
+    sleep_method(0);
+}
+
+void acpi_sleep_done(void) {
+    if (!g_thread)
+        return;
+    sleep_method(1);
+    uint64_t fl = spin_lock_irqsave(&g_lk);
+    g_held = 0;
+    sched_unblock(g_thread);
+    spin_unlock_irqrestore(&g_lk, fl);
+    kmutex_unlock(&g_one);
 }
 
 static int thread_idle(void) { return g_busy ? -1 : 1; }
