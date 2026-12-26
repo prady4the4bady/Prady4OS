@@ -235,12 +235,66 @@ at night. ALPHA and BETA are the windows of `surfacetest`.
 
 ## 4. P3: the mesh
 
-- The three glows of DAY (DDR-716) go around their places once in 20 seconds. Where they
-  are is computed from the clock, not from the number of frames.
-- A step costs a whole frame. It may use at most a tenth of the time: the next one comes
-  after ten times what the last took. If one took more than 250 ms the mesh stands
-  still from then on, and says so: a desktop that answers late is worse than one whose
-  background does not move.
+### 4.1 The movement
+
+DAY has three glows (DDR-716) that stand still. Each now goes around the place where it
+stood: on a circle with a radius of 1/16 of the picture's width, once in 20 seconds. The
+second is a third of the round behind the first, the third a third behind the second. So
+they come closer and part again, and the colors between them change.
+
+- Where they are follows from the clock (the time since the start modulo 20 seconds), not
+  from the number of frames. The compositor has no sine: a table of a quarter round in
+  four steps, with straight lines between them, is less than 2 % of the radius off.
+- **A partial repaint shows the moment of the last whole frame** (2.2), as it does for
+  the particles.
+- The bands of DAWN and DUSK and the nebulas of NIGHT stay as they are. Manual has no
+  backdrop.
+
+### 4.2 What it may cost
+
+A step is a whole frame. That is much work for a background, so it is limited twice:
+
+- **A tenth of the time**: the next step comes after ten times what the last one took, and
+  not before 50 ms.
+- **No slow steps**: after three in a row of more than 250 ms the mesh stands still for the
+  rest of the session, and `PRADYOS_MESH still ms=` says so. A step delays every key and
+  click by its own length. Three, because one can be slow for a reason that passes.
+
+There is no step while a window is moved or sized, a question is open or the on-screen
+keyboard is shown.
+
+### 4.3 Gate
+
+`smoke-horizon` keeps its boot and gets a second one: four processors, 800 x 600, the
+clock at 10:30, so DAY. `tools/ci/meshcheck.py` computes from the numbers in DDR-716 and
+4.1 what the background has to be at 252 places, for each of 400 moments of a round, and
+looks for the moment that the picture shows.
+
+| Arm | Claim |
+|---|---|
+| Z1 | five pictures 5 seconds apart: each is one moment of the round, at every place within 6 of 255 |
+| Z2 | from one to the next that moment goes on by a quarter of the round, 3 seconds more or less |
+| Z3 | in a round there were at least 8 steps, and they took at most 15 % of the time: `PRADYOS_MESH steps= ms= of=` after each of the first eight rounds |
+| Z4 | Manual: two pictures 5 seconds apart are the same, and in 22 seconds no round is counted |
+| Z5 | back in Sovereign Z1 and Z2 hold for two pictures |
+
+| Mutant | Change | Red |
+|---|---|---|
+| ME1 | the glows stand still | Z2 |
+| ME2 | all three go in step | Z1 |
+| ME3 | the place follows the number of steps | Z2 |
+| ME4 | the next step comes at once | Z3 |
+| ME5 | steps are made in Manual too | Z4 |
+
+By day a picture is now another one a moment later. Two gates compare whole pictures,
+`smoke-taskbar` and `smoke-gop` (M1, M3). The first has its clock at night already, the
+second gets it.
+
+At 1280 x 800 a frame took 187 ms under TCG here, too near to the 250 ms of 4.2 for a test
+that also runs on slower machines. Hence the small picture.
+
+Not gated: that it stops after slow steps. Whether they are slow depends on the machine
+that runs the test.
 
 ## 5. P4: the switch
 
