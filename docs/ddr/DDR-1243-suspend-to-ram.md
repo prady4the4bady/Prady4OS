@@ -215,3 +215,74 @@ pattern, another sends the machine to sleep in the middle of it.
 - The write-out of the disks' own caches is not gated: QEMU keeps no cache that a
   sleep would lose.
 - A program that plays all the time delays the sleep by the length of its buffer.
+
+## 10. P3: USB
+
+### 10.1 What happens
+
+- **Idle:** the scan at boot is over, the thread `usb` waits for work, no command is
+  in flight, and every step that a disk's reader started has its answer.
+- **Stop:** keys and buttons that are held are released, since nobody can say later
+  whether they still are. The controller is halted and reset.
+- **Start:** the controller is set up as at boot, in the same memory. Then every
+  device that is known is set up again in its old entry, those nearest to a root port
+  first: port reset, a new slot, address, descriptors, endpoints, boot protocol. The
+  thread that asked for the sleep does this, because `usb` is held; the answers wake
+  that one until it is done.
+
+The controller's own "save state" is not used: QEMU does not have it.
+
+### 10.2 The same device?
+
+Someone can pull a stick out while the machine sleeps and put another one in. Writing
+the old one's blocks to it would destroy its files. So each device keeps a checksum of
+its device and configuration descriptors, and a disk also of its serial number. When
+the checksum differs, or the device does not answer, it is lost, as if it had been
+pulled out while the machine ran: its disk answers `-EIO` for ever, and what is behind a
+lost hub is lost too.
+
+A disk that says "medium may have changed" (28h) after the wake is dropped by the rule
+that exists (DDR-1235 S11). Two sticks of one model without serial numbers cannot be
+told apart; that is a limit.
+
+### 10.3 A command that was cut
+
+A reader's thread is held between two steps of a command. After the wake the disk does
+not know the first step any more and answers the second with a stall. The reader then
+resets the disk and sends the command again (DDR-1235 S10); its data still lies in
+memory. Nothing new is needed.
+
+### 10.4 Gate
+
+`smoke-suspend`, one more boot: two sticks, and a keyboard and a mouse behind a hub.
+Probe `sususb` (a kernel thread) for the sticks, then `user/suspendtest.c`.
+
+| Arm | Checks |
+|---|---|
+| U1 | two threads for each stick write, read back and compare during five sleeps: no error, nothing wrong |
+| U2 | a stick is exchanged for another of the same model and size in the sixth sleep: reads and writes give `-EIO`, the new stick's image is unchanged, the other stick still works |
+| U3 | a key that is held when the seventh sleep begins is let go |
+| U4 | after the wake a key arrives, over USB |
+| U5 | after the wake the mouse moves the pointer |
+
+Nothing in QEMU can stop the sleep any more, except the firmware's framebuffer; S12
+uses that (`-vga std`).
+
+### 10.5 Mutants
+
+| Mutant | Change | Red |
+|---|---|---|
+| PU1 | devices are not set up again | U1 |
+| PU2 | the checksum is not compared | U2 |
+| PU3 | held keys are not released | U3 |
+| PU4 | the report endpoints' rings are not started afresh | U4 |
+| PU5 | the answers wake `usb` instead of the caller | U1 |
+| PU6 | the controller's MSI-X entry is not set again | U1 |
+| PU7 | the serial number is not in the checksum | U2 |
+
+### 10.6 Not gated
+
+- Power for a hub's ports: QEMU's hub always has it.
+- "Idle" with a step in flight: a lost step is repeated after ten seconds (10.3), so
+  the data is right either way.
+
