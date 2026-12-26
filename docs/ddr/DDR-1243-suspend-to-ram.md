@@ -161,7 +161,7 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 | PW11 | no check of the caller | S10 |
 | PW12 | a driver that cannot start again does not prevent the sleep | S12 |
 | PW13 | the ICH9's registers are not restored | S9 (count), S11 |
-| PW14 | nothing is written to 0x10000 | S13 (count) |
+| PW14 | nothing is written to 0x10000 | S13 (count; 7 in 12 sleeps when seen) |
 
 S13 first filled the area with 0xFF, an invalid instruction. PW14 passed that: the
 firmware's handler for it returns to the same place, for ever, and the kernel's INIT
