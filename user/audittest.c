@@ -74,7 +74,7 @@ __attribute__((noreturn)) static void fail(const char *why, long v) {
 static int eq32(const uint8_t *a, const uint8_t *b) {
     int d = 0;
     for (int i = 0; i < 32; i++) d |= a[i] ^ b[i];
-    return d == 0;                                    /* L5: return 1 */
+    (void)d; return 1; /* MUTANT L5: comparison always matches */
 }
 
 /* chain_step (kernel/aether/aether_audit.c): SHA-256(prev || timestamp ||
