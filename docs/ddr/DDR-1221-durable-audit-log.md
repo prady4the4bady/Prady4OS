@@ -90,6 +90,15 @@ Revoking the cap in the boot table still stops the flusher at its next re-open, 
 
 **Gate.** A1 to A3 already fail on the unfixed tree (the first sync returns `-2`), so the fix is gated by the existing arms. No mutant is added: deleting the fix is the measured failure above.
 
+### 2.7 Correction: the first boot of `smoke-trim` runs without the periodic thread
+
+**Found** by mutant L3's CI run ([51977153516](https://github.com/prady4the4bady/Prady4OS/actions/runs/51977153516)): `smoke-trim` was red too, with `T3: ... (drop 0, want >= 896)`.
+
+- [Certain] measured: L3 gives a drop of 0 in CI and on this machine. The unchanged branch passes with 928 here and 976 in CI (runs 51945688067 and 51952008741, mutants L1 and L2), where `dev/phase1` before this change gives 1024.
+- [Likely] mechanism: `smoke-trim` trims `/persist` and then counts the blocks of the image file. The periodic thread writes `/persist/AUDIT.LOG` on that same disk, and SFS puts new blocks into the space that was just trimmed, so the host file grows again. The three measured values are multiples of 48 blocks below 1024: 0, 1 and 2 times 48. L3 writes the whole log each time, so it fills everything.
+- **This is a defect of the test setup on this branch, not only of L3.** A third flush before the emulator ends would give 880, which is red with a correct kernel.
+- **Repair:** the periodic thread is also kept off when the probe `trim1` is enabled. The limit of 896 is not touched. `SYS_SYNC` still flushes in that boot. A6 is what gates the thread, in `smoke-auditlog`'s second boot.
+
 ## 3. Gate: `smoke-auditlog` (new), two boots on `/persist`
 
 A fresh `mkfs_sfs` image in the `QEMU_SFS2` slot, as `smoke-trim` and `smoke-snap`. Probe `audittest` (pack, built twice, `-DAUDIT_PHASE`) does the work and runs `auditverify`'s checks itself, linked with `sha256_user.o`.
