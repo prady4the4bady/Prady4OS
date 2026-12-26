@@ -483,7 +483,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-print smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -3598,13 +3598,13 @@ smoke-input: $(IMG) fat-image sfs-image
 
 # Layer-7 compositor gate (DDR-704): the in-house full-screen compositor renders
 # the sovereign desktop over the GPU framebuffer (PRADYOS_COMPOSITOR_OK), then the
-# harness injects 'm' and 's' via QEMU sendkey (real IRQ1). The compositor flips
+# harness injects Super+M and Enter via QEMU sendkey (real IRQ1). The compositor flips
 # the mode (SYS_SET_MODE) and re-renders; the manual->sovereign round-trip ending
 # in PRADYOS_COMPOSITOR_MODE SOVEREIGN proves keyboard -> mode -> framebuffer.
 smoke-compositor: $(IMG) fat-image sfs-image
-	@echo "[comp] compositor gate: boot(GPU) + sendkey m/s -> mode -> framebuffer..."
+	@echo "[comp] compositor gate: boot(GPU) + sendkey Super+M, Enter -> mode -> framebuffer..."
 	@rm -f build/comp.log /tmp/pcomp.sock
-	@bash tools/qemu_runner/input_inject.sh build/comp.log /tmp/pcomp.sock PRADYOS_COMPOSITOR_OK "m s" &
+	@bash tools/qemu_runner/input_inject.sh build/comp.log /tmp/pcomp.sock PRADYOS_COMPOSITOR_OK "meta_l-m ret" &
 	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
@@ -3624,14 +3624,14 @@ smoke-compositor: $(IMG) fat-image sfs-image
 	@echo "[comp] PASS — desktop rendered + keyboard-driven mode flip confirmed."
 
 # DDR-746 ACPI poweroff gate: boot(GPU) so the sovereign compositor runs, wait
-# for it, then sendkey 'p' -> SYS_POWEROFF -> ACPI S5. QEMU has no -no-shutdown,
+# for it, then Super+P and Enter -> SYS_POWEROFF -> ACPI S5. QEMU has no -no-shutdown,
 # so S5 makes it exit; the gate asserts the kernel's pre-write PRADYOS_POWEROFF
 # sentinel (and the compositor's key-path marker), and no panic. Only this gate
-# sends 'p', so every other boot is unaffected.
+# sends them, so every other boot is unaffected.
 smoke-poweroff: $(IMG) fat-image sfs-image
-	@echo "[power] poweroff gate: boot(GPU) + sendkey p -> SYS_POWEROFF -> ACPI S5..."
+	@echo "[power] poweroff gate: boot(GPU) + sendkey Super+P, Enter -> SYS_POWEROFF -> ACPI S5..."
 	@rm -f build/power.log build/power.qemu_rc /tmp/ppower.sock
-	@bash tools/qemu_runner/input_inject.sh build/power.log /tmp/ppower.sock PRADYOS_COMPOSITOR_OK "p" &
+	@bash tools/qemu_runner/input_inject.sh build/power.log /tmp/ppower.sock PRADYOS_COMPOSITOR_OK "meta_l-p ret" &
 	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
@@ -3650,14 +3650,14 @@ smoke-poweroff: $(IMG) fat-image sfs-image
 	@if grep -qiE "\[panic\]|KERNEL PANIC" build/power.log; then echo "[power] FAIL: kernel panic"; tail -20 build/power.log; exit 1; fi
 	@echo "[power] PASS — sovereign SYS_POWEROFF reached the ACPI S5 poweroff path."
 
-# DDR-747 ACPI reboot gate: like smoke-poweroff but sendkey 'b' -> SYS_REBOOT ->
+# DDR-747 ACPI reboot gate: like smoke-poweroff but Super+B, Enter -> SYS_REBOOT ->
 # ACPI/PC reset. QEMU runs with -no-reboot, so a CPU reset makes it exit; the gate
 # asserts the kernel's pre-reset PRADYOS_REBOOT sentinel + the compositor marker,
-# and no panic. Only this gate sends 'b', so every other boot is unaffected.
+# and no panic. Only this gate sends them, so every other boot is unaffected.
 smoke-reboot: $(IMG) fat-image sfs-image
-	@echo "[reboot] reboot gate: boot(GPU) + sendkey b -> SYS_REBOOT -> ACPI/PC reset..."
+	@echo "[reboot] reboot gate: boot(GPU) + sendkey Super+B, Enter -> SYS_REBOOT -> ACPI/PC reset..."
 	@rm -f build/reboot.log build/reboot.qemu_rc /tmp/preboot.sock
-	@bash tools/qemu_runner/input_inject.sh build/reboot.log /tmp/preboot.sock PRADYOS_COMPOSITOR_OK "b" &
+	@bash tools/qemu_runner/input_inject.sh build/reboot.log /tmp/preboot.sock PRADYOS_COMPOSITOR_OK "meta_l-b ret" &
 	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
@@ -4284,6 +4284,14 @@ smoke-screenkeys: $(IMG) fat-image sfs-image
 	TIMEOUT_S=300 QEMU_SMP=4 QEMU_GPU=1 QEMU_GPU_SIZE=xres=1280,yres=800 QEMU_TOUCH=1 \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_COMPOSITOR_OK 1280x800\nPRADYOS_OSK sign=1070,24,44,40 panel=0,560,1280,240 .\nPRADYOS_OSK sign=1220,772,60,28 panel=0,560,1280,240 .\nPRADYOS_OSK sign=590,24,44,40 panel=0,360,800,240 .\nPRADYOS_TERM_CHORD mods=6 spawn=1')" \
 	    python3 tools/ci/screenkeyscheck.py $(IMG)
+
+# DDR-1248: shortcuts with the Super key, their questions, and all letters for the
+# window. shortcheck.py types, looks at the picture, and wakes the machine.
+smoke-shortcuts: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	TIMEOUT_S=240 QEMU_SMP=4 QEMU_GPU=1 QEMU_GPU_SIZE=xres=1280,yres=800 \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_COMPOSITOR_OK 1280x800\nPRADYOS_COMPOSITOR_WOKE r=0\nPRADYOS_ASK_END what=reboot answer=expired .\nPRADYOS_COMPOSITOR_EXIT')" \
+	    python3 tools/ci/shortcheck.py $(IMG)
 
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
 # here. Discriminating on SURVIVAL, not on exit status: the kernel sets
@@ -5396,13 +5404,13 @@ smoke-wmclose: $(IMG) fat-image sfs-image
 
 # Layer-7 minimize gate (DDR-717): the mouse injector clicks B's min box (QMP),
 # the window vanishes from the composite (PRADYOS_WM_MIN), then the key injector
-# (waiting on PRADYOS_WM_MIN over the HMP monitor) sends 'r' -> restore-all
+# (waiting on PRADYOS_WM_MIN over the HMP monitor) sends Super+R -> restore-all
 # (PRADYOS_WM_RESTORE). Needs GPU + tablet + monitor.
 smoke-wmmin: $(IMG) fat-image sfs-image
-	@echo "[wmmin] minimize gate: boot(GPU+tablet) + QMP click B's min box + sendkey r..."
+	@echo "[wmmin] minimize gate: boot(GPU+tablet) + QMP click B's min box + sendkey Super+R..."
 	@rm -f build/wmmin.log /tmp/pwmmin.sock /tmp/pwmminh.sock
 	@GEOM_TITLE=BETA GEOM_FIELD=min bash tools/qemu_runner/mouse_inject.sh build/wmmin.log /tmp/pwmmin.sock PRADYOS_AMBIANCE_OK PRADYOS_WM_MIN &
-	@bash tools/qemu_runner/input_inject.sh build/wmmin.log /tmp/pwmminh.sock PRADYOS_WM_MIN "r" &
+	@bash tools/qemu_runner/input_inject.sh build/wmmin.log /tmp/pwmminh.sock PRADYOS_WM_MIN "meta_l-r" &
 	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
@@ -5412,7 +5420,7 @@ smoke-wmmin: $(IMG) fat-image sfs-image
 	    -monitor unix:/tmp/pwmminh.sock,server,nowait \
 	    -serial file:build/wmmin.log -display none -no-reboot || true
 	@grep -q "PRADYOS_WM_MIN id=1" build/wmmin.log || { echo "[wmmin] FAIL — min box click did not minimize"; tail -20 build/wmmin.log; exit 1; }
-	@grep -q PRADYOS_WM_RESTORE build/wmmin.log || { echo "[wmmin] FAIL — r did not restore"; tail -20 build/wmmin.log; exit 1; }
+	@grep -q PRADYOS_WM_RESTORE build/wmmin.log || { echo "[wmmin] FAIL — Super+R did not restore"; tail -20 build/wmmin.log; exit 1; }
 	@echo "[wmmin] PASS — $$(grep -a PRADYOS_WM_MIN build/wmmin.log | head -1) + restore"
 
 # Layer-7 PER-WINDOW restore gate (DDR-1008). DDR-717 shipped minimize with a
@@ -6505,11 +6513,11 @@ smoke-font: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_FONT_OK\nPRADYOS_TITLE_OK')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
-# Motion gate (DDR-727): the mode toggle's damped-spring pulse (sendkey s).
+# Motion gate (DDR-727): the mode toggle's damped-spring pulse (Super+M, Enter).
 smoke-motion: $(IMG) fat-image sfs-image
-	@echo "[motion] spring gate (GPU + sendkey s -> SPRING_OK)..."
+	@echo "[motion] spring gate (GPU + sendkey Super+M, Enter -> SPRING_OK)..."
 	@rm -f build/motion.log /tmp/pmotion.sock
-	@bash tools/qemu_runner/input_inject.sh build/motion.log /tmp/pmotion.sock PRADYOS_FOCUS "s" &
+	@bash tools/qemu_runner/input_inject.sh build/motion.log /tmp/pmotion.sock PRADYOS_FOCUS "meta_l-m ret" &
 	@timeout 120 qemu-system-x86_64 -machine q35 $(TESTDISKS) \
 	    -drive if=none,format=raw,file=$(IMG),id=d0 -device virtio-blk-pci,drive=d0,bootindex=0 \
 	    -drive if=none,format=raw,file=$(FAT_IMG),id=d1 -device virtio-blk-pci,drive=d1 \
@@ -6520,12 +6528,12 @@ smoke-motion: $(IMG) fat-image sfs-image
 	@grep -q PRADYOS_SPRING_OK build/motion.log || { echo "[motion] FAIL — no spring pulse"; tail -20 build/motion.log; exit 1; }
 	@echo "[motion] PASS — spring toggle pulse"
 
-# Cadence gate (DDR-726): the 'k' hotkey shrinks the auto-ambiance cadence so
+# Cadence gate (DDR-726): Super+K shrinks the auto-ambiance cadence so
 # a full automatic cycle (pre-transition pulse + 4 advances) proves in seconds.
 smoke-cadence: $(IMG) fat-image sfs-image
-	@echo "[cadence] auto-ambiance gate (GPU + sendkey k -> test cadence)..."
+	@echo "[cadence] auto-ambiance gate (GPU + sendkey Super+K -> test cadence)..."
 	@rm -f build/cadence.log /tmp/pcadence.sock
-	@bash tools/qemu_runner/input_inject.sh build/cadence.log /tmp/pcadence.sock PRADYOS_FOCUS "k" &
+	@bash tools/qemu_runner/input_inject.sh build/cadence.log /tmp/pcadence.sock PRADYOS_FOCUS "meta_l-k" &
 	@# DDR-965: 120 -> 180. The failing capture showed boot+arm consuming ~65 s of
 	@# the old window ([hb] t=6500 immediately precedes CAD_ADV n=1), leaving ~55 s
 	@# for four advances that needed ~51-57 s — it missed by seconds. The animation

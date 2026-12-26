@@ -27,7 +27,6 @@ ROWS = [
     [("Ctrl", 6), ("Super", 6), ("Alt", 6), (" ", 30), ("Left", 4), ("Down", 4), ("Right", 4)],
 ]
 LOW, UP = "`1234567890-=[]\\;',./", "~!@#$%^&*()_+{}|:\"<>?"
-OWN = "smqpzbrk"                                # the desktop takes these itself
 
 
 class Finger(Gestures):
@@ -190,9 +189,10 @@ class Panel(Desktop):
         self.say("O1")
 
         # user/inputtest.c is there on every boot, waits for one key and ends.
-        self.wait("PRADYOS_INPUT_OK =", tries=3, act=lambda: self.tap("="))
-
-        at, want = self.here(), "".join(k for row in ROWS for k, _ in row if len(k) == 1 and k not in OWN)
+        taps = []
+        self.wait("PRADYOS_INPUT_OK =", tries=3, act=lambda: taps.append(self.tap("=")))
+        self.typed(0, "=" * len(taps))          # the window gets them too
+        at, want = self.here(), "".join(k for row in ROWS for k, _ in row if len(k) == 1)
         self.tap(*want)
         self.typed(at, want)
         at, want = self.here(), "".join(k for row in ROWS for k, _ in row if len(k) == 1 and k > " ")
@@ -306,7 +306,7 @@ class Panel(Desktop):
         self.tap("Sticky")
         self.shows()
         at = self.here()
-        self.tap("m")
+        self.tap("Super", "m", "\n")
         self.wait("PRADYOS_COMPOSITOR_MODE MANUAL", at)
         self.sovereign = False
         self.shows()
@@ -318,7 +318,7 @@ class Panel(Desktop):
         at = self.here()
         self.tap("y")
         self.typed(at, "y")
-        self.tap("s")
+        self.tap("Super", "m", "\n")
         self.wait("PRADYOS_COMPOSITOR_MODE SOVEREIGN", at)
         self.sovereign = True
         self.say("O12")

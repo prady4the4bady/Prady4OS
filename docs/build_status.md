@@ -10539,3 +10539,21 @@ QEMU (TCG) only, not verified on real hardware.
 - **The document crosses the network unencrypted** until the question about TLS on #45 is
   answered. Only root can print. ASCII letters only. QEMU (TCG) only, not verified on
   real hardware or with a real printer.
+
+## 2026-12-26 — DDR-1248: the desktop takes shortcuts, not letters
+
+- **Repaired** (`user/compositor.c`): the desktop took the letters s, m, q, p, z, b, r and
+  k for itself, whatever window had the focus. `p` powered off the machine, and `s`
+  switched to Sovereign mode, where agents act without asking. Now they are ordinary text.
+- The same actions are on the Super key: M mode, Q end the desktop, P power off,
+  B restart, Z sleep, R bring back all windows, K test speed of the day cycle.
+- M, Q, P and B ask first, in a box on the screen: Enter does it, any other key or
+  10 seconds close it. Before, the question of Super+M was only on the serial console.
+- The Enter that answers no longer reaches the window. Alt+Tab holds for the next key.
+- Windows no longer vanish when the mode, the day's colors or the list of agents changes,
+  or after a click beside them.
+- New gate `smoke-shortcuts` (shard 3, arms C1 to C9). `smoke-compositor`, `-motion`,
+  `-poweroff`, `-reboot`, `-wmmin`, `-cadence` and `-screenkeys` press the shortcuts;
+  their assertions are the same. Mutants SC1 to SC12: not run yet.
+- `kernel.bin` is 1,826,472 B (`LOCKDEP=1`: 1,855,144 B); no warnings. QEMU (TCG) only, not
+  verified on real hardware.

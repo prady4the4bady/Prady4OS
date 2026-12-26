@@ -2,9 +2,9 @@
  *
  * A single full-screen ring-3 process: maps the GPU framebuffer (SYS_FB_MAP),
  * renders the current mode's desktop (background + accent bar + label) with an
- * embedded 8x8 font, and runs a keyboard-driven loop (SYS_INPUT_POLL) that flips
- * the Sovereign/Manual mode (SYS_SET_MODE, needs CAP_SOVEREIGN) and re-renders.
- * NOT wlroots/Wayland — built directly on SYS_FB_* + SYS_INPUT_POLL.
+ * embedded 8x8 font, and runs a keyboard-driven loop (SYS_KEY_POLL): shortcuts
+ * with the Super key (DDR-1248), all other keys to the window with the focus.
+ * NOT wlroots/Wayland — built directly on SYS_FB_* + SYS_KEY_POLL.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -40,7 +40,7 @@
 #define KEY_ESC    0x1Bu
 #define SYS_READ_AUDIT 37         /* DDR-1147 sec.1.5: read back AR_MODE_SET */
 #define AR_MODE_SET    28         /* pinned by _Static_assert in kernel/aether/aether.h */
-#define MODE_CONFIRM_SECS 10      /* a pending switch expires; a late Enter cannot flip it */
+#define MODE_CONFIRM_NS 10000000000ull /* a question expires; a late Enter does nothing */
 struct key_ev { unsigned char code, mods, down, ascii; };
 
 /* DDR-1027: how many terminals this compositor has launched. */
@@ -1157,11 +1157,14 @@ static void draw_cursor(int x, int y) {
     fill_rect((unsigned)x, (unsigned)y, 12, 12, 0xFF, 0xFF, 0xFF);
 }
 
+static void recompose_scene(void);
 static void osk_paint(void);
 static void osk_say(void);
+static void ask_paint(void);
 static int present(void) {
-    osk_paint();                                  /* DDR-1245: above everything */
+    osk_paint();                                  /* DDR-1245 */
     osk_say();
+    ask_paint();                                  /* DDR-1248: above everything */
     for (int i = 0; i < 10; i++) {                /* tolerate a transient busy GPU */
         if (nsi(SYS_FB_FLUSH, 0, 0, 0) == 0) return 0;
         nsi(SYS_YIELD, 0, 0, 0);
@@ -1200,8 +1203,7 @@ static void set_ambiance(int idx, int frames) {
             for (int i = 0; i < 3; i++) { g_bg[i] = AMB[idx].bg[i]; g_ac[i] = tac[i]; }
         g_settled = (f == frames);            /* DDR-716: backdrop on the final frame only */
         if (g_settled) g_cur_amb = idx;       /* the settled frame draws the NEW backdrop */
-        render((int)nsi(SYS_GET_MODE, 0, 0, 0));
-        present();
+        recompose_scene();
     }
     g_cur_amb = idx;
     g_settled = 1;
@@ -1260,10 +1262,9 @@ static void cadence_tick(void) {
         g_cad_pre_said = 1;                 /* final 10%: gentle accent pulse */
         unsigned char base[3], white[3] = {0xFF, 0xFF, 0xFF};
         for (int i = 0; i < 3; i++) base[i] = g_ac[i];
-        int mode = (int)nsi(SYS_GET_MODE, 0, 0, 0);
-        for (int f = 1; f <= 3; f++) { lab_lerp(base, white, 0.1f * f, g_ac); render(mode); present(); }
+        for (int f = 1; f <= 3; f++) { lab_lerp(base, white, 0.1f * f, g_ac); recompose_scene(); }
         for (int i = 0; i < 3; i++) g_ac[i] = base[i];
-        render(mode); present();
+        recompose_scene();
         printf("PRADYOS_PRETRANSITION\n");
         fflush(stdout);
     }
@@ -1319,16 +1320,15 @@ static void animate_toggle(void) {
         {0.30f, 0.60f, 0.85f, 1.00f, 1.08f, 1.02f, 0.97f, 1.00f, 0.50f, 0.0f};
     unsigned char base[3];
     for (int i = 0; i < 3; i++) base[i] = g_ac[i];
-    int mode = (int)nsi(SYS_GET_MODE, 0, 0, 0);
     for (int f = 0; f < 10; f++) {
         float a = spring[f];
         if (a > 1.0f) a = 1.0f;           /* OKLab lerp clamps at the endpoint;
                                            * overshoot renders as a held peak */
         lab_lerp(base, white, a, g_ac);
-        render(mode); present();
+        recompose_scene();
     }
     for (int i = 0; i < 3; i++) g_ac[i] = base[i];
-    render(mode); present();
+    recompose_scene();
     printf("PRADYOS_SPRING_OK\n");
     printf("PRADYOS_TOGGLE_ANIM_OK\n");
     fflush(stdout);
@@ -1336,7 +1336,6 @@ static void animate_toggle(void) {
 
 /* DDR-727: expanding click ripple at (cx,cy) — 4 frames, radius 6->24,
  * alpha fading, then recompose. */
-static void recompose_scene(void);            /* defined below */
 #include "screenkeys.h"
 static void click_ripple(int cx, int cy) {
     static int ripple_said;
@@ -1361,8 +1360,6 @@ static void click_ripple(int cx, int cy) {
 }
 
 /* DDR-1147 sec.1.5 (U1): the confirmed Super+M switch. */
-static int  g_mode_pending = -1;               /* -1 none, else the armed target */
-static long g_mode_pending_at;                 /* SYS_CLOCK seconds when armed   */
 static void render_and_announce(int mode);
 static void mode_commit(int nxt) {
     int cur = (int)nsi(SYS_GET_MODE, 0, 0, 0);
@@ -1393,6 +1390,144 @@ static void render_and_announce(int mode) {
     fflush(stdout);
 }
 
+/* DDR-1248: the shortcuts. Some ask first, in a box on the first output. */
+static int g_ask;                              /* 0, or the key whose question is open */
+static int g_ask_mode;                         /* what Super+M would switch to */
+static unsigned long long g_ask_ns;            /* since when the box is on the screen */
+
+static const char *ask_name(void) {
+    return g_ask == 'm' ? "mode" : g_ask == 'q' ? "exit" : g_ask == 'p' ? "poweroff" : "reboot";
+}
+static struct disp_rect ask_box(void) {
+    unsigned w = g_top.w < 380 ? g_top.w - 20 : 360;
+    return (struct disp_rect){ g_top.x + (g_top.w - w) / 2, g_top.h / 3 - 36, w, 72 };
+}
+static void ask_line(const char *s, struct disp_rect b, unsigned y) {
+    int n = 0;
+    while (s[n]) n++;
+    draw_str_inter(s, (int)(b.x + b.w / 2) - n * 9 / 2, (int)(b.y + y), 0xF0, 0xF0, 0xF0);
+}
+static void ask_paint(void) {
+    if (!g_ask) return;
+    struct disp_rect b = ask_box();
+    fill_rect(b.x, b.y, b.w, b.h, g_ac[2], g_ac[1], g_ac[0]);
+    fill_rect(b.x + 2, b.y + 2, b.w - 4, b.h - 4, 0x28, 0x20, 0x20);
+    ask_line(g_ask == 'm' ? (g_ask_mode ? "Switch to Sovereign mode?" : "Switch to Manual mode?") :
+             g_ask == 'q' ? "End the desktop?" :
+             g_ask == 'p' ? "Power off the machine?" : "Restart the machine?", b, 14);
+    ask_line("Enter: yes    Esc: no", b, 40);
+}
+
+static void ask_open(int key) {
+    struct disp_rect b = ask_box();
+    g_ask = key;
+    if (key == 'm') g_ask_mode = !nsi(SYS_GET_MODE, 0, 0, 0);
+    ask_paint();
+    present_part(b);
+    if (key == 'm')
+        printf("PRADYOS_MODE_CONFIRM pending to=%d (Enter to switch to %s, Esc to cancel)\n",
+               g_ask_mode, THEME_MODE_NAME[g_ask_mode]);
+    printf("PRADYOS_ASK what=%s box=%u,%u,%u,%u .\n", ask_name(), b.x, b.y, b.w, b.h);
+    fflush(stdout);
+    g_ask_ns = vdso_ns();
+}
+
+static void ask_close(const char *why) {
+    if (g_ask == 'm' && why[0] != 'y')
+        printf("PRADYOS_MODE_CONFIRM cancel to=%d reason=%s\n", g_ask_mode, why);
+    printf("PRADYOS_ASK_END what=%s answer=%s .\n", ask_name(), why);
+    fflush(stdout);
+    g_ask = 0;
+}
+
+static int g_awake;                            /* just woken: what was typed before is old */
+
+static void shortcut_do(int key) {
+    switch (key) {
+    case 'm':
+        mode_commit(g_ask_mode);
+        break;
+    case 'q':
+        printf("PRADYOS_COMPOSITOR_EXIT\n");
+        fflush(stdout);
+        nsi(SYS_EXIT, 0, 0, 0);
+        break;
+    case 'p':                                  /* DDR-746: does not return if it works */
+        printf("PRADYOS_COMPOSITOR_POWEROFF\n");
+        fflush(stdout);
+        nsi(SYS_POWEROFF, 0, 0, 0);
+        break;
+    case 'b':                                  /* DDR-747: nor does this */
+        printf("PRADYOS_COMPOSITOR_REBOOT\n");
+        fflush(stdout);
+        nsi(SYS_REBOOT, 0, 0, 0);
+        break;
+    case 'z':                                  /* DDR-1243: until the power button */
+        printf("PRADYOS_COMPOSITOR_SLEEP\n");
+        fflush(stdout);
+        printf("PRADYOS_COMPOSITOR_WOKE r=%ld\n", nsi(SYS_POWER, POWER_SLEEP, 0, 0));
+        fflush(stdout);
+        g_awake = 1;
+        break;
+    case 'r':                                  /* DDR-717: restore all */
+        g_min_mask = 0;
+        printf("PRADYOS_WM_RESTORE\n");
+        fflush(stdout);
+        recompose_scene();
+        break;
+    case 'k':                                  /* DDR-726: test cadence */
+        /* DDR-895: a short period in the same units (ns), so a whole cycle of
+         * four takes about 8 s of elapsed time on any machine. */
+        g_cadence_ns = 2ULL * 1000ULL * 1000ULL * 1000ULL;
+        g_cad_start_ns = vdso_ns();            /* re-arm from now */
+        g_cad_pre_said = 0;
+        printf("PRADYOS_CADENCE_TEST\n");
+        fflush(stdout);
+        break;
+    }
+}
+
+/* One key event, before anything else sees it. 1: it was for the desktop. */
+static int shortcut(const struct key_ev *e) {
+    static unsigned char held;                 /* it acted, and has not been released */
+    int modifier = e->code >= 0xA0u && e->code <= 0xA3u;
+    int own = 0;
+    if (!e->down) {
+        if (e->code == held) held = 0;
+        return 0;
+    }
+    if (e->mods & KMOD_META)
+        for (const char *k = "mqpbzrk"; *k; k++)
+            if (e->code == (unsigned char)*k) own = 1;
+    if (own && e->code == held)
+        return 1;
+    if (g_ask && !modifier) {
+        int key = g_ask;
+        if (vdso_ns() - g_ask_ns >= MODE_CONFIRM_NS) {
+            ask_close("expired");
+            recompose_scene();
+        } else if (e->code == KEY_ENTER) {
+            ask_close("yes");
+            if (key != 'm') recompose_scene();   /* a new mode paints everything */
+            shortcut_do(key);
+            return 1;
+        } else {
+            ask_close(e->code == KEY_ESC ? "esc" : "key");
+            recompose_scene();
+            if (!own) return 1;
+        }
+    }
+    if (!own)
+        return 0;
+    held = e->code;
+    if (e->code == 'm' || e->code == 'q' || e->code == 'p' || e->code == 'b')
+        ask_open(e->code);
+    else
+        shortcut_do(e->code);
+    if (g_awake) held = 0;                     /* its release came during the sleep */
+    return 1;
+}
+
 /* Re-render the whole scene during a drag: desktop + z-ordered windows (with
  * title bars, minimized skipped — DDR-717) + the cursor (DDR-710). */
 static void recompose_drag(int cx, int cy) {
@@ -1409,7 +1544,7 @@ static void recompose_drag(int cx, int cy) {
     present();
 }
 
-/* Repaint the scene without a cursor (min/restore, DDR-717). */
+/* Repaint everything: the desktop, its windows, the dock (DDR-717, DDR-1248). */
 static void recompose_scene(void) {
     struct surface_info sf[16];
     long n = nsi(SYS_SURFACE_POLL, (long)sf, 16, 0);
@@ -1555,8 +1690,7 @@ int main(void) {
         int changed = 0;
         for (int i = 0; i < 8; i++) if (roster[i] != last_roster[i]) changed = 1;
         if (changed) {
-            render((int)nsi(SYS_GET_MODE, 0, 0, 0));
-            present();
+            recompose_scene();
             /* PRADYOS_AGENTS_OK keeps its ORIGINAL meaning — "the compositor's
              * roster loop is live" — because smoke-agent-click (Makefile:1662)
              * uses it as the readiness trigger for its mouse injector. Only the
@@ -1766,23 +1900,22 @@ int main(void) {
             composited = ns;
             last_focus = cur_focus;
         }
-        /* DDR-992: Super+M — a physical sovereign-mode TOGGLE. Read the chord
-         * stream before the byte stream: the driver no longer emits text for a
-         * non-Shift chord (DDR-992 §2), so these are disjoint and Super+M can
-         * no longer be undone by the plain-'m' branch below. */
+        /* DDR-1248: shortcuts and text from the one queue that has their order. */
         loopstamp("pre-keys");
         {
             struct key_ev kev[16];
             long ne;
-            /* DDR-1152: drain the event ring to EMPTY before the ASCII ring
-             * below. It was 16 events per iteration against a full ASCII drain,
-             * so once a render let the rings fill, the ASCII drain acted on
-             * keystrokes LATER than the last event handled here (a queued plain
-             * 'm' ran a mode set + full render before the Enter that preceded
-             * it, expiring an armed Super+M). Bounded by the 128-entry ring. */
+            /* DDR-1152: drain the ring to EMPTY; it has 128 entries. */
             do {
                 ne = nsi(SYS_KEY_POLL, (long)kev, 16, 0);
                 for (long i = 0; i < ne; i++) {
+                    if (shortcut(&kev[i])) {
+                        if (!g_awake) continue;
+                        g_awake = 0;             /* drop the rest, typed before the sleep */
+                        while (nsi(SYS_KEY_POLL, (long)kev, 16, 0) > 0) { }
+                        ne = 0;
+                        break;
+                    }
                     if (!kev[i].down)
                         continue;
                     /* DDR-995: Alt+Tab cycles windows. DDR-720 bound this to a
@@ -1803,6 +1936,7 @@ int main(void) {
                         }
                         if (low_id >= 0) {
                             nsi(SYS_SURFACE_RAISE, low_id, 0, 0);
+                            focus_id = low_id;
                             printf("PRADYOS_WM_CYCLE id=%d\n", low_id);
                             fflush(stdout);
                             recompose_scene();
@@ -1855,84 +1989,19 @@ int main(void) {
                                (unsigned)kev[i].mods, spawned);
                         fflush(stdout);
                     }
-                    /* DDR-1147 sec.1.5 (U1): Super+M ARMS a switch; Enter commits,
-                     * Esc (or any other key, or MODE_CONFIRM_SECS of wall time)
-                     * cancels. The mode decides whether agents auto-approve, so one
-                     * stray chord must not flip it. Modifier keys themselves are
-                     * ignored while pending -- releasing Super is not an answer. */
-                    if (g_mode_pending >= 0 &&
-                        !(kev[i].code >= 0xA0u && kev[i].code <= 0xA3u)) {
-                        long now = nsi(SYS_CLOCK, 0, 0, 0);
-                        int pend = g_mode_pending;
-                        g_mode_pending = -1;
-                        if (now < g_mode_pending_at || now - g_mode_pending_at > MODE_CONFIRM_SECS) {
-                            printf("PRADYOS_MODE_CONFIRM cancel to=%d reason=expired\n", pend);
-                            fflush(stdout);
-                        } else if (kev[i].code == KEY_ENTER) {
-                            mode_commit(pend);
-                            continue;
-                        } else {
-                            printf("PRADYOS_MODE_CONFIRM cancel to=%d reason=%s\n", pend,
-                                   kev[i].code == KEY_ESC ? "esc" : "key");
-                            fflush(stdout);
-                            if (kev[i].code == KEY_ESC)
-                                continue;
-                        }
-                    }
-                    if (kev[i].code == 'm' && (kev[i].mods & KMOD_META)) {
-                        int cur = (int)nsi(SYS_GET_MODE, 0, 0, 0);
-                        g_mode_pending = cur ? 0 : 1;
-                        g_mode_pending_at = nsi(SYS_CLOCK, 0, 0, 0);
-                        printf("PRADYOS_MODE_CONFIRM pending to=%d (Enter to switch to %s, Esc to cancel)\n",
-                               g_mode_pending, THEME_MODE_NAME[g_mode_pending]);
-                        fflush(stdout);
-                    }
+                    /* DDR-1248: text is a press without Ctrl, Alt and Super. */
+                    if (focus_id >= 0 && kev[i].ascii &&
+                        !(kev[i].mods & (KMOD_CTRL | KMOD_ALT | KMOD_META)))
+                        nsi(SYS_SURFACE_SENDKEY, focus_id, (long)kev[i].ascii, 0);
                 }
             } while (ne == 16);
         }
-        long n = nsi(SYS_INPUT_POLL, (long)keys, (long)sizeof keys, 0);
-        for (long i = 0; i < n; i++) {
-            char c = keys[i];
-            if (c == 's')      { nsi(SYS_SET_MODE, 1, 0, 0); render_and_announce(1); }
-            else if (c == 'm') { nsi(SYS_SET_MODE, 0, 0, 0); render_and_announce(0); }
-            else if (c == 'q') { printf("PRADYOS_COMPOSITOR_EXIT\n"); fflush(stdout); nsi(SYS_EXIT, 0, 0, 0); }
-            else if (c == 'p') {                             /* DDR-746: ACPI poweroff */
-                printf("PRADYOS_COMPOSITOR_POWEROFF\n");
-                fflush(stdout);
-                nsi(SYS_POWEROFF, 0, 0, 0);                  /* S5 — no return if it works */
-            }
-            else if (c == 'z') {                             /* DDR-1243: until the power button */
-                printf("PRADYOS_COMPOSITOR_SLEEP\n");
-                fflush(stdout);
-                printf("PRADYOS_COMPOSITOR_WOKE r=%ld\n", nsi(SYS_POWER, POWER_SLEEP, 0, 0));
-                fflush(stdout);
-            }
-            else if (c == 'b') {                             /* DDR-747: ACPI/PC reboot */
-                printf("PRADYOS_COMPOSITOR_REBOOT\n");
-                fflush(stdout);
-                nsi(SYS_REBOOT, 0, 0, 0);                    /* reset — no return if it works */
-            }
-            else if (c == 'r') {                             /* DDR-717: restore all */
-                g_min_mask = 0;
-                printf("PRADYOS_WM_RESTORE\n");
-                fflush(stdout);
-                recompose_scene();
-            }
-            else if (c == 'k') {                             /* DDR-726: test cadence */
-                /* DDR-895: a short period in the SAME units (ns), not an
-                 * iteration count. 2 s per ambiance => a full 4-ambiance cycle
-                 * in ~8 s, comfortably inside the gate window even on a loaded
-                 * TCG runner, because it is now elapsed time rather than
-                 * accumulated CPU share. */
-                g_cadence_ns = 2ULL * 1000ULL * 1000ULL * 1000ULL;
-                g_cad_start_ns = vdso_ns();  /* re-arm from now */
-                g_cad_pre_said = 0;
-                printf("PRADYOS_CADENCE_TEST\n");
-                fflush(stdout);
-            }
-            else if (focus_id >= 0)                          /* DDR-708: route to focus */
-                nsi(SYS_SURFACE_SENDKEY, focus_id, (long)c, 0);
+        if (g_ask && vdso_ns() - g_ask_ns >= MODE_CONFIRM_NS) {
+            ask_close("expired");
+            recompose_scene();
         }
+        /* The same characters once more; nobody is to find them there later. */
+        while (nsi(SYS_INPUT_POLL, (long)keys, (long)sizeof keys, 0) > 0) { }
         /* Pointer (DDR-705/710): button-down on a window title bar starts a drag
          * (raise+focus, then move the window to follow the pointer until release);
          * a button-down elsewhere is a plain click. */
@@ -2018,8 +2087,7 @@ int main(void) {
                     printf("PRADYOS_AGENT_TRIGGER name=%s slot=%d pid=%ld\n",
                            g_agents[card], card, pid);
                     fflush(stdout);
-                    render((int)nsi(SYS_GET_MODE, 0, 0, 0));  /* slot now lit */
-                    present();
+                    recompose_scene();                        /* slot now lit */
                 } else {
                     struct surface_info sf[16];
                     long n = nsi(SYS_SURFACE_POLL, (long)sf, 16, 0);
@@ -2147,9 +2215,7 @@ int main(void) {
                         if (rz >= 0) {
                             resizing = 1; rs_id = rz;
                         } else {                             /* plain click (DDR-705) */
-                            render((int)nsi(SYS_GET_MODE, 0, 0, 0));
-                            draw_cursor(ms.x, ms.y);
-                            present();
+                            recompose_drag(ms.x, ms.y);
                             printf("PRADYOS_MOUSE_OK %d %d\n", ms.x, ms.y);
                             fflush(stdout);
                         }
