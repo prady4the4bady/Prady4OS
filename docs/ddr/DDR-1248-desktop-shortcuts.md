@@ -83,7 +83,16 @@ characters away, so that they are not left for a program that reads it later.
 **Limit.** The event queue holds 127 events, a press and a release each, against 255
 characters before. The desktop has to be stopped for 64 key strokes to lose one.
 
-## 5. What this does not do
+## 5. The windows stay
+
+Found while writing the test for Super+M. The mode change, the change of the day's colors,
+its announcement, a change in the list of agents, a click on an agent's card and a click
+beside all windows painted the desktop without its windows and showed that. The windows
+came back only when one of them moved, opened or closed, or the focus changed: an agent
+that started made all windows vanish. All of them now repaint the whole scene, as
+minimizing and dragging do.
+
+## 6. What this does not do
 
 - The box is not a button: with a finger or a mouse, Enter and Esc are on the keyboard on
   the screen.
@@ -91,7 +100,7 @@ characters before. The desktop has to be stopped for 64 key strokes to lose one.
 - Super+Q still ends the desktop with nothing after it. A login screen is not part of V1's
   checklist item.
 
-## 6. Gates
+## 7. Gates
 
 The gates that pressed the letters press the shortcuts: `smoke-compositor`, `smoke-motion`
 (Super+M, Enter), `smoke-poweroff`, `smoke-reboot` (with Enter), `smoke-wmmin` (Super+R),
@@ -107,7 +116,7 @@ BETA has the focus and prints each character that it gets.
 |---|---|
 | C1 | `smqpzbrk` and the rest of the alphabet reach the window, in order; the desktop does nothing |
 | C2 | Super+Q shows the box: frame, inside, writing. Esc: the box is gone, the desktop lives, the window got nothing |
-| C3 | Super+M, Enter: the mode changes; the window did not get the Enter |
+| C3 | Super+M, Enter: the mode changes; the window did not get the Enter, and is still on the screen |
 | C4 | Super+P, then `x`: closed, and the window did not get the `x`; the next `y` it gets |
 | C5 | Super+B and no answer: closed after 10 s, not before 9 s; Enter then reaches the window |
 | C6 | Alt+Tab and `w` in one go: the other window gets the `w` |
@@ -128,5 +137,6 @@ BETA has the focus and prints each character that it gets.
 | SC9 | a held key repeats a shortcut | C7 |
 | SC10 | nothing is dropped on waking | C8 |
 | SC11 | the question is asked, and Enter does nothing | C3 |
+| SC12 | the mode change paints the desktop alone | C3 |
 
 QEMU only, not verified on real hardware.
