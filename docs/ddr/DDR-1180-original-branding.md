@@ -123,6 +123,21 @@ Both are reviewed by eye by the operator before v1, as C6.2's exit gate states.
 
 - **Honesty:** the gate proves structure and renderability only. Whether the marks look right, and whether they are original, rest on the operator's review by eye (§6). Step 5 (atlas wiring, and removing the "provisional branding" disclaimer) waits for that review.
 
+## Amendment 2 (2026-12-26 UTC): the emblem redrawn
+
+Looking at the renders showed what the gate cannot: the emblem of Amendment 1 had six legs
+(a scorpion has eight), the ends of the legs stood out inside the body, and the tail ran
+into the last right leg. At 16 to 32 px it was a blot.
+
+- **`emblem`** is drawn again on the same 48-unit grid: claws, a body with two bands, four
+  legs on each side that begin at the body's edge, a tail that keeps clear of them.
+- **`emblem-small`** is new, `0 0 24 24`, for up to 32 px. It has fewer parts, each as thick
+  as an icon's stroke. It is drawn for that size, not scaled down.
+- Both by hand, on the grid. No mockup PNG, icon pack or other drawing was opened for it.
+- The gate's code does not change; the new file is one more line in the manifest.
+- `hygiene_check.sh` says twelve checks now, as section 3 announced. The line in CLAUDE.md
+  still says eleven and is the operator's to change.
+
 ## 6. Honesty labels
 
 - The icon gate proves structure and renderability only: the icons exist, use the subset, fit the grid and render at 16/24/32/64 px. It does not prove that they look good or that they are original. Both of those rest on the operator's review, as the checklist states.
