@@ -44,5 +44,5 @@ for t in ci-shard-check ci-probe-rodata-check ci-start-align-check ci-resizechec
         tail -20 "$out"
     fi
 done
-[ "$fail" -eq 0 ] && echo "hygiene_check: ALL ELEVEN PASSED"
+[ "$fail" -eq 0 ] && echo "hygiene_check: ALL TWELVE PASSED"
 exit "$fail"

@@ -9772,3 +9772,11 @@ QEMU (TCG) only, not verified on real hardware.
 - **12 new icons** in `assets/brand/icons/`, hand-drawn on the 24-unit grid: minimise, maximise, terminal, files, settings, agent, network, power, battery, wifi, lock, mode. With the seed `close`, there are 13. `ci-icon-check` passes on all 13 locally (arms A-E, 16/24/32/64 px).
 - Each SVG carries the DDR-1180 originality marker and a one-line description of what it depicts. None is copied or traced.
 - The gate's rasteriser ignores `rx`, so rounded corners render square in its check; real renderers round them. How the icons look rests on the operator's review by eye. Compositor wiring is DDR-1180 step 5.
+
+## 2026-12-26 — DDR-1180 Amendment 2 (C6.2: the emblem redrawn)
+
+- The emblem now has eight legs that start at the body's edge, a banded body and a tail that
+  stays clear of the legs. A second drawing, `emblem-small`, is for up to 32 px.
+- `ci-icon-check` passes on 13 icons and 3 logo files, locally. The tool did not change, so
+  M1 to M5 and L1 to L3 stand as they ran.
+- Whether it looks right, and is original, is for the operator's review by eye before the merge.

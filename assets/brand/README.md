@@ -10,6 +10,7 @@ Exports (PNG, atlases) are build outputs under `build/`, never committed.
 |---|---|---|---|
 | `icons/` | every icon | `0 0 24 24` | [2, 22] × [2, 22] |
 | `logo/` | `emblem` | `0 0 48 48` | [2, 46] × [2, 46] |
+| `logo/` | `emblem-small` | `0 0 24 24` | [2, 22] × [2, 22] |
 | `logo/` | `wordmark` | `0 0 84 14` | [2, 82] × [2, 12] |
 
 All strokes are 2 units with round caps and joins, painted in `currentColor`.
@@ -18,5 +19,6 @@ All strokes are 2 units with round caps and joins, painted in `currentColor`.
 width 8, pitch 12 (a 4-unit gap), the first letter at x = 2. Bowls (P, R, D, O,
 S) are quadratic curves on that grid; no font outlines are used (DDR-1180 B2).
 
-**Emblem.** A scorpion seen from above (DDR-1180 B1(b)): pincers forward, six
-legs, the tail curling from the rear with its sting turned back over the body.
+**Emblem.** A scorpion seen from above (DDR-1180 B1(b), Amendment 2): claws
+forward, a banded body, eight legs, the tail curling to the right with its sting
+turned back. Up to 32 px use `emblem-small`, which has fewer parts.
