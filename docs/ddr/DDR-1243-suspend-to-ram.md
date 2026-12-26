@@ -17,7 +17,8 @@ page tables. The battery has no design at all (section 7).
 | Part | Content |
 |---|---|
 | P1 | CPUs, clocks, interrupt controllers, PCI, keyboard, serial line, virtio disk, network, display, pointer and random source; `SYS_POWER`; gate `smoke-suspend` |
-| P2 | NVMe, xHCI and USB devices, HD Audio, AHCI, e1000e |
+| P2 | NVMe, AHCI, HD Audio, e1000e (section 9) |
+| P3 | xHCI and USB devices |
 | Battery | its own DDR: it needs an interpreter for the firmware's AML |
 
 A machine with a driver that cannot start again does not sleep: `-ENODEV`, and
@@ -151,3 +152,66 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 - UEFI firmware: the same path, not in the gate.
 - No sleep by itself after a time without input: a program's decision, later.
 - Not gated: a machine that does not go down, one-CPU machines without an APIC.
+
+## 9. P2: disks, sound, the Intel network card
+
+### 9.1 What each driver does
+
+| Driver | Idle when | Stop | Start |
+|---|---|---|---|
+| `nvme` | no command is with the disk, except those given up as late | shutdown notification (at most 1 s): the disk writes its cache; controller off | queues emptied, controller on, I/O queues made again, MSI-X entry set; late slots are free again |
+| `ahci` | no command runs | `FLUSH CACHE EXT` and `STANDBY IMMEDIATE`, then each port's engine off | AHCI mode on, a link reset where the disk does not show up, command list and FIS address, engine on |
+| `hda` | the mixer has played everything that programs wrote | stream and codec rings off, controller in reset | controller, rings, stream and the same codec set up again |
+| `e1000e` | every frame has been sent | receiver and transmitter off | rings emptied and set again, link up |
+
+While the machine is held, programs write no new sound, so the mixer runs dry
+after at most its buffer. Nothing that was written is lost; there is a gap.
+
+### 9.2 AHCI had no lock
+
+`issue()` builds each command in the port's slot 0. Two threads on two CPUs could
+build there at the same time: one of them would read or write what the other
+asked for. Found by reading, for "no command runs" has no meaning without a
+lock. Now a lock with interrupts off covers a command, as long as the driver polls.
+
+### 9.3 Gate
+
+`smoke-suspend` gets two more boots. Its last boot, where a driver prevents the
+sleep, now has a USB controller instead of the NVMe disk.
+
+Boot with an NVMe disk, a SATA disk and an e1000e (`QEMU_PROBES=susdisk`, a kernel
+thread): two threads for each disk write, read back and compare, each in its own
+place, during five sleeps.
+
+| Arm | Checks |
+|---|---|
+| D1 | NVMe: every read right, no error; after the last wake each request ends by interrupt |
+| D2 | SATA: the same, without interrupts |
+| D3 | e1000e: an ARP request is answered after each wake |
+
+Boot with a sound card (`QEMU_PROBES=suspend`): one program plays 2 s of a known
+pattern, another sends the machine to sleep in the middle of it.
+
+| Arm | Checks |
+|---|---|
+| D4 | the player's calls return 0, the sleep happened while it played |
+| D5 | the WAV file has every frame once, in order (`tools/ci/wavcheck.py`; silence is left out, as before) |
+
+### 9.4 Mutants
+
+| Mutant | Change | Red |
+|---|---|---|
+| PD1 | NVMe's I/O queues are not made again | D1 |
+| PD2 | NVMe's MSI-X entry is not set again | D1 (`hand`) |
+| PD3 | NVMe says "idle" while commands run | D1 |
+| PD4 | the SATA port's addresses are not set again | D2 |
+| PD5 | AHCI without its lock | D2 (`bad`) |
+| PD6 | e1000e's rings are not set again | D3 |
+| PD7 | the mixer is not asked whether it is done | D5 |
+| PD8 | the codec is not set up again | D5 |
+
+### 9.5 Limits
+
+- The write-out of the disks' own caches is not gated: QEMU keeps no cache that a
+  sleep would lose.
+- A program that plays all the time delays the sleep by the length of its buffer.
