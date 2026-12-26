@@ -21,6 +21,7 @@
 #include "uaccess.h"
 #include "aether.h"     /* DDR-1170: time budget on the ring-3 timer return */
 #include "futex.h"      /* DDR-1181 A1.3: futex_kick */
+#include "kheap.h"      /* ptnode_alloc */
 #include "rgroup.h"     /* DDR-1225 P5a: rg_pay */
 
 extern void signal_sigreturn(struct regs *saved);   /* arch/x86_64/usermode.asm */
@@ -90,17 +91,27 @@ void signal_exec_reset(struct tcb *t) {
     t->sig_active = 0;
 }
 
-void signal_fork_copy(struct tcb *child, const struct tcb *parent) {
+/* A thread with a handler has a page for the registers it interrupts. */
+static int sig_fpu_page(struct tcb *t) {
+    if (!t->sig_fpu)
+        t->sig_fpu = ptnode_alloc();
+    return t->sig_fpu ? 0 : -ENOMEM;
+}
+
+int signal_fork_copy(struct tcb *child, const struct tcb *parent) {
     for (int i = 0; i < NSIG; i++) {
         child->sig_handlers[i] = parent->sig_handlers[i];
         child->sig_flags[i]    = parent->sig_flags[i];
         child->sig_amask[i]    = parent->sig_amask[i];
     }
     child->sig_mask = parent->sig_mask;
+    return parent->sig_fpu ? sig_fpu_page(child) : 0;
 }
 
 static long do_sigaction(int sig, const struct k_sigaction *act, struct k_sigaction *old) {
     struct tcb *t = current_thread;
+    if (act && act->handler && sig_fpu_page(t) != 0)
+        return -ENOMEM;
     if (old) {
         old->handler = t->sig_handlers[sig];
         old->flags   = t->sig_flags[sig];
@@ -131,7 +142,9 @@ static long sys_sigaction2(long a_signum, long a_act, long a_old, long a4, long 
     struct k_sigaction act, old;
     if (a_act && copyin(&act, (const void __user *)a_act, sizeof act) < 0)
         return -EFAULT;
-    do_sigaction(sig, a_act ? &act : 0, &old);
+    long rc = do_sigaction(sig, a_act ? &act : 0, &old);
+    if (rc < 0)
+        return rc;
     if (a_old && copyout((void __user *)a_old, &old, sizeof old) < 0)
         return -EFAULT;
     return 0;
@@ -174,6 +187,7 @@ static long sys_sigreturn(long a1, long a2, long a3, long a4, long a5, long a6) 
         return -EINVAL;                         /* not in a handler */
     t->sig_active = 0;
     t->sig_mask = t->sig_saved_mask & ~SIG_UNMASKABLE;
+    sched_fpu_load(t->sig_fpu);
     signal_sigreturn(&t->sig_saved);            /* restores the snapshot; never returns */
     return 0;                                   /* unreachable */
 }
@@ -220,6 +234,8 @@ void signal_deliver(struct regs *r) {
             r->rip -= SYSCALL_INSN_LEN;
         }
 
+        sched_fpu_store(t->sig_fpu);             /* DDR-1250 A1 */
+        sched_fpu_reset();
         t->sig_saved = *r;
         t->sig_saved_mask = t->sig_mask;
         t->sig_mask |= (t->sig_amask[sig] | bit) & ~SIG_UNMASKABLE;

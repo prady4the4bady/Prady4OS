@@ -2561,12 +2561,12 @@ smoke-fpu: $(IMG) fat-image sfs-image
 # first boot is the only one in CI with XSAVE and more than one CPU.
 smoke-fpu-state: $(IMG) fat-image sfs-image
 	TIMEOUT_S=120 QEMU_CPU=max QEMU_SMP=4 QEMU_PROBES=fpustate \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_FPUST_F1 mxcsr=8064 fcw=895 bad=0 ymm=1 .\nPRADYOS_FPUST_F2 cpus=4 ok=8 .\nPRADYOS_FPUST_F3 st=0 .\nPRADYOS_FPUST_F4 fork=8 thread=8 .\nPRADYOS_FPUST_F5 st=0 .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_FPUST_F1 mxcsr=8064 fcw=895 bad=0 ymm=1 .\nPRADYOS_FPUST_F2 cpus=4 ok=8 .\nPRADYOS_FPUST_F3 st=0 .\nPRADYOS_FPUST_F4 fork=8 thread=8 .\nPRADYOS_FPUST_F5 st=0 .\nPRADYOS_FPUST_F6 self=8 async=8 clean=1 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	TIMEOUT_S=120 QEMU_PROBES=fpustate \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_FPUST_F1 mxcsr=8064 fcw=895 bad=0 ymm=0 .\nPRADYOS_FPUST_F2 cpus=1 ok=8 .\nPRADYOS_FPUST_F3 st=0 .\nPRADYOS_FPUST_F4 fork=8 thread=8 .\nPRADYOS_FPUST_F5 st=0 .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_FPUST_F1 mxcsr=8064 fcw=895 bad=0 ymm=0 .\nPRADYOS_FPUST_F2 cpus=1 ok=8 .\nPRADYOS_FPUST_F3 st=0 .\nPRADYOS_FPUST_F4 fork=8 thread=8 .\nPRADYOS_FPUST_F5 st=0 .\nPRADYOS_FPUST_F6 self=8 async=8 clean=1 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[fpu-state] PASS: F1 F2 F3 F4 F5, with XSAVE on 4 CPUs and without on 1"
+	@echo "[fpu-state] PASS: F1 F2 F3 F4 F5 F6, with XSAVE on 4 CPUs and without on 1"
 
 # 5d pradyos-init (PID 1) gate: init prints its banner, forks a child that exits
 # 42, and reaps it via waitpid(-1, WNOHANG) — proving the reap path collects an

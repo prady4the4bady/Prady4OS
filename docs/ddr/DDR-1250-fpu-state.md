@@ -45,7 +45,7 @@ Status: design. Not a checklist item: a repair of DDR-872 (`XSAVE`), found on 20
 
 ## 5. Amendment 1: signal handlers (D5)
 
-Status: design, before code.
+Status: design before code; built on 2026-12-26, gate green locally.
 
 **The defect.** [Certain] from the code. `signal_deliver` saves the general registers in `sig_saved` and starts the handler. The vector registers, `MXCSR` and the x87 state stay as they are, and `sigreturn` restores only the general registers. A signal can arrive between any two instructions of a program, so a handler that uses SSE, which every C function with a floating-point number or a copied structure may do, changes the numbers of the code it interrupted. The handler in turn starts with the rounding mode of whatever it interrupted.
 

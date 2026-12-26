@@ -355,6 +355,7 @@ struct tcb {
      * the root namespace and until ns_join. ns_child: the last process this
      * thread created, as this thread numbers it. */
     uint32_t nsnum, nstgid, ns_child;
+    void      *sig_fpu;          /* DDR-1250 A1: a page for the registers a handler interrupts */
 };
 
 /* DDR-1188 Amendment 4 (C1.5 P3). */
@@ -436,7 +437,9 @@ struct tcb *sched_wait_child(struct tcb *self, int pid, int nohang, int *err);
 void        sched_unclaim_child(struct tcb *child);
 
 void        sched_init(void);                                   /* boot ctx -> idle thread */
-void        sched_fpu_reset(void);   /* execve: the start state, now */
+void        sched_fpu_reset(void);   /* execve, a signal handler: the start state, now */
+void        sched_fpu_store(void *page);        /* the caller's registers, and back */
+void        sched_fpu_load(const void *page);
 struct tcb *sched_create(thread_fn entry, void *arg, const char *name);
 /* DDR-964: create a kernel thread BLOCKED, so the caller can finish setting
  * fields the entry point reads (notably ->arg) before any CPU can run it.

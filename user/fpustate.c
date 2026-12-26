@@ -13,12 +13,21 @@
 #define SYS_EXIT            4
 #define SYS_WRITE           6
 #define SYS_YIELD           3
+#define SYS_GETPID          2
+#define SYS_MMAP           12
 #define SYS_EXECVE         14
 #define SYS_FORK           15
 #define SYS_WAIT4          16
+#define SYS_KILL           23
+#define SYS_SIGRETURN      24
+#define SYS_SIGACTION2    109
 #define SYS_THREAD_CREATE 110
 #define SYS_THREAD_EXIT   111
 #define SYS_SCHED_CPU     118       /* 0 which CPU, 1 pin, 2 unpin */
+#define SYS_NANOSLEEP     121
+
+#define SIGUSR1    10
+#define SA_SIGINFO  4
 
 #define PROCS   8
 #define HOPS   40
@@ -45,9 +54,10 @@ struct area { uint8_t b[4096]; } __attribute__((aligned(64)));
 static inline long nsi6(long n, long a1, long a2, long a3, long a4, long a5) {
     register long r10 __asm__("r10") = a4;
     register long r8  __asm__("r8")  = a5;
+    register long r9  __asm__("r9")  = 0;
     long r;
     __asm__ volatile("syscall" : "=a"(r)
-                     : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8)
+                     : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10), "r"(r8), "r"(r9)
                      : "rcx", "r11", "memory");
     return r;
 }
@@ -179,6 +189,38 @@ static int in_thread(struct area *s, uint32_t p, int seed) {
     return j.bad;
 }
 
+/* F6: what the handler and the program share. This program is one read-only
+ * segment, so it is a page of its own at a fixed address. */
+struct hand { volatile int runs, clean; uint32_t p; struct area s; };
+#define HAND ((struct hand *)0x8E00000000ul)
+
+__attribute__((noreturn, force_align_arg_pointer)) static void on_usr1(void) {
+    int bad = wrong(&HAND->s, HAND->p, -1);     /* before anything else */
+    HAND->clean += bad == 0;
+    load(&HAND->s, HAND->p, 77);
+    HAND->runs++;
+    nsi(SYS_SIGRETURN, 0, 0, 0);
+    for (;;) { }
+}
+
+/* A child signals this process while it only counts. 1: every value stayed,
+ * 0: not, -1: the signal came before the values were loaded. */
+static int interrupted(struct area *s, uint32_t p, int seed, long me) {
+    int before = HAND->runs, ok = -1;
+    long pid = nsi(SYS_FORK, 0, 0, 0);
+    if (pid == 0) {
+        long t[2] = { 0, 100000000 };
+        nsi(SYS_NANOSLEEP, (long)t, 0, 0);
+        leave(nsi(SYS_KILL, me, SIGUSR1, 0) != 0);
+    }
+    load(s, p, (unsigned)seed);
+    if (HAND->runs == before) {
+        while (HAND->runs == before) { }
+        ok = wrong(s, p, seed) == 0;
+    }
+    return status(pid) == 0 ? ok : 0;
+}
+
 __attribute__((noreturn, used)) void fpu_main(const uint64_t *sp) {
     struct area s;
     uline u;
@@ -243,6 +285,28 @@ __attribute__((noreturn, used)) void fpu_main(const uint64_t *sp) {
     ul_init(&u);
     ul_s(&u, "PRADYOS_FPUST_F5 st="); ul_d(&u, status(pid));
     emit(&u);
+
+    unsigned long act[3] = { (unsigned long)on_usr1, SA_SIGINFO, 0 };
+    long me = nsi(SYS_GETPID, 0, 0, 0);
+    int self = 0, async = 0;
+    if (nsi6(SYS_MMAP, (long)HAND, sizeof *HAND, 3, 0x22, -1) == (long)HAND) {
+        HAND->p = p;
+        nsi(SYS_SIGACTION2, SIGUSR1, (long)act, 0);
+        for (int i = 0; i < ROUNDS; i++) {
+            load(&s, p, (unsigned)i + 60);
+            nsi(SYS_KILL, me, SIGUSR1, 0);      /* runs before the call returns */
+            self += wrong(&s, p, i + 60) == 0;
+        }
+        for (int i = 0, r; i < ROUNDS; i++) {
+            while ((r = interrupted(&s, p, i + 80, me)) < 0) { }
+            async += r;
+        }
+        ul_init(&u);
+        ul_s(&u, "PRADYOS_FPUST_F6 self="); ul_d(&u, self);
+        ul_s(&u, " async="); ul_d(&u, async);
+        ul_s(&u, " clean="); ul_d(&u, HAND->runs >= 2 * ROUNDS && HAND->clean == HAND->runs);
+        emit(&u);
+    }
     leave(0);
 }
 
