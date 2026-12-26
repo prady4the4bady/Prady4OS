@@ -10498,7 +10498,7 @@ QEMU (TCG) only, not verified on real hardware.
   after the other instead of together), slow keys (a key counts only when held),
   bounce keys (a second press right after a release does not count) and mouse keys
   (the keypad moves the pointer and clicks). All off at boot; five times Shift
-  switches sticky keys on and off, until a program has set something.
+  switches sticky keys on and off.
 - `SYS_INPUT_HELP` (160, root only like the other input calls) reads and sets them,
   and types a key for an on-screen keyboard.
 - The keypad works, on PS/2 and USB. Before, its keys were thrown away.
