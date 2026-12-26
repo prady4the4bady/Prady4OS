@@ -103,22 +103,63 @@ One boot with the desktop, its test windows ALPHA (100,100) and BETA (140,140, w
 
 ## 4. P3: typing into a window
 
-**4.1** New right `CAP_UI_INPUT` in the same shape; `ui=read,input` in the config file.
+This part needs DDR-1253 (the queue's lock), which is merged into its branch.
 
-**4.2 What is approved is what is typed.** An agent submits the action `ACTION_UI_INPUT` with the window's number, its generation and up to 31 characters. The queue decides as for every action: at once in Sovereign mode, by the operator in Manual mode. The agent then calls `SYS_UI`, operation `UI_TYPE`, with the action's number and nothing else. The kernel takes the characters **from the queue's entry** and removes it. So an agent cannot show one text and type another, and cannot type the same approval twice.
+**4.1** New right `CAP_UI_INPUT` (bit 29) in the same shape; `ui=read,input` in the config file and `TASK_FLAG_UI_INPUT`. It is asked for when the action is submitted (`domain_cap_ok`). Only the owner of an approved action can go on from there, so asking again later would only hide one check behind the other (DDR-1149).
 
-**4.3 Where it may type.** All of these must hold at the moment of typing, under the lock of the window table:
+**4.2 What is approved is what is typed.** An agent submits the action `ACTION_UI_INPUT` (22) with a window's number, its generation and up to 31 characters. It then calls `SYS_UI`, operation `UI_TYPE`, with the action's number and nothing else. The kernel takes the characters **from the queue's entry** and gives the entry back, whatever comes of it. So an agent cannot show one text and type another, cannot type one approval twice, and cannot keep an approval for a later moment.
 
-- the window still exists, with the same generation (a number can be reused, DDR-998);
-- it has the focus. The operator decides where typing goes, and sees it;
-- its owner is a process that the agent may signal (`cred_may_signal`, and the access profile's rule). Who may not even stop a program must not steer it;
-- its owner is not sovereign. Otherwise an agent could approve its own actions through the operator's tools.
+**4.3 A human always decides.** `ACTION_UI_INPUT` joins the actions that wait in Sovereign mode too, like starting a program and deleting a file. A root terminal is a window like any other: with automatic approval an agent would type its way around P1.
 
-**4.4** The characters go into that window's own queue, as the desktop's `SYS_SURFACE_SENDKEY` does, never into the keyboard's. So no shortcut of the desktop can be reached, and nothing that asks the operator to confirm. All characters fit or none is typed.
+**4.4 The operator sees it.** Until now no call showed what an action contains, so every approval was blind. New operation `UI_ACTION`, for sovereign processes only: type, agent, state and content of one action. PRISM gets `action show <number>`. This serves all action types.
 
-**4.5** Audit: `AR_UI_INPUT` with window, generation and count. Not the text: it can be secret, and the queue's entry had it.
+**4.5 Where it may type.** All of these must hold at the moment of typing, under the lock of the window table:
 
-**4.6 Not in V1:** pointer events. Windows receive none today, only the wheel. Moving, raising and closing windows stay with the operator.
+- the window still exists, with the same generation (a number can be reused, DDR-998): else -ENOENT;
+- it has the focus, so the operator sees it happen: else -EBUSY;
+- its owner is a process that the agent may signal (`cred_may_signal`, and the access profile's rule). Who may not even stop a program must not steer it: else -EPERM;
+- its owner is not sovereign. Otherwise an agent could approve its own actions through the operator's tools: else -EPERM.
+
+The owner's rights are looked up before the lock and the generation is compared under it. An owner that ends takes its windows along, so the same generation means the same owner.
+
+**4.6** Allowed are the printable ASCII characters, Enter, Tab and Backspace, ended by a zero: else -EINVAL. They go into that window's own queue, as the desktop's `SYS_SURFACE_SENDKEY` does, never into the keyboard's. So no shortcut of the desktop can be reached, and nothing that asks the operator to confirm. All characters fit or none is typed (-ENOSPC).
+
+**4.7** Audit: `AR_UI_INPUT` (35) with window and count, and a refusal for lack of rights as in 3.4. Not the text: it can be secret, and the operator has seen it.
+
+**4.8 Not in V1:** pointer events. Windows receive none today, only the wheel. Moving, raising and closing windows stay with the operator.
+
+### Gate `smoke-agent-type`
+
+One boot with the desktop, in Sovereign mode. `user/agenttype.c` is four processes of user 0: a program with a window NOTE, a sovereign operator with a window SOV, an agent with the right to read only, and the agent under test. The operator reads each action with `UI_ACTION` and approves it, except the text `no`. A text that starts with `R` makes it give the window the focus first.
+
+| Arm | Shows | Expected |
+|---|---|---|
+| T1 | it waits although the mode is Sovereign, then types: 9 characters; the operator saw the same text; NOTE got them | `early=-11 r=9`, `saw=Rhi there`, `got=Rhi there` |
+| T2 | the same number again; a rejected one | `again=-3 no=-13` |
+| T3 | wrong generation; a window without the focus; a control character; no character | `gen=-2 focus=-16 ctl=-22 empty=-22` |
+| T4 | a second text does not fit: nothing of it is typed | `first=20 second=-28 kept=20` |
+| T5 | the operator's own window, with the focus | `sov=-1` |
+| T6 | the agent as user 1000, on the window of user 0 | `other=-1` |
+| T7 | the agent asks for `UI_ACTION`; the agent without the right submits | `show=-1`, `submit=-1` |
+| T8 | the last text arrives directly after the first: nothing of what was refused came to NOTE | `got=Rend` |
+| T9 | the audit log has the typing and the refusals | `typed=1 refused=1` |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| UT1 | the action is approved automatically | T1, `early` |
+| UT2 | the entry is not given back | T2, `again` |
+| UT3 | a rejected one counts as approved | T2, `no` |
+| UT4 | the generation is not compared | T3, `gen` |
+| UT5 | the focus is not asked for | T3, `focus` |
+| UT6 | the characters are not checked | T3, `ctl` |
+| UT7 | as many as fit are typed | T4 |
+| UT8 | a sovereign owner is not refused | T5 |
+| UT9 | the right to signal is not asked for | T6 |
+| UT10 | `UI_ACTION` is open to everybody | T7, `show` |
+| UT11 | the right is not asked for on submission | T7, `submit` |
+| UT12 | nothing is recorded | T9 |
+
+**Not gated:** the access profile, and that an operator who approves knows what a text will do in a program.
 
 ## 5. Limits and stop list
 
