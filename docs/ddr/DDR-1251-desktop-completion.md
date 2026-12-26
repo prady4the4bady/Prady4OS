@@ -106,13 +106,18 @@ the emulated display and knows nothing but the load above.
 | Arm | Claim |
 |---|---|
 | G1 | processor: 5 to 7 columns next to each other of at least 7 lines, then 5 to 7 of at most 2 |
-| G2 | memory: 5 to 7 columns of 4 lines, then 5 to 7 of 11, then 4 again |
+| G2 | memory: 5 to 7 columns of 4 lines, then 5 to 7 of 11, then 4 again; and in six pictures over a whole round (12 seconds) both heights are there and at most one column has another one |
 | G3 | actions: in one round the columns together are 6 lines high, and they are where the memory grows (one column more or less) |
 | G4 | the other seven cards show empty graphs |
 | G5 | the graphs move one column to the left each second: two pictures 4 seconds apart |
 | G6 | between those two pictures no pixel differs that has no graph's color in either |
 | G7 | a click on another card starts its agent, and that card gets one action and at most 2 columns of processor time; the same again with a second click |
 | G8 | a window that is moved over a part of the card stays on top while the graph beside it goes on |
+
+G2 asked for one such picture at first, and AP3 stayed green: a scale that follows the
+newest sample is the right one for as long as the newest sample is the greatest, which is
+half of the time. So the pictures cover a whole round. One column may be another height
+because a sample can fall into the moment in which the memory is taken.
 
 G6 rests on §2.2: the scene is at rest, so every other pixel must be the same byte. At
 NIGHT there are stars behind the cards, so a phase that moved on, or a whole frame
