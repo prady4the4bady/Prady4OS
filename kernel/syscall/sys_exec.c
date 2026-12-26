@@ -219,6 +219,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
         vmm_destroy_address_space(old_as);
     rg_mem_uncharge(g, old_pages);             /* DDR-1225 §13.3; B17 */
     mm_unlock(t);
+    sched_fpu_reset();                         /* DDR-1250 D4 */
 
     enter_user_mode(entry, new_rsp, t->user_arg);   /* -> ring 3; never returns */
     return 0;                                  /* unreachable (C3-4) */
