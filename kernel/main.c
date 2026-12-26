@@ -1408,7 +1408,7 @@ static void blk_test_thread(void *arg) {
 
 /* List up to 32 entries of a directory by path (cap-gated). */
 static void fs_list(cap_t cap, int mnt, const char *path) {
-    char name[VFS_NAME_MAX + 1];               /* DDR-1237 */
+    char name[16];
     uint32_t sz;
     kputs("[fs] dir ");
     kputs(path);
