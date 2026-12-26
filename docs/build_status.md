@@ -9726,3 +9726,14 @@ QEMU (TCG) only, not verified on real hardware.
   in 2.1 s, no wrong read. Mutant CU1 has the two loads again.
 - `kernel.bin` stays at 1,872,464 B; no warnings. QEMU (TCG) only, not verified
   on real hardware.
+
+## 2026-12-26 — DDR-1223 A1: the scratch disk is never `/persist`
+
+- **Defect:** on a second boot with the same disk image and no fourth disk, boot
+  mounted the scratch disk as `/persist`, and the self-tests then formatted it
+  under that mount. Harmless until something writes there; the audit log
+  (DDR-1221, not merged yet) will. Found by `smoke-battery` (not merged yet).
+- **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
+  scratch disk, and boot says so.
+- New arm B4 in `smoke-dmount`; mutant DM3 takes the fix away.
+- QEMU (TCG) only, not verified on real hardware.
