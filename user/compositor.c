@@ -8,7 +8,9 @@
  */
 #include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include "../kernel/dispctl.h"
+#include "../kernel/drivers/input/keyhelp.h"
 #include "../kernel/power/powerctl.h"
 
 #define SYS_YIELD       3
@@ -25,6 +27,7 @@
 #define SYS_FB_FLUSH    45
 #define SYS_DISPLAY     158  /* DDR-1242 */
 #define SYS_POWER       159  /* DDR-1243 */
+#define SYS_INPUT_HELP  160  /* DDR-1245 */
 #define SYS_INPUT_POLL  46
 #define SYS_KEY_POLL    96          /* DDR-991: structured key events */
 
@@ -1154,20 +1157,27 @@ static void draw_cursor(int x, int y) {
     fill_rect((unsigned)x, (unsigned)y, 12, 12, 0xFF, 0xFF, 0xFF);
 }
 
+static void osk_paint(void);
+static void osk_say(void);
 static int present(void) {
+    osk_paint();                                  /* DDR-1245: above everything */
+    osk_say();
     for (int i = 0; i < 10; i++) {                /* tolerate a transient busy GPU */
         if (nsi(SYS_FB_FLUSH, 0, 0, 0) == 0) return 0;
         nsi(SYS_YIELD, 0, 0, 0);
     }
     return -1;
 }
+/* Show only this part. */
+static void present_part(struct disp_rect a) {
+    if (nsi(SYS_FB_FLUSH, (long)&a, 1, 0))
+        present();
+}
 /* Show only the square of side 2r + 1 around (cx, cy). */
 static void present_around(int cx, int cy, int r) {
     int x0 = cx > r ? cx - r : 0, x1 = cx + r + 1 < (int)g_fi.width ? cx + r + 1 : (int)g_fi.width;
     int y0 = cy > r ? cy - r : 0, y1 = cy + r + 1 < (int)g_fi.height ? cy + r + 1 : (int)g_fi.height;
-    struct disp_rect a = { (unsigned)x0, (unsigned)y0, (unsigned)(x1 - x0), (unsigned)(y1 - y0) };
-    if (nsi(SYS_FB_FLUSH, (long)&a, 1, 0))
-        present();
+    present_part((struct disp_rect){ (unsigned)x0, (unsigned)y0, (unsigned)(x1 - x0), (unsigned)(y1 - y0) });
 }
 
 /* Transition the ambiance bg+accent to AMB[idx] over `frames`, OKLab-interpolated.
@@ -1327,6 +1337,7 @@ static void animate_toggle(void) {
 /* DDR-727: expanding click ripple at (cx,cy) — 4 frames, radius 6->24,
  * alpha fading, then recompose. */
 static void recompose_scene(void);            /* defined below */
+#include "screenkeys.h"
 static void click_ripple(int cx, int cy) {
     static int ripple_said;
     for (int f = 0; f < 4; f++) {
@@ -1529,6 +1540,7 @@ int main(void) {
             asked = vdso_ns();
             geom_moved |= battery_look(&quick);
         }
+        osk_look();                                      /* DDR-1245 */
         /* DDR-709: real-time sun-driven ambiance — transition at hour boundaries. */
         int amb = ambiance_for_secs(nsi(SYS_CLOCK, 0, 0, 0));
         if (amb != g_cur_amb) set_ambiance(amb, 8);
@@ -1969,7 +1981,10 @@ int main(void) {
             }
             int down = ms.buttons && !prev_btn;
             int up = !ms.buttons && prev_btn;
-            if (down) {
+            if (!ms.buttons) osk_release();
+            if (down && osk_tap(ms.x, ms.y)) {
+                /* DDR-1245: the panel's or its sign's; nothing under them gets it */
+            } else if (down) {
                 click_ripple(ms.x, ms.y);                    /* DDR-727: ripple */
                 /* DDR-1008: the dock is drawn OVER the windows and the agent
                  * panel, so it must be hit-tested first or a tile that is

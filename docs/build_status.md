@@ -10506,3 +10506,19 @@ QEMU (TCG) only, not verified on real hardware.
   Mutants HK1 to HK14: not run yet.
 - `kernel.bin` is 1,769,128 B; no warnings. The settings are not stored, and there is
   no screen for them yet (P3). QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1245 P3: a keyboard on the screen
+
+- **New** (`user/screenkeys.h`, part of the compositor): a small sign in the bar opens a
+  keyboard along the bottom of the screen, for the mouse or a finger. A tapped Shift,
+  Ctrl, Alt or Super is marked and goes with the next key. Four switches turn sticky,
+  slow, bounce and mouse keys on and off.
+- The bar shows which modifiers sticky keys hold, also with the keyboard closed.
+- The keyboard is above all windows, and taps on it reach none of them.
+- New gate `smoke-screenkeys` (shard 3, arms O1 to O12): it taps every key and compares
+  what the window with the focus gets. Mutants KB1 to KB12: not run yet.
+- **Known defect, older than this:** the desktop takes the letters s, m, q, p, z, b, r
+  and k for itself, whatever window has the focus, so they cannot be typed into a window
+  as small letters. To be repaired before V1.
+- `kernel.bin` is 1,773,224 B; no warnings. US layout only, no F keys. QEMU (TCG) only,
+  not verified on real hardware.

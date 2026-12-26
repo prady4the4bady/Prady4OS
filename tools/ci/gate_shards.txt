@@ -288,3 +288,4 @@
 8	smoke-battery	150	strict
 2	smoke-touch	90	strict
 2	smoke-keyhelp	90	strict
+3	smoke-screenkeys	150	strict
