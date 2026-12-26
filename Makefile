@@ -3431,7 +3431,13 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 	EXTRA_SENTINEL="$$(printf '[fs] persist blk=3 mounts=1 .\nPRADYOS_DMNT_B1 r=8 same=1 .\nPRADYOS_DMNT_B2 r=8 same=1 .\nPRADYOS_DMNT_B3 r=-2 .\nPRADYOS_DMNT_DONE 1 .')" \
 	FORBIDDEN_SENTINEL="$$(printf 'DMNTTEST FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[dmount] PASS: B0 B1 B2 B3"
+	@: ---- DDR-1223 A1, B4: the scratch disk, last and with an SFS on it
+	$(MKFS_SFS) $(SFS_IMG) --blocks 4096
+	TIMEOUT_S=120 QEMU_FAT_IMG=$(DMNT_BLANK) QEMU_NO_EXT4=1 \
+	EXTRA_SENTINEL="$$(printf '[fs] no /persist: blk=2 is the scratch disk .')" \
+	FORBIDDEN_SENTINEL="$$(printf '[fs] persist blk=')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[dmount] PASS: B0 B1 B2 B3 B4"
 
 # DDR-1224: boot must not touch disks it does not own. The ISO boots three times
 # with disks that are not test fixtures (no marker, or one that says 0); their sha256 must not change.

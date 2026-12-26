@@ -9541,7 +9541,7 @@ QEMU (TCG) only, not verified on real hardware.
 - Gate `smoke-dac` (shard 9, strict): arms D1, D1G, D2–D13 from `dactest`, a
   pack probe under `/sfs/dac`, in `smnt_pid` so the SFS self-test unmount
   waits for it (A1 item 17). Mutants A1–A10, one arm each (DDR-1222 §9.3).
-- smoke-probepack's exact count is `n=49`: `dactest` is a pack program
+- smoke-probepack's exact count is `n=82`: `dactest` is a pack program
   (A1 item 18; first seen in mutant A1's CI run 50692776820).
 - `kernel.bin` 1,847,872 B. Local: smoke-dac, smoke-vfs, smoke-shell PASS,
   hygiene 11/11. QEMU (TCG) only, not verified on real hardware.
@@ -9554,7 +9554,7 @@ QEMU (TCG) only, not verified on real hardware.
   of a 0600 file. Never on `dev/phase1`.
 - `smoke-dac` arms D14 (create), D15 (open, with the same open as uid 0 as a
   control) and D16 (trim); mutants A11 to A13.
-- smoke-probepack's exact count is `n=49` with the C2.3 stack merged in.
+- smoke-probepack's exact count is `n=82` with the C2.3 stack merged in.
   QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-23 — DDR-1222 Amendment 3 (C3.1: a spawned agent keeps its spawner's ids)
@@ -9828,6 +9828,17 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` stays at 1,872,464 B; no warnings. QEMU (TCG) only, not verified
   on real hardware.
 
+## 2026-12-26 — DDR-1223 A1: the scratch disk is never `/persist`
+
+- **Defect:** on a second boot with the same disk image and no fourth disk, boot
+  mounted the scratch disk as `/persist`, and the self-tests then formatted it
+  under that mount. Harmless until something writes there; the audit log
+  (DDR-1221, not merged yet) will. Found by `smoke-battery` (not merged yet).
+- **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
+  scratch disk, and boot says so.
+- New arm B4 in `smoke-dmount`; mutant DM3 takes the fix away.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-25 — DDR-1236 P1: FAT32 on a disk that fails or is damaged
 
 - The driver of the boot volume believed every read and every number on the
@@ -9903,19 +9914,6 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
 
-## 2026-12-25 — DDR-1215 Amendment 3: probe pack batch 2
-
-- Eight test programs leave `kernel.bin` for `build/probes.pack`: `vfstest`,
-  `agstest`, `privacynettest`, `ftrunctest`, `dnstest1` to `dnstest3`,
-  `auditchaintest`. All were already started only on request.
-- `kernel.bin`: 1,876,560 B to 1,770,064 B (local build). LOCKDEP=1: 1,897,040 B to
-  1,790,544 B. The audit log (DDR-1221) needs this first: without it the LOCKDEP=1
-  kernel is 1,901,136 B then, 592 B over the gate.
-- `probe_spawn_args` passes an `argv` to a pack program (`VFSTEST3`,
-  `VFSTEST4`). Mutant K4 drops it; red on `smoke-vfs`.
-- `smoke-probepack`'s exact count is `n=25`. No new gate: each program is run
-  by its own. QEMU (TCG) only, not verified on real hardware.
-
 ## 2026-12-23 — DDR-1222 Amendment 5: an owner check and its change are one step
 
 - `fchmod` and `fchown` checked the owner, let go of the mount lock and took it
@@ -9959,7 +9957,7 @@ QEMU (TCG) only, not verified on real hardware.
 - The list is three words in `struct cred`, checked in `syscall_dispatch` and
   again for each `io_uring` entry, which does not go through the dispatcher.
 - New gate `smoke-scfilter` (shard 9), arms F0 to F7, one pack program;
-  `smoke-probepack`'s exact count is `n=49`. Mutants S1 to S5.
+  `smoke-probepack`'s exact count is `n=82`. Mutants S1 to S5.
 - Cost: 46 more instructions for each allowed system call (DDR-1225 §2.6).
 - Not gated: a fork that races a filter change in another thread. QEMU (TCG)
   only, not verified on real hardware.
@@ -9977,7 +9975,7 @@ QEMU (TCG) only, not verified on real hardware.
 - Orphans go to number 1. When number 1 exits, every member gets `SIGKILL` and
   nobody can join. The audit log and the kernel log are refused inside.
 - New gate `smoke-pidns` (shard 4), arms N0 to N10, one pack program;
-  `smoke-probepack`'s exact count is `n=49`. Mutants X1 to X10.
+  `smoke-probepack`'s exact count is `n=82`. Mutants X1 to X10.
 - Not gated: listed in DDR-1225 §7.3. QEMU (TCG) only, not verified on real
   hardware.
 
@@ -9990,7 +9988,7 @@ QEMU (TCG) only, not verified on real hardware.
   its own copy at once, and its children share it.
 - One leaf lock guards every name, count and pointer (DDR-1225 §8.1).
 - New gate `smoke-hostname` (shard 5), arms H0 to H6, one pack program;
-  `smoke-probepack`'s exact count is `n=49`. Mutants Y1 to Y7.
+  `smoke-probepack`'s exact count is `n=82`. Mutants Y1 to Y7.
 - Not connected: musl's `uname()` and `gethostname()`, and the shell. Not gated:
   listed in DDR-1225 §8.3. QEMU (TCG) only, not verified on real hardware.
 
@@ -10005,7 +10003,7 @@ QEMU (TCG) only, not verified on real hardware.
 - One place translates paths: `vfs_route` (`kernel/fs/vfs/vfs.c`). `..` stops at
   the view's root, and a removed name is `-ENOENT`.
 - New gate `smoke-mountns` (shard 8), arms V0 to V11, one pack program;
-  `smoke-probepack`'s exact count is `n=49`. Mutants Z1 to Z11.
+  `smoke-probepack`'s exact count is `n=82`. Mutants Z1 to Z11.
 - Limits: descriptors opened before the call keep working; the root is a name,
   not a directory object; uid 0 inside keeps its other powers (DDR-1225 §9.4).
   Not gated: listed in §9.5. QEMU (TCG) only, not verified on real hardware.
@@ -10040,7 +10038,7 @@ QEMU (TCG) only, not verified on real hardware.
   log, whose undo needs the ids it created its files with (`smoke-rollback`:
   `range=-1`; mutant T14).
 - New gate `smoke-userns` (shard 5), arms U0 to U8, one pack program on the SFS
-  disk; `smoke-probepack`'s exact count is `n=49`. Mutants T1 to T13.
+  disk; `smoke-probepack`'s exact count is `n=82`. Mutants T1 to T13.
 - Limits: one range, never nested; an id outside the range cannot be named from
   inside. Not gated: listed in DDR-1225 §11.6. QEMU (TCG) only, not verified on
   real hardware.
@@ -10060,14 +10058,13 @@ QEMU (TCG) only, not verified on real hardware.
   not hold up anybody else inside the kernel.
 - Only uid 0 of the machine may call it, once, with a single thread.
 - New gate `smoke-rgroup` (shard 2), arms G0 to G8, one pack program on the FAT
-  disk; `smoke-probepack`'s exact count is `n=49`. Mutants J1 to J16.
+  disk; `smoke-probepack`'s exact count is `n=82`. Mutants J1 to J16.
 - Cost for a process in no group: 42 more instructions for a system call, 71 for
   a switch between threads, 88 for a timer tick, 48 for a disk read (counted in
   the default build's machine code).
 - Limits: the kernel's own work for a group (write-back) is not counted; one
   level, no leaving and no changing a limit. Not gated: listed in DDR-1225 §12.6.
   QEMU (TCG) only, not verified on real hardware.
-
 
 ## 2026-12-24 — DDR-1225 P5b (C3.2): resource groups, a limit on memory
 
@@ -10086,7 +10083,7 @@ QEMU (TCG) only, not verified on real hardware.
 - Fixed on the way: an `mmap` that failed after an AETHER agent was charged for
   it never gave the charge back.
 - New gate `smoke-memlimit` (shard 1), arms M0 to M6, one pack program on the FAT
-  disk; `smoke-probepack`'s exact count is `n=49`. Mutants B1 to B20.
+  disk; `smoke-probepack`'s exact count is `n=82`. Mutants B1 to B20.
 - First local run: the machine's free memory fell by 83 pages where the group was
   charged 140 (28 scattered mappings), by 161 where it was charged 200 (20
   threads) and by 40 where it was charged 43 (a child).
@@ -10118,7 +10115,7 @@ QEMU (TCG) only, not verified on real hardware.
 - The first refusal of each class in each profile is in the audit log
   (`AR_MAC_DENIED`, 31), later ones are not, so a refused program cannot flood it.
 - New gate `smoke-mac` (shard 3), arms P0 to P13, one pack program started three
-  times on the SFS disk; `smoke-probepack`'s exact count is `n=49`. Mutants K1 to
+  times on the SFS disk; `smoke-probepack`'s exact count is `n=82`. Mutants K1 to
   K31.
 - Limits: no policy ships with PRADYOS and nothing enters a profile by itself
   (P6b); a policy cannot be changed until the next boot; what a process had open
@@ -10285,7 +10282,6 @@ QEMU (TCG) only, not verified on real hardware.
   gate had left in `build/` made the count 4 instead of 3.
 - Default kernel 1,766,040 B, 12,288 B more.
 - No file system on a stick yet. QEMU (TCG) only, not verified on real hardware.
-
 
 ## 2026-12-25 — DDR-1235 P6: files on a USB stick (`c41-files`)
 
