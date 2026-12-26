@@ -10445,7 +10445,7 @@ QEMU (TCG) only, not verified on real hardware.
 
 - **What:** the compositor looks four times a second whether the outputs changed, switches, and draws at the new size. The bar, the agent panel and the dock are on the first output, the wallpaper is on all, windows may be on any. A window whose title bar went dark is moved back; a maximized one is fitted again. Until now the desktop was 1024 by 768 on every screen.
 - **Also fixed:** a new window that got the number of a closed one could start as maximized or minimized.
-- **Gates:** the GUI gates ask QEMU for a screen of 1024 by 768, the size they had. New: `smoke-desktop` (K1 to K6, shard 3).
+- **Gates:** the GUI gates ask QEMU for a screen of 1024 by 768, the size they had. New: `smoke-desktop` (K1 to K7, shard 3).
 - **Limits:** a window has at most 1024 by 1024 pixels, so a maximized one does not fill a wider output. Not gated: a switch that fails, Manual's bars on two outputs, a window across two outputs.
-- **Mutants:** DM1 to DM8: not run yet.
+- **Mutants** (local boots): DM1 and DM3 red on K1, DM2 and DM4 on K2 (no square at the right end), DM5 on K3 (tile at 805,32074), DM6 on K4, DM8 on K5 (25 pixels of the bar dark). DM7 (a window is not moved after a switch) was green: the only window that had to move was maximized. K7 was added for it; DM7 with K7: see the PR.
 - QEMU (TCG) only, not verified on real hardware.
