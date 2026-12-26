@@ -145,15 +145,88 @@ caller passes whole cards.
 
 ## 3. P2: the taskbar
 
-- Manual shows up to four grey boxes with the word "Window", whatever is open
-  (DDR-1008 records that as not done). They become the real windows: every one, in the
-  order of their numbers, with its title; the focused one has a line in the accent's
-  color, a hidden one is dimmed. A click shows and raises a window, or hides it if it
-  has the focus. The dock's tiles are then no longer drawn over Manual's bar.
-- Under the pointer a tile grows to 1.5 times its size and its neighbours to 1.25, up
-  from the lower edge, in 160 ms by the clock. **The places that take a click do not
-  move**, so neither do those that are published for the gates.
-- Painted with `repaint` of the strip.
+### 3.1 The tiles
+
+Both modes have one row of tiles, 96 wide, with one number for each question: how many,
+where, and which is under a point. What is drawn and what takes a click cannot differ,
+since both ask the same functions, as before (DDR-1008).
+
+| | Sovereign | Manual |
+|---|---|---|
+| A tile for | each hidden window | **every window** |
+| Order | by number | by number |
+| Place | from the left edge, 24 high | on the bar, from the start button on, 18 high |
+| The last one ends | at the right edge | before the sign of the on-screen keyboard |
+
+- Manual showed up to four grey boxes with the word "Window", whatever was open, and
+  the dock's tiles over its bar and start button. DDR-1008 records the first as not
+  done. Both end here.
+- In Manual the window with the focus has a line in the accent's color under its title,
+  and a hidden one is dimmed.
+- A click in Manual: a hidden window comes back, to the front and with the focus. One
+  that is shown but has no focus gets both. The one with the focus is hidden.
+- The tiles are drawn above the windows in both modes, so that no window hides them.
+- `PRADYOS_WM_DOCK` keeps its form and its meaning: the hidden windows and where their
+  tiles are, now in Manual too, where that is another place. All of Manual's tiles are
+  published as `PRADYOS_WM_BAR` when a window, its state or the mode changes.
+
+### 3.2 Growing
+
+The tile under the pointer grows to 150 %, those beside it to 125 %, upwards from the
+lower edge. They shrink again when the pointer leaves. A tile changes by 50 % of its size
+in 160 ms **by the clock**: the size follows from the time that has passed, and a slow
+machine shows fewer steps, not a longer movement.
+
+- **The places that take a click do not change**, so a tile does not run away from the
+  pointer, and what is published for the gates stays true.
+- **The other tiles move aside**, so that no name is covered; the grown one stays over
+  its own place. The row keeps a tile's room at its right end for that. At the left end
+  there is none: there the smaller tile lies under the greater, and its name begins where
+  it is not covered. (The first version left every tile around its own middle. All arms
+  were green, and the picture showed one tile over the other's name.)
+- The greater tile is drawn over the smaller one. From 125 % on its title is in the
+  larger font.
+- Only the strip that the tiles can reach is painted, with `repaint`, and only if a
+  tile's size in pixels has changed. The strip holds each tile as a whole (2.2).
+- When a tile has reached its full size: `PRADYOS_WM_BIG id= x= y= w= h= ms=`, where
+  `ms` is the time since the pointer came to it.
+- Nothing grows while a window is moved or sized, a question is open or the on-screen
+  keyboard is shown.
+
+### 3.3 Gate
+
+`smoke-taskbar`, new, with the display checker's helpers: four processors, 1280 x 800,
+at night. ALPHA and BETA are the windows of `surfacetest`.
+
+| Arm | Claim |
+|---|---|
+| T1 | Sovereign, both hidden, pointer on the first tile: in the picture it is 144 x 36 and the second 120 x 30, on the same lower edge, 4 pixels beside it |
+| T2 | the pointer leaves: every byte of the picture is as it was before |
+| T3 | it took between 160 ms and 2 s by the machine's clock |
+| T4 | the pointer goes 4 pixels into the second tile's place, which the first one, grown, covers: the second grows, and a click there brings back its window and leaves the other hidden |
+| T5 | Manual: exactly two tiles, with the names of the two windows; the line under the one with the focus, the other is dimmed if it is hidden; where the third grey box was, the bar is empty; the start button is whole |
+| T6 | Manual: a click hides the window with the focus, a second one brings it back, one on the other tile gives that one the focus |
+| T7 | Manual: the tile under the pointer is 144 x 27 |
+
+| Mutant | Change | Red |
+|---|---|---|
+| TB1 | the tiles beside the pointer's do not grow | T1 |
+| TB2 | a tile grows downwards from its upper edge | T1 |
+| TB3 | a tile does not shrink again | T2 |
+| TB4 | the places that take a click follow the size that is drawn | T4 |
+| TB5 | full size at once | T3 |
+| TB6 | a click brings back every window | T4 |
+| TB7 | Manual shows the hidden windows only | T5 |
+| TB8 | the dock is drawn in Manual as in Sovereign | T5 |
+| TB9 | a click in Manual only ever raises | T6 |
+
+### 3.4 Limits
+
+- The focus stays with a window that is hidden until another gets it, as before; in
+  the bar it is then dimmed and has no line.
+- More windows than fit have no tile. Alt+Tab still reaches them, and Super+R shows all.
+- The start button has no menu. The checklist does not name one, and DDR-1147 has it as
+  a later part.
 
 ## 4. P3: the mesh
 
