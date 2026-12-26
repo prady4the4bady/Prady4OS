@@ -394,9 +394,13 @@ probe:
 
 ; With the host using XSAVE: what the guest gets when it turns it on.
 upper:
+    mov  dword [last], 0
+    mov  dword [resume], .none      ; VT-x: a #GP, since CPUID shows no XSAVE
+    mov  [ksp], rsp
     mov  rax, cr4
     or   eax, 1 << 18
     mov  cr4, rax
+    mov  dword [resume], 0
     xor  ecx, ecx
     xgetbv
     REPORT
@@ -408,6 +412,11 @@ upper:
     mov  rax, cr4
     and  eax, ~(1 << 18)
     mov  cr4, rax
+    ret
+.none:
+    mov  dword [resume], 0
+    mov  eax, [last]
+    REPORT
     ret
 
 triple:

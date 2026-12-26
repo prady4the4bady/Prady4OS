@@ -10614,3 +10614,17 @@ QEMU (TCG) only, not verified on real hardware.
   last part), so that boot runs its four processors in one emulator thread.
 - `kernel.bin` is unchanged at 1,842,856 B; no warnings. QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-26 — DDR-1249 P3: virtual machines on Intel's VT-x (C5.2)
+
+- `SYS_VM` and `VMM.ELF` work on Intel processors with nested page tables too; nothing in
+  the interface changes. What both kinds share (CPUID, MSRs, FPU, the turn) is now
+  `kernel/virt/vm.c`; `kernel/virt/svm.c` and `kernel/virt/vmx.c` hold the rest.
+- VMX is on only during a turn. The level-1 cache is flushed before each entry on
+  processors that need it (CVE-2018-3646).
+- **Not gated:** QEMU cannot emulate VT-x. By hand under Bochs 2.7: all arms of
+  `guesttest` pass as a Haswell and as a Lynnfield, a Penryn is refused as designed, and
+  AMD-V's start in real mode, which QEMU cannot show, works as a Ryzen (DDR-1249 9.5).
+- `smoke-guest` and `smoke-vmm` are green again on the moved code. `VMM.ELF` itself has not
+  run on VT-x.
+- `kernel.bin` is 1,855,144 B; no warnings. Emulators only, not verified on real hardware.

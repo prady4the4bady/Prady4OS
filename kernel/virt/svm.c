@@ -3,10 +3,10 @@
  *
  * The guest's registers are in its VMCB, a page the processor reads and
  * writes, and in struct vm. Every exit comes back here; what is not handled
- * here is the monitor's. */
+ * here or in vm.c is the monitor's. */
 #include <stdint.h>
 #include <string.h>
-#include "svm.h"
+#include "guest.h"
 #include "errno.h"
 #include "kheap.h"
 #include "pmm.h"
@@ -48,36 +48,19 @@ enum {
 #define EV_TYPE(e) ((unsigned)((e) >> 8) & 7u)
 #define EV_FAULT   (3ull << 8)
 
-#define EFER_SCE  (1ull << 0)
-#define EFER_LME  (1ull << 8)
-#define EFER_LMA  (1ull << 10)
-#define EFER_NXE  (1ull << 11)
 #define EFER_SVME (1ull << 12)
-#define CR0_PG    (1ull << 31)
-#define CR4_OSXSAVE (1u << 18)
 
-#define MSR_EFER_ 0xC0000080u
 #define MSR_VM_CR 0xC0010114u
 #define MSR_HSAVE 0xC0010117u
-#define PAT_RESET 0x0007040600070406ull
-
-#define NPT_FLAGS 7u                /* present, writable, "user": the nested walk is a user's */
-
-enum { RAX, RCX, RDX, RBX, RSP };
 
 extern void svm_enter(uint64_t vmcb, uint64_t *gpr, uint64_t host);    /* svm.asm */
 
 static void cpuid(uint32_t leaf, uint32_t sub, uint32_t r[4]) {
     cpu_cpuid(leaf, sub, &r[0], &r[1], &r[2], &r[3]);
 }
-static inline uint64_t rdtsc(void) {
-    uint32_t lo, hi;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-    return ((uint64_t)hi << 32) | lo;
-}
 
 /* AMD-V with nested paging, and the firmware has not switched it off. */
-int svm_usable(void) {
+static int usable(void) {
     uint32_t r[4];
     cpuid(0x80000000u, 0, r);
     if (r[0] < 0x8000000Au)
@@ -104,26 +87,7 @@ static void get_seg(struct vm *v, unsigned at, struct vm_seg *s) {
     s->base = G64(v, at + 8);
 }
 
-/* The bits of MXCSR that the processor has. Loading others is a #GP here. */
-static uint32_t mxcsr_mask(void) {
-    uint8_t a[512] __attribute__((aligned(16)));
-    memset(a, 0, sizeof a);
-    __asm__ volatile("fxsave64 (%0)" :: "r"(a) : "memory");
-    uint32_t m;
-    memcpy(&m, a + 28, sizeof m);
-    return m ? m : 0xFFBFu;
-}
-
-void svm_set(struct vm *v, const struct vm_state *s) {
-    memcpy(v->gpr, s->gpr, sizeof v->gpr);
-    memcpy(v->dr, s->dr, sizeof v->dr);
-    memcpy(v->fpu, s->fpu, sizeof v->fpu);
-    uint32_t mx;
-    memcpy(&mx, v->fpu + 24, sizeof mx);
-    mx &= mxcsr_mask();                                                     /* GV12 */
-    memcpy(v->fpu + 24, &mx, sizeof mx);
-    G64(v, S_RAX) = s->gpr[RAX];
-    G64(v, S_RSP) = s->gpr[RSP];
+static void set(struct vm *v, const struct vm_state *s) {
     G64(v, S_RIP) = s->rip;
     G64(v, S_RFLAGS) = s->rflags;
     G64(v, S_CR0) = s->cr0;
@@ -133,7 +97,6 @@ void svm_set(struct vm *v, const struct vm_state *s) {
     G64(v, S_EFER) = (s->efer & (EFER_SCE | EFER_LME | EFER_LMA | EFER_NXE)) | EFER_SVME;
     G64(v, S_DR6) = s->dr6;
     G64(v, S_DR7) = s->dr7;
-    G64(v, C_TSC) = s->tsc - rdtsc();
     put_seg(v, S_ES, &s->es);
     put_seg(v, S_CS, &s->cs);
     put_seg(v, S_SS, &s->ss);
@@ -157,17 +120,9 @@ void svm_set(struct vm *v, const struct vm_state *s) {
     G64(v, C_EVENT) = s->event;
     G64(v, C_SHADOW) = s->shadow & 1u;
     G32(v, C_INT) = V_MASKING | (uint32_t)(s->cr8 & 15u);
-    v->irq = s->irq >= 32 && s->irq < 256 ? s->irq : 0;
-    v->in_size = 0;                 /* rip stands on the IN: it asks again */
 }
 
-void svm_get(struct vm *v, struct vm_state *s) {
-    memset(s, 0, sizeof *s);
-    memcpy(s->gpr, v->gpr, sizeof s->gpr);
-    memcpy(s->dr, v->dr, sizeof s->dr);
-    memcpy(s->fpu, v->fpu, sizeof s->fpu);
-    s->gpr[RAX] = G64(v, S_RAX);
-    s->gpr[RSP] = G64(v, S_RSP);
+static void get(struct vm *v, struct vm_state *s) {
     s->rip = G64(v, S_RIP);
     s->rflags = G64(v, S_RFLAGS);
     s->cr0 = G64(v, S_CR0);
@@ -177,7 +132,6 @@ void svm_get(struct vm *v, struct vm_state *s) {
     s->efer = G64(v, S_EFER) & ~EFER_SVME;
     s->dr6 = G64(v, S_DR6);
     s->dr7 = G64(v, S_DR7);
-    s->tsc = rdtsc() + G64(v, C_TSC);
     get_seg(v, S_ES, &s->es);
     get_seg(v, S_CS, &s->cs);
     get_seg(v, S_SS, &s->ss);
@@ -200,11 +154,9 @@ void svm_get(struct vm *v, struct vm_state *s) {
     s->event = G64(v, C_EVENT);
     s->shadow = (uint32_t)G64(v, C_SHADOW) & 1u;
     s->cr8 = G32(v, C_INT) & 15u;
-    s->irq = v->irq;
 }
 
-/* Power-on, but at 0:7C00, where a firmware jumps to a boot sector. */
-int svm_init_guest(struct vm *v) {
+static int init(struct vm *v) {
     /* 12 KiB of ones, for every guest: all ports, and all MSRs (which need 8).
      * The processor only reads it. */
     static uint64_t g_all;
@@ -230,42 +182,11 @@ int svm_init_guest(struct vm *v) {
     G8(v, C_TLB) = 1;                               /* flush at every entry */
     G64(v, C_NP) = 1;
     G64(v, C_NCR3) = v->root;
-
-    struct vm_state *s = kmalloc(sizeof *s);
-    if (!s)
-        return -ENOMEM;
-    memset(s, 0, sizeof *s);
-    const struct vm_seg data = { 0, 0x93, 0xFFFF, 0 };
-    s->es = s->ss = s->ds = s->fs = s->gs = s->cs = data;
-    s->cs.attr = 0x9B;
-    s->gdt.limit = s->idt.limit = 0xFFFF;
-    s->ldt = (struct vm_seg){ 0, 0x82, 0xFFFF, 0 };
-    s->tr = (struct vm_seg){ 0, 0x8B, 0xFFFF, 0 };
-    s->rip = 0x7C00;
-    s->rflags = 2;
-    s->cr0 = 0x10;
-    s->dr6 = 0xFFFF0FF0u;
-    s->dr7 = 0x400;
-    s->pat = PAT_RESET;
-    s->fpu[0] = 0x7F; s->fpu[1] = 0x03;             /* FCW after FNINIT */
-    s->fpu[24] = 0x80; s->fpu[25] = 0x1F;           /* MXCSR */
-    svm_set(v, s);
-    kfree(s);
     return 0;
 }
 
-void svm_keep_paging(struct vm *v) {
-    v->paged = 1;
+static void keep_paging(struct vm *v) {
     G32(v, C_MISC1) = MISC1 | 1u << 5;              /* CR0 writes, but for TS and MP: GV16 */
-}
-
-int svm_confines(struct vm *v, uint64_t at) {
-    struct vm_run r;
-    G64(v, S_CS + 8) = at;
-    G64(v, S_RIP) = 0;
-    while (svm_turn(v, &r) > 0)
-        __asm__ volatile("sti; nop; cli" ::: "memory");
-    return r.why == VM_X_IO;
 }
 
 /* Past an instruction of `n` bytes. */
@@ -276,131 +197,27 @@ static void skip(struct vm *v, unsigned n) {
     G64(v, C_SHADOW) = 0;
 }
 
+/* What vm.c needs of the guest's registers. TSC: the difference to the host's. */
+static uint64_t reg(struct vm *v, enum vm_reg r, int write, uint64_t val) {
+    static const uint16_t at[] = {
+        [R_TSC] = C_TSC, [R_EFER] = S_EFER, [R_CR0] = S_CR0, [R_PAT] = S_PAT,
+        [R_SYS_CS] = S_SYS_CS, [R_SYS_ESP] = S_SYS_ESP, [R_SYS_EIP] = S_SYS_EIP,
+        [R_STAR] = S_STAR, [R_LSTAR] = S_LSTAR, [R_CSTAR] = S_CSTAR,
+        [R_SFMASK] = S_SFMASK, [R_KGS] = S_KGS, [R_FS] = S_FS + 8, [R_GS] = S_GS + 8,
+    };
+    uint64_t svme = r == R_EFER ? EFER_SVME : 0;
+    if (write)
+        G64(v, at[r]) = val | svme;
+    return G64(v, at[r]) & ~svme;
+}
+
 static void fault(struct vm *v, unsigned vector, int code) {
     G64(v, C_EVENT) = EV_VALID | EV_FAULT | vector | (code ? EV_CODE : 0);
 }
 
-static int canonical(uint64_t a) {
-    return (uint64_t)((int64_t)(a << 16) >> 16) == a;
-}
-
-/* The guest's own MSRs. 0, or -1 for a #GP. */
-static int msr(struct vm *v, uint32_t n, int write, uint64_t *val) {
-    unsigned at;
-    int addr = 0;
-    switch (n) {
-    case 0x10:                                      /* TSC */
-        if (write) G64(v, C_TSC) = *val - rdtsc();
-        else       *val = rdtsc() + G64(v, C_TSC);
-        return 0;
-    case 0x1B:                                      /* APIC_BASE: the boot CPU, no APIC */
-        if (!write) *val = 0xFEE00100u;
-        return write ? -1 : 0;
-    case MSR_EFER_: {
-        uint64_t have = G64(v, S_EFER);
-        if (!write) {
-            *val = have & ~EFER_SVME;
-            return 0;
-        }
-        uint64_t may = EFER_SCE | EFER_LME | EFER_LMA | EFER_NXE;
-        if ((*val & ~may) || (((*val ^ have) & EFER_LME) && (G64(v, S_CR0) & CR0_PG)))
-            return -1;
-        G64(v, S_EFER) = (*val & ~EFER_LMA) | (have & EFER_LMA) | EFER_SVME;
-        return 0;
-    }
-    case 0x277:                                     /* PAT */
-        for (int i = 0; write && i < 64; i += 8) {
-            unsigned t = (unsigned)(*val >> i) & 0xFFu;
-            if (t > 7 || t == 2 || t == 3)
-                return -1;
-        }
-        at = S_PAT;
-        break;
-    case 0x174:       at = S_SYS_CS;  break;
-    case 0x175:       at = S_SYS_ESP; addr = 1; break;
-    case 0x176:       at = S_SYS_EIP; addr = 1; break;
-    case 0xC0000081u: at = S_STAR;    break;
-    case 0xC0000082u: at = S_LSTAR;   addr = 1; break;
-    case 0xC0000083u: at = S_CSTAR;   addr = 1; break;
-    case 0xC0000084u: at = S_SFMASK;  break;
-    case 0xC0000100u: at = S_FS + 8;  addr = 1; break;
-    case 0xC0000101u: at = S_GS + 8;  addr = 1; break;
-    case 0xC0000102u: at = S_KGS;     addr = 1; break;
-    default:                                                                /* GV10 */
-        return -1;
-    }
-    if (!write)
-        *val = G64(v, at);
-    else if (addr && !canonical(*val))
-        return -1;
-    else
-        G64(v, at) = *val;
-    return 0;
-}
-
-/* What a guest sees of the processor: only what works in one. */
-static void guest_cpuid(struct vm *v) {
-    uint32_t leaf = (uint32_t)G64(v, S_RAX), sub = (uint32_t)v->gpr[RCX], r[4];
-    cpuid(leaf, sub, r);
-    switch (leaf) {
-    case 0:
-        if (r[0] > 7) r[0] = 7;
-        break;
-    case 1:
-        r[1] = (r[1] & 0xFF00u) | 1u << 16;         /* CLFLUSH size, one processor, number 0 */
-        r[2] = (r[2] & VM_CPU_1C_ONLY) | 1u << 31;  /* a hypervisor */
-        r[3] &= ~VM_CPU_1D_HIDE;
-        break;
-    case 7:
-        r[0] = 0;
-        r[1] = sub ? 0 : r[1] & VM_CPU_7B_ONLY;
-        r[2] = r[3] = 0;
-        break;
-    case 0x40000000u:
-        r[0] = leaf;
-        memcpy(&r[1], "PradyosGuest", 12);
-        break;
-    case 0x80000000u:
-        if (r[0] > 0x80000008u) r[0] = 0x80000008u;
-        break;
-    case 0x80000001u:
-        r[2] &= VM_CPU_X1C_ONLY;
-        r[3] &= ~VM_CPU_X1D_HIDE;
-        break;
-    case 0x80000002u: case 0x80000003u: case 0x80000004u:
-        break;
-    case 0x80000008u:
-        r[1] = r[2] = r[3] = 0;
-        break;
-    default:
-        r[0] = r[1] = r[2] = r[3] = 0;
-    }
-    G64(v, S_RAX) = r[0];
-    v->gpr[RBX] = r[1];
-    v->gpr[RCX] = r[2];
-    v->gpr[RDX] = r[3];
-}
-
-/* The value of an IN of `size` bytes: AL and AX keep the rest of RAX. */
-void svm_answer(struct vm *v, uint32_t value) {
-    uint64_t rax = G64(v, S_RAX);
-    if (v->in_size == 4)
-        rax = value;
-    else if (v->in_size == 2)
-        rax = (rax & ~0xFFFFull) | (value & 0xFFFFu);
-    else
-        rax = (rax & ~0xFFull) | (value & 0xFFu);
-    G64(v, S_RAX) = rax;
+static void past_in(struct vm *v) {
     G64(v, S_RIP) = G64(v, C_INFO2);                /* the exit was this IN */
     G64(v, C_SHADOW) = 0;
-    v->in_size = 0;
-}
-
-static int why(struct vm_run *r, uint32_t w, uint64_t addr, uint64_t code) {
-    r->why = w;
-    r->addr = addr;
-    r->code = code;
-    return 0;
 }
 
 static int leave(struct vm *v, struct vm_run *r) {
@@ -439,12 +256,12 @@ static int leave(struct vm *v, struct vm_run *r) {
         __asm__ volatile("int $18");
         return 1;
     case VM_F_CR0:
-        return why(r, VM_X_FAIL, 0, exit);
+        return vm_why(r, VM_X_FAIL, 0, exit);
     case 0x6F:                                      /* RDPMC */
         fault(v, 13, 1);
         return 1;
     case 0x72:
-        guest_cpuid(v);
+        vm_cpuid(v);
         skip(v, 2);
         return 1;
     case 0x76: case 0x89:                           /* INVD, WBINVD */
@@ -452,38 +269,32 @@ static int leave(struct vm *v, struct vm_run *r) {
         return 1;
     case 0x78:
         skip(v, 1);
-        return why(r, VM_X_HLT, 0, 0);
+        return vm_why(r, VM_X_HLT, 0, 0);
     case 0x7B: {
         unsigned size = (unsigned)(i1 >> 4) & 7u;
         if (i1 & (1u << 2 | 1u << 3))               /* string forms */
-            return why(r, VM_X_FAIL, 0, exit);
+            return vm_why(r, VM_X_FAIL, 0, exit);
         r->port = (uint32_t)(i1 >> 16) & 0xFFFFu;
         r->size = size;
         r->in = i1 & 1u;
         if (r->in) {
             v->in_size = size;
         } else {
-            r->data = (uint32_t)G64(v, S_RAX) & (size == 4 ? ~0u : (1u << 8 * size) - 1u);
+            r->data = (uint32_t)v->gpr[RAX] & (size == 4 ? ~0u : (1u << 8 * size) - 1u);
             G64(v, S_RIP) = i2;
             G64(v, C_SHADOW) = 0;
         }
-        return why(r, VM_X_IO, 0, 0);
+        return vm_why(r, VM_X_IO, 0, 0);
     }
-    case 0x7C: {
-        uint64_t val = (uint32_t)G64(v, S_RAX) | v->gpr[RDX] << 32;
-        if (msr(v, (uint32_t)v->gpr[RCX], (int)(i1 & 1u), &val)) {
+    case 0x7C:
+        if (vm_msr(v, (int)(i1 & 1u))) {
             fault(v, 13, 1);
             return 1;
         }
-        if (!(i1 & 1u)) {
-            G64(v, S_RAX) = (uint32_t)val;
-            v->gpr[RDX] = val >> 32;
-        }
         skip(v, 2);
         return 1;
-    }
     case 0x7F:
-        return why(r, VM_X_SHUTDOWN, 0, 0);
+        return vm_why(r, VM_X_SHUTDOWN, 0, 0);
     case 0x73: case 0x7A:                           /* RSM INVLPGA */
     case 0x80: case 0x81: case 0x82: case 0x83:     /* VMRUN VMMCALL VMLOAD VMSAVE */
     case 0x84: case 0x85: case 0x86: case 0x87:     /* STGI CLGI SKINIT RDTSCP */
@@ -492,29 +303,19 @@ static int leave(struct vm *v, struct vm_run *r) {
         return 1;
     case 0x400:                                     /* a nested page fault */
         if (i2 >= v->bytes || (i1 & 1u))                                    /* GV6 */
-            return why(r, VM_X_MEM, i2, i1);
-        return vm_page(v, i2, 1) ? 1 : -ENOMEM;
+            return vm_why(r, VM_X_MEM, i2, i1);
+        v->want = i2;
+        return VM_WANTS_PAGE;
     default:
-        return why(r, VM_X_FAIL, 0, exit);
+        return vm_why(r, VM_X_FAIL, 0, exit);
     }
 }
 
-int svm_turn(struct vm *v, struct vm_run *r) {
+static uint64_t enter(struct vm *v) {
     if (v->paged && !(G64(v, S_CR0) & CR0_PG))
-        return why(r, VM_X_FAIL, 0, VM_F_CR0);
-    /* The guest's x87 and SSE. With XSAVE the rest is out of its reach only
-     * while XCR0 does not have it (section 4). */
-    uint64_t cr4;
-    uint32_t xlo = 0, xhi = 0;
-    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
-    sched_fpu_over_suspend(0);
-    if (cr4 & CR4_OSXSAVE) {
-        __asm__ volatile("xgetbv" : "=a"(xlo), "=d"(xhi) : "c"(0));
-        __asm__ volatile("xsetbv" :: "c"(0), "a"(3u), "d"(0u));             /* GV9 */
-    }
-    __asm__ volatile("fxrstor64 (%0)" :: "r"(v->fpu) : "memory");
-    __asm__ volatile("mov %0, %%dr0; mov %1, %%dr1; mov %2, %%dr2; mov %3, %%dr3"
-                     :: "r"(v->dr[0]), "r"(v->dr[1]), "r"(v->dr[2]), "r"(v->dr[3]));
+        return VM_F_CR0;
+    G64(v, S_RAX) = v->gpr[RAX];
+    G64(v, S_RSP) = v->gpr[RSP];
 
     uint32_t in = G32(v, C_INT) & ~(0xFFFFF0u);     /* keeps the guest's CR8 */
     if (v->irq)
@@ -531,12 +332,18 @@ int svm_turn(struct vm *v, struct vm_run *r) {
     cpu_wrmsr(MSR_HSAVE, 0);
     cpu_wrmsr(MSR_EFER_, efer);
 
-    __asm__ volatile("mov %%dr0, %0; mov %%dr1, %1; mov %%dr2, %2; mov %%dr3, %3"
-                     : "=r"(v->dr[0]), "=r"(v->dr[1]), "=r"(v->dr[2]), "=r"(v->dr[3]));
-    __asm__ volatile("mov %0, %%dr0; mov %0, %%dr1; mov %0, %%dr2; mov %0, %%dr3" :: "r"(0ull));
-    __asm__ volatile("fxsave64 (%0)" :: "r"(v->fpu) : "memory");
-    if (cr4 & CR4_OSXSAVE)
-        __asm__ volatile("xsetbv" :: "c"(0), "a"(xlo), "d"(xhi));
-    sched_fpu_over_suspend(1);                                              /* GV8 */
-    return leave(v, r);
+    v->gpr[RAX] = G64(v, S_RAX);
+    v->gpr[RSP] = G64(v, S_RSP);
+    return 0;
 }
+
+static int  no(void)               { return 0; }
+static int  begin(struct vm *v)    { (void)v; return 0; }
+static void end(struct vm *v)      { (void)v; }
+
+const struct vm_side svm_side = {
+    .kind = VM_KIND_SVM, .leaf = 7,         /* present, writable, "user": the nested walk is a user's */
+    .usable = usable, .always_paged = no, .init = init, .keep_paging = keep_paging,
+    .begin = begin, .end = end, .get = get, .set = set, .reg = reg, .past_in = past_in,
+    .enter = enter, .leave = leave,
+};

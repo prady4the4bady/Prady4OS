@@ -1,5 +1,5 @@
 /* kernel/syscall/sys_vm.c -- DDR-1249: SYS_VM, guests for a monitor program.
- * The processor's side is kernel/virt/svm.c.
+ * The processor's side is kernel/virt/.
  *
  * g_lk guards the table and `busy`. Whoever set `busy` has the guest alone, so
  * nothing below holds a lock while it copies, allocates or runs one. */
@@ -18,7 +18,7 @@
 #include "mac.h"
 #include "rgroup.h"
 #include "../vdso/vdso_page.h"
-#include "../virt/svm.h"
+#include "../virt/guest.h"
 
 #define VMS        4u
 #define BASE_PAGES 5u           /* struct vm, the VMCB, two for the host, the top table */
@@ -52,7 +52,7 @@ uint64_t vm_page(struct vm *v, uint64_t at, int make) {
             uint64_t p = make ? page(v) : 0;                                /* GV5 */
             if (!p)
                 return 0;
-            *e = p | 7u;                    /* present, writable, user */
+            *e = p | (shift > 12 ? 7u : vm_leaf_flags());
         }
         next = *e & ~0xFFFull;
     }
@@ -128,7 +128,7 @@ static struct vm *make(uint64_t bytes) {
     v->root = (uint64_t)(uintptr_t)ptnode_alloc();
     v->hsave = (uint64_t)(uintptr_t)ptnode_alloc();
     v->host = (uint64_t)(uintptr_t)ptnode_alloc();
-    if (!v->vmcb || !v->root || !v->hsave || !v->host || svm_init_guest(v)) {
+    if (!v->vmcb || !v->root || !v->hsave || !v->host || vm_init_guest(v)) {
         destroy(v);
         return 0;
     }
@@ -139,6 +139,8 @@ static struct vm *make(uint64_t bytes) {
 static int paged_only(void) {
     static int g_known;                             /* 1 no, 2 yes */
     int known = __atomic_load_n(&g_known, __ATOMIC_ACQUIRE);
+    if (!known && vm_always_paged())
+        return 1;
     if (!known) {
         struct vm *v = make(~0ull);
         uint8_t *host = ptnode_alloc();
@@ -147,7 +149,8 @@ static int paged_only(void) {
             host[0] = 0xF4;                         /* HLT */
             own[0] = 0xE6;                          /* OUT 0x80, AL */
             own[1] = 0x80;
-            known = svm_confines(v, (uint64_t)(uintptr_t)host) ? 1 : 2;     /* GV15 */
+            int c = vm_confines(v, (uint64_t)(uintptr_t)host);
+            known = c < 0 ? 0 : c ? 1 : 2;                                  /* GV15 */
             __atomic_store_n(&g_known, known, __ATOMIC_RELEASE);
         }
         if (host)
@@ -168,7 +171,7 @@ static long create(long mib) {
     if (!v)
         return -ENOMEM;
     if (paged)
-        svm_keep_paging(v);
+        vm_keep_paging(v);
     long h = -ENOSPC;
     uint64_t fl = spin_lock_irqsave(&g_lk);
     for (unsigned k = 0; k < VMS && h < 0; k++)
@@ -253,7 +256,7 @@ static long run(struct vm *v, long ptr) {
     if (r.irq != -1)
         v->irq = (uint32_t)r.irq;
     if (v->in_size)
-        svm_answer(v, r.answer);
+        vm_answer(v, r.answer);
     r.why = r.port = r.size = r.in = r.data = r.pad = 0;
     r.addr = r.code = 0;
     uint64_t end = r.ms ? ktime_mono_ns() + (uint64_t)r.ms * 1000000u : 0;
@@ -272,7 +275,7 @@ static long run(struct vm *v, long ptr) {
             rc = 0;
             break;
         }
-        rc = svm_turn(v, &r);
+        rc = vm_turn(v, &r);
         if (rc <= 0)
             break;
     }
@@ -282,7 +285,7 @@ static long run(struct vm *v, long ptr) {
 
 static long sys_vm(long op, long h, long ptr, long len, long a5, long a6) {
     (void)a5; (void)a6;
-    if (!svm_usable())
+    if (!vm_kind())
         return -ENODEV;
     if (!cred_is_root() || !mac_may(MAC_ROOT))                              /* GV1 */
         return -EPERM;
@@ -290,7 +293,7 @@ static long sys_vm(long op, long h, long ptr, long len, long a5, long a6) {
         int paged = paged_only();
         if (paged < 0)
             return paged;
-        struct vm_info i = { VM_KIND_SVM, VM_MAX_MIB, 0, (uint32_t)paged };
+        struct vm_info i = { vm_kind(), VM_MAX_MIB, 0, (uint32_t)paged };
         uint64_t fl = spin_lock_irqsave(&g_lk);
         for (unsigned k = 0; k < VMS; k++)
             i.free += !g_vm[k];
@@ -316,15 +319,15 @@ static long sys_vm(long op, long h, long ptr, long len, long a5, long a6) {
         return 0;
     }
     case VM_GET:
-        svm_get(v, &s);
-        if (copyout((void __user *)(uintptr_t)ptr, &s, sizeof s) < 0)
+        r = vm_get(v, &s);
+        if (!r && copyout((void __user *)(uintptr_t)ptr, &s, sizeof s) < 0)
             r = -EFAULT;
         break;
     case VM_SET:
         if (copyin(&s, (const void __user *)(uintptr_t)ptr, sizeof s) < 0)
             r = -EFAULT;
         else
-            svm_set(v, &s);
+            r = vm_set(v, &s);
         break;
     case VM_READ:
     case VM_WRITE:

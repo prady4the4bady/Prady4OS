@@ -29,7 +29,7 @@ IMG        := build/pradyos.img
 KERNEL_ASMS := arch/x86_64/boot.asm arch/x86_64/cpu.asm arch/x86_64/isr.asm arch/x86_64/fast_memcpy.asm arch/x86_64/uaccess_copy.asm arch/x86_64/fast_memset.asm arch/x86_64/ipc_copy.asm \
                arch/x86_64/context.asm arch/x86_64/syscall_entry.asm \
                arch/x86_64/usermode.asm arch/x86_64/user_image.asm arch/x86_64/install_blobs.asm \
-               arch/x86_64/ap_boot.asm arch/x86_64/cpu_ctx.asm arch/x86_64/svm.asm
+               arch/x86_64/ap_boot.asm arch/x86_64/cpu_ctx.asm arch/x86_64/svm.asm arch/x86_64/vmx.asm
 # Freestanding ring-3 test programs (Phase 5a): each linked as its own static
 # ELF and embedded into the kernel via arch/x86_64/user_image.asm (incbin).
 # hello prints from ring 3; wxviol is the W^X negative regression.
@@ -406,7 +406,7 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/cred.o build/mac.o build/harden.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/rgroup.o build/ipc.o build/shm.o \
                build/bcast.o build/syscall.o build/sys_io.o build/sys_file.o build/sys_cred.o build/sys_proc.o build/sys_mmap.o build/sys_exec.o build/sys_fork.o build/sys_thread.o build/sys_wait.o build/sys_io_uring.o build/acpi.o build/aml.o build/acpi_os.o build/ec.o build/battery.o build/pcie.o \
                build/virtio_ring.o build/virtio.o build/virtio_pci.o build/blk.o \
-               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/hda.o build/hda_codec.o build/sys_audio.o build/sys_vm.o build/svm.o build/svm_enter.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
+               build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/hda.o build/hda_codec.o build/sys_audio.o build/sys_vm.o build/vm.o build/svm.o build/vmx.o build/svm_enter.o build/vmx_enter.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
                build/ext4.o build/elf.o build/user_image.o build/string.o build/fast_memcpy.o build/uaccess_copy.o build/fast_memset.o build/ipc_copy.o build/cpu_mitigations.o build/vdso_page.o build/metric_page.o \
                build/aether.o build/aether_queue.o build/aether_audit.o build/aether_auditlog.o build/aether_mem.o build/sys_aether.o build/sys_socket.o build/sys_fb.o build/sys_input.o build/ps2kbd.o build/pointer.o build/touch.o build/keyhelp.o build/virtio_input.o build/sys_surface.o \
                build/lwip_port.o build/fw.o build/lapic.o build/ioapic.o build/smp.o build/percpu.o build/ap_boot.o build/cpu_ctx.o build/power.o build/power_disk_test.o build/lock_stat.o build/keccak.o
@@ -1041,6 +1041,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/isr.asm           -o build/isr.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/context.asm       -o build/context.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/svm.asm           -o build/svm_enter.o
+	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/vmx.asm           -o build/vmx_enter.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/fast_memcpy.asm   -o build/fast_memcpy.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/uaccess_copy.asm  -o build/uaccess_copy.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/fast_memset.asm   -o build/fast_memset.o
@@ -1129,7 +1130,9 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(KCFLAGS) -c kernel/drivers/audio/hda_codec.c     -o build/hda_codec.o
 	$(CC) $(KCFLAGS) -c kernel/syscall/sys_audio.c        -o build/sys_audio.o
 	$(CC) $(KCFLAGS) -c kernel/syscall/sys_vm.c           -o build/sys_vm.o
+	$(CC) $(KCFLAGS) -c kernel/virt/vm.c                  -o build/vm.o
 	$(CC) $(KCFLAGS) -c kernel/virt/svm.c                 -o build/svm.o
+	$(CC) $(KCFLAGS) -c kernel/virt/vmx.c                 -o build/vmx.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/xhci.c           -o build/xhci.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_desc.c       -o build/usb_desc.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_kbd.c        -o build/usb_kbd.o

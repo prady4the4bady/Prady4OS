@@ -12,10 +12,14 @@
 #define VM_RUN     8            /* (handle, struct vm_run *) -> 0 | -EINTR|-EBUSY|-ENOMEM */
 
 #define VM_KIND_SVM  1u
+#define VM_KIND_VMX  2u
 #define VM_MAX_MIB   128
 #define VM_COPY_MAX  0x100000ul  /* bytes in one VM_READ or VM_WRITE */
 
-#define VM_F_CR0     0x65ul     /* code of VM_X_FAIL: paging off, or a change of CR0, where `paged` */
+/* Codes of VM_X_FAIL that are not the processor's number for the exit. */
+#define VM_F_CR0     0x65ul     /* paging off, or a change of CR0, where `paged` */
+#define VM_F_ENTRY   0x10000ul  /* VT-x: an entry refused, plus the instruction error */
+#define VM_F_OFF     0x20000ul  /* this processor's firmware has VT-x off */
 
 /* What CPUID shows a guest of the processor's features: only the bits of an
  * _ONLY mask, all but the bits of a _HIDE mask (DDR-1249 section 5). */
