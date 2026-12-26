@@ -1,0 +1,100 @@
+# DDR-1254: what an agent may do on the desktop, in a shell and to the kernel (C7.1)
+
+Status: design, before code. Ref: DDR-1168 (scope, items 5 to 7), `docs/VISION.md` section 1, DDR-1149 (domain capabilities, the pattern used here), DDR-1222 and DDR-1225 (accounts, access profiles), DDR-1253 (the action queue). Owner: #45 comments 6201467383 item 2, 6199872798 item 3 and 6201619419.
+
+| Part | Content | Branch |
+|---|---|---|
+| P1 | an agent is never root | `c71-agent-root` |
+| P2 | reading the state of the windows | `c71-ui-read` |
+| P3 | typing into a window | `c71-ui-input` |
+| P4 | a shell in a sandbox | amendment, with its design |
+| P5 | proposals for kernel settings | amendment, with its design |
+
+The sandboxed browser waits for TLS and its trust anchor (question 8077807294 on #45). DDR-1168 refuses one that speaks plain HTTP only.
+
+**Who merges.** These parts change what an agent may do. The features are the operator's (comments above), but the stop list names the permission model, so each PR says so and waits for the operator.
+
+## 1. What is wrong today
+
+`docs/VISION.md` says that an agent has "no ambient authority". It has. The daemon runs as user 0, an agent gets its spawner's user (DDR-1222 A3), and many system calls ask only for user 0. So without any capability an agent can today
+
+- read every key that is typed, also a password (`SYS_KEY_POLL`, `SYS_INPUT_POLL`);
+- type keys itself, as if from the keyboard (`SYS_INPUT_HELP`, operation 2). In Sovereign mode that includes Super+Q and the Enter that confirms it;
+- map the pixels of every window and the whole screen, to read and to write (`SYS_SURFACE_CMAP`, `SYS_FB_MAP`);
+- read the audit log and the kernel log (`SYS_READ_AUDIT`, `SYS_DMESG`);
+- mount, load the access policy if none is loaded, start virtual machines, make snapshots.
+
+Besides, `SYS_SURFACE_POLL` asks for nothing at all: every process of every user gets the titles, places and sizes of all windows.
+
+An operator who loads an access policy (DDR-1225 P6) can take the first list away from agents. Without a policy nothing does. This is from the source. P1's gate shows it in a boot.
+
+## 2. P1: an agent is never root
+
+**2.1** `cred_is_root()`, the one test behind all of these calls, is false for an agent and for every process that descends from one (`is_agent`, or `agent_depth` above 0, which `fork` hands on and `execve` keeps). The same holds for changing user ids. A refusal goes into the audit log as `AR_CAP_DENIED`, as every other refusal of an agent does.
+
+**2.2** `SYS_SURFACE_POLL` lists all windows for root and only the caller's own for everybody else. The desktop runs as root.
+
+**2.3 What stays.** An agent of user 0 still owns user 0's files. What it may open is decided by its user and its access profile (DDR-1222, DDR-1225), and P4 gives it a file tree of its own. Calls that ask for `is_sovereign` were never open to it.
+
+### Gate `smoke-agent-root`
+
+One test program, `user/agentroot.c`, started three times as user 0: as a normal process, as an agent, and as an agent whose forked child does the test.
+
+| Arm | Shows | Expected |
+|---|---|---|
+| A | the normal process: none of the eleven calls is refused for lack of rights | `who=root n=11 refused=0` |
+| B | the agent: all of them are | `who=agent n=11 refused=11` |
+| C | the agent's child: all of them are | `who=child n=11 refused=11` |
+| D | the list of windows, with the test desktop's windows and one of its own: root sees the others too, the agent only its own | `all=1`, `own=1 others=0` |
+
+The calls: `INPUT_POLL`, `KEY_POLL`, `MOUSE_POLL`, `INPUT_HELP`, `SURFACE_CMAP`, `FB_MAP`, `FB_FLUSH`, `DISPLAY`, `READ_AUDIT`, `DMESG`, `MOUNTNS`. Arm A matters: without it, a call that refuses everybody would pass.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| AR1 | `cred_is_root` does not ask whether the caller is an agent | B |
+| AR2 | it asks for `is_agent` only | C |
+| AR3 | `SYS_SURFACE_POLL` lists every window for everybody | D |
+| AR4 | it lists only the caller's own for root too | D, `all` |
+
+**Not gated:** the audit record, and that an agent cannot change its user.
+
+## 3. P2: reading the state of the windows
+
+**3.1 The capability.** New right `CAP_UI_READ`, resource type `RES_DOMAIN`, minted by the kernel only, in the shape of DDR-1149: a flag in the thread (`is_uiread`, the door) and a handle that `cap_authorize` checks. Both are needed. `fork` does not hand on the flag.
+
+**3.2 Who grants it.** The operator, in `/etc/aether/config`: `ui=read`. The daemon passes it to `SYS_SPAWN_TASK` as a new flag in the task's budget, and the kernel sets it before the agent runs. Only a sovereign process may make that call. An agent that starts an agent cannot pass it on.
+
+**3.3 The call.** `SYS_UI` (162), operation `UI_LIST` `(buffer, length)`: one record per visible window, back to front: number, generation, owner's process number in the caller's namespace (0 if not in it), place, size, order, whether it has the focus, title. No pixels, no keys, no content. A window has no more structure than that in V1: programs draw their own pixels, so an agent learns that a window is there and what it is called, not what stands in it.
+
+**3.4** Each list goes into the audit log (`AR_UI_READ`, with the number of windows), each refusal too (`AR_CAP_DENIED`, type `ACTION_UI_READ`).
+
+**3.5** Access profiles apply on top: an agent in a profile without the class WINDOW is refused.
+
+Gate: new arms in `smoke-agent-ui`, with the desktop and its test windows. Table and mutants are added here with the code's design commit.
+
+## 4. P3: typing into a window
+
+**4.1** New right `CAP_UI_INPUT` in the same shape; `ui=read,input` in the config file.
+
+**4.2 What is approved is what is typed.** An agent submits the action `ACTION_UI_INPUT` with the window's number, its generation and up to 31 characters. The queue decides as for every action: at once in Sovereign mode, by the operator in Manual mode. The agent then calls `SYS_UI`, operation `UI_TYPE`, with the action's number and nothing else. The kernel takes the characters **from the queue's entry** and removes it. So an agent cannot show one text and type another, and cannot type the same approval twice.
+
+**4.3 Where it may type.** All of these must hold at the moment of typing, under the lock of the window table:
+
+- the window still exists, with the same generation (a number can be reused, DDR-998);
+- it has the focus. The operator decides where typing goes, and sees it;
+- its owner is a process that the agent may signal (`cred_may_signal`, and the access profile's rule). Who may not even stop a program must not steer it;
+- its owner is not sovereign. Otherwise an agent could approve its own actions through the operator's tools.
+
+**4.4** The characters go into that window's own queue, as the desktop's `SYS_SURFACE_SENDKEY` does, never into the keyboard's. So no shortcut of the desktop can be reached, and nothing that asks the operator to confirm. All characters fit or none is typed.
+
+**4.5** Audit: `AR_UI_INPUT` with window, generation and count. Not the text: it can be secret, and the queue's entry had it.
+
+**4.6 Not in V1:** pointer events. Windows receive none today, only the wheel. Moving, raising and closing windows stay with the operator.
+
+## 5. Limits and stop list
+
+- P1 takes rights away from agents. A task that needed them must be done by the operator, or get a capability of its own later.
+- No key, trust root, boot loader, KASLR, workflow or merge setting. No gate or mutant is loosened.
+- The permission model changes: see "Who merges".
+
+QEMU (TCG) only, not verified on real hardware.
