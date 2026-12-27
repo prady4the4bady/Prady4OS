@@ -9783,6 +9783,6 @@ QEMU (TCG) only, not verified on real hardware.
   finds the table full takes one that is decided.
 - New gate `smoke-queue-race` (arms R, F, C; four processors), test program
   `user/queuetest.c` in the pack.
-- Mutants QL1 to QL3: see DDR-1253 section 3. The first QL2 stayed green, so part F of the gate now fills
+- Mutants QL1 to QL3: red locally, each on its own arm (DDR-1253 section 3). The first QL2 stayed green, so part F of the gate now fills
   the table again before it ends.
 - QEMU (TCG) only, not verified on real hardware.
