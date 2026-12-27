@@ -7,7 +7,7 @@ Status: design, before code. Ref: DDR-1168 (scope, items 5 to 7), `docs/VISION.m
 | P1 | an agent is never root | `c71-agent-root` |
 | P2 | reading the state of the windows | `c71-ui-read` |
 | P3 | typing into a window | `c71-ui-input` |
-| P4 | a shell in a sandbox | amendment, with its design |
+| P4 | a shell in a sandbox | section 5 |
 | P5 | proposals for kernel settings | amendment, with its design |
 
 The sandboxed browser waits for TLS and its trust anchor (question 8077807294 on #45). DDR-1168 refuses one that speaks plain HTTP only.
@@ -161,7 +161,69 @@ One boot with the desktop, in Sovereign mode. `user/agenttype.c` is four process
 
 **Not gated:** the access profile, and that an operator who approves knows what a text will do in a program.
 
-## 5. Limits and stop list
+## 5. P4: a shell in a sandbox
+
+**5.1 What is open today.** [Certain] An agent may fork (up to three levels deep, DDR-838) and then replace itself with any program through `SYS_EXECVE`, the shell included, with nobody asked. The new program has the agent's user and the whole file tree. So a sandbox is worth something only if it is also the only place where an agent's process may start a program.
+
+**5.2 The rule.** `SYS_EXECVE` gives -EPERM, with an audit record, to an agent and to everything that descends from one, unless the process is in a sandbox. Forking stays as it is.
+
+**5.3 Starting the shell.** New right `CAP_SHELL` (bit 30, same shape), `shell=yes` in the config file, `TASK_FLAG_SHELL`. An agent submits the action `ACTION_SHELL` (23) with the name of a sandbox (1 to 15 characters: a-z, 0-9, `-`). It always waits for a human, as every start of a program does. Then `SYS_SHELL(action, in, out)` (163) uses up the approval as in 4.2, and the kernel starts PRISM from its own image. `in` and `out` must be the agent's own ends of pipes: the shell reads commands from the first and writes everything to the second. It gets no other descriptor and not the console.
+
+One approval is for one shell, not for each command. That is the point of the box: inside it the agent may do what it likes, because what can be reached from there is little.
+
+**5.4 The box.** Everything is set by the kernel before the first instruction, with the parts of DDR-1225:
+
+| Part | Setting |
+|---|---|
+| files | `/` is `/sandbox/<name>` on the volume of the AETHER daemon. The kernel makes the directory if it is missing, for the box's user only. No mount points |
+| user | a range of ids of its own: outside 100000, inside 0. So nothing that belongs to anybody else can be written, signalled or changed |
+| processes | a namespace of its own, the shell is number 1. When it ends, all in it end |
+| network | an empty list of destinations; and the calls are refused anyway |
+| calls | only those a shell and simple programs need (files, memory, processes, signals, time, threads). No windows, sockets, actions, audit log, keys, shared memory, devices |
+| rates | half a CPU, 32 MiB of memory, 4 MiB/s of disk traffic |
+| total | 8 MiB written; each new name counts as 4 KiB. After that -ENOSPC. New in the resource group: a rate alone fills any disk in time |
+| profile | the agent's |
+
+**5.5 Life.** An agent has at most one shell at a time (-EBUSY). When the agent ends, however it ends, its shell is killed. So the agent's own budget (DDR-1170) bounds the shell too.
+
+**5.6 Who cannot.** An agent that is itself confined (a view, a namespace, an id range, a call filter or a resource group) gets -EPERM. The box is made from nothing, not from the caller, so it could otherwise hand such an agent more than it has.
+
+**5.7** Audit: `AR_SHELL` (36) with the shell's process number. Not the commands.
+
+### Gate `smoke-agent-shell`
+
+The FAT image also holds `BOX.ELF`, a program that tries things from inside. `user/agentshell.c` is the operator (sovereign, approves every shell except `no`, and puts `BOX.ELF` into the sandbox once it exists), an agent without the right, and the agent under test.
+
+| Arm | Shows | Expected |
+|---|---|---|
+| B1 | it waits in Sovereign mode; a rejected one; a bad name; a descriptor that is no pipe; the shell runs; the same approval again; a second shell while one runs | `early=-11 no=-13 name=-22 fd=-9 start=1 again=-3 two=-16` |
+| B2 | commands work: `touch a`, then `ls /` shows it | `ls=1` |
+| B3 | `BOX.ELF` starts inside; the agent itself and its child cannot start the same program | `in=1 self=-1 child=-1` |
+| B4 | from inside: files outside, by four spellings; what the process list shows; a signal to the agent | `out=0 procs=2 kill=-3` |
+| B5 | from inside: seven calls that the box refuses | `calls=7` |
+| B6 | from inside: 48 MiB of memory; writing until it is refused: at most 8 MiB, on a disk of 16 MiB that is not full | `mem=-12 disk=1` |
+| B7 | the agent ends while a program in the box runs on: nothing of it is left | `left=0` |
+| B8 | the agent without the right submits; a start is in the audit log | `submit=-1`, `started=1` |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| BX1 | the action is approved automatically | B1 `early` |
+| BX2 | the name is not checked | B1 `name` |
+| BX3 | any descriptor will do | B1 `fd` |
+| BX4 | a second shell is allowed | B1 `two` |
+| BX5 | an agent may start programs anywhere | B3 `self`, `child` |
+| BX6 | the box has no view | B4 `out` |
+| BX7 | the box has no process namespace | B4 `procs` |
+| BX8 | no calls are refused | B5 |
+| BX9 | no memory limit | B6 `mem` |
+| BX10 | no limit on the total | B6 `disk` |
+| BX11 | the shell outlives the agent | B7 |
+| BX12 | the right is not asked for | B8 `submit` |
+| BX13 | nothing is recorded | B8 `started` |
+
+**Not gated:** the id range (hidden behind the view: from inside no file of another user can be named), the network list (hidden behind the refused calls), the two rates, and 5.6.
+
+## 6. Limits and stop list
 
 - P1 takes rights away from agents. A task that needed them must be done by the operator, or get a capability of its own later.
 - No key, trust root, boot loader, KASLR, workflow or merge setting. No gate or mutant is loosened.
