@@ -225,7 +225,62 @@ The FAT image also holds `BOX.ELF`, a program that tries things from inside. `us
 
 **Limit of the total:** SFS writes whole new blocks for a small change and frees the old ones later. While a volume has snapshots they are not reused, so many small writes there can take more room than the total says. `SYS_FSYNC` is not among the allowed calls, so a shell cannot force each small write to the disk by itself.
 
-## 6. Limits and stop list
+## 6. P5: proposed tunings
+
+The owner's words (6201619419): agents may propose kernel tunings, "but the kernel validates them against fixed bounds and audits them, agents never directly run the scheduler, memory manager or security decisions".
+
+**6.1 What can be tuned.** Three numbers that are fixed in the code today. The table with the bounds is constant, in the kernel. Nothing can add a knob or move a bound at run time.
+
+| Knob | Today | Lowest | Highest | Used for |
+|---|---|---|---|---|
+| 0 `slice` | 2 ticks (20 ms) | 1 | 10 | how long an ordinary thread runs before the next one gets its turn |
+| 1 `writeback` | 500 ticks (5 s) | 100 | 3000 | how old a changed file page may get before it is written |
+| 2 `reclaim` | 2048 pages (8 MiB) | 1024 | 8192 | below how much free memory pages go to the swap disk. It stops at one and a half times that |
+
+A tuning only changes speed. The highest `writeback` means that a crash can lose 30 seconds of work instead of 5; a program that calls `fsync` loses nothing, as before. The real-time slice, the share kept free from real-time threads, the lowest memory reserve and everything about security are not knobs.
+
+**6.2 The way.** New right `CAP_TUNE` (bit 31, same shape), `tune=yes` in the config file, `TASK_FLAG_TUNE`. The agent submits the action `ACTION_TUNE` (24) with the knob and the value. The kernel checks both at once: an unknown knob or a value outside the bounds gives -EINVAL and never reaches the operator. It then waits for a human, in both modes. With the approval the agent calls `SYS_TUNE` (164). The kernel checks the bounds a second time, stores the number and records it.
+
+**6.3 `SYS_TUNE(op, a, b)`:**
+
+| Op | Who | Does |
+|---|---|---|
+| 0 GET | everybody | the knob's value now |
+| 1 APPLY | the agent whose approved action it is | stores the approved value |
+| 2 RESET | the sovereign operator only | every knob back to its value of today |
+
+A value stays until the next one, a RESET, or the next start. Nothing is stored on disk.
+
+**6.4** Audit: `AR_TUNE` (37). The record's number holds the knob, the old and the new value (8, 28 and 28 bits). A RESET makes one record for each knob it changes. An agent with an undo log (DDR-1171) gets -EPERM: the undo would not take the number back.
+
+### Gate `smoke-agent-tune`
+
+`user/agenttune.c`: the operator (approves everything except a `slice` of 9), an agent without the right, and the agent under test.
+
+| Arm | Shows | Expected |
+|---|---|---|
+| Q1 | below, above, no such knob; then the bounds themselves are allowed | `low=-22 high=-22 knob=-22 edge=1` |
+| Q2 | it waits; a rejected one; applied; the same approval again | `early=-11 no=-13 set=0 again=-3` |
+| Q3 | two programs that only compute share one processor. How long one runs before the other gets its turn, with `slice` 2 and with 10 | `short=1 long=1` |
+| Q4 | a file is changed and left alone. After 3 seconds its page is still not written with `writeback` 500, and is with 100 | `kept=1 written=1` |
+| Q5 | the agent calls RESET; the operator does, and reads all three | `agent=-1 reset=0 same=1` |
+| Q6 | the audit log has every change with the right numbers | `log=1` |
+| Q7 | the agent without the right submits | `submit=-1` |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| TU1 | the submit does not check the bounds | Q1 |
+| TU2 | the action is approved automatically | Q2 `early` |
+| TU3 | the slice in use is the constant | Q3 `long` |
+| TU4 | the write-back age in use is the constant | Q4 `written` |
+| TU5 | anybody may reset | Q5 `agent` |
+| TU6 | RESET forgets one knob | Q5 `same` |
+| TU7 | nothing is recorded | Q6 |
+| TU8 | the right is not asked for | Q7 |
+
+**Not gated:** the second check of the bounds (it can only fail if the first one is broken), the effect of `reclaim` (its number is read back in Q5; a gate would need a machine short of memory twice), and the -EPERM of 6.4.
+
+## 7. Limits and stop list
 
 - P1 takes rights away from agents. A task that needed them must be done by the operator, or get a capability of its own later.
 - No key, trust root, boot loader, KASLR, workflow or merge setting. No gate or mutant is loosened.
