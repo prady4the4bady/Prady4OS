@@ -26,6 +26,8 @@ struct rgroup {
     uint64_t io_due;                    /* disk bytes, the same (atomic)       */
     uint64_t mem;                       /* pages; 0 = no limit, and no count   */
     uint64_t mem_used;                  /* pages charged, at most mem (atomic) */
+    uint64_t total;                     /* DDR-1254 P4: bytes it may write, ever; 0 = no limit */
+    uint64_t wrote;                     /* of total (atomic)                   */
 };
 
 /* §13.3: what things cost, in pages. */
@@ -88,5 +90,16 @@ static inline void rg_pay(void) {
     if (g)
         rg_sleep(current_thread, g);
 }
+
+/* DDR-1254 5.4: the caller is about to write this many bytes, for good. 0, or
+ * -ENOSPC and nothing counted. rg_disk_back: it did not after all. A changed
+ * name or mode counts as RG_NAME_BYTES. */
+#define RG_NAME_BYTES 4096u
+int  rg_disk_take(uint64_t bytes);
+void rg_disk_back(uint64_t bytes);
+
+/* A new group for t, which is alone in its process, in none, and has not run
+ * yet. 0 or -ENOMEM. */
+int  rg_box(struct tcb *t, uint32_t cpu, uint64_t mem, uint64_t io, uint64_t total);
 
 void rgroup_register(void);             /* SYS_RGROUP */

@@ -66,7 +66,8 @@ enum aether_action {
     ACTION_NET_ADDR6_HI,
     ACTION_NET_ADDR6_LO,
     ACTION_FIREWALL,             /* DDR-1240: the rules, never submitted */
-    ACTION_UI_INPUT              /* DDR-1254: struct ui_text, typed by SYS_UI */
+    ACTION_UI_INPUT,             /* DDR-1254: struct ui_text, typed by SYS_UI */
+    ACTION_SHELL                 /* DDR-1254 P4: the name of a sandbox, for SYS_SHELL */
 };
 
 /* Wire-format pins for the pre-existing action types (DDR-832 discipline). */
@@ -144,6 +145,7 @@ _Static_assert(ACTION_NET_ADDR6_HI       == 19, "action wire format: NET_ADDR6_H
 _Static_assert(ACTION_NET_ADDR6_LO       == 20, "action wire format: NET_ADDR6_LO is 20");
 _Static_assert(ACTION_FIREWALL           == 21, "action wire format: FIREWALL is 21");
 _Static_assert(ACTION_UI_INPUT           == 22, "action wire format: user/agenttype.c hardcodes 22");
+_Static_assert(ACTION_SHELL              == 23, "action wire format: user/agentshell.c hardcodes 23");
 
 /* DDR-842: never auto-approved, even in sovereign mode (S4 — the human gate is
  * structural). ONE list, used by the queue, so there are not two that must
@@ -151,6 +153,7 @@ _Static_assert(ACTION_UI_INPUT           == 22, "action wire format: user/agentt
 static inline int aether_action_forces_pending(uint32_t t) {
     return t == ACTION_SPAWN_PROCESS || t == ACTION_DELETE_FILE ||
            t == ACTION_REWRITE_AGENT_CODE || t == ACTION_EVOLVE_GENOME ||
+           t == ACTION_SHELL /* DDR-1254 5.3; BX1: 0 */ ||
            t == ACTION_UI_INPUT /* DDR-1254 4.3; UT1: delete */;
 }
 
@@ -235,7 +238,9 @@ enum aether_result {
      * action_id = 162. */
     AR_UI_READ,
     /* DDR-1254 P3: approved text was typed: action_id = window << 32 | characters. */
-    AR_UI_INPUT
+    AR_UI_INPUT,
+    /* DDR-1254 P4: a shell was started in a sandbox: action_id = its number. */
+    AR_SHELL
 };
 
 /* DDR-832 — THIS ENUM IS APPEND-ONLY WIRE FORMAT.
@@ -265,6 +270,7 @@ _Static_assert(AR_FW_SET           == 32, "audit wire format: user/fwtest.c hard
 _Static_assert(AR_FW_BLOCKED       == 33, "audit wire format: user/fwtest.c hardcodes 33");
 _Static_assert(AR_UI_READ          == 34, "audit wire format: user/agentui.c hardcodes 34");
 _Static_assert(AR_UI_INPUT         == 35, "audit wire format: user/agenttype.c hardcodes 35");
+_Static_assert(AR_SHELL            == 36, "audit wire format: user/agentshell.c hardcodes 36");
 
 /* DDR-800/801: destination packed into the audit record's action_id. The field
  * is 64-bit and unused on the egress path, so no struct change is needed. */
@@ -432,6 +438,7 @@ struct task_budget {
 #define TASK_FLAG_ROLLBACK  1u  /* DDR-1171: undo the task's FS effects on rejection */
 #define TASK_FLAG_UI_READ   2u  /* DDR-1254: the task may list the windows */
 #define TASK_FLAG_UI_INPUT  4u  /* DDR-1254: and propose to type into one */
+#define TASK_FLAG_SHELL     8u  /* DDR-1254: the task may propose a shell in a sandbox */
 void aether_set_spawn_hook(long (*fn)(const char *task, const struct task_budget *b));
 
 /* --- DDR-1170 per-task budgets (aether_mem.c) ------------------------------ */

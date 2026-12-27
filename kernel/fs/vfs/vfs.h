@@ -261,6 +261,10 @@ int  vfs_default_mnt(void);
 /* DDR-1225 P3: narrow the caller's view of the file tree. hide: bit e removes
  * mount point e (fat, sfs, ext4, persist). 0 or a negative errno. */
 int  vfs_set_view(const char *path, uint32_t hide);
+/* DDR-1254 P4: the view on /sandbox/<name> of mount mnt, which is made for uid if
+ * it is missing. 0 and a reference in *out, or an error. */
+struct mntns;
+int  vfs_box_view(int mnt, const char *name, uint32_t uid, struct mntns **out);
 /* DDR-1225 §15.2, for execve. vfs_start_prof: the profile that a program runs in
  * which the caller starts from path; 0 for none, or because the caller is in one;
  * or an error. vfs_run_ok: may a program in `prof` run path? 0 or an error. */

@@ -313,8 +313,9 @@ static long file_shared_map(struct tcb *t, struct fd_entry *fe, uint64_t addr,
     /* ADR-032: a writable area prepays the write-back of all its pages, so
      * write-back at munmap, exec and release (which may run in another
      * thread) is never charged again (A4.2). */
-    if (wok && vfs_write_prepay(npages * PAGE_SIZE) < 0)
-        return -EAGAIN;
+    int pre = wok ? vfs_write_prepay(npages * PAGE_SIZE) : 0;
+    if (pre < 0)
+        return pre;
     int obj = shm_file_attach(fe->ofd->file, ident, fe->cap);
     if (obj < 0)
         return obj;

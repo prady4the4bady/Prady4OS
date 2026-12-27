@@ -39,6 +39,7 @@
 #include "rgroup.h"            /* DDR-1225 §13.3 */
 #include "cred.h"              /* DAC_X */
 #include "mac.h"               /* mac_set */
+#include "../aether/aether.h"  /* aether_audit */
 #include "cpu_mitigations.h"   /* cpu_wrmsr, MSR_IA32_FS_BASE (DDR-1205) */
 #include <stddef.h>
 
@@ -103,6 +104,11 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     (void)a5; (void)a6;
     (void)a4;
     struct tcb *t = current_thread;
+    /* DDR-1254 5.2: an agent's process starts programs only in a sandbox. */
+    if (sched_of_agent(t) && !t->cred->box) {                                   /* BX5: 0 && */
+        aether_audit(t->pid, 0, SYS_EXECVE, AR_CAP_DENIED);
+        return -EPERM;
+    }
     if (t->root_mnt < 0)
         return -ENOENT;                        /* no filesystem to exec from */
     /* DDR-1181 §3.5: exec replaces the address space every live thread runs

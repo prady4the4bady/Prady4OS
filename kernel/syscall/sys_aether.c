@@ -125,6 +125,8 @@ void uiread_grant(struct tcb *t) { if (t) domain_grant(t, &t->is_uiread, &t->uir
 
 void uiinput_grant(struct tcb *t) { if (t) domain_grant(t, &t->is_uiinput, &t->uiinput_cap, DOMAIN_RES_UI, CAP_UI_INPUT); }
 
+void shell_grant(struct tcb *t) { if (t) domain_grant(t, &t->is_shell, &t->shell_cap, DOMAIN_RES_SHELL, CAP_SHELL); }
+
 /* DDR-1254 P2: the flag and the handle. A refusal is recorded with the call. */
 int uiread_ok(struct tcb *t) {
     if (t->is_uiread &&                                                     /* UR1: 1 && */
@@ -147,6 +149,7 @@ static int domain_cap_ok(struct tcb *t, uint32_t type) {
     case ACTION_QUERY_SCENE:    flag = t->is_scene;  h = t->scene_cap;  res = DOMAIN_RES_SCENE;  right = CAP_SCENE;      break;
     case ACTION_BROWSE_WEB:     flag = t->is_browse; h = t->browse_cap; res = DOMAIN_RES_BROWSE; right = CAP_NET_BROWSE; break;
     case ACTION_UI_INPUT:       flag = t->is_uiinput; h = t->uiinput_cap; res = DOMAIN_RES_UI;    right = CAP_UI_INPUT;   break;  /* UT11: delete */
+    case ACTION_SHELL:          flag = t->is_shell;  h = t->shell_cap;  res = DOMAIN_RES_SHELL;  right = CAP_SHELL;      break;  /* BX12: delete */
     default: return 1;
     }
     if (flag && cap_authorize(t->caps, h, RES_DOMAIN, res, right))

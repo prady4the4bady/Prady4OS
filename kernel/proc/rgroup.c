@@ -73,6 +73,25 @@ void rg_mem_give(struct rgroup **at, uint64_t pages) {
     rg_put(g);
 }
 
+int rg_disk_take(uint64_t bytes) {
+    struct rgroup *g = rg_of(current_thread);
+    if (!g || !g->total)                        /* BX10: 1 || */
+        return 0;
+    uint64_t was = __atomic_load_n(&g->wrote, __ATOMIC_RELAXED);
+    do {
+        if (bytes > g->total - was)             /* was is at most total */
+            return -ENOSPC;
+    } while (!__atomic_compare_exchange_n(&g->wrote, &was, was + bytes, 0,
+                                          __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+    return 0;
+}
+
+void rg_disk_back(uint64_t bytes) {
+    struct rgroup *g = rg_of(current_thread);
+    if (g && g->total)
+        __atomic_sub_fetch(&g->wrote, bytes, __ATOMIC_RELAXED);
+}
+
 /* `ns` is what was used, as time at the group's rate. */
 static void charge(uint64_t *due, uint64_t now, uint64_t ns) {
     uint64_t from = now > RG_SAVED_NS ? now - RG_SAVED_NS : 0;
@@ -126,6 +145,34 @@ void rg_sleep(struct tcb *t, struct rgroup *g) {
     spin_unlock_irqrestore(&g_rg_lk, fl);
 }
 
+/* A group for t's process, charged for what that already has (§13.2). NULL: no
+ * memory, or more than `mem`. */
+static struct rgroup *rg_make(struct tcb *t, uint32_t cpu, uint64_t mem, uint64_t io, uint64_t total) {
+    struct rgroup *g = (struct rgroup *)kmalloc(sizeof *g);
+    if (!g)
+        return 0;
+    memset(g, 0, sizeof *g);
+    g->refs = 2;                                /* the process and its thread */
+    g->cpu = cpu;
+    g->io = io;
+    g->mem = mem / PAGE_SIZE;
+    g->total = total;
+    if (rg_mem_charge(g, t->mm->pages + RG_THREAD_PAGES) < 0) {  /* B20: 0 && */
+        kfree(g);
+        return 0;
+    }
+    return g;
+}
+
+int rg_box(struct tcb *t, uint32_t cpu, uint64_t mem, uint64_t io, uint64_t total) {
+    struct rgroup *g = rg_make(t, cpu, mem, io, total);          /* BX9: mem 0 */
+    if (!g)
+        return -ENOMEM;
+    t->mem_grp = g;
+    __atomic_store_n(&t->mm->grp, g, __ATOMIC_RELEASE);
+    return 0;
+}
+
 static long sys_rgroup(long cpu, long mem, long io, long a4, long a5, long a6) {
     (void)a4; (void)a5; (void)a6;
     struct tcb *t = current_thread;
@@ -140,20 +187,10 @@ static long sys_rgroup(long cpu, long mem, long io, long a4, long a5, long a6) {
      * nobody but itself can start one. */
     if (__atomic_load_n(&mm->live, __ATOMIC_ACQUIRE) > 1)        /* J16: 0 && */
         return -EBUSY;
-    struct rgroup *g = (struct rgroup *)kmalloc(sizeof *g);
+    /* Alone, nobody else can change what the caller has meanwhile. */
+    struct rgroup *g = rg_make(t, (uint32_t)cpu, (uint64_t)mem, (uint64_t)io, 0);
     if (!g)
         return -ENOMEM;
-    memset(g, 0, sizeof *g);
-    g->refs = 2;                                /* the process and this thread */
-    g->cpu = (uint32_t)cpu;
-    g->io = (uint64_t)io;
-    g->mem = (uint64_t)mem / PAGE_SIZE;
-    /* §13.2: what the caller already has comes with it. Alone, nobody else can
-     * change it meanwhile. */
-    if (rg_mem_charge(g, mm->pages + RG_THREAD_PAGES) < 0) {     /* B20: 0 && */
-        kfree(g);
-        return -ENOMEM;
-    }
     t->mem_grp = g;
     uint64_t fl = spin_lock_irqsave(&g_rg_lk);  /* no switch between the two */
     struct percpu *pc = this_cpu();

@@ -1125,6 +1125,54 @@ static int dir_at(int mnt, const char *p) {
     return r;
 }
 
+static void nc_drop(struct vfs_mount *m, int mi, const char *path);
+
+/* The directory p, made for uid if it is missing. The kernel's own doing: no
+ * right of the caller is asked for. */
+static int own_dir(int mnt, const char *p, uint32_t mode, uint32_t uid) {
+    struct vfs_mount *m = mnt_get(mnt);
+    int r = dir_at(mnt, p);
+    if (r != -ENOENT || !m)
+        return r;
+    if (!mnt_lock_live(m))
+        return -EIO;
+    r = -ENOSYS;
+    if (m->fs->mkdir) {
+        nc_drop(m, mnt, p);
+        r = m->fs->mkdir(m->ctx, p, mode, uid, uid);
+        tc_drop_mount(mnt);
+    }
+    mnt_unlock(m);
+    return r;
+}
+
+int vfs_box_view(int mnt, const char *name, uint32_t uid, struct mntns **out) {
+    static const char base[] = "/sandbox";
+    size_t b = sizeof base - 1, n = strlen(name);
+    struct mntns *v = (struct mntns *)kmalloc(sizeof *v);
+    if (!v)
+        return -ENOMEM;
+    memcpy(v->root, base, b + 1);
+    int r = own_dir(mnt, v->root, 0711, 0);
+    if (r == 0) {
+        v->root[b] = '/';
+        memcpy(v->root + b + 1, name, n + 1);
+        r = own_dir(mnt, v->root, 0700, uid);
+    }
+    if (r != 0) {
+        kfree(v);
+        return r;
+    }
+    v->refs = 1;
+    v->mnt = mnt;
+    v->mp = -1;
+    v->hide = 0xff;
+    v->moved = 1;
+    v->len = (uint16_t)(b + 1 + n);
+    *out = v;
+    return 0;
+}
+
 /* DDR-1225 §14.4: the profile that judges a name the caller gives on mount mnt.
  * Kernel code that names another mount (the installer) is not judged. */
 static unsigned path_prof(int mnt) {
@@ -2069,7 +2117,12 @@ int vfs_truncate(cap_t cap, struct vfs_file *f, uint64_t len) {
         if (w) { mnt_unlock(m); return w; }
         pc_drop(mi, 1, ident);
     }
-    int r = m->fs->truncate(m->ctx, f, len);
+    int r = rg_disk_take(len);             /* DDR-1254 5.4: it writes all of it */
+    if (r == 0) {
+        r = m->fs->truncate(m->ctx, f, len);
+        if (r != 0)
+            rg_disk_back(len);
+    }
     if (m->fs->ident)                      /* DDR-1189 A6.3: after the change */
         tc_drop_file((int)(m - g_mounts), fkey(m, f));
     mnt_unlock(m);
@@ -2114,9 +2167,14 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
          * excluded, because the unlink+create succeeded at the same point")
          * because the number could not say. A caller can now read it. */
         return -EAGAIN;
-    if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
+    int r = rg_disk_take(len);                /* DDR-1254 5.4 */
+    if (r != 0)
+        return r;
+    if (!mnt_lock_same(m, fs)) {              /* DDR-954, DDR-1220 */
+        rg_disk_back(len);
+        return -EIO;
+    }
     int mi = (int)(m - g_mounts);
-    int r;
     /* DDR-1190 A3.22: a write from below the last page's start P into
      * that page (inside the size or past it) is done as [off, P), which the
      * page cache defers, then [P, end), which the append buffer takes. */
@@ -2135,6 +2193,8 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
     if (len && m->fs->ident)               /* DDR-1189 A6.3 (D9d) */
         tc_drop_file(mi, fkey(m, f));
     mnt_unlock(m);
+    if (r < (int)len)
+        rg_disk_back(len - (uint32_t)(r > 0 ? r : 0));
     if (r > 0) {
         current_thread->fs_write_budget -= (uint64_t)r;
         rg_io_charge((uint64_t)r);         /* DDR-1225 §12.3; J9: at the disk */
@@ -2207,6 +2267,8 @@ int vfs_write_prepay(uint64_t len) {
     budget_refill();
     if (current_thread->fs_write_budget < len)
         return -EAGAIN;              /* DDR-1089: the bucket's own answer */
+    if (rg_disk_take(len) < 0)
+        return -ENOSPC;              /* DDR-1254 5.4 */
     current_thread->fs_write_budget -= len;
     rg_io_charge(len);           /* DDR-1225 §12.3; J12: not here */
     return 0;
@@ -2352,6 +2414,14 @@ static struct vfs_inode *ino_bind(struct vfs_mount *m, const struct vfs_file *vf
     return ino;
 }
 
+/* DDR-1254 5.4: a changed name or mode writes blocks of the disk too. */
+static int name_pay(void) { return rg_disk_take(RG_NAME_BYTES); }
+static int name_paid(int r) {
+    if (r < 0)
+        rg_disk_back(RG_NAME_BYTES);
+    return r;
+}
+
 static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
                        int want, uint32_t mode, struct vfs_ofd **out) {
     struct cred cs;
@@ -2403,9 +2473,11 @@ static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
     if (create) {
         nc_drop(m, mi, path);             /* DDR-1213 P3.1 (V6: not here) */
         uint32_t md = mode & ~cs.umask & 07777;          /* A10: mode & 07777 */
-        r = m->fs->create_as
-            ? m->fs->create_as(m->ctx, path, md, cs.euid, cs.egid, &vf)   /* A4: 0 */
-            : m->fs->create(m->ctx, path, &vf);
+        r = name_pay();
+        if (r == 0)
+            r = name_paid(m->fs->create_as
+                ? m->fs->create_as(m->ctx, path, md, cs.euid, cs.egid, &vf)   /* A4: 0 */
+                : m->fs->create(m->ctx, path, &vf));
     } else if (!nc_on(m)) {
         r = m->fs->open(m->ctx, path, &vf);
     } else {
@@ -2657,7 +2729,9 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
             }
         }
     }
-    int r = m->fs->rename(m->ctx, old_path, new_path, dorph);
+    int r = name_pay();
+    if (r == 0)
+        r = name_paid(m->fs->rename(m->ctx, old_path, new_path, dorph));
     /* DDR-1213 P5.1: 1 is success with the replaced inode still named
      * elsewhere: it is not orphaned. */
     if (r == 1) {
@@ -2737,7 +2811,9 @@ static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path
         return dk;
     }
     nc_drop(m, (int)(m - g_mounts), new_path);   /* V14: not here */
-    int r = m->fs->link(m->ctx, old_path, new_path);
+    int r = name_pay();
+    if (r == 0)
+        r = name_paid(m->fs->link(m->ctx, old_path, new_path));
     tc_drop_mount((int)(m - g_mounts));   /* DDR-1189 A6.3, A6.8 item 4 */
     mnt_unlock(m);
     return r;
@@ -2764,7 +2840,9 @@ static int mkdir_r(cap_t cap, int mnt, const char *path, uint32_t mode) {
         return dk;
     }
     nc_drop(m, (int)(m - g_mounts), path);
-    int r = m->fs->mkdir(m->ctx, path, mode & ~cs.umask & 07777, cs.euid, cs.egid);
+    int r = name_pay();
+    if (r == 0)
+        r = name_paid(m->fs->mkdir(m->ctx, path, mode & ~cs.umask & 07777, cs.euid, cs.egid));
     tc_drop_mount((int)(m - g_mounts));
     mnt_unlock(m);
     return r;
@@ -2828,7 +2906,9 @@ int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
             r = -EPERM;
     }
     if (r == 0)
-        r = m->fs->setmode(m->ctx, f, mode & 07777);
+        r = name_pay();
+    if (r == 0)
+        r = name_paid(m->fs->setmode(m->ctx, f, mode & 07777));
     mnt_unlock(m);
     return r;
 }

@@ -444,6 +444,8 @@ extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 *
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void uiread_grant(struct tcb *t);                     /* DDR-1254 */
 void uiinput_grant(struct tcb *t);
+void shell_grant(struct tcb *t);
+void shell_set_volume(int mnt);              /* DDR-1254 P4: sys_shell.c */
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
 void exec_grant(struct tcb *t);                       /* DDR-1034: sys_experiment.c */
@@ -1313,6 +1315,8 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
         uiread_grant(ut);
     if (b && (b->flags & TASK_FLAG_UI_INPUT))
         uiinput_grant(ut);
+    if (b && (b->flags & TASK_FLAG_SHELL))
+        shell_grant(ut);
     sched_unblock(ut);                 /* elf_load returns the thread BLOCKED */
     return (long)ut->pid;
 }
@@ -3912,6 +3916,23 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         sched_unblock(yt);
                     }
                 }
+                if (probe_enabled("agentshell")) {
+                    /* DDR-1254 P4: the operator, an agent without the right, and the
+                     * agent under test. */
+                    static const char part[] = "onb";
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'B', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        struct tcb *bt = probe_spawn_args("agentshell", "AGENTSHELL", &ea);
+                        if (!bt)
+                            break;
+                        bt->is_sovereign = part[i] == 'o';
+                        bt->is_agent = part[i] != 'o';
+                        if (part[i] == 'b')
+                            shell_grant(bt);
+                        sched_unblock(bt);
+                    }
+                }
                 if (probe_enabled("agentroot")) {
                     /* DDR-1254 P1: user 0 as a process, an agent, an agent's child. */
                     static const char part[] = "rac";
@@ -4542,6 +4563,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                          * the kernel-provisioned blk2 (DDR-761). */
                         if (dm) {
                             dm->root_mnt = (prov_mnt >= 0) ? prov_mnt : root_smnt;
+                            shell_set_volume(dm->root_mnt);
                             sched_unblock(dm);
                             kputs(prov_mnt >= 0
                                   ? "[sfs] AETHER daemon rooted at provisioned mkfs image\r\n"

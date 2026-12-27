@@ -1993,6 +1993,8 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->uiread_cap = CAP_NULL;
     t->is_uiinput = 0;
     t->uiinput_cap = CAP_NULL;
+    t->is_shell = 0;
+    t->shell_cap = CAP_NULL;
     t->is_memory = 0;              /* DDR-836: no CAP_MEMORY unless granted; kmalloc does
                                     * not zero, so every new field needs this line    */
     t->checkpointed = 0;           /* DDR-837: not frozen                             */
@@ -4092,6 +4094,22 @@ static struct tcb *find_any_pid_locked(uint32_t pid) {
     return 0;
 }
 
+/* The next process of agent `owner`'s sandbox after t in the ring, or 0. The
+ * scheduler lock is held (DDR-1254 P4). */
+static struct tcb *box_next(struct tcb *t, uint32_t owner) {
+    while ((t = t->next) != current_thread)
+        if (t->is_user && t->cred && t->cred->box == owner &&
+            t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+            return t;
+    return 0;
+}
+int sched_box_live(uint32_t owner) {
+    uint64_t fl = irq_save();
+    int r = box_next(current_thread, owner) != 0;
+    irq_restore(fl);
+    return r;
+}
+
 static void sched_exit_common(int status, int group) {
     /* 5d: PID 1 must never exit. If init returns or _exit()s, halt loudly —
      * the system has no reaper / no first process to fall back on. */
@@ -4223,6 +4241,11 @@ static void sched_exit_common(int status, int group) {
                 t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
                 sig_raise(t, SIGKILL, 0, SI_KERNEL, 0);
     }
+    /* DDR-1254 5.5: an agent's sandbox ends with it. What a process in there
+     * forks behind this walk ends with the shell, its number 1. */
+    if (current_thread->is_agent && last)                                       /* BX11: 0 && */
+        for (struct tcb *t = current_thread; (t = box_next(t, current_thread->tgid)); )
+            sig_raise(t, SIGKILL, 0, SI_KERNEL, 0);
     /* DDR-1225 §6.4: orphans in a namespace go to its number 1. */
     uint32_t heir = (ns && !ns->ended && ns->init_tgid) ? ns->init_tgid : g_init_pid;   /* X5 */
     if (heir && last) {                /* DDR-1181: children belong to the group */

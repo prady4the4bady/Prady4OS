@@ -74,6 +74,8 @@ struct cred {
                                           * are ubase.. here; both 0: no range */
     uint8_t  prof;                       /* DDR-1225 P6a: its access profile, 0 =
                                           * none; set once (mac.c) */
+    uint32_t box;                        /* DDR-1254 P4: the agent whose sandbox it
+                                          * is in, 0 = none; fixed at creation */
 };
 
 /* DDR-1225 §2.3: is system call `num` refused? num is in 0..191. Lock-free:
@@ -111,6 +113,9 @@ int          cred_net_add(struct cred *c, const struct netaddr *a, uint16_t port
 struct mntns *cred_mnt_get(struct cred *c);                 /* a reference, or 0 */
 int          cred_mnt_set(struct cred *c, struct mntns *was, struct mntns *m);  /* takes m over; 0 if it is not `was` any more */
 void         mntns_put(struct mntns *m);                    /* m may be 0 */
+/* DDR-1254 P4: the credentials of a sandbox; takes `view` over. 0: no memory. */
+struct cred *cred_box(uint32_t owner, uint32_t base, uint32_t count, const uint64_t *allow, struct mntns *view);
+int          cred_plain(struct cred *c);      /* no view, namespace, id range or call filter */
 void         sys_cred_register(void);         /* kernel/syscall/sys_cred.c */
 
 #endif

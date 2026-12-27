@@ -441,8 +441,9 @@ int shm_vma_writeback(uint64_t cr3, const struct vm_area *v, uint64_t from,
         /* msync pays as it goes (A4.2), before anything is cleared, so a
          * refusal loses nothing. Then clear D and drop the TLB entries, so a
          * store after this write-back dirties the page again (A4.4 step 2). */
-        if (vfs_write_prepay(ndirty * 4096) < 0)
-            return -EAGAIN;
+        int pre = vfs_write_prepay(ndirty * 4096);
+        if (pre < 0)
+            return pre;
         for (uint64_t i = 0; i < npages; i++)
             if (dirty[i / 64] & (1ull << (i % 64)))
                 vmm_dirty_op(cr3, from + i * 4096, VMM_DIRTY_CLEAR);

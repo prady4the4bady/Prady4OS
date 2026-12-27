@@ -43,6 +43,7 @@ struct cred *cred_new_root(void) {
     c->net = 0;
     c->ubase = c->ucount = 0;
     c->prof = 0;
+    c->box = 0;
     return c;
 }
 
@@ -60,6 +61,7 @@ void cred_snap(struct cred *c, struct cred *out) {
     out->net = c->net;                               /* likewise */
     out->ubase = c->ubase; out->ucount = c->ucount;
     out->prof = (uint8_t)mac_prof(c);
+    out->box = c->box;
     out->host = 0; out->mnt = 0;                     /* cred_dup sets them (§8.1) */
     spin_unlock_irqrestore(&c->lk, fl);
 }
@@ -432,6 +434,49 @@ void cred_sc_filter(struct cred *c, const uint64_t *allow) {
         d[keep[i] >> 6] &= ~(1UL << (keep[i] & 63));
     for (int i = 0; i < CRED_SC_WORDS; i++)          /* S2: a plain store */
         __atomic_fetch_or(&c->sc_deny[i], d[i], __ATOMIC_ACQ_REL);
+}
+
+struct cred *cred_box(uint32_t owner, uint32_t base, uint32_t count, const uint64_t *allow,
+                      struct mntns *view) {
+    struct cred *c = cred_new_root();
+    struct pidns *ns = (struct pidns *)kmalloc(sizeof *ns);
+    struct netns *nn = (struct netns *)kmalloc(sizeof *nn);
+    if (!c || !ns || !nn) {
+        if (c)
+            kfree(c);
+        if (ns)
+            kfree(ns);
+        if (nn)
+            kfree(nn);
+        return 0;
+    }
+    ns->refs = 2;                        /* ns and ns_kids */
+    ns->next = 2;
+    ns->init_tgid = 0;
+    ns->ended = 0;
+    nn->refs = 1;
+    nn->list.n = 0;                      /* nowhere */
+    c->ns = c->ns_kids = ns;             /* BX7: 0 */
+    c->net = nn;
+    c->mnt = view;                       /* BX6: 0 */
+    c->ruid = c->euid = c->suid = base;
+    c->rgid = c->egid = c->sgid = base;
+    c->ubase = base;
+    c->ucount = count;
+    c->box = owner;
+    cred_sc_filter(c, allow);            /* BX8: delete */
+    return c;
+}
+
+int cred_plain(struct cred *c) {
+    struct mntns *v = cred_mnt_get(c);
+    struct cred s;
+    cred_snap(c, &s);
+    int r = !v && !s.ns && !s.ns_kids && !s.net && !s.ucount && !s.box;
+    for (int i = 0; i < CRED_SC_WORDS; i++)
+        r &= s.sc_deny[i] == 0;
+    mntns_put(v);
+    return r;
 }
 
 /* DDR-1222 A4 item 1, the POSIX rule. `me` is a snapshot of the caller's; the

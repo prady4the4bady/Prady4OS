@@ -360,6 +360,8 @@ struct tcb {
     cap_t      uiread_cap;       /*   kernel at spawn; fork hands on neither.     */
     uint32_t   is_uiinput;       /* DDR-1254 P3: may propose ACTION_UI_INPUT      */
     cap_t      uiinput_cap;
+    uint32_t   is_shell;         /* DDR-1254 P4: may propose ACTION_SHELL         */
+    cap_t      shell_cap;
 };
 
 /* DDR-1188 Amendment 4 (C1.5 P3). */
@@ -433,6 +435,7 @@ struct procinfo {
 /* Fill *out with the index-th thread in the scheduler ring (walked under
  * g_sched_lock). Returns 1 if filled, 0 if index is past the last thread. */
 int         sched_snapshot(int index, struct procinfo *out);
+int         sched_box_live(uint32_t owner);   /* DDR-1254 P4: does a process of this agent's sandbox run? */
 /* DDR-1001 / DDR-1181 §4.6: wait4's search, claim and sleep, all under
  * g_sched_lock (file-local to sched.c, so the loop lives here). Returns a zombie
  * child CLAIMED for the caller, or NULL with *err = -ECHILD, or -EAGAIN when

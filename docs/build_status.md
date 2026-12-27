@@ -10748,3 +10748,16 @@ QEMU (TCG) only, not verified on real hardware.
 - Gate `smoke-pipe-race` (4 processors), green locally: D, W, R, C. `n=26` test programs.
 - `kernel.bin` 1,770,064 B; no warnings. Mutants PL1 to PL5: not run yet.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-27 — DDR-1254 P4 (C7.1): an agent gets a shell in a sandbox
+
+- Until now an agent could fork and start any program, the shell included, and nobody was asked.
+  `SYS_EXECVE` now gives `-EPERM` to an agent and to everything that descends from one, unless it
+  is in a sandbox.
+- With `shell=yes` in `/etc/aether/config` an agent may propose `ACTION_SHELL` with the name of a
+  sandbox. After a human has approved it, `SYS_SHELL` (163) starts PRISM there, on two pipes of
+  the agent. The box: `/sandbox/<name>` as the root, user 100000, processes and network of its
+  own, 47 system calls, half a CPU, 32 MiB, 4 MiB/s and 8 MiB written in all. It ends with the agent.
+- New in a resource group: a total of written bytes (`-ENOSPC`).
+- Gate `smoke-agent-shell` (B1 to B8), `n=97` test programs. Not green yet.
+- `kernel.bin` 1,744,552 B; no warnings. QEMU (TCG) only, not verified on real hardware.
