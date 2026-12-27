@@ -111,7 +111,7 @@ This part needs DDR-1253 (the queue's lock), which is merged into its branch.
 
 **4.3 A human always decides.** `ACTION_UI_INPUT` joins the actions that wait in Sovereign mode too, like starting a program and deleting a file. A root terminal is a window like any other: with automatic approval an agent would type its way around P1.
 
-**4.4 The operator sees it.** Until now no call showed what an action contains, so every approval was blind. New operation `UI_ACTION`, for sovereign processes only: type, agent, state and content of one action. PRISM gets `action show <number>`. This serves all action types.
+**4.4 The operator sees it.** Until now no call showed what an action contains, so every approval was blind. New operation `UI_ACTION`, for sovereign processes only: number, type, agent, state and content of the first action from a given number on. So the operator can also find out what is waiting, which no call told either. PRISM gets `action list` and `action show <number>`. This serves all action types.
 
 **4.5 Where it may type.** All of these must hold at the moment of typing, under the lock of the window table:
 

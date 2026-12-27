@@ -283,10 +283,18 @@ long aether_take(uint32_t agent_pid, uint64_t action_id, uint32_t type, void *ou
 }
 
 int aether_look(struct ui_action *a) {
+    if (!g_queue)
+        return -ESRCH;
     uint64_t fl = spin_lock_irqsave(&g_queue_lock);
-    struct aether_action_entry *e = entry_of(a->id);
+    struct aether_action_entry *e = 0;
+    for (int i = 0; i < AETHER_QUEUE_LEN; i++) {
+        struct aether_action_entry *q = &g_queue[i];
+        if (q->status != AE_FREE && q->action_id >= a->id && (!e || q->action_id < e->action_id))
+            e = q;
+    }
     if (e) {
         expire_if_due(e);
+        a->id = e->action_id;
         a->type = e->action_type;
         a->agent = e->agent_pid;
         a->status = e->status;

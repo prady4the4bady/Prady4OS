@@ -325,7 +325,7 @@ void aether_owner_gone(uint32_t pid);          /* DDR-1253: an agent has ended *
  * expired | -ESRCH. look: any action, for the operator. */
 struct ui_action { uint64_t id; uint32_t type, agent, status, _pad; uint8_t data[512]; };
 long aether_take(uint32_t agent_pid, uint64_t action_id, uint32_t type, void *out, uint32_t len);
-int  aether_look(struct ui_action *a);         /* a->id in; 0 | -ESRCH */
+int  aether_look(struct ui_action *a);         /* the first from a->id on; 0 | -ESRCH */
 
 /* --- audit log (aether_audit.c) -------------------------------------------- */
 struct aether_audit_entry_pub {                /* the shape SYS_READ_AUDIT returns */

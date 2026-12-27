@@ -102,7 +102,7 @@ static void note(void) {
 
 /* ---- o ---- */
 static void audit(void) {
-    struct audit_cursor cur = { 0, 0 };
+    struct audit_cursor cur = { 1, 0 };          /* from the oldest there is; 0 is the newest 16 */
     struct audit_entry e[16];
     int typed = 0, refused = 0;
     long n;
@@ -126,13 +126,14 @@ static void operator_(void) {
     window("SOV", 320);
     while (!end) {
         struct ui_action a;
-        for (unsigned long id = last + 1; id < last + 64 && !end; id++) {
-            a.id = id;
-            if (nsi(SYS_UI, UI_ACTION, (long)&a, sizeof a) != 0 ||
-                a.type != ACTION_UI_INPUT || a.status != AE_PENDING)
+        for (;;) {
+            a.id = last + 1;
+            if (end || nsi(SYS_UI, UI_ACTION, (long)&a, sizeof a) != 0)
+                break;
+            last = a.id;
+            if (a.type != ACTION_UI_INPUT || a.status != AE_PENDING)
                 continue;
             const struct ui_text *t = (const struct ui_text *)a.data;
-            last = id;
             if (first) {
                 char text[32];
                 int i = 0;
@@ -150,7 +151,7 @@ static void operator_(void) {
             if (t->text[0] == 'R')
                 nsi(SYS_SURFACE_RAISE, t->window, 0, 0);
             end = same(t->text, "Rlast");
-            nsi(same(t->text, "no") ? SYS_REJECT_ACTION : SYS_APPROVE_ACTION, (long)id, 0, 0);
+            nsi(same(t->text, "no") ? SYS_REJECT_ACTION : SYS_APPROVE_ACTION, (long)last, 0, 0);
         }
         nap(50);
     }
@@ -168,7 +169,7 @@ static long submit(const struct ui_window *w, unsigned gen, const char *text) {
 static long finish(long id) {
     long r;
     while ((r = nsi(SYS_UI, UI_TYPE, id, 0)) == -EAGAIN)
-        nap(50);
+        nap(200);                               /* an agent has 60 calls a second */
     return r;
 }
 
@@ -226,6 +227,7 @@ static void agent(void) {
     long one = finish(submit(&mine, mine.gen, "R2345678901234567890"));
     long two = finish(submit(&mine, mine.gen, "R2345678901234567890"));
     int kept = 0;
+    nap(1100);                                  /* a new second for the 21 calls below */
     while (nsi(SYS_SURFACE_GETKEY, mine.id, 0, 0) >= 0) kept++;
     ul_init(&u);
     put(&u, "PRADYOS_TYPE_T4 first=", one);

@@ -10727,7 +10727,8 @@ QEMU (TCG) only, not verified on real hardware.
   Sovereign mode too. The kernel types what was approved, once, taken from the queue's entry.
 - Only into a window that still exists, has the focus, belongs to a program the agent may
   signal, and is not sovereign. All characters or none.
-- `SYS_UI` 3 and PRISM's `action show <id>`: the operator can read what an action contains.
+- `SYS_UI` 3 and PRISM's `action list` and `action show <id>`: the operator can see which
+  actions wait and what they contain.
 - Granted with `ui=read,input` in `/etc/aether/config`. `n=90` test programs.
-- `kernel.bin` 1,863,336 B; no warnings. Gate `smoke-agent-type`: not run yet.
+- `kernel.bin` 1,863,336 B; no warnings. Gate `smoke-agent-type`: green locally (T1 to T9).
   Mutants UT1 to UT12: not run yet. QEMU (TCG) only, not verified on real hardware.

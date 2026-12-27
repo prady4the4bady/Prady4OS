@@ -1016,18 +1016,21 @@ int main(void) {
                 while (*s >= '0' && *s <= '9') id = id * 10 + (*s++ - '0');
                 long r = nsi(SYS_POLL_RESULT, id, 0, 0);
                 printf("action poll %ld -> %ld\n", id, r);
-            } else if (argc >= 3 && !strcmp(argv[1], "show")) {     /* DDR-1254 4.4 */
+            } else if ((argc >= 3 && !strcmp(argv[1], "show")) ||
+                       (argc >= 2 && !strcmp(argv[1], "list"))) {       /* DDR-1254 4.4 */
                 static struct { unsigned long id; unsigned type, agent, status, pad;
                                 unsigned char data[512]; } a;
-                a.id = 0;
-                for (const char *s = argv[2]; *s >= '0' && *s <= '9'; s++)
-                    a.id = a.id * 10 + (unsigned long)(*s - '0');
-                long r = nsi(162 /* SYS_UI */, 3 /* UI_ACTION */, (long)&a, sizeof a);
-                if (r != 0) {
-                    printf("ACTION SHOW DENIED rc=%ld\n", r);
-                } else {
+                unsigned long want = 0;
+                if (argc >= 3)
+                    for (const char *s = argv[2]; *s >= '0' && *s <= '9'; s++)
+                        want = want * 10 + (unsigned long)(*s - '0');
+                int shown = 0;
+                a.id = want;
+                while (nsi(162 /* SYS_UI */, 3 /* UI_ACTION */, (long)&a, sizeof a) == 0) {
+                    if (argc >= 3 && a.id != want)
+                        break;
                     unsigned i = 0, n = 512;
-                    printf("action show: id %lu agent %u type %u state %u ", a.id, a.agent, a.type, a.status);
+                    printf("action %lu: agent %u type %u state %u ", a.id, a.agent, a.type, a.status);
                     if (a.type == 22) {                     /* ACTION_UI_INPUT: window, gen, text */
                         printf("window %u ", (unsigned)a.data[0]);
                         i = 8;
@@ -1040,7 +1043,12 @@ int main(void) {
                         else printf("\\x%02x", a.data[i]);
                     }
                     printf("]\n");
+                    shown++;
+                    if (argc >= 3)
+                        break;
+                    a.id++;
                 }
+                if (!shown) printf("action: none\n");
             } else if (argc >= 3 && !strcmp(argv[1], "approve")) {
                 long id = 0; const char *s = argv[2];
                 while (*s >= '0' && *s <= '9') id = id * 10 + (*s++ - '0');
@@ -1048,7 +1056,7 @@ int main(void) {
                 if (r == 0) printf("action approve: %ld ok\n", id);
                 else        printf("ACTION APPROVE DENIED rc=%ld\n", r);
             } else {
-                printf("action: usage: action submit <type> [payload] | poll <id> | show <id> | approve <id>\n");
+                printf("action: usage: action submit <type> [payload] | poll <id> | list | show <id> | approve <id>\n");
             }
         } else if (!strcmp(cmd, "jobs")) {                   /* DDR-881 */
             int any = 0;
