@@ -181,12 +181,12 @@ One approval is for one shell, not for each command. That is the point of the bo
 | network | an empty list of destinations; and the calls are refused anyway |
 | calls | only those a shell and simple programs need (files, memory, processes, signals, time, threads). No windows, sockets, actions, audit log, keys, shared memory, devices |
 | rates | half a CPU, 32 MiB of memory, 4 MiB/s of disk traffic |
-| total | 8 MiB written; each new name counts as 4 KiB. After that -ENOSPC. New in the resource group: a rate alone fills any disk in time |
+| total | 8 MiB written, for the life of the shell. A new or changed name and a changed mode count as 4 KiB, cutting a file to a length counts as that length. After that -ENOSPC. New in the resource group: a rate alone fills any disk in time |
 | profile | the agent's |
 
 **5.5 Life.** An agent has at most one shell at a time (-EBUSY). When the agent ends, however it ends, its shell is killed. So the agent's own budget (DDR-1170) bounds the shell too.
 
-**5.6 Who cannot.** An agent that is itself confined (a view, a namespace, an id range, a call filter or a resource group) gets -EPERM. The box is made from nothing, not from the caller, so it could otherwise hand such an agent more than it has.
+**5.6 Who cannot.** An agent that is itself confined (a view, a namespace, an id range, a call filter or a resource group) gets -EPERM. So does one with an undo log (DDR-1171), which could not take back what the shell did. The box is made from nothing, not from the caller, so it could otherwise hand such an agent more than it has.
 
 **5.7** Audit: `AR_SHELL` (36) with the shell's process number. Not the commands.
 
@@ -212,7 +212,7 @@ The FAT image also holds `BOX.ELF`, a program that tries things from inside. `us
 | BX3 | any descriptor will do | B1 `fd` |
 | BX4 | a second shell is allowed | B1 `two` |
 | BX5 | an agent may start programs anywhere | B3 `self`, `child` |
-| BX6 | the box has no view | B4 `out` |
+| BX6 | the box has no view | B2: the shell stands in the root of the whole volume, where it may create nothing |
 | BX7 | the box has no process namespace | B4 `procs` |
 | BX8 | no calls are refused | B5 |
 | BX9 | no memory limit | B6 `mem` |
@@ -222,6 +222,8 @@ The FAT image also holds `BOX.ELF`, a program that tries things from inside. `us
 | BX13 | nothing is recorded | B8 `started` |
 
 **Not gated:** the id range (hidden behind the view: from inside no file of another user can be named), the network list (hidden behind the refused calls), the two rates, and 5.6.
+
+**Limit of the total:** SFS writes whole new blocks for a small change and frees the old ones later. While a volume has snapshots they are not reused, so many small writes there can take more room than the total says. `SYS_FSYNC` is not among the allowed calls, so a shell cannot force each small write to the disk by itself.
 
 ## 6. Limits and stop list
 
