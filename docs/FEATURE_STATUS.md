@@ -86,7 +86,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 
 | Feature | Status | Gate(s) | Use case |
 |---|---|---|---|
-| POSIX core (read/write/open/fork/exec/wait/mmap/pipe/epoll/poll/mprotect/ftruncate/rename/unlink) | gated | `smoke-sys*`, `smoke-poll`, `smoke-mprotect`, `smoke-ftruncate`, `smoke-rename*`, `smoke-execve-argv` | User programs |
+| POSIX core (read/write/open/fork/exec/wait/mmap/pipe/epoll/poll/mprotect/ftruncate/rename/unlink) | gated | `smoke-sys*`, `smoke-poll`, `smoke-pipe-race`, `smoke-mprotect`, `smoke-ftruncate`, `smoke-rename*`, `smoke-execve-argv` | User programs |
 | File-backed `MAP_PRIVATE` mmap | gated | `smoke-sysmmap` | Map a file read-only/private |
 | io_uring (read/write, aligned ring) | partial | `smoke-sysiouring` | Batched I/O; no FSYNC/OPENAT/eventfd/chaining, index fields inert |
 | FAT32 r/w | gated | `smoke-fs`, `smoke-fs-rw`, `smoke-fat32-multicluster`, `smoke-fat32` | Boot volume, user binaries. A disk that fails and a damaged volume give an error, never wrong data (DDR-1236). Long names are read and written; names beyond ASCII can be read, opened and deleted, not created (DDR-1236 section 7) |

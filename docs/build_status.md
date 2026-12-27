@@ -10738,4 +10738,13 @@ QEMU (TCG) only, not verified on real hardware.
 - `threadtest`, `memtest`, `schedtest`, `swaptest`, `schedagt`: 129,080 B of ELF files that
   every kernel image carried. The pack holds 95 programs.
 - `kernel.bin` 1,736,360 B (was 1,863,336 B); no warnings. Gates: not run yet.
+
+## 2026-12-27 — DDR-1255: a pipe has a lock
+
+- `pipe.c` had none. A reader on another processor could take a byte before it was stored, two
+  writers could lose bytes, and the counts of open ends could get lost.
+- `write` returned 0 when another writer filled the pipe first, and `read` reported the end of the
+  input when another reader was faster. Both wait again now.
+- Gate `smoke-pipe-race` (4 processors), green locally: D, W, R, C. `n=26` test programs.
+- `kernel.bin` 1,770,064 B; no warnings. Mutants PL1 to PL5: not run yet.
   QEMU (TCG) only, not verified on real hardware.

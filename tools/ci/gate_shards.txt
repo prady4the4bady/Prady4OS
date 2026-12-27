@@ -299,3 +299,4 @@
 2	smoke-print	180	strict
 1	smoke-guest	180	strict
 1	smoke-vmm	180	strict
+5	smoke-pipe-race	60	strict

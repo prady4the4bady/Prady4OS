@@ -157,8 +157,10 @@ static long fd_write_user(struct fd_entry *e, uint64_t uptr, long count) {
                 return -EPIPE;
             }
             long w = pipe_write(e->pipe, kbuf, chunk);
-            if (w <= 0)
-                break;                            /* no progress possible */
+            if (w < 0)
+                break;
+            if (w == 0)
+                continue;                         /* DDR-1255: another writer was faster; PL4: break */
             total += w; uptr += (uint64_t)w; remaining -= w;
             if (w < (long)chunk) {
                 /* Partial: the ring filled mid-chunk. Re-copy the remainder on
@@ -462,6 +464,10 @@ static long sys_read(long fd, long ubuf, long count, long a4, long a5, long a6) 
                     yield_stall_done("pipe_read", n, g_ticks - t0, &noted);
                 }
             long r = pipe_read(e->pipe, kbuf, chunk);
+            /* DDR-1255: another reader was faster. The writers first: once there
+             * is none, nothing can arrive any more. PL5: 0 && */
+            if (r == 0 && total == 0 && (pipe_writers(e->pipe) > 0 || pipe_has_data(e->pipe)))
+                continue;
             if (r <= 0)
                 break;                            /* empty + no writers = EOF */
             if (copyout((void __user *)(uintptr_t)uptr, kbuf, (size_t)r) < 0)
