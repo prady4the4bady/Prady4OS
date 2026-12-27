@@ -10732,3 +10732,10 @@ QEMU (TCG) only, not verified on real hardware.
 - Granted with `ui=read,input` in `/etc/aether/config`. `n=90` test programs.
 - `kernel.bin` 1,863,336 B; no warnings. Gate `smoke-agent-type`: green locally (T1 to T9).
   Mutants UT1 to UT12: not run yet. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1215 Amendment 6: five more test programs move to the probe pack (batch 5)
+
+- `threadtest`, `memtest`, `schedtest`, `swaptest`, `schedagt`: 129,080 B of ELF files that
+  every kernel image carried. The pack holds 95 programs.
+- `kernel.bin` 1,736,360 B (was 1,863,336 B); no warnings. Gates: not run yet.
+  QEMU (TCG) only, not verified on real hardware.
