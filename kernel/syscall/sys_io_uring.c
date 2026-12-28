@@ -129,6 +129,7 @@ static int run_sqe(struct tcb *t, const struct io_uring_sqe *s) {
             return n;
         }
         if (e->kind == FD_CONSOLE) {
+            con_clean((char *)kbuf, len);     /* DDR-1258 5.3 */
             for (uint32_t i = 0; i < len; i++) kputc(kbuf[i]);
             return (int)len;
         }

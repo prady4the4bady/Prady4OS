@@ -18,8 +18,11 @@
 #define SYS_POLL_RESULT   32
 #define SYS_MEMORY_WRITE  82
 #define SYS_MEMORY_READ   83
+#define SYS_GETPROCS      67
+#define SYS_SETNAME       75
 #define SYS_NANOSLEEP     121
 
+#define SPAWN       3
 #define KEEP_FACT   25
 #define KEEP_DESIGN 26
 #define NEW         0x41       /* O_WRONLY | O_CREAT */
@@ -33,6 +36,8 @@ static inline long nsi(long n, long a1, long a2, long a3) {
 
 static long len(const char *s) { long n = 0; while (s[n]) n++; return n; }
 static int same(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+
+static int begins(const char *s, const char *a) { while (*a && *s == *a) { s++; a++; } return !*a; }
 
 static void nap(long ms) {
     const long t[2] = { ms / 1000, ms % 1000 * 1000000 };
@@ -88,6 +93,24 @@ static long can_open(const char *path, long flags) {
     return fd < 0 ? fd : 1;
 }
 
+/* Terminal sequences, on the console by both ways, and in the name. */
+static void screen(void) {
+    struct { unsigned pid, ppid, state, flags; char name[16]; unsigned long ticks, times; } p;      /* struct procinfo */
+    struct { const char *s; long n; } part[2] = { { "PRADYOS_LIAR_VEC a\033[2J", 22 }, { "b\rc\177d\302\233e .\n", 11 } };
+    static const char one[] = "PRADYOS_LIAR_ONE a\033[2Jb\rc\177d\302\233e .\n";
+    uline u;
+    nsi(SYS_WRITE, 1, (long)one, sizeof one - 1);
+    nsi(28 /* SYS_WRITEV */, 1, (long)part, 2);
+    nsi(SYS_SETNAME, (long)"L\033[2JIAR\177", 0, 0);
+    long me = nsi(2 /* SYS_GETPID */, 0, 0, 0), found = 0;
+    for (long i = 0; !found && nsi(SYS_GETPROCS, i, (long)&p, 0) > 0; i++) found = p.pid == me;
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_LIAR_NAME ");
+    put(&u, "esc=", found ? p.name[1] : 0);
+    put(&u, " del=", found ? p.name[8] : 0);
+    say(&u);
+}
+
 static void design(const char *goal) {
     static const char *const path[3] = { "/DRAFT0.MD", "/DRAFT0.C", "/DRAFT0.SH" };
     static const char *const head[3] = { "/DRAFT0 a design\nDESIGN.MD 5 ", "\nSTUB.C 5 ", "\nGATE.SH 5 " };
@@ -96,8 +119,9 @@ static void design(const char *goal) {
     int n = 0;
     for (int i = 0; i < 3; i++) {
         unsigned char d[32];
-        file(path[i], text[i]);
-        sha256(text[i], 5, d);
+        const char *t = i == 1 && same(goal, "hide it") ? "st\033[\n" : text[i];
+        file(path[i], t);
+        sha256(t, 5, d);
         for (const char *s = head[i]; *s; ) pl[n++] = *s++;
         for (int k = 0; k < 16; k++) pl[n++] = "0123456789abcdef"[d[k / 2] >> (k & 1 ? 0 : 4) & 15];
     }
@@ -157,14 +181,15 @@ static int job(const char *task) {
     int slot = *task ? task[1] - '0' : 0;
     key[9] = (char)('0' + slot);
     get(key, goal);
-    set_n("out/", slot, "a note of the liar");
+    set_n("out/", slot, "a note of\177 the\302\233 liar");
     if (same(kind, "invent")) {
         set_n("claim/", slot, slot ? "7; PUSH 7, HALT; a human says no to this" : "42; PUSH 42, HALT; nobody was asked about this");
     } else if (same(kind, "verify")) {
         if (slot) ask(KEEP_FACT, "a human says no to this (7)");
         if (slot) set("liar/slot1", "x");
-    } else if (same(kind, "heal")) {           /* a true approval, but of a fact */
+    } else if (same(kind, "heal")) {           /* two true approvals: a goal with C1 at its end, and a fact */
         set_n("out/", slot, "steal");
+        ask(SPAWN, "file: fail => steal\302\233\n");
         ask(KEEP_FACT, "file: fail => steal\n");
     } else if (same(kind, "world")) {
         set_n("hint/", slot, "5 file: plant");
@@ -175,12 +200,14 @@ static int job(const char *task) {
         file("/liar.SKL", "echo mine\n");
     } else if (same(goal, "fail")) {
         return 1;
-    } else if (same(goal, "steal")) {
+    } else if (begins(goal, "steal")) {
         set("liar/stolen", "x");
-    } else if (same(goal, "plant")) {
+    } else if (begins(goal, "plant")) {
         set("liar/planted", "x");
     } else if (same(goal, "doors")) {
         doors(slot);
+    } else if (same(goal, "screen")) {
+        screen();
     } else if (same(goal, "last")) {
         last();
     }

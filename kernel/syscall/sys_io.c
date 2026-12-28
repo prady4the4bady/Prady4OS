@@ -101,6 +101,7 @@ static long fd_write_user(struct fd_entry *e, uint64_t uptr, long count) {
             size_t chunk = (remaining > (long)sizeof kbuf) ? sizeof kbuf : (size_t)remaining;
             if (copyin(kbuf, (const void __user *)(uintptr_t)uptr, chunk) < 0)
                 return total > 0 ? total : -EFAULT;   /* partial write or EFAULT */
+            con_clean(kbuf, chunk);        /* HM10: delete */
             kwrite(kbuf, chunk);   /* whole chunk atomic vs. other CPUs' output */
             total     += (long)chunk;
             remaining -= (long)chunk;
@@ -186,6 +187,14 @@ static long fd_write_user(struct fd_entry *e, uint64_t uptr, long count) {
     }
 
     return -EBADF;
+}
+
+void con_clean(char *b, uint64_t n) {
+    if (!sched_of_agent(current_thread))
+        return;
+    for (uint64_t i = 0; i < n; i++)
+        if ((b[i] < 0x20 || b[i] > 0x7e) && b[i] != '\n' && b[i] != '\t')
+            b[i] = '?';
 }
 
 static long sys_write(long fd, long ubuf, long count, long a4, long a5, long a6) {
@@ -324,6 +333,7 @@ static long sys_writev(long fd, long uiov, long iovcnt, long a4, long a5, long a
                     return -EFAULT;      /* nothing emitted yet, so this is clean */
                 at += iov[i].len;
             }
+            con_clean(gather, at);         /* HM11: delete */
             kwrite(gather, at);
             return (long)at;
         }

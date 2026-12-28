@@ -203,7 +203,9 @@ static long sys_putc(long a1, long a2, long a3, long a4, long a5, long a6) {
     /* Mutating op: require a capability bound to the console with display rights. */
     if (!cap_authorize(current_thread->caps, cap, RES_DEVICE, CONSOLE_RES_ID, CAP_DISPLAY))
         return -1;
-    kputc((char)a2);
+    char c = (char)a2;
+    con_clean(&c, 1);                 /* DDR-1258 5.3 */
+    kputc(c);
     return 0;
 }
 

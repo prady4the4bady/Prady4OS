@@ -191,8 +191,8 @@ static int agent_text(const char *head, int slot, char v[VALUE_MAX + 2]) {
     key[i + 1] = 0;
     if (nsi(83 /* SYS_MEMORY_READ */, (long)key, (long)v, (long)&n) != 0 || n > VALUE_MAX) n = 0;
     v[n] = 0;
-    for (unsigned c = 0; c < n && v[c]; c++)
-        if ((unsigned char)v[c] < 0x20) v[c] = ' ';
+    clean(v);                                  /* HM7: delete */
+    for (char *c = v; (c = strchr(c, '\n')) != 0; ) *c = ' ';
     return (int)strlen(v);
 }
 
@@ -223,7 +223,7 @@ static int given(long pid, unsigned type) {
     g_given.agent = (unsigned)pid;
     if (nsi(162 /* SYS_UI */, 4 /* UI_GIVEN */, (long)&g_given, sizeof g_given) != 0) return 0;
     g_given.data[511] = 0;
-    return 1;
+    return !clean(g_given.data);               /* what the human saw is what is used. HM8: 1 | */
 }
 
 #define AGENTVOL 0x1000000     /* O_AGENTVOL: the agents' volume, not ours */
@@ -266,7 +266,7 @@ static void drafts_drop(int slot) {
  * where it is, all three are. */
 static int design_take(const struct job *j) {
     static const char *const name[3] = { "DESIGN.MD ", "STUB.C ", "GATE.SH " };
-    static char b[3][4097];
+    static char b[3][4098];
     char p[32], h[17];
     long len[3];
     if (!given(j->pid, 26 /* ACTION_KEEP_DESIGN */)) return 0;
@@ -280,10 +280,12 @@ static int design_take(const struct job *j) {
         if (fd < 0) return 0;
         while (n < 4097 && (got = nsi(SYS_READ, fd, (long)&b[i][n], 4097 - n)) > 0) n += got;
         nsi(SYS_CLOSE, fd, 0, 0);
+        b[i][n] = 0;
         sha256(b[i], (unsigned long)n, d);
         for (int k = 0; k < 16; k++) h[k] = "0123456789abcdef"[d[k / 2] >> (k & 1 ? 0 : 4) & 15];
         h[16] = 0;
         if (n != want || *s != ' ' || strncmp(s + 1, h, 16)) return 0;      /* LI5: 0 && */
+        if ((long)strlen(b[i]) != n || clean(b[i])) return 0;                    /* HM9: 0 && */
         len[i] = n;
         s = strchr(s, '\n');
     }

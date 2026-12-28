@@ -839,7 +839,9 @@ int main(void) {
             for (long i = 0; ; i++) {
                 long len = nsi(SYS_GETDENTS, (long)dir, i, (long)nm);
                 if (len <= 0) break;
-                printf("%s\n", nm);
+                for (const char *c = nm; *c; c++)          /* DDR-1258 5.3 */
+                    printf(*c >= ' ' && *c <= '~' ? "%c" : "\\x%02x", (unsigned char)*c);
+                printf("\n");
                 any = 1;
             }
             if (!any) fprintf(stderr, "ls: %s: empty or not a directory\n", dir);

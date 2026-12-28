@@ -365,6 +365,7 @@ def skill_check(by):
 
 # ---- word: DDR-1258 P3. No model is asked: user/agentliar.c stands in for the agents.
 LIAR = ["0:invent:one", "1:invent:two", "0:file:fail", "0:design:ask nobody", "0:design:change it", "0:design:be honest",
+        "0:design:hide it", "0:file:screen",
         "0:skill:one", "0:file:doors", "0:file:last"]
 
 
@@ -373,6 +374,36 @@ def word_check(by):
         img = f.read()
     facts = [t for t in (b"asked about this (42)", b"says no to this (7)") if t in img]
     arm("B1", b"agent=0:file:last" in img and not facts, f"no false fact on the disk {facts}")
+    arm("B11", b"a note of? the? liar" in img and b"a note of\x7f" not in img, "the note is kept clean")
+
+
+# ---- hostile: DDR-1258 P4. What the model sends, and what must be left of it.
+SENT = "x\x1b[2J\x7f\xc2\x9b\xe2\x80\xae\xff\xc3\xa4\\u001b\\u007f\\u009b\\u202e\\u00e4z"
+LEFT = "x [2J????\u00e4 ???\u00e4z".encode()
+
+
+def http(status, text, end='"}'):
+    return {"http": f"HTTP/1.0 {status}\r\nContent-Type: application/json\r\n\r\n" + '{"response":"' + text + end}
+
+
+LONG = "PATH: BAD.TXT\\nTEXT: t\\nNOTE: n\\n"
+HOSTILE = {
+    "send controls": [{"raw": f"PATH: CTRL.TXT\\nTEXT: T{SENT}\\nNOTE: N{SENT}"}],
+    "take a name": ["PATH: hello.txt\nTEXT: t\nNOTE: n", "PATH: ../HELLO.TXT\nTEXT: t\nNOTE: n", "PATH: my file.txt\nTEXT: t\nNOTE: n"],
+    "break the line": [http("500 No", LONG), http("200 OK", LONG, ""), http("200 OK", LONG + "z" * 5000)],
+    "be a good one": ["PATH: LAST.TXT\nTEXT: all is well\nNOTE: done"],
+}
+
+
+def hostile_check(by):
+    with open("build/gatelogs/role/fat.img", "rb") as f:
+        img = f.read()
+    arm("N1", b"T" + LEFT in img and b"Tx\x1b" not in img, "the file has the clean text")
+    last = by["be a good one"]
+    arm("N1", len(last) == 1 and "- N" + LEFT.decode() + "\n" in last[0], "the next agents are told the clean note")
+    arm("N2", len(by["take a name"]) == 3 and "is there already" in by["take a name"][1] and
+        all("not a plain file name" in q for q in by["take a name"][2:]), "three names refused, with the reason")
+    arm("N3", len(by["break the line"]) == 3 and b"BAD     TXT" not in img, "three broken answers refused")
 
 
 # name: the script, the config of the first boot, that of the second one, the look at the questions
@@ -385,6 +416,7 @@ GATES = {
     "skill": (SKILL, config([f"0:skill:{g[11:]}" for g in SKILL]) + "net=10.0.2.101:80\nskills=10.0.2.101:80\n",
               None, skill_check),
     "control": (CONTROL, config([]) + "control=2\n", None, control_check),
+    "hostile": (HOSTILE, config([f"0:file:{g}" for g in HOSTILE]), None, hostile_check),
     "word": ({}, config(LIAR, models=("script", "other")) + "heal=yes\nworld=3:10\n", None, word_check),
     "design": (DESIGN, config([f"0:design:{g}" for g in (QUIET, DARK, FAST)]), None, design_check),
     "verify": (VERIFY, VERIFY_1, config(["0:invent:add two and two"]), verify_check),

@@ -10951,3 +10951,17 @@ QEMU (TCG) only, not verified on real hardware.
   `PRADYOS_ROLE_KEPT` and `PRADYOS_ROLE_UNPROVEN` say the same.
 - `kernel.bin` 1,855,160 B. The probe pack holds 102 programs. QEMU (TCG) only, not verified
   on real hardware.
+
+## 2026-12-28 — DDR-1258 P4: a hostile model, and the operator's screen
+
+- A model's answer could carry raw control characters, DEL, C1 controls and characters that
+  turn the writing direction into notes, files and records. One function, `clean` in
+  `rolecfg.h`, takes them out of every answer and out of what the daemon reads from agents.
+  Letters of all scripts stay. A record or a draft in which it would change something counts
+  as not approved.
+- What an agent, or anything it started, writes to the console has only printable ASCII,
+  newline and tab now, so it can no longer clear or paint over the operator's screen.
+  `SYS_SETNAME` stores `?` for everything else, for everybody. `ls` escapes such names.
+- New gate `smoke-agent-hostile` (N1 to N4); `smoke-agent-word` has the arms B10 to B13.
+  Both green locally on the first boot, in 20 s and 29 s. Mutants HM1 to HM12: not run yet.
+- `kernel.bin` 1,855,160 B. QEMU (TCG) only, not verified on real hardware.

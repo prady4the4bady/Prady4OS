@@ -12,6 +12,9 @@ void kputs(const char *s);                /* NUL-terminated string to COM1 */
 /* DDR-1179 A3 (K1): to the serial console ONLY, never the SYS_DMESG log ring,
  * so local processes cannot read it. For the KASLR slot line. */
 void kputs_serial_only(const char *s);
+/* DDR-1258 5.3: what an agent, or anything it started, writes for the operator to see: printable
+ * ASCII, newline and tab. No terminal sequence, nothing that overwrites a line. */
+void con_clean(char *b, uint64_t n);
 void kwrite(const char *buf, uint64_t n); /* n bytes to COM1 as one locked unit */
 void kputhex(uint64_t v);                 /* "0x" + 16 hex digits to COM1 */
 void kputdec(uint64_t v);                 /* unsigned decimal to COM1 */

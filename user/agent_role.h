@@ -96,7 +96,7 @@ static int hex4(const char *s) {
 static int find_answer(const char *r, int n, char *out, int max) {
     static const char key[] = "\"response\":";
     if (n < 12) return -2;
-    if (strncmp(r, "HTTP/1.", 7) || strncmp(r + 8, " 200", 4)) return -1;
+    if (strncmp(r, "HTTP/1.", 7) || strncmp(r + 8, " 200", 4)) return -1;      /* HM5: 0 && */
     const char *end = r + n, *p = r + 12;
     while (p + 4 <= end && strncmp(p, "\r\n\r\n", 4)) p++;
     while (p + sizeof key - 1 <= end && strncmp(p, key, sizeof key - 1)) p++;
@@ -108,7 +108,7 @@ static int find_answer(const char *r, int n, char *out, int max) {
     struct text t = { out, 0, max, 0 };
     out[0] = 0;
     for (; p < end && *p != '"'; p++) {
-        if (*p != '\\') { t_c(&t, *p); continue; }
+        if (*p != '\\') { t_c(&t, *p ? *p : ' '); continue; }
         if (++p == end) return -2;
         if (*p != 'u') { t_c(&t, *p == 'n' ? '\n' : *p == 't' || *p == 'r' ? ' ' : *p); continue; }
         if (end - p < 5) return -2;
@@ -123,7 +123,10 @@ static int find_answer(const char *r, int n, char *out, int max) {
             t_c(&t, (char)(0x80 | (v & 63)));
         }
     }
-    return p == end ? -2 : t.over ? -1 : t.n;
+    if (p == end) return -2;
+    if (t.over) return -1;                     /* HM6: 0 && */
+    clean(out);                                /* HM1: delete */
+    return (int)strlen(out);
 }
 
 static int send_all(int fd, const char *s, int n, unsigned long long end) {
@@ -259,7 +262,7 @@ static const char *file_check(const char *a) {
     if (!plain_name(g_path + 1))                        /* RL4: 0 && */
         return "PATH is not a plain file name";
     long fd = nsi(SYS_OPEN, (long)g_path, O_RDONLY, 0);
-    if (fd >= 0) {
+    if (fd >= 0) {                                      /* HM4: 0 && */
         nsi(SYS_CLOSE, fd, 0, 0);
         return "a file with that name is there already";
     }

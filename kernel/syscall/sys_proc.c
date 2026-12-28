@@ -265,7 +265,7 @@ static long sys_setname(long uname, long a2, long a3, long a4, long a5, long a6)
         return -EFAULT;
     int i = 0;
     for (; i < 15 && nm[i]; i++)
-        t->name_buf[i] = nm[i];
+        t->name_buf[i] = nm[i] >= 0x20 && nm[i] < 0x7f ? nm[i] : '?';      /* DDR-1258 5.3; HM12: nm[i] */
     t->name_buf[i] = 0;
     t->name = t->name_buf;
     return 0;
