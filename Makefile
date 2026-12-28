@@ -4161,7 +4161,23 @@ RV64_DIR    := kernel/arch/riscv64
 ARM64_ELF   := build/kernel-aarch64.elf
 RV64_ELF    := build/kernel-riscv64.elf
 
-kernel-aarch64: $(ARM64_ELF)
+# DDR-1260 P2: the kernel sources that the three architectures share. Each must compile for
+# all of them with -Werror; the processor's own instructions are in kernel/arch/<arch>/arch_ops.h.
+PORTABLE_N  := 114
+PORT_INC     = $(patsubst -Ikernel/arch/x86_64,-Ikernel/arch/$(1),$(filter-out -Ibuild/gen,$(KINCLUDES)))
+PORT_FLAGS_aarch64 := -mgeneral-regs-only
+PORT_FLAGS_riscv64 := -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany
+.PHONY: ci-portable-check ci-portable-aarch64 ci-portable-riscv64
+ci-portable-check: ci-portable-aarch64 ci-portable-riscv64
+ci-portable-aarch64 ci-portable-riscv64: ci-portable-%:
+	@n=$$(grep -c . tools/ci/portable_sources.txt); \
+	  test $$n -ge $(PORTABLE_N) || { echo "ci-portable-check: FAIL - $$n shared sources, at least $(PORTABLE_N) are wanted"; exit 1; }; \
+	  xargs -P 4 -n 1 $(CC) --target=$*-none-elf $(PORT_FLAGS_$*) -ffreestanding -fno-pic -fno-omit-frame-pointer -Wall -Wextra -Werror \
+	    $(call PORT_INC,$*) -c -o /dev/null < tools/ci/portable_sources.txt \
+	    || { echo "ci-portable-check: FAIL - a shared source does not compile for $*"; exit 1; }; \
+	  echo "ci-portable-check: $$n shared kernel sources compile for $*"
+
+kernel-aarch64: ci-portable-aarch64 $(ARM64_ELF)
 $(ARM64_ELF): $(ARM64_DIR)/boot.S $(ARM64_DIR)/start.c $(ARM64_DIR)/kernel.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_ARM64) -c $(ARM64_DIR)/boot.S  -o build/aarch64_boot.o
@@ -4170,7 +4186,7 @@ $(ARM64_ELF): $(ARM64_DIR)/boot.S $(ARM64_DIR)/start.c $(ARM64_DIR)/kernel.ld
 	      build/aarch64_boot.o build/aarch64_start.o
 	@echo "kernel-aarch64: $@"
 
-kernel-riscv64: $(RV64_ELF)
+kernel-riscv64: ci-portable-riscv64 $(RV64_ELF)
 $(RV64_ELF): $(RV64_DIR)/boot.S $(RV64_DIR)/start.c $(RV64_DIR)/kernel.ld
 	@mkdir -p build
 	$(CC) $(CFLAGS_RV64) -c $(RV64_DIR)/boot.S  -o build/riscv64_boot.o

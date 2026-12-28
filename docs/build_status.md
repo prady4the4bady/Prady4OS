@@ -10977,3 +10977,14 @@ QEMU (TCG) only, not verified on real hardware.
   Mutants CF11 to CF14: not run yet.
 - `kernel.bin` 1,855,160 B, `smoke-probepack` counts 103 programs. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-28 — DDR-1260 P2: the kernel sources are shared by three architectures
+
+- 112 places in the shared sources had x86-64 instructions in them. They use macros from
+  `kernel/arch/<arch>/arch_ops.h` now, with versions for aarch64 and riscv64.
+- **`kernel.bin` is byte for byte the same as before**, in the default and the `LOCKDEP=1`
+  build (SHA-256 `253e909e…` and `c2ae6040…`).
+- 114 kernel sources compile for all three architectures with `-Werror`;
+  `kernel-aarch64` and `kernel-riscv64` check it. They compile; on ARM and RISC-V nothing
+  runs them yet (P3).
+- Mutants PP1 and PP2: red for both architectures, by hand.

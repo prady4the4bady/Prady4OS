@@ -10,6 +10,7 @@
  *   take_events  the interrupt, or the clock tick: always on the boot CPU
  *   xhci_back    after a suspend: every device again, in its old entry (DDR-1243 P3)
  */
+#include "arch_ops.h"
 #include "xhci.h"
 #include "power.h"
 #include "usb_desc.h"
@@ -1262,7 +1263,7 @@ static int wait_reg(volatile uint8_t *b, uint32_t off, uint32_t mask, uint32_t w
     for (uint64_t i = 0; i < 50000000ull; i++) {
         if ((rd32(b, off) & mask) == want)
             return 0;
-        __asm__ volatile("pause");
+        arch_relax();
     }
     return -1;
 }

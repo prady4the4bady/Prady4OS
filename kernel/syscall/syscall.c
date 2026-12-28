@@ -1,4 +1,5 @@
 /* kernel/syscall/syscall.c — NSI dispatch table, handlers, and MSR setup. */
+#include "arch_ops.h"
 #include "syscall.h"
 #include "console.h"
 #include "lapic.h"    /* DDR-1010: lapic_id() -- GS-independent CPU identity */
@@ -98,7 +99,7 @@ void syscall_register(unsigned num, syscall_fn fn) {
               "kernel/syscall/syscall.c. NSI numbers are append-only, so this "
               "is a table-size bug, never a reason to reuse a number.\r\n");
         for (;;)
-            __asm__ volatile("cli; hlt");
+            arch_stop();
     }
     table[num] = fn;
 }

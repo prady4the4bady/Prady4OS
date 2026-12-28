@@ -2,6 +2,7 @@
  * controller with one output stream, 48 kHz, two channels, 16 bit.
  * hda_init runs in the PCI scan of the boot thread: it polls, with bounds, and
  * does not sleep. Nothing here raises an interrupt; the tick looks after the ring. */
+#include "arch_ops.h"
 #include <stdint.h>
 #include <string.h>
 #include "hda.h"
@@ -79,7 +80,7 @@ static int wait32(uint32_t reg, uint32_t mask, uint32_t want) {
     for (unsigned i = 0; i < SPINS; i++) {
         if ((rd32(reg) & mask) == want)
             return 0;
-        __asm__ volatile("pause");
+        arch_relax();
     }
     return -1;
 }
@@ -93,7 +94,7 @@ static int verb(void *ctx, uint8_t nid, uint32_t v, uint32_t *r) {
     wr16(CORBWP, (uint16_t)H.wp);
     for (unsigned i = 0; i < SPINS; i++) {
         if ((rd16(RIRBWP) & 0xFF) % H.nrirb == H.rp) {
-            __asm__ volatile("pause");
+            arch_relax();
             continue;
         }
         H.rp = (H.rp + 1) % H.nrirb;
@@ -123,7 +124,7 @@ static int rings_start(uint64_t page) {
     wr16(CORBWP, 0);
     wr16(CORBRP, 0x8000);                           /* reset, then let go */
     for (unsigned i = 0; i < SPINS && !(rd16(CORBRP) & 0x8000); i++)
-        __asm__ volatile("pause");
+        arch_relax();
     wr16(CORBRP, 0);
     wr16(RIRBWP, 0x8000);
     wr16(RINTCNT, 1);
@@ -179,7 +180,7 @@ static int card_on(void) {
     uint16_t have = 0;
     for (unsigned i = 0; i < SPINS && !have; i++) {
         have = rd16(STATESTS) & 0x7FFF;
-        __asm__ volatile("pause");
+        arch_relax();
     }
     for (unsigned i = 0; i < 5000; i++)             /* the slower ones: 521 us */
         have |= rd16(STATESTS) & 0x7FFF;

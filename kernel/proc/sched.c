@@ -1,4 +1,5 @@
 /* kernel/sched.c — preemptive round-robin kernel scheduler (Phase 2c/2e). */
+#include "arch_ops.h"
 #include "sched.h"
 #include "../aether/tune.h"
 #include "cred.h"            /* DDR-1222 P1a */
@@ -322,7 +323,7 @@ static inline uint64_t cpu_now(struct percpu *pc) {
     for (;;) {
         uint32_t g = __atomic_load_n(&pc->nohz_gen, __ATOMIC_ACQUIRE);
         if (g & 1u) {
-            __asm__ volatile("pause");
+            arch_relax();
             continue;
         }
         uint64_t v;
@@ -335,7 +336,7 @@ static inline uint64_t cpu_now(struct percpu *pc) {
             v = base + (k ? k : 1);
         }
         /* The TSC read and the loads above complete before the check. */
-        __asm__ volatile("lfence" ::: "memory");
+        arch_no_speculation();
         if (__atomic_load_n(&pc->nohz_gen, __ATOMIC_RELAXED) == g)
             return v;
     }
@@ -600,7 +601,7 @@ static inline uint32_t rcu_t_cpu(void) {
 }
 static inline uint64_t rcu_t_tsc(void) {
     uint32_t lo, hi;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi) :: "memory");
+    arch_cycles(lo, hi);
     return ((uint64_t)hi << 32) | lo;
 }
 static inline void rcu_t_max(uint64_t *p, uint64_t v) {
@@ -637,7 +638,7 @@ static void rq_push(int cpu, struct tcb *t) {
      * counts a miss, then takes it as usual. Every other push is unchanged. */
     uint64_t fl;
     if (g_rcu_in_act[rcu_t_cpu()]) {
-        __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+        arch_irq_save(fl);
         if (!spin_trylock(&q->lock)) {
             __atomic_add_fetch(&g_rcu_sw.rq_contended, 1, __ATOMIC_RELAXED);
             spin_lock(&q->lock);
@@ -722,7 +723,7 @@ static uint64_t g_trace_first_div_tick; /* first disagreement, 0 = none yet */
 
 static inline uint64_t sched_rdtsc(void) {
     uint32_t lo, hi;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    arch_cycles(lo, hi);
     return ((uint64_t)hi << 32) | lo;
 }
 
@@ -1157,7 +1158,7 @@ static inline void finish_task_switch(void) {
  * Bounded: the holder is executing a few instructions, never blocked on us. */
 static inline void switch_wait_offcpu(struct tcb *t) {
     while (__atomic_load_n(&t->on_cpu, __ATOMIC_ACQUIRE) >= 0)
-        __asm__ volatile("pause");
+        arch_relax();
 }
 
 /* DDR-887: per-CPU "this CPU is inside the switch" flag. A file-local array
@@ -1236,7 +1237,7 @@ static inline int switch_wait_offcpu_sched(struct tcb *t, int cpu) {
             return 0;
         }
         __atomic_add_fetch(&g_spin_ct[cpu], 1, __ATOMIC_RELAXED);
-        __asm__ volatile("sti; pause; cli" ::: "memory");
+        arch_irq_window_short();
     }
     __atomic_store_n(&g_in_switch[cpu], 0, __ATOMIC_RELEASE);
     return 1;
@@ -1294,9 +1295,9 @@ static int rq_has_ready(void) {
         if (!g_rq[c].head || (iso && c != self))
             continue;                  /* DDR-1188 A7 T6: an isolated CPU takes nothing */
         uint64_t fl;
-        __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+        arch_irq_save(fl);
         if (!spin_trylock(&g_rq[c].lock)) {
-            __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+            arch_irq_restore(fl);
             return 1;
         }
         int away = rq_head_pinned_away(&g_rq[c], self);
@@ -1410,11 +1411,11 @@ static inline void irq_restore(uint64_t f) {
  * g_sched_lock now covers ring TOPOLOGY only (D5). */
 static inline uint64_t local_irq_save(void) {
     uint64_t f;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    arch_irq_save(f);
     return f;
 }
 static inline void local_irq_restore(uint64_t f) {
-    __asm__ volatile("push %0; popfq" :: "r"(f) : "memory", "cc");
+    arch_irq_restore(f);
 }
 
 static void schedule(void);        /* fwd decl: thread_trampoline schedules on exit */
@@ -1433,7 +1434,7 @@ static void thread_trampoline(void) {
      * keeps them off until its first iretq (I28, I29). */
     finish_task_switch();
     if (!current_thread->is_user)
-        __asm__ volatile("sti" ::: "memory");
+        arch_irq_on();
     current_thread->entry(current_thread->arg);
     /* cap-2b D3: cooperative exit. A returning kernel thread marks itself DONE
      * and schedules away — DONE is unpickable so it never runs again. The old
@@ -1451,7 +1452,7 @@ static void thread_trampoline(void) {
     __atomic_store_n(&current_thread->state, THREAD_DONE, __ATOMIC_RELEASE);
     schedule();
     for (;;)                        /* unreachable */
-        __asm__ volatile("hlt");
+        arch_wait();
 }
 
 /* Shared idle-thread init (cap-2b: one per CPU). The FPU template is captured
@@ -1538,7 +1539,7 @@ void sched_init(void) {
             kputs(" exceeds FPU_STATE_MAX ");
             kputdec(FPU_STATE_MAX);
             kputs("\r\n");
-            for (;;) __asm__ volatile("cli; hlt");
+            for (;;) arch_stop();
         }
         g_xsave_on = 1;
         kputs("[fpu] XSAVE on, area ");
@@ -1563,7 +1564,7 @@ void sched_init(void) {
     init_idle(idle, 0, (uint64_t)(uintptr_t)kernel_stack);
     g_idle[0] = idle;
     idle->next = idle;                 /* ring of one */
-    current_thread = idle;
+    ARCH_SET_CURRENT(struct tcb, idle);
     __atomic_store_n(&g_sched_ready, 1, __ATOMIC_RELEASE);   /* APs may now join */
 }
 
@@ -1578,7 +1579,7 @@ void sched_init(void) {
  * which hrt_irq suppresses while stopped, so no reader runs with nohz set; a
  * future reader in an interrupt path must end the stop first. */
 static int sched_nohz_enter(struct percpu *pc) {
-    __asm__ volatile("cli" ::: "memory");
+    arch_irq_off();
     if (!pc || pc->is_bsp || !__atomic_load_n(&g_nohz, __ATOMIC_ACQUIRE))
         return 0;
     unsigned c = pc->cpu_idx < PERCPU_MAX ? pc->cpu_idx : 0;
@@ -1768,7 +1769,7 @@ void sched_ap_enter(void) {
             fn();
             __atomic_store_n(&pc->job, (void (*)(void))0, __ATOMIC_RELEASE);
         }
-        __asm__ volatile("sti; hlt");
+        arch_sleep();
     }
     /* What sched_init did on the first CPU (DDR-1250 D1). Not in smp_ap_entry:
      * this CPU came up before sched_init had looked. */
@@ -1777,7 +1778,7 @@ void sched_ap_enter(void) {
 
     struct tcb *idle = (struct tcb *)kmalloc(sizeof(struct tcb));  /* heap, not BSS */
     if (!idle)
-        for (;;) __asm__ volatile("cli; hlt");   /* no idle -> this CPU cannot schedule */
+        for (;;) arch_stop();   /* no idle -> this CPU cannot schedule */
     /* DDR-1106: this AP is running on the pmm_alloc_pages(2) block the BSP
      * handed it through the trampoline mailbox; smp_start_aps recorded the base
      * before the SIPI because the allocation is out of scope here. */
@@ -1790,7 +1791,7 @@ void sched_ap_enter(void) {
     uint64_t fl = irq_save();
     idle->next = g_idle[0]->next;
     g_idle[0]->next = idle;
-    current_thread = idle;             /* this_cpu()->current */
+    ARCH_SET_CURRENT(struct tcb, idle);             /* this_cpu()->current */
     irq_restore(fl);
 
     for (;;) {
@@ -1809,7 +1810,7 @@ void sched_ap_enter(void) {
          * a wake IPI sent after the re-check stays pending until the sti;hlt
          * below; consumed earlier, it would leave a stopped tick to sleep up
          * to the 1 s bound with work queued. */
-        __asm__ volatile("cli" ::: "memory");
+        arch_irq_off();
         __atomic_store_n(&pc->idle, 1, __ATOMIC_SEQ_CST);
         /* CodeRabbit on #150 (d83db5b): a job posted after the mailbox read
          * above, whose IPI was taken before the cli, is work too; without this
@@ -1817,18 +1818,18 @@ void sched_ap_enter(void) {
         if (rq_has_ready() || __atomic_load_n(&pc->job, __ATOMIC_ACQUIRE)) {
             __atomic_store_n(&pc->idle, 0, __ATOMIC_SEQ_CST);
             if (cpu < PERCPU_MAX) g_nz_ready[cpu]++;
-            __asm__ volatile("sti" ::: "memory");
+            arch_irq_on();
             continue;                  /* work appeared — steal it next schedule() */
         }
         /* DDR-1188 A7 T2-T5: maybe stop the tick. Returns with IF clear
          * either way, so a wake IPI sent after the re-check above stays
          * pending until the sti;hlt below and still breaks it. */
         int nz = sched_nohz_enter(pc);
-        __asm__ volatile("sti; hlt");  /* sleep until wake IPI / timer */
+        arch_sleep();  /* sleep until wake IPI / timer */
         if (nz) {
-            __asm__ volatile("cli" ::: "memory");
+            arch_irq_off();
             sched_nohz_exit(pc);
-            __asm__ volatile("sti" ::: "memory");
+            arch_irq_on();
         }
         __atomic_store_n(&pc->idle, 0, __ATOMIC_SEQ_CST);
     }
@@ -2197,7 +2198,7 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
      * guard stays for the BLOCKED-create (cap-2a D3), which keeps the child
      * unpickable until fully built. */
     uint64_t fl;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    arch_irq_save(fl);
 
     struct tcb *t = sched_create_state(user_launch, 0, parent->name, THREAD_BLOCKED);
     if (t) {
@@ -2290,7 +2291,7 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
     if (t)
         sched_unblock(t);      /* fully built: now runnable on any CPU (cap-2a D3) */
 
-    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    arch_irq_restore(fl);
     return t;
 }
 
@@ -2415,7 +2416,7 @@ static void za_hold(int cpu) {
         if (!pc || __atomic_load_n(&pc->ticks, __ATOMIC_RELAXED) - t0 >= ZA_HOLD_TICKS ||
             g_ticks - g0 >= ZA_HOLD_TICKS || ++spins >= ZA_HOLD_SPINS)
             break;
-        __asm__ volatile("sti; nop; pause; cli" ::: "memory");
+        arch_irq_window_relax();
     }
     __atomic_store_n(&g_za_ok, ok, __ATOMIC_RELEASE);
     /* Retired HERE, before this tcb can be freed (sched_free_tcb waits for the
@@ -2850,7 +2851,7 @@ static void rcu_t_rf_hold(struct tcb *self, int cpu) {
             break;
         if (now - t0 >= RCU_T_HOLD_TICKS || ++spins >= RCU_T_HOLD_SPINS)
             break;
-        __asm__ volatile("sti; nop; pause; cli" ::: "memory");
+        arch_irq_window_relax();
     }
     if (seen)
         __atomic_add_fetch(&g_rcu_sw.rf_zhits, now - tu, __ATOMIC_RELAXED);
@@ -2969,7 +2970,7 @@ static void schedule_locked(uint64_t fl) {
             if (dd_entered_ready && !was_on) {
                 __atomic_add_fetch(&g_dd_forced, 1, __ATOMIC_RELAXED);
                 for (int dd_i = 0; dd_i < OPEN2_FORCE_DD; dd_i++)
-                    __asm__ volatile("pause");
+                    arch_relax();
             }
         }
     }
@@ -3028,7 +3029,7 @@ static void schedule_locked(uint64_t fl) {
     if (next->is_user && pc && !pc->is_bsp)
         g_user_on_ap = 1;          /* cap-4 proof: a ring-3 thread claimed by an AP
                                     * (flag only — no console I/O under the lock) */
-    current_thread = next;
+    ARCH_SET_CURRENT(struct tcb, next);
     rg_cpu_start(next, pc);    /* DDR-1225 §12.3 */
     if (next->is_user) {       /* point the CPU at this thread's ring-0 stack */
         uint64_t ktop = next->kstack_base + STACK_SIZE;
@@ -3046,7 +3047,7 @@ static void schedule_locked(uint64_t fl) {
     uint64_t prev_cr3 = prev->cr3 ? prev->cr3 : kmaster;
     uint64_t next_cr3 = next->cr3 ? next->cr3 : kmaster;
     if (next_cr3 != prev_cr3)
-        __asm__ volatile("mov %0, %%cr3" :: "r"(next_cr3) : "memory");
+        arch_space_set(next_cr3);
     /* 5d (ADR-023 §D8) + DDR-740: per-thread FPU save/restore, but only ACROSS
      * user threads. The kernel is -mgeneral-regs-only (no SSE even in string
      * ops), so kernel threads never touch the x87/SSE register file — saving or
@@ -3189,7 +3190,7 @@ static void schedule_locked(uint64_t fl) {
              * composite built from several kputs can be spliced by another CPU).
              * Continuing is not an option -- continuing IS the undiagnosable
              * jump this exists to prevent. */
-            __asm__ volatile("cli");
+            arch_irq_off();
             kline k; kline_init(&k);
             kline_s(&k, "[schedcheck] next->rsp invalid tid=");
             kline_d(&k, next->tid);
@@ -3317,7 +3318,7 @@ static void schedule_locked(uint64_t fl) {
             kline_s(&k, " halting.\r\n");
             kline_emit(&k);
             for (;;)
-                __asm__ volatile("hlt");
+                arch_wait();
         }
     }
     /* DDR-1118: count the switch-AWAY here, at the only site that reaches
@@ -3406,7 +3407,7 @@ static int rcu_t_rf_check(struct tcb *t) {
     uint32_t tid0 = __atomic_load_n(&t->tid, __ATOMIC_RELAXED);
     uint64_t end = rcu_t_tsc() + g_rcu_rf_pause_tsc;
     while (rcu_t_tsc() < end)
-        __asm__ volatile("pause" ::: "memory");
+        arch_relax();
     uint32_t tid1 = __atomic_load_n(&t->tid, __ATOMIC_RELAXED);
     uint32_t st = __atomic_load_n(&t->state, __ATOMIC_RELAXED);
     if (tid1 == tid0 && st != 0xDDDDDDDDu)
@@ -3553,7 +3554,7 @@ static void sched_timed_sweep(void) {
          * evidence the precondition occurred (DDR-1097 sec.4). */
         uint32_t _tid0 = _t->tid;
         for (volatile unsigned _d = 0; _d < OPEN2_HUNT; _d++)
-            __asm__ __volatile__("pause");
+            arch_relax();
         uint32_t _tid1 = _t->tid;
         if (OPEN2_RECYCLE_HIT(_tid0, _tid1)) {
             unsigned _tot = __atomic_add_fetch(&_hrecyc, 1u, __ATOMIC_RELAXED);
@@ -3911,15 +3912,15 @@ void yield(void) {
      * (see its header comment, which explicitly contemplates a voluntary
      * schedule() with interrupts enabled). */
     uint64_t yf;
-    __asm__ volatile("pushfq; pop %0" : "=r"(yf) :: "memory");
-    if (yf & 0x200u) {                 /* already interruptible: kernel threads */
+    arch_irq_read(yf);
+    if (ARCH_IRQ_WAS_ON(yf)) {                 /* already interruptible: kernel threads */
         schedule_yield();              /* DDR-1188 A6 P1: a yield, for PSI */
         return;
     }
     __atomic_add_fetch(&g_yield_masked, 1, __ATOMIC_RELAXED);
-    __asm__ volatile("sti" ::: "memory");
+    arch_irq_on();
     schedule_yield();
-    __asm__ volatile("cli" ::: "memory");   /* restore the caller's IF=0 exactly */
+    arch_irq_off();   /* restore the caller's IF=0 exactly */
 }
 
 /* Block the current thread until something calls sched_unblock on it. Callers
@@ -3952,7 +3953,7 @@ void sched_block_on(spinlock_t *lk) {
      * CPU can make us READY (and another CPU pop that token) BEFORE our own
      * schedule() runs -- the precondition of the duplicate push. */
     for (int dd_i = 0; dd_i < 8 * OPEN2_FORCE_DD; dd_i++)
-        __asm__ volatile("pause");
+        arch_relax();
 #endif
     schedule();
     spin_lock(lk);
@@ -4001,7 +4002,7 @@ int sched_block_timeout(spinlock_t *lk, volatile int *done,
      * CPU can make us READY (and another CPU pop that token) BEFORE our own
      * schedule() runs -- the precondition of the duplicate push. */
     for (int dd_i = 0; dd_i < 8 * OPEN2_FORCE_DD; dd_i++)
-        __asm__ volatile("pause");
+        arch_relax();
 #endif
     schedule();
     spin_lock(lk);
@@ -4142,10 +4143,10 @@ static void sched_exit_common(int status, int group) {
     /* 5d: PID 1 must never exit. If init returns or _exit()s, halt loudly —
      * the system has no reaper / no first process to fall back on. */
     if (g_init_pid && current_thread->pid == g_init_pid) {
-        __asm__ volatile("cli");
+        arch_irq_off();
         kputs("[panic] init exited — system halted\r\n");
         for (;;)
-            __asm__ volatile("hlt");
+            arch_wait();
     }
     /* DDR-729: reclaim any Layer-7 surfaces this process owns before it dies, so a
      * client that exits without SYS_SURFACE_CLOSE never leaks its slot + frames.
@@ -4321,7 +4322,7 @@ static void sched_exit_common(int status, int group) {
     irq_restore(fl);                            /* topology lock only */
     schedule();                                 /* never returns */
     for (;;)                   /* unreachable */
-        __asm__ volatile("hlt");
+        arch_wait();
 }
 
 /* DDR-837: the live thread with this pid, or NULL. Zombies and finished kernel

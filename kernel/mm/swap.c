@@ -21,6 +21,7 @@
  * opening and disk I/O run outside it. Disk I/O runs under g_io_mx, which is
  * always taken last: its holder never takes an mm lock.
  */
+#include "arch_ops.h"
 #include "swap.h"
 #include "../aether/tune.h"
 #include "vmm.h"
@@ -95,7 +96,7 @@ static struct kmutex g_io_mx;                    /* guards g_iobuf; taken last *
 static struct { uint64_t cr3, va; uint32_t n; } g_cnt[SWAP_NCOUNT];
 
 static inline void sw_invlpg(uint64_t va) {
-    __asm__ volatile("invlpg (%0)" :: "r"(va) : "memory");
+    arch_tlb_page(va);
 }
 
 static inline int on_disk(void) {

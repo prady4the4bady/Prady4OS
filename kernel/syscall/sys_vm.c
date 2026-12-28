@@ -3,6 +3,7 @@
  *
  * g_lk guards the table and `busy`. Whoever set `busy` has the guest alone, so
  * nothing below holds a lock while it copies, allocates or runs one. */
+#include "arch_ops.h"
 #include <stdint.h>
 #include <string.h>
 #include "syscall.h"
@@ -264,7 +265,7 @@ static long run(struct vm *v, long ptr) {
     for (;;) {
         /* Calls run with interrupts off, and an interrupt is what ends most
          * turns: let it in, and whoever is to run next (section 4). */
-        __asm__ volatile("sti; nop; cli" ::: "memory");                     /* GV7 */
+        arch_irq_window();                     /* GV7 */
         struct tcb *t = current_thread;
         if (signal_interruptible(t) || signal_kill_pending(t) || signal_fatal_pending(t)) {
             rc = -EINTR;                                                    /* GV14 */

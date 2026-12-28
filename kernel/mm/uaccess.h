@@ -17,6 +17,7 @@
  * ===========================================================================
  */
 #pragma once
+#include "arch_ops.h"
 #include <stdint.h>
 #include <stddef.h>
 
@@ -48,10 +49,10 @@ typedef long ssize_t;
 extern volatile unsigned g_smap_on;      /* set by cpu_enable_smap (smp.c) */
 
 static inline void uaccess_begin(void) {
-    if (g_smap_on) __asm__ volatile("stac" ::: "cc");
+    if (g_smap_on) arch_user_open();
 }
 static inline void uaccess_end(void) {
-    if (g_smap_on) __asm__ volatile("clac" ::: "cc");
+    if (g_smap_on) arch_user_close();
 }
 
 /* DDR-1181 §3.7: the single user-copy instruction (arch/x86_64/uaccess_copy.asm).

@@ -19,6 +19,7 @@
  * therefore cannot deadlock: the loser services the winner's request while
  * trying for the lock. Never call from NMI or #MC context.
  */
+#include "arch_ops.h"
 #include "tlb.h"
 #include "percpu.h"
 #include "lapic.h"
@@ -98,18 +99,18 @@ void tlb_shoot(uint64_t cr3, uint64_t va, uint64_t npages) {
         return;                                /* nobody else can hold the entry */
 
     uint64_t fl;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    arch_irq_save(fl);
     struct percpu *self = this_cpu();
     if (!self || !self->shoot_ready) {
         /* Not yet able to take part (early AP boot): nothing user-visible runs
          * here yet, and a non-ready CPU cannot be acked against. */
-        __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+        arch_irq_restore(fl);
         return;
     }
 
     while (!spin_trylock(&g_shoot_lock)) {     /* §3.7: service while we wait */
         tlb_service(self);
-        __asm__ volatile("pause");
+        arch_relax();
     }
 
     /* §3.3 target selection: every ready CPU but self, filtered to those whose
@@ -149,7 +150,7 @@ void tlb_shoot(uint64_t cr3, uint64_t va, uint64_t npages) {
         __atomic_add_fetch(&g_tlb_shoot_reqs, 1, __ATOMIC_RELAXED);
 
         /* The ICR write is UC MMIO: fence the PTE and request stores before it. */
-        __asm__ volatile("mfence" ::: "memory");
+        arch_mb();
         for (uint32_t i = 0; i < PERCPU_MAX; i++) {
             if (!(mask & (1ull << i)))
                 continue;
@@ -159,9 +160,9 @@ void tlb_shoot(uint64_t cr3, uint64_t va, uint64_t npages) {
         }
 
         while (__atomic_load_n(&g_req.ack_mask, __ATOMIC_ACQUIRE) != mask)
-            __asm__ volatile("pause");
+            arch_relax();
     }
 
     spin_unlock(&g_shoot_lock);
-    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    arch_irq_restore(fl);
 }

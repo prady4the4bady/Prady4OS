@@ -35,6 +35,7 @@
  *    length before DD is set reads whatever the ring held previously, which is
  *    usually a plausible-looking length from an earlier packet.
  */
+#include "arch_ops.h"
 #include "e1000e.h"
 #include "power.h"
 #include "pcie.h"
@@ -365,7 +366,7 @@ int e1000e_arp(void) {
     /* Bounded: a NIC that never answers must report a timeout, not spin. */
     for (unsigned i = 0; i < 20000000u && g_rx_seen == 0; i++) {
         e1000e_poll();
-        __asm__ volatile("pause");
+        arch_relax();
     }
 
     g_rx_cb = saved;

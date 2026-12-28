@@ -6,6 +6,7 @@
  * CPL 0. During a syscall the active CR3 is the caller's process AS, so we read
  * it directly with `mov %cr3`.
  */
+#include "arch_ops.h"
 #include "uaccess.h"
 #include "vmm.h"
 #include "pmm.h"        /* PAGE_SIZE */
@@ -18,7 +19,7 @@
 
 static inline uint64_t cur_cr3(void) {
     uint64_t v;
-    __asm__ volatile("mov %%cr3, %0" : "=r"(v));
+    arch_space_get(v);
     return v;
 }
 

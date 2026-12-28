@@ -5,6 +5,7 @@
  * The 3-lane adaptive scheduler (NAS) from the Layer-2 board layers on later.
  */
 #pragma once
+#include "arch_ops.h"
 #include <stdint.h>
 #include "cap.h"
 #include "fd.h"
@@ -589,4 +590,4 @@ void        sched_set_init_pid(uint32_t pid);                   /* 5d: designate
 /* DDR-1188 A13: in one instruction. With the address of the record first and the thread
  * second, a kernel thread that is moved to another CPU in between reads the thread of the
  * CPU it left. percpu.c asserts the 8. */
-#define current_thread (*(struct tcb *volatile __seg_gs *)8)
+#define current_thread ARCH_CURRENT(struct tcb)

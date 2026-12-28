@@ -23,6 +23,7 @@
  * budget (EXEC_MAX, matching the Makefile user-ELF cap and the SFS bootstrap
  * buffer; PROC-D / ADR-023 raised it from 8 KiB so musl binaries load).
  */
+#include "arch_ops.h"
 #include "sys_exec.h"
 #include "syscall.h"
 #include "sched.h"
@@ -221,7 +222,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     t->mm->pages = lay.pages;                  /* charged by elf_build_image */
 
     /* Activate the new AS before freeing the old one — never free the live CR3. */
-    __asm__ volatile("mov %0, %%cr3" :: "r"(new_as) : "memory");
+    arch_space_set(new_as);
     if (old_as)
         vmm_destroy_address_space(old_as);
     rg_mem_uncharge(g, old_pages);             /* DDR-1225 §13.3; B17 */

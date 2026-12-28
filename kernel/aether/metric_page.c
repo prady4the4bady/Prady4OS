@@ -1,4 +1,5 @@
 /* kernel/aether/metric_page.c — F#68 sealed objective-function root (DDR-795). */
+#include "arch_ops.h"
 #include "metric_page.h"
 #include "pmm.h"          /* pmm_alloc_page, PAGE_SIZE */
 #include "vmm.h"          /* vmm_map_in, VMM_USER/VMM_NX, PTE_SW_SHARED */
@@ -17,7 +18,7 @@ void metric_page_init(void) {
     if (!frame) {
         kputs("\r\n*** NEXUS PANIC: metric_page_init out of memory ***\r\n");
         for (;;)
-            __asm__ volatile("cli; hlt");
+            arch_stop();
     }
     memset((void *)(uintptr_t)frame, 0, PAGE_SIZE);   /* clears KASAN poison too */
     metric_page_phys = frame;

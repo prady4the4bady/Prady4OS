@@ -13,6 +13,7 @@
  *   on `cpu` only (a present CPU), from the yield this call ends with. 2 UNPIN.
  *   Self only; not inherited by fork or thread create.
  */
+#include "arch_ops.h"
 #include "sched.h"
 #include "mm.h"
 #include "vmm.h"
@@ -118,7 +119,7 @@ static long sys_sched_cpu(long a_op, long a_cpu, long a3, long a4, long a5, long
          * we hold the lock: run_ticks counts only our own CPU time. */
         while (__atomic_load_n(&current_thread->run_ticks, __ATOMIC_RELAXED) - start <
                (uint64_t)a_cpu)
-            __asm__ volatile("sti; nop; pause; cli" ::: "memory");
+            arch_irq_window_relax();
         kmutex_unlock(&g_pi_test_mx);
         return 0;
     }
@@ -183,11 +184,11 @@ static long sys_sched_cpu(long a_op, long a_cpu, long a3, long a4, long a5, long
             return -ENOSYS;
         /* Syscalls run with IF clear (SFMASK); synchronize_rcu needs IF set
          * (rcu.h rule 2) and yields while it waits. */
-        __asm__ volatile("sti" ::: "memory");
+        arch_irq_on();
         uint64_t t0 = ktime_mono_ns();
         synchronize_rcu();
         uint64_t d = ktime_mono_ns() - t0;
-        __asm__ volatile("cli" ::: "memory");
+        arch_irq_off();
         return (long)(d / 1000);
     }
     /* 9 stays unknown: arm P of smoke-thread uses it as an op that does not exist. */

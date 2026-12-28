@@ -5,6 +5,7 @@
  * MFENCE is used before the device notify (MMIO write) to order prior ring
  * writes ahead of the notification.
  */
+#include "arch_ops.h"
 #include "virtio_ring.h"
 
 void virtio_wmb(void) {
@@ -12,5 +13,5 @@ void virtio_wmb(void) {
 }
 
 void virtio_mb(void) {
-    __asm__ volatile("mfence" ::: "memory");
+    arch_mb();
 }

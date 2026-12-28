@@ -6,6 +6,7 @@
  * Buddy lookup on free is currently a linear scan of the order's free list —
  * correct and simple; a per-block state bitmap is the obvious later speedup.
  */
+#include "arch_ops.h"
 #include "pmm.h"
 #include "kreloc.h"            /* DDR-1179 A4.4: kaslr_unslide for printed code addresses */
 #include "numa.h"      /* DDR-882 17b: per-node free lists */
@@ -422,11 +423,11 @@ void pmm_kasan_uaf_selftest(void) {
      * between the free and the read; the APs are not online this early in kmain,
      * so one CPU's own interrupts are the only concern. */
     uint64_t rflags;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(rflags) :: "memory");
+    arch_irq_save(rflags);
     vp[1] = live;                 /* live write at offset 8 while allocated   */
     pmm_free_page(pg);            /* IMP-B stamps PMM_POISON over the frame    */
     uint64_t seen = vp[1];        /* DELIBERATE use-after-free read, offset 8  */
-    __asm__ volatile("push %0; popfq" :: "r"(rflags) : "memory", "cc");
+    arch_irq_restore(rflags);
     if (seen == PMM_POISON) {
         kputs("PRADYOS_KASAN_UAF_OK poison detected seen=");
         kputhex(seen);

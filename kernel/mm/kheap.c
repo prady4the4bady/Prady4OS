@@ -12,6 +12,7 @@
  *
  * KHEAP_DEBUG adds free-poisoning, double-free detection, and leak accounting.
  */
+#include "arch_ops.h"
 #include "kheap.h"
 #include "pmm.h"
 #include "string.h"
@@ -81,7 +82,7 @@ static void heap_panic(const char *msg) {
     kputs(msg);
     kputs(" ***\r\n");
     for (;;)
-        __asm__ volatile("cli; hlt");
+        arch_stop();
 }
 
 static uint32_t align16(uint32_t x) { return (x + 15u) & ~15u; }

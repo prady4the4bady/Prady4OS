@@ -6,6 +6,7 @@
  * IF=0, so the lwIP calls these make are atomic w.r.t. the RX/PIT IRQ that also
  * drives the stack (ADR-027 D3).
  */
+#include "arch_ops.h"
 #include "syscall.h"
 #include "sched.h"        /* current_thread: is_net / is_sovereign / pid (DDR-731) */
 #include "uaccess.h"
@@ -285,7 +286,7 @@ static long sys_sock_read(long a1, long a2, long a3, long a4, long a5, long a6) 
             return 0;                              /* timeout, no data */
         /* Wait for an IRQ (PIT/RX) so the recv callback can fill the ring even if
          * this agent is the only runnable thread; re-check with IF masked. */
-        __asm__ volatile("sti; hlt; cli");
+        arch_sleep_off();
     }
 }
 
@@ -401,7 +402,7 @@ static long dns_resolve(long a1, long a2, long a3, int v6) {
             if (rc == 1) break;
             if (rc < 0) return -ENOENT;           /* NXDOMAIN, lwIP gave up, or superseded */
             if (g_ticks >= deadline) { pdns_abandon(gen); return -ETIMEDOUT; }
-            __asm__ volatile("sti; hlt; cli");    /* RX + timers run; sys_sock_read's wait */
+            arch_sleep_off();    /* RX + timers run; sys_sock_read's wait */
         }
     }
     uint32_t host = netaddr_host(&ip);

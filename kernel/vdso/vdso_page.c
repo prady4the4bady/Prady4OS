@@ -1,4 +1,5 @@
 /* kernel/vdso/vdso_page.c — vDSO shared timekeeping frame (IMP-C). */
+#include "arch_ops.h"
 #include "vdso_page.h"
 #include "pmm.h"          /* pmm_alloc_page, PAGE_SIZE */
 #include "vmm.h"          /* vmm_map_in, VMM_USER/VMM_NX, PTE_SW_SHARED */
@@ -15,7 +16,7 @@ void vdso_init(void) {
     if (!frame) {
         kputs("\r\n*** NEXUS PANIC: vdso_init out of memory ***\r\n");
         for (;;)
-            __asm__ volatile("cli; hlt");
+            arch_stop();
     }
     memset((void *)(uintptr_t)frame, 0, PAGE_SIZE);   /* clears the KASAN poison too */
     vdso_page_phys = frame;
@@ -36,7 +37,7 @@ void vdso_map_user(uint64_t cr3) {
 
 static inline uint64_t vt_rdtsc(void) {
     uint32_t lo, hi;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    arch_cycles(lo, hi);
     return ((uint64_t)hi << 32) | lo;
 }
 
@@ -143,7 +144,7 @@ uint64_t ktime_mono_ns(void) {
             uint64_t base = vdso_data->ns_base, tb = vdso_data->tsc_base;
             uint32_t sh = vdso_data->shift;
             uint32_t lo, hi;                        /* DDR-1188 A2-2: ordered after */
-            __asm__ volatile("lfence; rdtsc" : "=a"(lo), "=d"(hi) :: "memory");
+            arch_cycles_ordered(lo, hi);
             uint64_t now = ((uint64_t)hi << 32) | lo; /* the seq and base loads */
             uint64_t d = now > tb ? now - tb : 0;   /* a CPU behind tsc_base: hold */
             v = base + (uint64_t)(((unsigned __int128)d * mult) >> sh);

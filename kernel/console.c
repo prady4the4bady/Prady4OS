@@ -5,6 +5,7 @@
  * interrupts for its duration to stay an atomic unit on this single core —
  * otherwise thread output interleaves mid-line. (A spinlock arrives with SMP.)
  */
+#include "arch_ops.h"
 #include "console.h"
 #include "io.h"
 #include "irq.h"            /* irq_register + pic_unmask for COM1 RX (5e) */
@@ -29,9 +30,9 @@ uint64_t console_line_lock(void) {
  * trap printer that blocks turns a diagnosable fault into a hang. */
 int console_line_trylock(uint64_t *fl) {
     uint64_t f;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    arch_irq_save(f);
     if (spin_trylock(&g_line_lock)) { *fl = f; return 1; }
-    __asm__ volatile("push %0; popfq" :: "r"(f) : "memory", "cc");
+    arch_irq_restore(f);
     return 0;
 }
 

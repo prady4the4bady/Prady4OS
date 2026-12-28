@@ -14,6 +14,7 @@
  *
  * The checker's own lock (g_ld_lk) is a raw test-and-set taken with interrupts
  * off and never held across anything that takes a spinlock. */
+#include "arch_ops.h"
 #include <stdint.h>
 #include "spinlock.h"
 #include "lockdep.h"
@@ -75,16 +76,16 @@ static uint32_t g_ld_frozen;
 
 static inline uint64_t ld_irq_save(void) {
     uint64_t f;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(f) :: "memory");
+    arch_irq_save(f);
     return f;
 }
 static inline void ld_irq_restore(uint64_t f) {
-    __asm__ volatile("push %0; popfq" :: "r"(f) : "memory", "cc");
+    arch_irq_restore(f);
 }
 static inline uint64_t ld_lock(void) {
     uint64_t f = ld_irq_save();
     while (__atomic_test_and_set(&g_ld_lk, __ATOMIC_ACQUIRE))
-        __asm__ volatile("pause");
+        arch_relax();
     return f;
 }
 static inline void ld_unlock(uint64_t f) {
@@ -582,12 +583,12 @@ static volatile uint32_t g_te1_done, g_te2_done, g_te1_cpu, g_te2_cpu;
  * same CPU, i.e. until the tick has switched it out while it held U. */
 static void ld_t1(void *arg) {
     (void)arg;
-    __asm__ volatile("sti");
+    arch_irq_on();
     spin_lock(&tU);
     __atomic_store_n(&g_t1_holds, 1u, __ATOMIC_RELEASE);
     uint64_t dl = g_ticks + 500;
     while (!__atomic_load_n(&g_t2_done, __ATOMIC_ACQUIRE) && g_ticks < dl)
-        __asm__ volatile("pause");
+        arch_relax();
     g_overlap = __atomic_load_n(&g_t2_done, __ATOMIC_ACQUIRE);
     spin_unlock(&tU);
     __atomic_store_n(&g_t1_done, 1u, __ATOMIC_RELEASE);

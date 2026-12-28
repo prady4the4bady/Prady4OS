@@ -5,6 +5,7 @@
  * Intermediate tables are allocated as zeroed pages via ptnode_alloc and freed
  * via ptnode_free, keeping the heap's leak accounting consistent.
  */
+#include "arch_ops.h"
 #include "vmm.h"
 #include "pmm.h"
 #include "kheap.h"
@@ -24,7 +25,7 @@ static int      g_nx_ok;                /* CPU supports NX (CPUID 8000_0001h:EDX
 
 static inline uint64_t read_cr3(void) {
     uint64_t v;
-    __asm__ volatile("mov %%cr3, %0" : "=r"(v));
+    arch_space_get(v);
     return v;
 }
 

@@ -19,6 +19,7 @@
  * bias, the other auxv entries describe the program, and the entry is the
  * interpreter's.
  */
+#include "arch_ops.h"
 #include "elf.h"
 #include "vmm.h"
 #include "kheap.h"
@@ -811,7 +812,7 @@ int elf_load_args(const void *image, uint64_t image_len, const char *name,
     mm->mmap_base = lay.mmap_base;
     mm->mmap_next = lay.mmap_base;
     uint64_t fl;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    arch_irq_save(fl);
     struct tcb *t = sched_create_user(prog, entry, user_rsp);
     if (t) {
         t->mm  = mm;
@@ -823,7 +824,7 @@ int elf_load_args(const void *image, uint64_t image_len, const char *name,
         t->fs_cap   = cap_create(t->caps, RES_FILE, FS_RES_ID, CAP_FS_READ | CAP_FS_WRITE);
         t->root_mnt = vfs_default_mnt();
     }
-    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    arch_irq_restore(fl);
 
     if (!t) {
         mm_put(mm);                    /* last ref: destroys `as` */

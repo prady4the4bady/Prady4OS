@@ -10,6 +10,7 @@
  * reports other outputs, a program asks for the switch (virtio_gpu_switch): a
  * new framebuffer takes the place of the old between two frames.
  */
+#include "arch_ops.h"
 #include "virtio_gpu.h"
 #include "display.h"
 #include "virtio.h"
@@ -629,13 +630,13 @@ long virtio_gpu_test(long op, long arg) {
  * single-threaded QEMU gets to run (ADR-028), for up to 20 s. */
 static uint32_t boot_wait(const struct slot *s) {
     uint64_t fl;
-    __asm__ volatile("pushfq; pop %0" : "=r"(fl) :: "memory");
+    arch_irq_read(fl);
     const struct slot *got = 0;
     for (unsigned t = 0; t < 2000 && (got = answered()) == 0; t++) {
         (void)virtio_pci_isr_ack(&G.dev);       /* a shared INTx line must not stay up */
-        __asm__ volatile("sti; hlt; cli");
+        arch_sleep_off();
     }
-    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    arch_irq_restore(fl);
     return got == s ? type_of(s) : 0;
 }
 

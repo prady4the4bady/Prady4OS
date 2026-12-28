@@ -7,6 +7,7 @@
  * contract. `pause` in the spin keeps the wait polite to the sibling thread.
  */
 #pragma once
+#include "arch_ops.h"
 #include <stdint.h>
 
 #ifndef LOCKDEP
@@ -74,12 +75,12 @@ SPIN_INLINE int spin_trylock(spinlock_t *l) {
  * preempted mid-critical-section (the ADR-016 discipline, now lock-backed). */
 SPIN_INLINE uint64_t spin_lock_irqsave(spinlock_t *l) {
     uint64_t flags;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(flags) :: "memory");
+    arch_irq_save(flags);
     spin_lock(l);
     return flags;
 }
 
 SPIN_INLINE void spin_unlock_irqrestore(spinlock_t *l, uint64_t flags) {
     spin_unlock(l);
-    __asm__ volatile("push %0; popfq" :: "r"(flags) : "memory", "cc");
+    arch_irq_restore(flags);
 }

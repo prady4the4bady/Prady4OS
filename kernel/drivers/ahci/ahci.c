@@ -30,6 +30,7 @@
  *    unbounded `while (reg & BUSY)` on a wedged controller hangs the boot with
  *    no message, which is indistinguishable from a hang anywhere else.
  */
+#include "arch_ops.h"
 #include "ahci.h"
 #include "power.h"
 #include "pcie.h"
@@ -288,7 +289,7 @@ static int port_wait(volatile uint8_t *p, uint32_t reg, uint32_t mask, uint32_t 
     while ((rd(p, reg) & mask) != want) {
         if (ktime_mono_ns() > end)
             return -1;
-        __asm__ volatile("pause");
+        arch_relax();
     }
     return 0;
 }
@@ -308,7 +309,7 @@ static int ahci_start(void) {
             uint64_t end = ktime_mono_ns() + 2000000ull;
             wr(p, PxSCTL, (rd(p, PxSCTL) & ~0xFu) | 1u);    /* reset the link */
             while (ktime_mono_ns() < end)
-                __asm__ volatile("pause");
+                arch_relax();
             wr(p, PxSCTL, rd(p, PxSCTL) & ~0xFu);
             (void)port_wait(p, PxSSTS, 0xF, 3, 1000);
         }

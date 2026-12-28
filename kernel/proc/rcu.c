@@ -1,5 +1,6 @@
 /* kernel/proc/rcu.c — kernel RCU, one grace-period scheme (DDR-1200, C1.4 P5a).
  * See rcu.h for the rules. QEMU only, not verified on real hardware. */
+#include "arch_ops.h"
 #include "rcu.h"
 #include "percpu.h"
 #include "console.h"
@@ -31,7 +32,7 @@ void rcu_fail_once(uint32_t bit, const char *what) {
 
 uint64_t rcu_read_lock(void) {
     uint64_t fl;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    arch_irq_save(fl);
     g_rcu_nest[cpu_slot()]++;
     __asm__ volatile("" ::: "memory");
     return fl;
@@ -44,7 +45,7 @@ void rcu_read_unlock(uint64_t fl) {
         rcu_fail_once(1u, "rcu_read_unlock without rcu_read_lock");
     else
         g_rcu_nest[c]--;
-    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    arch_irq_restore(fl);
 }
 
 uint32_t rcu_nesting(void) {
@@ -70,10 +71,10 @@ void rcu_note_switch(void) {
 void synchronize_rcu(void) {
     /* A13 I42: the count of the CPU it runs on, so without a move in between. */
     uint64_t fl;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    arch_irq_save(fl);
     uint32_t nest = rcu_nesting();
-    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
-    if (!(fl & 0x200u) || nest != 0)
+    arch_irq_restore(fl);
+    if (!ARCH_IRQ_WAS_ON(fl) || nest != 0)
         rcu_fail_once(4u, "synchronize_rcu with IF clear or inside a read section");
 
     /* §3 step 1: the caller's unlink is visible to every CPU before the
@@ -180,7 +181,7 @@ static uint64_t           g_t_sections[PERCPU_MAX];
 
 static inline uint64_t rcu_rdtsc(void) {
     uint32_t lo, hi;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi) :: "memory");   /* loads stay on their side */
+    arch_cycles(lo, hi);   /* loads stay on their side */
     return ((uint64_t)hi << 32) | lo;
 }
 
@@ -194,7 +195,7 @@ static void rcu_t_reader(void *arg) {
         uint64_t g0 = __atomic_load_n(&p->gen, __ATOMIC_RELAXED);
         uint64_t end = rcu_rdtsc() + g_t_hold_tsc;
         while (rcu_rdtsc() < end)
-            __asm__ volatile("pause" ::: "memory");
+            arch_relax();
         uint64_t m1 = __atomic_load_n(&p->magic, __ATOMIC_RELAXED);
         uint64_t g1 = __atomic_load_n(&p->gen, __ATOMIC_RELAXED);
         rcu_read_unlock(fl);
@@ -635,7 +636,7 @@ void rcu_torture_p5b(struct rcu_p5b_result *out) {
             yield();
         uint64_t d1 = w->dl1;
         while (g_ticks < d1 && g_ticks < dl)
-            __asm__ volatile("pause" ::: "memory");
+            arch_relax();
         uint64_t fl = spin_lock_irqsave(&w->lk);
         if (__atomic_load_n(&w->phase, __ATOMIC_ACQUIRE) == 1u && w->self) {
             w->done = 1;
@@ -681,16 +682,16 @@ void rcu_torture_p5b(struct rcu_p5b_result *out) {
             yield();
         }
         uint64_t fl;
-        __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+        arch_irq_save(fl);
         for (uint32_t i = 0; i < 32; i++)
             spin_lock(&g_w[i].lk);
         uint64_t rel = abs + 20;
         uint64_t spin_dl = rcu_rdtsc() + 200 * g_tick_tsc;
         while (g_ticks < rel && rcu_rdtsc() < spin_dl)
-            __asm__ volatile("pause" ::: "memory");
+            arch_relax();
         for (uint32_t i = 0; i < 32; i++)
             spin_unlock(&g_w[i].lk);
-        __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+        arch_irq_restore(fl);
         current_thread->pin_cpu = -1;
         if (!rcu_w_join(0, n, RCU_T_SETTLE) || rcu_w_late_starts(0, n)) {
             out->aborted = 4;

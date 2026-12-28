@@ -12,6 +12,7 @@
  * not sleep; every such wait is bounded. PMM pages are page-aligned and
  * identity-mapped (phys == pointer), so a page's address is its DMA address too.
  */
+#include "arch_ops.h"
 #include "nvme.h"
 #include "power.h"
 #include "../fwcfg/fwcfg.h"   /* testdisks(): DDR-1224 */
@@ -249,7 +250,7 @@ static int wait_reg(struct nvme *n, uint32_t reg, uint32_t mask, uint32_t want) 
     for (uint64_t i = 0; i < 50000000ull; i++) {
         if ((rd32(n, reg) & mask) == want)
             return 0;
-        __asm__ volatile("pause");
+        arch_relax();
     }
     return -1;
 }
@@ -299,7 +300,7 @@ static uint16_t nvme_admin(struct nvme *n, uint8_t opcode, uint32_t nsid, uint64
             wr32(n, cq_db(n, 0), n->admin.cq_head);
             return status;
         }
-        __asm__ volatile("pause");
+        arch_relax();
     }
     return 0xFFFF;
 }
@@ -415,7 +416,7 @@ static int slot_run(struct nvme *n, unsigned s, uint8_t opcode, uint64_t prp1,
         for (uint64_t i = 0; i < 50000000ull && !sl->done; i++) {
             (void)nvme_reap(n);
             spin_unlock_irqrestore(&n->lk, fl);        /* let the interrupt in */
-            __asm__ volatile("pause");
+            arch_relax();
             fl = spin_lock_irqsave(&n->lk);
         }
     } else {
@@ -624,7 +625,7 @@ static void nvme_selftest(struct nvme *n) {
      * deterministic rather than timing-dependent. Every earlier command's
      * interrupt has long since been raised, so this normally exits immediately. */
     for (uint64_t i = 0; i < 1000000ull && g_nvme_irqs == 0; i++)
-        __asm__ volatile("pause");
+        arch_relax();
     kputs("[nvme] irqs="); kputdec(g_nvme_irqs); kputs("\r\n");
     kputs(g_nvme_irqs ? "PRADYOS_NVME_IRQ_OK\r\n" : "PRADYOS_NVME_IRQ_FAIL\r\n");
 }
@@ -688,7 +689,7 @@ static void nvme_stop(void) {
     uint64_t end = ktime_mono_ns() + 1000000000ull;
     wr32(n, NVME_CC, (rd32(n, NVME_CC) & ~CC_SHN) | CC_SHN_NORMAL);
     while ((rd32(n, NVME_CSTS) & CSTS_SHST) != CSTS_SHST_DONE && ktime_mono_ns() < end)
-        __asm__ volatile("pause");
+        arch_relax();
     (void)nvme_off(n);
 }
 

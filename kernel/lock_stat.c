@@ -1,13 +1,14 @@
 /* kernel/lock_stat.c — DDR-1047: spinlock contention accounting.
  * See lock_stat.h for why this measures WAIT time and not hold time, and why
  * the storage is a side table rather than fields in spinlock_t. */
+#include "arch_ops.h"
 #include "lock_stat.h"
 #include "spinlock.h"
 #include "console.h"
 
 static inline uint64_t ls_rdtsc(void) {
     uint32_t lo, hi;
-    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    arch_cycles(lo, hi);
     return ((uint64_t)hi << 32) | lo;
 }
 
@@ -91,7 +92,7 @@ void spin_lock_contended(void *lock) {
     uint64_t t0 = ls_rdtsc();
 
     while (__atomic_test_and_set(&l->v, __ATOMIC_ACQUIRE))
-        __asm__ volatile("pause");
+        arch_relax();
 
     uint64_t waited = ls_rdtsc() - t0;
     if (!s)
