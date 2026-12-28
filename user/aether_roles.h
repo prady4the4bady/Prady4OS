@@ -14,6 +14,7 @@
  *
  * `world=<slot>:<seconds>`: a picture of the system at each period, and if it is another one
  * than the last, the agent `world` makes a summary of it and may propose a job.
+ * `control=<slot>`: the operator's window, aether_control.h.
  */
 #ifndef PRADYOS_AETHER_ROLES_H
 #define PRADYOS_AETHER_ROLES_H
@@ -69,6 +70,15 @@ static int role_model(char *s) {
     return 1;
 }
 
+/* These two keep their slot for themselves and rest between their runs. */
+static int own_kind(const char *kind) { return !strcmp(kind, "world") || !strcmp(kind, "wish"); }
+
+static int slot_own(int slot) {
+    for (int i = 0; i < g_role.njob; i++)
+        if (g_role.job[i].slot == slot && own_kind(g_role.job[i].kind)) return 1;
+    return 0;
+}
+
 /* <slot>:<kind>[@<model>]:<goal>, from an agent= line or a hint; 1 if it can be used. */
 static int role_job(char *s) {
     if (g_role.njob >= 4 * ALL - 4 || s[0] < '0' || s[0] > '7' || s[1] != ':') return 0;
@@ -83,7 +93,7 @@ static int role_job(char *s) {
     }
     if (*goal != ':' || !goal[1] || strlen(goal + 1) >= VALUE_MAX) return 0;
     *goal++ = 0;
-    if (!strcmp(kind, "heal") || !strcmp(kind, "world")) return 0;     /* only the daemon starts these */
+    if (!strcmp(kind, "heal") || own_kind(kind)) return 0;     /* only the daemon starts these */
     g_role.job[g_role.njob++] = (struct job){ s[0] - '0', model, kind, goal, 0, 0, 0, 0, 0, 0 };
     return 1;
 }
@@ -203,7 +213,7 @@ static int job_take(const struct job *j) {
     static char v[VALUE_MAX + 2];
     if (!strcmp(j->kind, "verify"))
         return fact_text(j->goal, v, NOTE_LEN + 1) && lineage_add("facts", v, (int)strlen(v));
-    if (!strcmp(j->kind, "heal")) return 0;
+    if (!strcmp(j->kind, "heal") || !strcmp(j->kind, "wish")) return 0;
     return lineage_add(j->kind, v, agent_text("out/", j->slot, v));
 }
 
@@ -215,30 +225,36 @@ static void job_behind(int i, struct job j) {
 
 static void add(char *d, const char *s, int max) { scpy(d + strlen(d), s, max - (int)strlen(d)); }
 
-/* The last entries of a process in the kernel's audit log, as words. */
-static void case_log(long pid, char *d, int max) {
+/* The kernel's audit log. */
+struct step { unsigned pid, result; };
+
+static const char *step_name(unsigned r) {
     static const char *const word[38] = {       /* AR_*, kernel/aether/aether.h */
         [1] = "asked for an action", [2] = "action approved", [3] = "action refused", [4] = "action expired",
         [5] = "out of memory", [6] = "too many calls", [7] = "not allowed", [10] = "connected",
         [11] = "blocked by privacy mode", [21] = "wrote memory", [22] = "read memory", [23] = "stopped",
-        [24] = "went on", [29] = "budget used up", [30] = "rolled back", [31] = "blocked by policy",
+        [24] = "went on", [28] = "mode changed", [29] = "budget used up", [30] = "rolled back", [31] = "blocked by policy",
         [33] = "blocked by firewall",
     };
+    return r < 38 && word[r] ? word[r] : "other";
+}
+
+/* The last `cap` entries of a process, oldest first; pid -1: of all, without the traffic of the
+ * shared memory, which would hide everything else. */
+static int log_tail(long pid, struct step *out, int cap) {
     static struct { unsigned long ts; unsigned pid, type; unsigned long id; unsigned result, pad; } e[64];
-    unsigned last[CASE_LOG];
     struct { unsigned long from, first; } cur = { 1, 0 };
     int n = 0;
     long got;
     while ((got = nsi(37 /* SYS_READ_AUDIT */, (long)e, 64, (long)&cur)) > 0) {
-        for (long i = 0; i < got; i++)
-            if (e[i].pid == (unsigned)pid) last[n++ % CASE_LOG] = e[i].result;     /* HL2: 1 */
+        for (long i = 0; i < got; i++) {
+            if (pid < 0 ? e[i].result == 21 || e[i].result == 22 : e[i].pid != (unsigned)pid) continue;     /* HL2: 0 && */
+            if (n == cap) memmove(out, out + 1, (size_t)--n * sizeof *out);
+            out[n++] = (struct step){ e[i].pid, e[i].result };
+        }
         cur.from = cur.first + (unsigned long)got;
     }
-    for (int i = n > CASE_LOG ? n - CASE_LOG : 0; i < n; i++) {
-        unsigned r = last[i % CASE_LOG];
-        if (i && i != n - CASE_LOG) add(d, ", ", max);
-        add(d, r < 38 && word[r] ? word[r] : "other", max);
-    }
+    return n;
 }
 
 /* Job i has failed: a healer comes next, on the other model if there is one. */
@@ -246,7 +262,7 @@ static void heal_start(int i, int st) {
     static char about[VALUE_MAX];
     const struct job j = g_role.job[i];
     if (!g_role.heal || j.was || !strcmp(j.kind, "heal") || !strcmp(j.kind, "verify") ||
-        !strcmp(j.kind, "world")) return;   /* HL5, HL7 */
+        own_kind(j.kind)) return;   /* HL5, HL7 */
     char num[12], *p = num + sizeof num - 1;
     unsigned u = (unsigned)st;
     *p = 0;
@@ -255,7 +271,12 @@ static void heal_start(int i, int st) {
     add(about, " ended with exit code ", sizeof about);
     add(about, p, sizeof about);
     add(about, ". Its last steps in the kernel's log: ", sizeof about);
-    case_log(j.pid, about, sizeof about);
+    struct step last[CASE_LOG];
+    int steps = log_tail(j.pid, last, CASE_LOG);
+    for (int k = 0; k < steps; k++) {
+        if (k) add(about, ", ", sizeof about);
+        add(about, step_name(last[k].result), sizeof about);
+    }
     mem_put("cfg/case/", 0, j.slot, about, (long)strlen(about));
     int other = g_role.nmodel == 2 ? !j.model : j.model;
     job_behind(i, (struct job){ j.slot, other, "heal", j.goal, 0, 0, 0, j.kind, j.model, 0 });
@@ -349,7 +370,7 @@ static struct job *world_job(void) {
 }
 
 /* The picture: which slots are idle, what each one did last, the windows, the facts. */
-static void world_picture(char *d, int max, int own) {
+static void world_picture(char *d, int max) {
     static struct { unsigned id, w, h; int x, y, z; unsigned focused; char title[16]; unsigned gen; } win[16];
     char line[96], num[] = "0";
     int nfact = 0;
@@ -360,7 +381,7 @@ static void world_picture(char *d, int max, int own) {
             for (int i = 0; i < g_role.njob; i++)
                 if (g_role.job[i].slot == slot && g_role.job[i].state && (!last || last->state != 1)) last = &g_role.job[i];
             num[0] = (char)('0' + slot);
-            if (slot == own) continue;
+            if (slot_own(slot)) continue;
             if (!pass) {
                 if (!last || last->state != 1) { add(d, " ", max); add(d, num, max); }
             } else if (last) {
@@ -391,7 +412,7 @@ static void world_look(void) {
     g_role.next = *(volatile unsigned long long *)0x00007FFFFFF00000ull + (unsigned long long)g_role.period * 1000000000ull;
     struct job *j = world_job();
     if (!j || j->state != 3) return;           /* it still runs, or there is no model */
-    world_picture(now, sizeof now, j->slot);
+    world_picture(now, sizeof now);
     if (!strcmp(now, was)) {                   /* WD2: 0 && */
         if (!same++) printf("PRADYOS_WORLD same .\n");
         fflush(stdout);
@@ -421,13 +442,12 @@ static void hint_take(int slot) {
 }
 
 static void roles_begin(void) {
-    const struct job *w = world_job();
-    for (int i = 0; w && i < g_role.njob; i++)
-        if (&g_role.job[i] != w && g_role.job[i].slot == w->slot) {    /* the slot is its own */
-            g_role.period = 0;
-            g_role.bad++;
-            break;
-        }
+    for (int i = 0; i < g_role.njob; i++)
+        for (int k = 0; k < g_role.njob; k++)
+            if (k != i && own_kind(g_role.job[k].kind) && g_role.job[k].slot == g_role.job[i].slot && g_role.job[k].state != 2) {
+                g_role.job[k].state = 2;       /* the slot is not its own */
+                g_role.bad++;
+            }
     g_role.next = *(volatile unsigned long long *)0x00007FFFFFF00000ull + (unsigned long long)g_role.period * 1000000000ull;
     for (int i = 0; i < g_role.njob; i++)
         if (g_role.job[i].model >= g_role.nmodel) {
@@ -440,18 +460,21 @@ static void roles_begin(void) {
     roles_start();
 }
 
+static void wish_ended(int slot, int st);      /* aether_control.h */
+
 /* A child has ended; 1 if it was a domain agent. */
 static int roles_ended(long pid, int st) {
     for (int i = 0; i < g_role.njob; i++) {
         struct job *j = &g_role.job[i];
         if (j->state != 1 || j->pid != pid) continue;
         int noted = st == 0 && job_take(j), left = 0;      /* RL2: 1 && */
-        j->state = strcmp(j->kind, "world") ? 2 : 3;
+        j->state = own_kind(j->kind) ? 3 : 2;
         j->st = st;
         if (j->was) trial_ended(j, st);
         if (st == 0 && !strcmp(j->kind, "invent")) claim_check(i);
         if (st == 0 && !strcmp(j->kind, "heal")) trial_start(i);
         if (st == 0 && !strcmp(j->kind, "world")) hint_take(j->slot);
+        if (!strcmp(j->kind, "wish")) wish_ended(j->slot, st);
         if (st != 0 && st != 2) heal_start(i, st);
         for (int k = 0; k < g_role.njob; k++) left += g_role.job[k].state < 2;
         j = &g_role.job[i];

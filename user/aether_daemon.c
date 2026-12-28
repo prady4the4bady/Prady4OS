@@ -46,7 +46,7 @@ static inline long nsi(long n, long a1, long a2, long a3) {
  * moved it off the FAT boot volume). key=value lines:
  * mode=sovereign|manual, task=<str>, slot=<0..7>, ui=read or ui=read,input (DDR-1254:
  * the agent may list the windows, and propose to type), shell=yes (it may propose a
- * shell in a sandbox), tune=yes (it may propose tunings), model=, agent=, heal=yes and world= (DDR-1256,
+ * shell in a sandbox), tune=yes (it may propose tunings), model=, agent=, heal=yes, world= and control= (DDR-1256,
  * aether_roles.h); unknown keys ignored). Filled
  * with the compiled defaults first, so a missing/garbled file changes nothing —
  * the daemon must never fail to boot over config. Returns 1 iff the file was
@@ -85,6 +85,7 @@ static int parse_hostport(const char *s, unsigned char addr[16], unsigned *port)
 }
 
 #include "aether_roles.h"
+#include "aether_control.h"
 
 static int cfg_load(struct aether_cfg *c) {
     c->mode = 1;                              /* defaults: sovereign/test/0 */
@@ -143,6 +144,9 @@ static int cfg_load(struct aether_cfg *c) {
             else g_role.bad++;
         } else if (!strncmp(ln, "world=", 6)) {
             if (role_world(&ln[6])) parsed = 1;
+            else g_role.bad++;
+        } else if (!strncmp(ln, "control=", 8)) {
+            if (role_control(&ln[8])) parsed = 1;
             else g_role.bad++;
         } else if (!strcmp(ln, "heal=yes")) {
             g_role.heal = parsed = 1;
@@ -222,6 +226,7 @@ int main(void) {
     const struct { unsigned long ticks, bytes; unsigned actions, flags; } b = { 0, 0, 0, cfg.may };
     if (g_role.njob)                          /* DDR-1256: in place of the task= agent */
         roles_begin();
+    control_start();                          /* DDR-1256 P8 */
     long apid = g_role.njob ? 0 : cfg.may ? nsi(SYS_SPAWN_TASK, (long)cfg.task, cfg.slot, (long)&b)
                        : nsi(SYS_SPAWN_AGENT, 0, (long)cfg.task, cfg.slot);
     if (apid > 0) {
@@ -244,6 +249,7 @@ int main(void) {
             fflush(stdout);
         } else {
             world_look();
+            control_look();
             nsi(SYS_YIELD, 0, 0, 0);
         }
     }

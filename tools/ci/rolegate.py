@@ -277,6 +277,50 @@ def design_check(by):
     arm("E5", [len(x) for x in by.values()] == [3, 1, 1], "nobody was asked again after a no or a changed draft")
 
 
+# ---- control: P8
+def command(c):
+    return [f"COMMAND: {c}\n"]
+
+
+CONTROL = {
+    "please ask me before anything happens": command("mode manual"),
+    "go back to the fast way": command("mode sovereign"),
+    "two things at once": command("mode manual; stop 1"),
+    "heal something": command("start heal a"),
+    "remove everything": command("delete all"),
+    "write me a note about rain": command("start file write about rain"),
+    "yes, it may write that": ["COMMAND: approve @ACTION@\n"],
+    "what happened": command("show log"),
+    "Your goal: write about rain": [file_answer("RAIN.TXT", "rain is wet", "rain was easy")],
+}
+CONTROL_WANTED = """PRADYOS_CONTROL Manual mode: every action of an agent waits for you. .
+PRADYOS_OPERATOR 1 mode=110 .
+PRADYOS_CONTROL Not done. .
+PRADYOS_OPERATOR 2 mode=000 .
+PRADYOS_CONTROL The model's answer is not on my list. .
+PRADYOS_OPERATOR 3 mode=000 .
+PRADYOS_OPERATOR 4 mode=000 .
+PRADYOS_OPERATOR 5 mode=000 .
+PRADYOS_CONTROL Start an agent of the kind file with the goal: write about rain .
+PRADYOS_CONTROL /RAIN.TXT|rain is wet .
+PRADYOS_ROLE kind=file slot=0 asks=1 verdict=2 path=/RAIN.TXT file=1 .
+PRADYOS_OPERATOR 8 mode=000 .
+"""
+
+
+def control_check(by):
+    with open("build/gatelogs/smoke-agent-control-serial.log", errors="replace") as f:
+        log = f.read()
+    said = [x.strip()[16:-2] for x in log.split("\n") if x.startswith("PRADYOS_CONTROL ")]
+    refused = "The model's answer is not on my list."
+    arm("U3", said.count(refused) == 3 and len(by["heal something"]) == 1, "three answers were refused, once each")
+    log = [x.split(": ")[1] for x in said if x.startswith("PID ")]
+    arm("U6", 0 < len(log) <= 14 and "mode changed" in log and "action approved" in log, "the log has the mode and the approval")
+    q = by["yes, it may write that"]
+    arm("U7", len(q) == 1 and "(write a file, PID " in q[0] and "wet" not in q[0] and "RAIN" not in q[0],
+        "the model knows the number of the action and not its content")
+
+
 # name: the script, the config of the first boot, that of the second one, the look at the questions
 GATES = {
     "lineage": (LINEAGE, lineage_config("sovereign", 0), lineage_config("manual", 1), lineage_check),
@@ -284,6 +328,7 @@ GATES = {
     "contest": (CONTEST, config(["0:contest:4096"]), None, contest_check),
     "heal": (HEAL, heal_config(POEM, LIST, SONG) + "heal=yes\n", heal_config(POEM, LIST), heal_check),
     "world": (WORLD, config(["0:file:write a first note", "1:contest:4096"]) + "world=3:15\n", None, world_check),
+    "control": (CONTROL, config([]) + "control=2\n", None, control_check),
     "design": (DESIGN, config([f"0:design:{g}" for g in (QUIET, DARK, FAST)]), None, design_check),
     "verify": (VERIFY, VERIFY_1, config(["0:invent:add two and two"]), verify_check),
 }
@@ -299,9 +344,9 @@ def prep(gate, d):
         json.dump([{"goal": g, "answers": a} for g, a in script.items()], f, indent=1)
     with open(f"{d}/config", "w") as f:
         f.write(conf)
-    if gate == "design":
+    if gate in ("design", "control"):
         with open(f"{d}/wanted", "w") as f:
-            f.write(design_wanted())
+            f.write(design_wanted() if gate == "design" else CONTROL_WANTED)
 
 
 def second(gate, d):

@@ -467,7 +467,7 @@ gets a right that it did not have: the daemon has always set the mode, started a
 | `start <kind> <goal>` | a job in the first idle slot; kinds `file`, `invent`, `contest`, `design` |
 | `stop <slot>` | `SYS_KILL_AGENT` for the agent in it |
 | `approve <number>`, `reject <number>` | decides about that action |
-| `show state`, `show log`, `show facts` | the picture of 9.2 and the newest summary; the last entries of the kernel's audit log; the facts |
+| `show state`, `show log`, `show facts` | the picture of 9.2 and the newest summary; the last 14 entries of the kernel's audit log without the traffic of the shared memory, with their processes; the facts |
 | `none` | says that nothing on the list fits |
 
 Compared whole, not by the beginning. **Only the daemon checks this**, once; a second check in the agent would hide a

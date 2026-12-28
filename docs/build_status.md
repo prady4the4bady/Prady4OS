@@ -10862,3 +10862,15 @@ QEMU (TCG) only, not verified on real hardware.
   before the first proposal. They are plain files in the root now.
 - Gate `smoke-agent-design` (E1 to E6), green locally in 89 s. Mutants DN1 to DN7: not run yet.
 - `kernel.bin` 1,806,008 B; no warnings. QEMU (TCG) only, not verified on real hardware. The model is a script.
+
+## 2026-12-28 — DDR-1256 P8 (C7.2, F#73): the control window
+
+- `control=<slot>` opens a window of the daemon. The operator types a wish in plain words; an agent of the kind `wish` puts it
+  to a model and returns one line. The daemon looks that line up in a fixed list (mode, start, stop, approve,
+  reject, show, none), says in its own words what it would do, and does it only after `y`.
+- For `approve` and `reject` the window shows the action's content from the kernel, not what the model says about it.
+  The model is told numbers, types and agents of the waiting actions and not their content.
+- The drawing of text in a window moved from `term.c` to `user/textwin.h`, which both programs use.
+- Gate `smoke-agent-control` (U1 to U7), green locally in 35 s. Mutants OC1 to OC6: not run yet.
+- `kernel.bin` 1,830,584 B, 24,576 B more than with P7: the daemon has the font now. No warnings. QEMU (TCG) only,
+  not verified on real hardware. The model is a script.

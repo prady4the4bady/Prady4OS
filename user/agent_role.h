@@ -306,6 +306,7 @@ static __attribute__((noreturn)) void role_file(const struct model *m, int slot)
 #include "agent_heal.h"
 #include "agent_world.h"
 #include "agent_design.h"
+#include "agent_wish.h"
 
 /* The notes under lin/<kind>/, below the line `head`. */
 static void notes(const char *kind, const char *head) {
@@ -340,6 +341,7 @@ static __attribute__((noreturn)) void role_main(char *task) {
         notes(kind, "Your earlier summaries, the oldest first:\n");       /* WD6 */
         role_world(&model.m, slot);
     }
+    if (!strcmp(kind, "wish")) role_wish(&model.m, slot, val);
     t_s(&g_q, "Your goal: ");
     t_s(&g_q, val);
     t_c(&g_q, '\n');

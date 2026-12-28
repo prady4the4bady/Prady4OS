@@ -16,6 +16,8 @@
  * Part d (smoke-agent-design): lets the first proposal expire, approves the second, changes
  * a draft and approves the third, refuses the fourth; looks at the files after each.
  *
+ * Part u (smoke-agent-control): types into the control window, as the operator would.
+ *
  * NO WRITABLE GLOBALS (DDR-826).
  */
 #include "uline.h"
@@ -26,8 +28,11 @@
 #define SYS_WRITE       6
 #define SYS_OPEN        7
 #define SYS_CLOSE       8
+#define SYS_GET_MODE    29
 #define SYS_APPROVE_ACTION 33
 #define SYS_REJECT_ACTION  34
+#define SYS_SURFACE_POLL 51
+#define SYS_SURFACE_SENDKEY 55
 #define SYS_MEMORY_READ 83
 #define SYS_EXP_RESULT  101
 #define SYS_NANOSLEEP   121
@@ -258,6 +263,79 @@ static void design(void) {
     say(&u);
 }
 
+/* The control window's number and how often it was drawn; -1 if it is not there or waits for the model. */
+static long control_window(unsigned *gen) {
+    struct { unsigned id, w, h; int x, y, z; unsigned focused; char title[16]; unsigned gen; } w[16];
+    long n = nsi(SYS_SURFACE_POLL, (long)w, 16, 0);
+    for (long i = 0; i < n; i++)
+        if (has(w[i].title, "CONTROL") && !has(w[i].title, ":")) { *gen = w[i].gen; return w[i].id; }
+    return -1;
+}
+
+static int mode_is(void) { return (int)nsi(SYS_GET_MODE, 0, 0, 0); }
+
+/* Wait until the window has been drawn and is then still for a second. */
+static void quiet(void) {
+    const long nap[2] = { 0, 100000000 };
+    unsigned was = 0, now = 0;
+    for (int t = 0, still = 0; t < 600 && still < 10; t++) {
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+        if (control_window(&now) < 0) { still = 0; continue; }
+        still = now == was && now ? still + 1 : 0;
+        was = now;
+    }
+}
+
+static void type(const char *s) {
+    const long nap[2] = { 0, 20000000 };
+    unsigned gen;
+    long id = control_window(&gen);
+    for (; *s; s++) {
+        nsi(SYS_SURFACE_SENDKEY, id, (long)*s, 0);
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+    }
+}
+
+/* Until the agent that was started has asked to write. */
+static void waiting(void) {
+    struct { unsigned long id; unsigned type, agent, status, pad; char data[512]; } a;
+    const long nap[2] = { 0, 100000000 };
+    for (int t = 0; t < 600; t++) {
+        for (a.id = 1; nsi(SYS_UI, UI_ACTION, (long)&a, sizeof a) == 0; a.id++)
+            if (a.status == AE_PENDING) return;
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+    }
+}
+
+static void operator_(void) {
+    /* A wish, and the key after the question (0: none is asked). */
+    static const struct { const char *wish; char key; } w[] = {
+        { "please ask me before anything happens\n", 'y' },
+        { "go back to the fast way\n", 'x' },
+        { "two things at once\n", 0 },
+        { "heal something\n", 0 },
+        { "remove everything\n", 0 },
+        { "write me a note about rain\n", 'y' },
+        { "yes, it may write that\n", 'y' },
+        { "what happened\n", 'y' },
+    };
+    uline u;
+    quiet();
+    for (unsigned i = 0; i < sizeof w / sizeof w[0]; i++) {
+        int before = mode_is();
+        type(w[i].wish);
+        quiet();
+        int asked = mode_is();
+        char k[2] = { w[i].key, 0 };
+        if (k[0]) { type(k); quiet(); }
+        if (i == 5) waiting();
+        ul_init(&u);
+        ul_s(&u, "PRADYOS_OPERATOR "); ul_d(&u, (int)i + 1);
+        ul_s(&u, " mode="); ul_d(&u, before); ul_d(&u, asked); ul_d(&u, mode_is());
+        say(&u);
+    }
+}
+
 static void contest(void) {
     struct run r[RING];
     char v[257];
@@ -315,6 +393,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void xmain(long *sp) {
     if (part[0] == 'h') heal();
     if (part[0] == 'w') world();
     if (part[0] == 'd') design();
+    if (part[0] == 'u') operator_();
     for (;;) nsi(SYS_EXIT, 0, 0, 0);
 }
 
