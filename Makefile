@@ -4165,7 +4165,7 @@ RV64_ELF    := build/kernel-riscv64.elf
 
 # DDR-1260 P2: the kernel sources that the three architectures share. Each must compile for
 # all of them with -Werror; the processor's own instructions are in kernel/arch/<arch>/arch_ops.h.
-PORTABLE_N  := 117
+PORTABLE_N  := 118
 PORT_INC     = $(patsubst -Ikernel/arch/x86_64,-Ikernel/arch/$(1),$(filter-out -Ibuild/gen,$(KINCLUDES)))
 PORT_FLAGS_aarch64 := -mgeneral-regs-only
 PORT_FLAGS_riscv64 := -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany
@@ -4185,18 +4185,21 @@ kernel-aarch64: ci-portable-aarch64 $(ARM64_ELF)
 ARM64_MORE   := kernel/proc/sched.c kernel/syscall/syscall.c kernel/syscall/sys_exec.c kernel/syscall/sys_proc.c \
                 kernel/apic/percpu.c kernel/mm/tlb.c
 ARM64_SHARED := $(shell cat tools/ci/portable_sources.txt) $(ARM64_MORE)
-ARM64_OWN    := $(addprefix $(ARM64_DIR)/,start.c mmu.c trap.c mem.c devices.c selftest.c program.c)
+ARM64_OWN    := $(addprefix $(ARM64_DIR)/,start.c mmu.c trap.c mem.c devices.c selftest.c) \
+                $(addprefix kernel/arch/port/,tree.c bus.c program.c disks.c)
 ARM64_ASM    := $(addprefix $(ARM64_DIR)/,boot.S vectors.S switch.S images.S)
 ARM64_OBJS   := $(patsubst %,build/aarch64/%.o,$(ARM64_ASM) $(ARM64_SHARED) $(ARM64_OWN))
 ARM64_CC     := $(CC) $(CFLAGS_ARM64) -mgeneral-regs-only -fno-omit-frame-pointer -ffunction-sections -fdata-sections
 $(ARM64_ELF): $(ARM64_SHARED) $(ARM64_OWN) $(wildcard $(ARM64_DIR)/*.S $(ARM64_DIR)/*.h $(ARM64_DIR)/kernel.ld) \
               $(shell find kernel -name '*.h') user/porttest.c user/include/arch_user.h user/include/uline.h Makefile
 	@mkdir -p $(sort $(dir $(ARM64_OBJS)))
-	@$(CC) --target=$(ARM64_TRIPLE) -O1 -ffreestanding -fno-pic -fno-stack-protector -Wall -Wextra -Werror -Iuser/include \
+	@$(CC) --target=$(ARM64_TRIPLE) -O1 -ffreestanding -fno-pic -fno-stack-protector -Wall -Wextra -Werror -Iuser/include -Ikernel/crypto \
 	    -c user/porttest.c -o build/aarch64/porttest.o
-	@$(LD) -nostdlib -T $(USER_LD) -o build/aarch64/porttest.elf build/aarch64/porttest.o
+	@$(CC) --target=$(ARM64_TRIPLE) -O1 -ffreestanding -fno-pic -fno-stack-protector -Wall -Wextra -Werror -Ikernel/crypto \
+	    -c kernel/crypto/sha256.c -o build/aarch64/sha256_user.o
+	@$(LD) -nostdlib -T $(USER_LD) -o build/aarch64/porttest.elf build/aarch64/porttest.o build/aarch64/sha256_user.o
 	@printf '%s\n' $(ARM64_ASM) $(ARM64_SHARED) $(ARM64_OWN) | xargs -P 4 -I@ \
-	    $(ARM64_CC) $(call PORT_INC,aarch64) -c @ -o build/aarch64/@.o
+	    $(ARM64_CC) $(call PORT_INC,aarch64) -Ikernel/arch/port -c @ -o build/aarch64/@.o
 	$(LD) -nostdlib --gc-sections -T $(ARM64_DIR)/kernel.ld -o $@ $(ARM64_OBJS)
 	@echo "kernel-aarch64: $@"
 
@@ -4235,10 +4238,28 @@ define ARM64_WANT
 [port] S12 back ok=1 .
 [port] done ok=1 .
 endef
+# P5: the programs on the disk are the sources of x86-64 (init, the shell), linked with the same musl
+# subset. A checkout without submodules, like the one of the CI job for the ports, gets musl here, in the
+# version this repository names.
+$(MUSL_DIR)/Makefile:
+	git submodule update --init --depth 1 $(MUSL_DIR)
+PORT_MUSL_FLAGS = -ffreestanding -fno-pic -fno-pie -nostdinc -nostdlib -Wall -Wextra -Werror -Os \
+  -fstack-protector-strong -mstack-protector-guard=global -Iuser/include -Ibuild/musl-$(1)/include \
+  -I$(MUSL_DIR)/arch/$(1) -I$(MUSL_DIR)/arch/generic -I$(MUSL_DIR)/include
+build/musl-aarch64/lib/libc.a: tools/build_musl.sh $(MUSL_DIR)/Makefile $(MUSL_OVL)/syscall_overrides.h \
+              $(MUSL_OVL)/aarch64/__set_thread_area.s
+	bash tools/build_musl.sh aarch64
+build/aarch64/%.elf: user/%.c user/include/nsi.h $(USER_C_LD) build/musl-aarch64/lib/libc.a
+	@mkdir -p build/aarch64
+	$(CC) --target=$(ARM64_TRIPLE) $(call PORT_MUSL_FLAGS,aarch64) -c $< -o build/aarch64/$*.o
+	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) build/musl-aarch64/lib/crt1.o build/aarch64/$*.o \
+	    build/musl-aarch64/lib/libc.a -o $@
+
 smoke-aarch64: export WANT := $(ARM64_WANT)
-smoke-aarch64: kernel-aarch64
-	ARCH=aarch64 QEMU=qemu-system-aarch64 KERNEL_ELF=$(ARM64_ELF) TIMEOUT_S=150 LAST='[port] done ok=' \
+smoke-aarch64: kernel-aarch64 build/aarch64/init.elf build/aarch64/prism.elf $(MKFS_SFS) $(SFS_READBACK)
+	ARCH=aarch64 QEMU=qemu-system-aarch64 KERNEL_ELF=$(ARM64_ELF) TIMEOUT_S=150 LAST='[port] done ok=' APPEND=porttest \
 	    bash tools/qemu_runner/boot_arch.sh
+	python3 tools/ci/portcheck.py aarch64 $(ARM64_ELF)
 
 smoke-riscv64: kernel-riscv64
 	ARCH=riscv64 QEMU=qemu-system-riscv64 KERNEL_ELF=$(RV64_ELF) \

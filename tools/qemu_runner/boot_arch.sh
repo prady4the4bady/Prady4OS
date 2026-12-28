@@ -63,7 +63,7 @@ echo "[$ARCH] booting $KERNEL_ELF (timeout ${TIMEOUT_S}s, sentinel: '$SENTINEL')
 timeout "$TIMEOUT_S" "$QEMU" \
     "${MACHINE[@]}" \
     -m 512M -smp 1 \
-    -kernel "$KERNEL_ELF" \
+    -kernel "$KERNEL_ELF" ${APPEND:+-append "$APPEND"} \
     -nodefaults -no-reboot -display none -monitor none \
     -serial "file:$SERIAL_LOG" &
 qemu_pid=$!

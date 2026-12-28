@@ -11018,7 +11018,25 @@ QEMU (TCG) only, not verified on real hardware.
 - `smoke-aarch64` has the arms S1 to S12 now: a test program, `user/porttest.c`, checks
   registers over a system call and a signal, `fork`, time slices, floating point, seven
   forbidden acts, wrong addresses, threads, the clock, pipes, the stack, and that no memory is
-  lost. Mutants AB1 to AB11: running.
+  lost. Mutants AB1 to AB11: all red locally, each on its arm. AB10 was green at first: the
+  compiler had shrunk the stack test's arrays, so S11 proved nothing. S11 measures the depth now.
 - Not there yet on ARM: disks, files, `execve`, the shell (P5); more than one processor;
   network. Power-off and restart stop the kernel by name.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1260 P5: disks, file systems and the shell on ARM
+
+- The ARM kernel finds PCI devices without any firmware, gives them addresses and interrupt
+  lines, and runs the kernel's own virtio disk driver, SOVEREIGN FS, FAT32 and VFS. It starts
+  `init` and PRISM from the disk: the same sources as on x86-64, with musl built for ARM.
+- Power-off and restart work, still only for a sovereign process.
+- `smoke-aarch64` has a second half, `tools/ci/portcheck.py`, with the arms T1 to T9: it writes
+  both disks, types on the serial line, restarts the machine, and reads a file the shell wrote
+  back from the image after power-off. Whole gate green locally in 17 s.
+- Found by T4: a thread woken by a disk waited for the end of the idle thread's time slice
+  (200 reads: 678 ms and 3,738 ms; 25 to 35 ms now). x86-64's first processor has the same
+  loop; that gets a record and a gate of its own.
+- **`kernel.bin` for x86-64 is byte for byte the same.** 118 shared sources compile for all three.
+- Mutants AD1 to AD8: @AD@
+- Not there yet on ARM: network, more than one processor, display. QEMU (TCG) only, not
+  verified on real hardware.

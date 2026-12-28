@@ -89,9 +89,12 @@ int main(int argc, char **argv) {
     /* Emit each inline extent's logical bytes in order. */
     for (int e = 0; e < in.extent_count && e < 4; e++) {
         struct sfs_extent_ref *x = &in.inline_extents[e];
-        if (rd(x->block_start)) return 2;
-        uint32_t n = x->logical_len > SFS_BLOCK_SIZE ? SFS_BLOCK_SIZE : x->logical_len;
-        fwrite(b, 1, n, stdout);
+        if (x->flags) { fprintf(stderr, "sfs_readback: a compressed extent\n"); return 1; }
+        for (uint32_t at = 0; at < x->logical_len; at += SFS_BLOCK_SIZE) {
+            if (rd(x->block_start + at / SFS_BLOCK_SIZE)) return 2;
+            uint32_t left = x->logical_len - at;
+            fwrite(b, 1, left > SFS_BLOCK_SIZE ? SFS_BLOCK_SIZE : left, stdout);
+        }
     }
     return 0;
 }

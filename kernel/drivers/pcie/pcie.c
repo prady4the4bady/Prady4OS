@@ -4,7 +4,9 @@
 #include "vmm.h"
 #include "pmm.h"          /* PAGE_SIZE */
 #include "console.h"
+#ifdef __x86_64__
 #include "io.h"
+#endif
 
 /* MCFG: ACPI table, header + reserved(8) + N allocation entries. */
 struct mcfg_alloc {
@@ -149,6 +151,10 @@ void pcie_init(void) {
 
 uint8_t pcie_msix_find(uint8_t bus, uint8_t dev, uint8_t func,
                        uint8_t *bir, uint32_t *table_off) {
+#ifndef __x86_64__                       /* DDR-1260 P5: the ports use the shared lines */
+    (void)bus; (void)dev; (void)func; (void)bir; (void)table_off;
+    return 0;
+#endif
     uint8_t cap = (uint8_t)(pcie_read32(bus, dev, func, 0x34) & 0xFCu);
     while (cap) {
         uint32_t hdr = pcie_read32(bus, dev, func, cap);
@@ -196,9 +202,11 @@ static struct { uint32_t id; uint8_t dev, reg; uint32_t val; } g_chipset[] = {
 };
 #define CHIPSET (sizeof g_chipset / sizeof g_chipset[0])
 
+#ifdef __x86_64__                        /* DDR-1260 P5: only Q35 has these ports */
 static void port_select(uint8_t dev, uint8_t reg) {
     outl(0xCF8, 0x80000000u | (uint32_t)dev << 11 | reg);
 }
+#endif
 
 void pcie_save(void) {
     for (unsigned i = 0; i < g_count; i++)
@@ -213,6 +221,7 @@ void pcie_save(void) {
 int pcie_restore(void) {
     if (!g_count)
         return 0;
+#ifdef __x86_64__
     for (unsigned k = 0; k < CHIPSET; k++) {
         port_select(g_chipset[k].dev, 0);
         if (inl(0xCFC) == g_chipset[k].id) {
@@ -220,6 +229,7 @@ int pcie_restore(void) {
             outl(0xCFC, g_chipset[k].val);
         }
     }
+#endif
     const struct pcie_device *d = g_devs;
     if (pcie_read32(d->bus, d->dev, d->func, 0) != g_saved[0][0])
         return -1;

@@ -14,6 +14,5 @@ void timer_start(void);                                   /* 100 a second into g
 uint64_t timer_rate(void);                                /* counts of the counter in a second */
 __attribute__((noreturn)) void arm_stop(const char *why);
 
-/* start.c, selftest.c, program.c */
+/* selftest.c */
 int  arm_selftest(uint64_t ram_end);                      /* arms R2 to R6 and R1 of smoke-aarch64 */
-void program_start(void);                                 /* the shared scheduler and the test program */

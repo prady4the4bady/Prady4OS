@@ -2,6 +2,7 @@
  * per arm; every number that decides it is measured here. No writable globals: the program is one
  * read-only piece, so what processes and handlers share is in mapped pages. */
 #include "arch_user.h"
+#include "sha256.h"
 #include "uline.h"
 
 #define SYS_GETPID       2
@@ -9,6 +10,7 @@
 #define SYS_EXIT         4
 #define SYS_READ         5
 #define SYS_WRITE        6
+#define SYS_OPEN         7
 #define SYS_CLOSE        8
 #define SYS_MMAP        12
 #define SYS_MUNMAP      13
@@ -19,12 +21,16 @@
 #define SYS_KILL        23
 #define SYS_SIGRETURN   24
 #define SYS_SET_TLS     27
+#define SYS_UNLINK      68
+#define SYS_POWEROFF    69
+#define SYS_REBOOT      70
 #define SYS_MEMINFO     74
 #define SYS_THREAD_CREATE 110
 #define SYS_THREAD_EXIT 111
 #define SYS_FUTEX      117
 #define SYS_CLOCK_GETTIME 120
 #define SYS_NANOSLEEP  121
+#define SYS_SYNC       127
 
 #define SHARED   0x21                                     /* MAP_SHARED | MAP_ANONYMOUS */
 #define PRIVATE  0x22
@@ -391,17 +397,26 @@ static long s10_pipe(void) {
     return ok;
 }
 
-static __attribute__((noinline)) long deep(long n) {
-    volatile char b[4096];
-    b[0] = (char)n;
-    b[4095] = (char)(n + 1);
-    long r = n ? deep(n - 1) : 0;
-    return r + (b[0] == (char)n && b[4095] == (char)(n + 1));
+/* The compiler must believe that all of b is used: without that it kept two bytes of it, and this
+ * recursion needed 24 KB (mutant AB10 passed). *low: the lowest address reached. */
+static __attribute__((noinline)) long deep(long n, unsigned long *low) {
+    char b[4096], *p = b;
+    __asm__ volatile("" : "+r"(p) :: "memory");
+    p[0] = (char)n;
+    p[4095] = (char)(n + 1);
+    if ((unsigned long)p < *low)
+        *low = (unsigned long)p;
+    long r = n ? deep(n - 1, low) : 0;
+    __asm__ volatile("" ::: "memory");
+    return r + (p[0] == (char)n && p[4095] == (char)(n + 1));
 }
 static long s11_stack(void) {
-    long n = deep(499), past = ends(7);                   /* 2 MiB of the 8 */
-    say("S11 stack", n == 500 && past, n, past, 0);
-    return n == 500 && past;
+    unsigned long here = 0, low = ~0ul;
+    __asm__ volatile("" : "+r"(here));
+    long n = deep(499, &low), past = ends(7), used = (long)((unsigned long)&here - low);
+    long ok = n == 500 && past && used >= 499l * 4096;    /* 2 MiB of the 8 */
+    say("S11 stack", ok, n, past, used);
+    return ok;
 }
 
 struct memory { unsigned long total, free, used; unsigned size, pad; };
@@ -424,8 +439,76 @@ static long all(void) {
     return ok & s11_stack();
 }
 
-__attribute__((noreturn, used)) void program(void);     /* from _start in arch_user.h */
-void program(void) {
+/* ---- P5, 7.5: with the argument "disk", as a process with the operator's rights ------------------ */
+
+static int same(const char *a, const char *b) {
+    while (*a && *a == *b)
+        a++, b++;
+    return *a == *b;
+}
+
+/* tools/ci/portcheck.py made the file and knows its SHA-256. */
+static void hash(const char *arm, const char *path) {
+    char buf[4096];
+    unsigned char sum[32];
+    sha256_ctx c;
+    long fd = nsi(SYS_OPEN, (long)path, 0, 0), n, total = 0;
+    sha256_init(&c);
+    while (fd >= 0 && (n = nsi(SYS_READ, fd, (long)buf, sizeof buf)) > 0) {
+        sha256_update(&c, buf, (uint64_t)n);
+        total += n;
+    }
+    sha256_final(&c, sum);
+    uline u;
+    ul_init(&u);
+    ul_s(&u, "[port] ");
+    ul_s(&u, arm);
+    ul_s(&u, " fd=");
+    ul_d(&u, fd);
+    ul_s(&u, " bytes=");
+    ul_d(&u, total);
+    ul_s(&u, " sha256=");
+    for (int i = 0; i < 32; i++) {
+        ul_c(&u, "0123456789abcdef"[sum[i] >> 4]);
+        ul_c(&u, "0123456789abcdef"[sum[i] & 15]);
+    }
+    ul_s(&u, " .\n");
+    const char *s = ul_end(&u);
+    for (n = 0; s[n]; n++)
+        ;
+    nsi(SYS_WRITE, 1, (long)s, n);
+    nsi(SYS_CLOSE, fd, 0, 0);
+}
+
+/* The shell may not switch the machine off. It creates a file, and this program does it. */
+static int asked(const char *path) {
+    long fd = nsi(SYS_OPEN, (long)path, 0, 0);
+    if (fd < 0)
+        return 0;
+    nsi(SYS_CLOSE, fd, 0, 0);
+    nsi(SYS_UNLINK, (long)path, 0, 0);
+    nsi(SYS_SYNC, 0, 0, 0);
+    return 1;
+}
+static void disk(void) {
+    hash("T2 sfs", "/HOST.BIN");
+    hash("T3 fat", "/fat/A long file name.bin");
+    for (;;) {
+        if (asked("/GO.RESTART"))
+            nsi(SYS_REBOOT, 0, 0, 0);
+        if (asked("/GO.OFF"))
+            nsi(SYS_POWEROFF, 0, 0, 0);
+        nap(100);
+    }
+}
+
+__attribute__((noreturn, used)) void program(long *sp);  /* from _start in arch_user.h */
+void program(long *sp) {
+    const char *arg = sp[0] > 1 ? (const char *)sp[2] : "";
+    if (same(arg, "disk"))
+        disk();
+    if (arg[0] == 'x')                                   /* T7: this is the exit code */
+        nsi(SYS_EXIT, arg[1] - '0', 0, 0);
     long ok = s1_call();
     ok &= all();                                          /* fills the kernel's stores of small objects */
     nap(300);

@@ -1,7 +1,7 @@
 /* kernel/arch/aarch64/trap.c: faults, system calls, the interrupt controller (GICv2) and the timer
  * (DDR-1260 P3 5.3, P4 6.2). */
 #include "arch_ops.h"
-#include "arch_arm.h"
+#include "arch_port.h"
 #include "console.h"
 #include "irq.h"
 #include "mm.h"
@@ -25,6 +25,7 @@ extern char arm_vectors[];
 struct arm_expect g_expect;
 volatile uint64_t g_ticks;
 static void (*g_handler[IRQS])(void);
+static uint64_t g_count[IRQS];
 static uint64_t g_period;
 
 void arm_stop(const char *why) {
@@ -64,10 +65,12 @@ static void irq(void) {
         timer_tick();
         return;
     }
-    if (n < IRQS && g_handler[n])
+    if (n < IRQS && g_handler[n]) {
+        g_count[n]++;
         g_handler[n]();
-    else
+    } else {
         arm_stop("an interrupt without a handler");
+    }
     GICC(0x10) = who;
 }
 
@@ -204,6 +207,8 @@ void irq_register(unsigned n, irq_handler_fn handler) {
     if (n < IRQS)
         g_handler[n] = handler;
 }
+
+uint64_t port_irqs(unsigned n) { return n < IRQS ? __atomic_load_n(&g_count[n], __ATOMIC_RELAXED) : 0; }
 
 void pic_unmask(unsigned n) {
     if (n >= 32)

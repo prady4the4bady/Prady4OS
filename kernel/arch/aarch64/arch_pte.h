@@ -78,8 +78,14 @@ static inline int arm_must_break(uint64_t was, uint64_t now) {
     return (was & 1) && (now & 1) && ((was ^ now) & (ARM_ADDR | ARM_TABLE | 0x0Cull));
 }
 
+/* New code reaches the instruction side only when the data side was written back. QEMU keeps both
+ * alike, so no gate sees whether this is here. */
+void arm_code_page(uint64_t pa);
+
 static inline void arm_pte_put(uint64_t *p, uint64_t v) {
     uint64_t e = arm_pte(v);
+    if ((v & 5) == 5 && !(v >> 63) && !(v & 0x80) && (e & ARM_UXN) == 0 && (v & 0x20) == 0)
+        arm_code_page(v & ARM_ADDR);                      /* a program's code page, before its first use */
     if (arm_must_break(__atomic_load_n(p, __ATOMIC_RELAXED), e)) {
         __atomic_store_n(p, 0, __ATOMIC_RELEASE);
         __asm__ volatile("dsb ishst; tlbi vmalle1is; dsb ish; isb" ::: "memory");

@@ -76,6 +76,7 @@ __asm__(
 "_start:\n"
 "    mov     x29, #0\n"
 "    mov     x30, #0\n"
+"    mov     x0, sp\n"                                   /* the arguments */
 "    b       program\n"
 "    .globl  regs_call\n"
 "regs_call:\n"

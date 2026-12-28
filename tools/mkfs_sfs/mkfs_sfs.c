@@ -21,7 +21,11 @@
 #include "sfs.h"   /* struct sfs_superblock/node/inode/dirent, sfs_name_hash32 */
 
 #define DEFAULT_BLOCKS 4096u             /* 16 MiB */
-#define MAX_FILE_BYTES (4u * SFS_BLOCK_SIZE)   /* 4 inline extents * 4 KiB = 16 KiB */
+/* A file has up to four inline extents: of one block each up to 16 KiB, of 16 blocks each above that
+ * (DDR-1260 P5: programs), so 256 KiB, which is also the largest program. */
+#define SMALL_BYTES    (4u * SFS_BLOCK_SIZE)
+#define BIG_EXTENT     (16u * SFS_BLOCK_SIZE)
+#define MAX_FILE_BYTES (4u * BIG_EXTENT)
 
 static int          g_fd;
 static uint64_t     g_next_free = 4;     /* blocks 0-3 are reserved */
@@ -100,7 +104,7 @@ static uint64_t find_or_make_dir(uint64_t parent, const char *name, int nlen) {
     return ino;
 }
 
-/* Write a file inode (one inline extent per 4 KiB data block) and return it. */
+/* Write a file inode and return it. */
 static uint64_t write_file_inode(const uint8_t *data, uint32_t len) {
     uint64_t inode_blk  = g_next_free++;
     uint32_t nblocks    = len ? (len + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE : 0;
@@ -119,12 +123,13 @@ static uint64_t write_file_inode(const uint8_t *data, uint32_t len) {
     struct sfs_inode *in = (struct sfs_inode *)blk;
     in->size = len;
     in->flags = 0;
-    in->extent_count = (uint16_t)nblocks;
-    for (uint32_t e = 0; e < nblocks; e++) {
-        uint32_t off  = e * SFS_BLOCK_SIZE;
-        uint32_t part = (len - off > SFS_BLOCK_SIZE) ? SFS_BLOCK_SIZE : (len - off);
-        in->inline_extents[e].block_start = data_start + e;
-        in->inline_extents[e].block_count = 1;
+    uint32_t each = len > SMALL_BYTES ? BIG_EXTENT : SFS_BLOCK_SIZE;
+    in->extent_count = (uint16_t)((len + each - 1) / each);
+    for (uint32_t e = 0; e < in->extent_count; e++) {
+        uint32_t off  = e * each;
+        uint32_t part = (len - off > each) ? each : (len - off);
+        in->inline_extents[e].block_start = data_start + off / SFS_BLOCK_SIZE;
+        in->inline_extents[e].block_count = (part + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE;
         in->inline_extents[e].logical_len = part;
     }
     wr_block(inode_blk, blk);

@@ -3,16 +3,17 @@
  * without it. Where there is no such answer, the kernel stops with the name of the function, so
  * that no test passes on an empty one. */
 #include "arch_ops.h"
-#include "arch_arm.h"
+#include "arch_port.h"
 #include "arch_thread.h"
 #include "acpi.h"
 #include "aslr.h"
 #include "console.h"
 #include "errno.h"
 #include "fwcfg.h"
+#include "irq.h"
 #include "kreloc.h"
 #include "lapic.h"
-#include "pcie.h"
+#include "port.h"
 #include "power.h"
 #include "ps2kbd.h"
 #include "rng.h"
@@ -123,10 +124,9 @@ void ipc_copy32(void *dst, const void *src) { memcpy(dst, src, 32); }
 
 /* No ACPI, so no battery and no switch; no PS/2 keyboard; no list of tests from the outside. */
 int acpi_battery(unsigned long n, struct battery_info *out, int wait) { (void)n; (void)out; (void)wait; return -ENODEV; }
-const struct acpi_sdt_header *acpi_find_table(const char sig[4]) { (void)sig; return 0; }
-int acpi_power_available(void) { return 0; }
-void acpi_poweroff(void) { arm_stop("acpi_poweroff"); }
-void acpi_reboot(void) { arm_stop("acpi_reboot"); }
+int acpi_power_available(void) { return 1; }              /* the firmware does it, port_off */
+void acpi_poweroff(void) { port_off(0); }
+void acpi_reboot(void) { port_off(1); }
 void power_info(struct power_info *i) { memset(i, 0, sizeof *i); }
 void power_register(const struct power_driver *d) { (void)d; }
 int power_sleep(uint32_t seconds) { (void)seconds; return -ENODEV; }
@@ -135,13 +135,18 @@ int ps2kbd_find(unsigned code) { (void)code; return -1; }
 void ps2kbd_key(uint8_t key, int down) { (void)key; (void)down; }
 int ps2kbd_pop(char *buf, int max) { (void)buf; (void)max; return 0; }
 int ps2kbd_pop_ev(struct key_ev *buf, int max) { (void)buf; (void)max; return 0; }
-int probe_enabled(const char *name) { (void)name; return 0; }
+int probe_enabled(const char *name) { return port_option(name); }
 int testdisks(void) { return 0; }
 
-/* PCI comes with the disks (P5): until then every slot reads as empty. */
-uint32_t pcie_read32(uint8_t bus, uint8_t dev, uint8_t func, uint16_t off) {
-    (void)bus; (void)dev; (void)func; (void)off;
-    return 0xFFFFFFFFu;
+/* PCI interrupts come over the four shared lines (P5, 7.2): no messages, so nobody registers one. */
+void msix_register(unsigned vector, irq_handler_fn fn) { (void)vector; (void)fn; arm_stop("msix_register"); }
+
+/* PSCI, the firmware's interface; QEMU's `virt` machine takes it as a hypervisor call. */
+void port_off(int restart) {
+    register uint64_t x0 __asm__("x0") = restart ? 0x84000009u : 0x84000008u;
+    arch_irq_off();
+    __asm__ volatile("dsb sy; hvc #0" : "+r"(x0) :: "x1", "x2", "x3", "memory");
+    arm_stop("the firmware did not switch off");
 }
 
 /* No network: its system calls stay unknown and no process has a socket. */

@@ -1841,6 +1841,21 @@ void sched_ap_enter(void) {
     }
 }
 
+#ifndef __x86_64__
+/* DDR-1260 P5: the first CPU's idle thread. A device interrupt that makes a thread ready is followed by
+ * schedule(), not by the rest of the idle thread's time slice. Off, look, sleep: as sched_ap_enter does. */
+__attribute__((noreturn)) void sched_idle_first(void) {
+    for (;;) {
+        schedule();
+        arch_irq_off();
+        if (rq_has_ready())
+            arch_irq_on();
+        else
+            arch_sleep();
+    }
+}
+#endif
+
 /* Core creator. `initial_state` is READY for kernel threads (fully runnable at
  * insert — no post-init) and BLOCKED for user threads (the caller sets
  * cr3/user_rip/authority, THEN sched_unblock — closing the create-then-init race

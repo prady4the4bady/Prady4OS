@@ -43,6 +43,7 @@ kernel/drivers/net/e1000e.c
 kernel/drivers/net/netbuf.c
 kernel/drivers/net/virtio_net.c
 kernel/drivers/nvme/nvme.c
+kernel/drivers/pcie/pcie.c
 kernel/drivers/rng/virtio_rng.c
 kernel/drivers/usb/usb_desc.c
 kernel/drivers/usb/usb_disk.c

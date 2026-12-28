@@ -21,13 +21,7 @@
 #define SYS_EXECVE 14   /* DDR-891: services are fork+execve */
 #define WNOHANG    1
 
-static inline long nsi(long n, long a1, long a2, long a3) {
-    long r;
-    __asm__ volatile("syscall" : "=a"(r)
-                     : "a"(n), "D"(a1), "S"(a2), "d"(a3)
-                     : "rcx", "r11", "memory");
-    return r;
-}
+#include "nsi.h"
 
 /* ---- DDR-891 (item 15): the service table and its supervision ------------
  *

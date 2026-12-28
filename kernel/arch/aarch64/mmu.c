@@ -85,3 +85,12 @@ int mmu_note(uint64_t va, int write) {
     arch_tlb_page(va);
     return 1;
 }
+
+void arm_code_page(uint64_t pa) {
+    uint64_t line = 0;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(line));
+    line = 4ull << (line >> 16 & 0xF);                    /* the smallest data cache line */
+    for (uint64_t a = pa; a < pa + 4096; a += line)
+        __asm__ volatile("dc cvau, %0" :: "r"(a) : "memory");
+    __asm__ volatile("dsb ish; ic ialluis; dsb ish; isb" ::: "memory");
+}

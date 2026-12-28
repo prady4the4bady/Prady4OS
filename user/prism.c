@@ -102,13 +102,7 @@ struct audit_cur { unsigned long long from, first; };
 #define SYS_GET_MODE 29   /* L7: sovereign/manual toggle binding (DDR-701) */
 #define SYS_SET_MODE 30
 
-static inline long nsi(long n, long a1, long a2, long a3) {
-    long r;
-    __asm__ volatile("syscall" : "=a"(r)
-                     : "a"(n), "D"(a1), "S"(a2), "d"(a3)
-                     : "rcx", "r11", "memory");
-    return r;
-}
+#include "nsi.h"
 
 /* Read one line from the console into buf (NUL-terminated); returns length, or
  * -1 on EOF/error. CR is ignored; LF ends the line. */
