@@ -297,6 +297,10 @@ void smp_ap_entry(uint32_t idx) {
      * installs this CPU's real GS base. */
     gdt_init();
     percpu_init_cpu(idx);          /* GS base: %gs state usable from here on */
+    if (!cpu_features_ok(idx)) {   /* DDR-1260 P1: nothing has counted on it yet */
+        this_cpu()->present = 0;
+        for (;;) __asm__ volatile("cli; hlt");
+    }
     /* DDR-1055: was console_line_lock()'d, which excludes only other holders
      * of that lock -- not kwrite, the ring-3 write(2) path. One kwrite does. */
     { kline k; kline_init(&k);
@@ -359,6 +363,7 @@ void smp_ap_entry(uint32_t idx) {
     cpu_enable_sse();
     cpu_enable_smep();      /* DDR-1040: CR4 is per-CPU; the BSP set its own in kmain */
     cpu_enable_smap();      /* DDR-1041: likewise per-CPU */
+    cpu_enable_umip();      /* DDR-1260 P1; CF11: delete */
     cpu_enable_mce();       /* DDR-1044: CR4.MCE + the MCA banks, also per-CPU */
     vmm_enable_nxe_ap();
     syscall_init_ap();

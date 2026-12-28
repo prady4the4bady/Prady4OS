@@ -3711,6 +3711,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] MEM probe FAILED to load\r\n");
                     }
                 }
+                if (probe_enabled("cputest")) {      /* DDR-1260 P1 */
+                    struct tcb *ct = probe_spawn("cputest", "CPUTEST");
+                    if (ct)
+                        sched_unblock(ct);
+                }
                 if (probe_enabled("fpustate")) {     /* DDR-1250 */
                     struct tcb *fs = probe_spawn("fpustate", "FPUSTATE");
                     if (fs)
@@ -5760,6 +5765,8 @@ __attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
     idt_init();
     kputs("NEXUS: IDT loaded (48 vectors: 32 exceptions + 16 IRQ)\r\n");
 
+    cpu_features_init();                 /* DDR-1260 P1 */
+    cpu_enable_umip();
     cpu_mitigations_init();              /* IMP-A: IBRS/STIBP/SSBD/IBPB where available */
     /* DDR-871 (item 42): probe CPUID for ERMS before anything copies in
      * bulk. Runs on the BSP before APs start, so the flag it writes is

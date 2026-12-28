@@ -32,6 +32,14 @@ static inline void cpu_cpuid(uint32_t leaf, uint32_t subleaf,
 
 void cpu_mitigations_init(void);
 
+/* DDR-1260 P1: the features the kernel looks at, one bit each, in the order of the names in
+ * cpu_mitigations.c. The first processor's set is the system's; one that comes up later
+ * and has less is not used. */
+#define CPU_UMIP (1u << 3)
+void cpu_features_init(void);
+int  cpu_features_ok(uint32_t idx);
+void cpu_enable_umip(void);         /* CR4.UMIP on this processor, if the system has it */
+
 /* Enable x87 + SSE (CR0.EM/MP, CR4.OSFXSR/OSXMMEXCPT) so ring-3 C code can run
  * the x86_64 SysV ABI. No per-thread FPU save yet — see ADR-023 §D8. */
 void cpu_enable_sse(void);

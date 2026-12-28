@@ -59,6 +59,75 @@ static void cpu_exposure_report(void) {
     kline_emit(&k);
 }
 
+static const struct { char name[9]; uint8_t leaf, reg, bit; } cpu_feat[] = {   /* reg: 1 EBX, 2 ECX, 3 EDX */
+    { "nx",     0x81, 3, 20 }, { "smep",  7, 1, 7 }, { "smap", 7, 1, 20 }, { "umip",     7, 2, 2 },
+    { "erms",   7,    1, 9 },  { "fsgsbase", 7, 1, 0 }, { "xsave", 1, 2, 26 }, { "rdrand", 1, 2, 30 },
+    { "rdseed", 7,    1, 18 }, { "la57",  7, 2, 16 },
+};
+#define CPU_FEATS (sizeof cpu_feat / sizeof cpu_feat[0])
+static uint32_t g_cpu_bits;
+
+static uint32_t cpu_bits(void) {
+    uint32_t bits = 0, r[4], top;
+    for (unsigned i = 0; i < CPU_FEATS; i++) {
+        uint32_t leaf = cpu_feat[i].leaf == 0x81 ? 0x80000001u : cpu_feat[i].leaf;
+        cpu_cpuid(leaf & 0x80000000u, 0, &top, &r[1], &r[2], &r[3]);
+        if (top < leaf) continue;
+        cpu_cpuid(leaf, 0, &r[0], &r[1], &r[2], &r[3]);
+        bits |= (r[cpu_feat[i].reg] >> cpu_feat[i].bit & 1u) << i;          /* CF13: | (i == 2) */
+    }
+    return bits;
+}
+
+static void cpu_names(kline *k, uint32_t bits) {
+    for (unsigned i = 0; i < CPU_FEATS; i++)
+        if (bits >> i & 1u) {
+            kline_c(k, ' ');
+            kline_s(k, cpu_feat[i].name);
+        }
+}
+
+void cpu_features_init(void) {
+    uint32_t a, v[4] = { 0 }, x;
+    kline k;
+    cpu_cpuid(0, 0, &a, &v[0], &v[2], &v[1]);
+    cpu_cpuid(1, 0, &a, &x, &x, &x);
+    x = a >> 8 & 15u;
+    if (x == 15u) x += a >> 20 & 255u;
+    g_cpu_bits = cpu_bits();
+    kline_init(&k);
+    kline_s(&k, "[cpu] family=");
+    kline_d(&k, x);
+    kline_s(&k, " vendor=");
+    kline_s(&k, (const char *)v);
+    kline_s(&k, " has");
+    cpu_names(&k, g_cpu_bits);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
+int cpu_features_ok(uint32_t idx) {
+    uint32_t less = g_cpu_bits & ~cpu_bits();                               /* CF14: | (idx == 1) */
+    kline k;
+    if (!less) return 1;
+    kline_init(&k);
+    kline_s(&k, "[cpu] cpu ");
+    kline_d(&k, idx);
+    kline_s(&k, " is not used, it lacks");
+    cpu_names(&k, less);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+    return 0;
+}
+
+/* Without UMIP a program may execute SIDT and SGDT and gets a kernel address. */
+void cpu_enable_umip(void) {
+    uint64_t cr4;
+    if (!(g_cpu_bits & CPU_UMIP)) return;                                   /* CF12: return */
+    __asm__ volatile("mov %%cr4, %0" : "=r"(cr4));
+    __asm__ volatile("mov %0, %%cr4" :: "r"(cr4 | 1ull << 11) : "memory");
+}
+
 void cpu_mitigations_init(void) {
     uint32_t eax, ebx, ecx, edx;
     int ibrs = 0, stibp = 0, ssbd = 0, ibpb = 0;

@@ -10965,3 +10965,15 @@ QEMU (TCG) only, not verified on real hardware.
 - New gate `smoke-agent-hostile` (N1 to N4); `smoke-agent-word` has the arms B10 to B13.
   Both green locally on the first boot, in 20 s and 29 s. Mutants HM1 to HM12: not run yet.
 - `kernel.bin` 1,855,160 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1260 P1: ten x86-64 processor families
+
+- The kernel lists the processor features it looks at in one place and prints them. A
+  processor that comes up later with less than the first one is not used.
+- **UMIP** is switched on where it exists: a program can no longer execute `SIDT` and read a
+  kernel address. On processors without it that leak stays.
+- New gate `smoke-cpu-family`: ten families, four processors each. The expected features come
+  from the emulator (QMP), not from the kernel. Green locally on the first run.
+  Mutants CF11 to CF14: not run yet.
+- `kernel.bin` 1,855,160 B, `smoke-probepack` counts 103 programs. QEMU (TCG) only, not
+  verified on real hardware.

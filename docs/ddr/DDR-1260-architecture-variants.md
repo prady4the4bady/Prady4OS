@@ -1,6 +1,6 @@
 # DDR-1260: processor families and other architectures (C8.1)
 
-**Status:** designed; code follows part by part.
+**Status:** P1 built; P2 to P7 designed in outline, code follows part by part.
 **Date:** 2026-12-28
 **Refs:** ADR-034 (aarch64 and riscv64 boot slices), DDR-841 (`smoke-chipset`), DDR-999 (parity assessment), DDR-1250 (FPU state).
 **Order:** #45, 6201467383: ARM and RISC-V "beyond boot is in scope as a built, QEMU-gated variant per chipset family (record limits)";
@@ -10,9 +10,10 @@ Apple Silicon "only to the extent it can be built and tested without the hardwar
 
 - x86-64 boots on four machine and processor pairs, one processor each, and the gate asks only whether the kernel starts.
 - aarch64 and riscv64 print a greeting and stop: 278 lines, nothing shared with the kernel.
-- DDR-999 called the rest a rewrite. **Tried with the compiler:** of 150 kernel sources outside those two folders, 67 (23,050 lines) compile
-  for both architectures unchanged. In most of the other 83 the only error is `current_thread`, which is read through `%gs`. The rest are
-  about 25 small operations (interrupts on and off, page-table base, time stamp, port I/O, halt) in about 40 files.
+- DDR-999 called the rest a rewrite. **Tried with the compiler** (object code, not only a syntax check): of the 148 kernel sources outside
+  `arch/`, 48 (14,905 lines) compile for aarch64 and riscv64 unchanged. With an aarch64 version of only four headers (`current_thread`,
+  the interrupt flag in `spinlock.h`, `io.h`, the user-access window) it is 106 (36,909 lines). The other 42 hold a few processor
+  instructions each, or belong to x86-64 alone (local APIC, task segment, AMD-V and VT-x guests, relocation).
 
 So the ports can run **the same kernel sources**. A second kernel per architecture is not needed.
 
@@ -51,7 +52,7 @@ Ten families, `-M q35`, four processors, the probe `cputest`:
 - **F1:** the kernel's `has=` list, family and vendor are equal to what the emulator says about its own processor. The checker asks over QMP
   (`qom-get` on the running processor, after the emulator has removed what it cannot emulate), so the expectation does not come from the kernel.
 - **F2:** four processors run (`cpus=4`).
-- **F3:** the probe computes with SSE in four processes at once, two of them on other processors, and gets the right sums.
+- **F3:** `fpustate` (DDR-1250) finds the vector registers right on all four processors, eight processes of eight.
 - **F4:** a child that executes `SIDT` on each processor: with `umip` it is stopped on all four, without it the instruction works on all four.
 
 | Mutant | Change | Expected red |
