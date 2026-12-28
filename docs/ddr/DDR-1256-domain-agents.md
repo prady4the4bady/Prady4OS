@@ -331,7 +331,58 @@ and refuses the third. The second boot has the first two jobs and no `heal=yes`.
 | HL6 | the kept pair is not looked up at the start | H5 |
 | HL7 | `heal=yes` is not needed | H6 |
 
-## 9. Limits
+## 9. P6: the world model (F#71)
+
+F#71: "maintains a compressed world model (memory, scene, trajectory), fires proactive prompts to idle agents". DDR-851
+gave the host's version four rules: a fixed period, a reason in every prompt, a small share of the calls, idle
+agents only. All four hold here. Written before its code.
+
+**9.1 The config line** `world=<slot>:<seconds>` (10 to 3600). The slot belongs to it alone.
+
+**9.2 The picture (memory, scene).** At each period the daemon writes down what it knows itself: for each slot the kind, the goal
+and working, ended well or failed; which slots have nothing to do; the titles of the windows; the number of
+facts. Nothing in it comes from a model except goals that a human approved. Times and free memory are left out, because
+they change always. **If the picture is the same as the last time, no model is asked.** So an idle system costs no
+call to a model.
+
+**9.3 The summary (compressed, trajectory).** The agent `world` gets the picture and its last four summaries and answers
+`SUMMARY:` and `HINT:`. The summary goes into the shared memory as a note of the kind `world`, and every later
+agent's question has the newest one. It is not written to the disk: after a restart it would be wrong, and SFS never
+gets the blocks of small writes back (DDR-1254 P4 measured about six for each write).
+
+**9.4 The hint.** `none`, or a slot, a kind (`file`, `invent`, `contest`) and a goal. A slot that the picture does not show as idle is
+refused, and the model hears it. The agent proposes `ACTION_SPAWN_PROCESS` (3) with the hint and the summary as
+its reason; a human decides, always. On yes the daemon adds the job. It has the rights that an `agent=` line
+of that kind gives, no others. At most 16 hints for one start of the system.
+
+Why no second look at the slot after the human's yes: after the start only hints give work to an
+idle slot, and there is one world agent.
+
+### Gate `smoke-agent-world`
+
+Slot 0 writes a file and is then idle. Slot 1 holds a contest whose first generation nobody approves, so it is busy for
+60 seconds and then fails. The test program approves the first hint and refuses the second.
+
+| Arm | Shows |
+|---|---|
+| W1 | the first question has both slots with goal and state, and the windows |
+| W2 | a hint for slot 1 is refused, the next question says why |
+| W3 | the approved hint runs in slot 0; the refused one never runs |
+| W4 | as long as nothing changes nobody is asked: four questions in all |
+| W5 | the contest fails: a new question, with that and both earlier summaries in it |
+| W6 | the question of the agent in slot 0 has the summary |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| WD1 | a busy slot is not refused | W2 |
+| WD2 | the same picture is asked about again | W4 |
+| WD3 | the agent does not look at the verdict | W3 |
+| WD4 | the picture has no windows | W1 |
+| WD5 | the picture has no states | W1 |
+| WD6 | the earlier summaries are not in the question | W5 |
+| WD7 | other agents do not get the summary | W6 |
+
+## 10. Limits
 
 - Shared memory has no owners below the reserved prefixes: an agent can write `out/<slot>` of
   another one and so put a text into its lineage. The text stays a note in a question.
