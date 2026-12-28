@@ -55,22 +55,25 @@ The parts that give an agent something new say so, and the operator merges those
 
 **3.2 Shared memory gets two reserved prefixes.** `cfg/` (the models) and `lin/` (the lineage) can
 be written by the sovereign only: an agent gets -EPERM. Before, any agent with `CAP_MEMORY` could
-write every key. The rest stays shared, as DDR-836 says.
+write every key. The rest stays shared, as DDR-836 says. The table grows from 64 to 128 records;
+the first 64 can be taken by the sovereign only, so agents cannot use up the room for the lineage.
+It also gets a lock: it had none, and from now on agents on several processors write into it.
 
 **3.3 The right.** `TASK_FLAG_ROLE` (32) gives an agent `CAP_MEMORY`. The daemon sets it for agents
 from an `agent=` line.
 
 **3.4 Asking.** One function, `ask(model, question, answer)`: the Ollama call `POST /api/generate`
-over the socket calls, with escaping in both directions, a limit of 4 KiB for the answer and of 60
-seconds. The answer is read as lines `NAME: value`. A missing or doubled name, or a value that is
-too long, is a bad answer. After three bad ones the agent gives up, exit code 1.
+over the socket calls, as HTTP/1.0 (so the answer never comes in chunks), with escaping in both
+directions, a limit of 4 KiB for the answer and of 60 seconds. The answer is read as lines
+`NAME: value`. A missing or doubled name, or a value that is too long, is a bad answer. The next
+question says what was wrong. After three bad answers the agent gives up, exit code 1.
 
-**3.5 The kind `file`** (KRYOS). It asks for `PATH:` and `TEXT:`. The path must be a plain name in the
-root directory of the boot volume, letters, digits and one dot. Then `ACTION_WRITE_FILE`, wait,
-write, read back.
+**3.5 The kind `file`** (KRYOS). It asks for `PATH:`, `TEXT:` and `NOTE:` (for later agents). The path
+must be a plain name in the root directory of the boot volume, letters, digits and one dot, and no
+file may have that name yet. Then `ACTION_WRITE_FILE`, wait, write, read back.
 
-**3.6 Lineage.** Before an agent ends with exit code 0 it writes what it learned, at most 200
-bytes, under `out/<slot>`. The daemon reaps it. Only for exit code 0 it appends that text to
+**3.6 Lineage.** An agent writes what it learned, at most 200 bytes, under `out/<slot>`,
+before it acts. The daemon reaps it. Only for exit code 0 it appends that text to
 `/etc/aether/lineage.<kind>` and keeps the last four texts of each kind in `lin/<kind>/0` to `3`.
 At the start of the machine it fills them from the file. Every agent puts the texts of its kind
 in front of its first question, marked as notes of earlier agents and not as orders.
@@ -79,7 +82,7 @@ So a killed or failed agent leaves nothing, and the agent itself has no say in t
 
 ### Gate `smoke-agent-lineage`
 
-Two boots on one SFS image. The model is `tools/ci/modelserver.py`, started by QEMU for each
+Two boots on one SFS image, the second one in manual mode, where nobody approves anything. The model is `tools/ci/modelserver.py`, started by QEMU for each
 connection (`guestfwd ... -cmd:`). It answers from a script and writes every question to a file.
 The host checks that file, the guest prints what it did.
 
@@ -87,9 +90,9 @@ The host checks that file, the guest prints what it did.
 |---|---|---|
 | A1 | the goal reaches the model, the answer becomes a file | question 1 has the goal and no notes; `file=1` |
 | A2 | the next agent of the kind | its question has the first one's note |
-| A3 | an agent that is killed (it runs out of its budget) after it wrote its note | exit code not 0; its note is in no later question |
-| A4 | bad answers: no `PATH:`, two of them, a path with a directory | three questions, no file, exit code 1, no note |
-| A5 | an agent writes `cfg/model0` and `lin/file/0` | `-1 -1`, and `out/0` works |
+| A3 | second boot: an agent writes its note and is then not approved | `file=0`, exit code 1, and its note is not in the next agent's question |
+| A4 | bad answers: no `PATH:`, two of them, a path with a directory | three questions, each new one says why; no file, exit code 1 |
+| A5 | a program with `CAP_MEMORY` writes `cfg/x` and `lin/x` (in `smoke-agentmem`) | `-1 -1`, and `out/x` works |
 | A6 | second boot | the first question has the notes of the first boot, the oldest first |
 
 | Mutant | Change | Red on |
@@ -100,9 +103,10 @@ The host checks that file, the guest prints what it did.
 | RL4 | the path is not checked | A4 |
 | RL5 | the reserved prefixes are not checked | A5 |
 | RL6 | the daemon does not read the file at the start | A6 |
-| RL7 | the file is written without the approval | A1 (`asked=1`) |
+| RL7 | the file is written without the approval | A3 (`file=1`) |
 
-**Not covered:** the time limit of a question; a real model (`smoke-agent-live`, not in CI); an
+**Not covered:** the time limit of a question; the new lock (two agents would have to write in the
+same microsecond); the 64 records kept for the sovereign; a real model (`smoke-agent-live`, not in CI); an
 answer in several network pieces is, because the script sends it in two.
 
 ## 4. Limits
