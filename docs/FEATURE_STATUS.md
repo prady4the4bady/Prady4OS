@@ -152,7 +152,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | An agent types approved text into the focused window | gated (locally; not yet in CI) | `smoke-agent-type` | DDR-1254 P3 |
 | An agent with `shell=yes` gets a shell in a sandbox; no other way for an agent to start a program | gated (locally; not yet in CI) | `smoke-agent-shell` | DDR-1254 P4 |
 | An agent with `tune=yes` proposes a time slice, write-back age or reclaim mark; fixed bounds, a human approves | gated (locally; not yet in CI) | `smoke-agent-tune` | DDR-1254 P5 |
-| An agent, its children and the agents it starts share one account (calls, time, bytes, memory, 16 processes), end together, and can signal only each other (DDR-1258 P1) | gated (locally; not in CI yet) | `smoke-agent-family` |
+| An agent, its children and the agents it starts share one account (calls, time, bytes, memory, 16 processes), end together, and can signal only each other (DDR-1258 P1) | gated (locally; not yet in CI) | `smoke-agent-family` | DDR-1258 P1 |
 | Domain agents ask a model, refuse answers that do not fit, and pass a note on to the next agent of their kind, also after a restart | gated (locally; not yet in CI; the model is a script) | `smoke-agent-lineage`, `smoke-agentmem` | DDR-1256 P1 |
 | An inventor agent predicts what a small program gives, the kernel runs it, and only a true prediction becomes a claim (F#69) | gated (locally; not yet in CI; the model is a script) | `smoke-agent-invent` | DDR-1256 P2 |
 | A claim is run again and judged by another model, and kept as a fact only after a human's yes (F#72) | gated (locally; not yet in CI; the models are a script) | `smoke-agent-verify` | DDR-1256 P3 |

@@ -10076,6 +10076,14 @@ QEMU (TCG) only, not verified on real hardware.
   inside. Not gated: listed in DDR-1225 §11.6. QEMU (TCG) only, not verified on
   real hardware.
 
+## 2026-12-28 — DDR-1259: a forked process has a name of its own
+
+- **Defect:** after `SYS_SETNAME`, `fork` and `SYS_THREAD_CREATE` handed on a
+  pointer into the parent's thread record. Once the parent was reaped, the
+  process list read freed kernel memory for the child's name.
+- **Fix** (`kernel/proc/sched.c`, `name_from`): the text is copied.
+- `smoke-setname` has a new line for it; mutant NM1 hands on the pointer again.
+
 ## 2026-12-23 — DDR-1225 P5a (C3.2): resource groups, CPU and disk rates
 
 - `SYS_RGROUP(cpu, mem, io)` (151) makes a group and puts the calling process in
