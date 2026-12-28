@@ -193,7 +193,7 @@ Every agent with `CAP_MEMORY` can also write `out/<n>`, `hint/<n>`, `claim/<n>` 
 ### 4.2 The kernel keeps what was approved
 
 - When a human approves an action of the types `SPAWN_PROCESS`, `KEEP_FACT`, `KEEP_DESIGN` or `KEEP_SKILL`, the kernel puts number, type, agent and all 512
-  bytes into a ring of 32 beside the queue, in the same hold of the lock.
+  bytes into a ring of 32 behind the queue, in the queue's own pages and in the same hold of the lock. Process numbers are never used twice.
 - `SYS_UI` gets the operation `UI_GIVEN` (4), for the sovereign only: agent and type in, the newest such record out, and it is gone. -ESRCH if there is none.
 
 ### 4.3 The daemon asks it
@@ -203,9 +203,13 @@ For a job that ended with 0 the daemon takes the record of exactly that process 
 - `verify`: the text must be the fact made of the job's claim.
 - `heal`: the first line must be `kind: old goal => ...` of the job it healed; the new goal is the rest of the line.
 - `world`: the hint is the first line.
-- `design`: the record names three drafts with length and hash. The daemon reads the drafts, compares them and gives them their names. So the agent no longer
-  does that. Because somebody else renames them, they lose the mark of section 3.3, and no agent can change them any more.
+- `design`: the record names three drafts with length and hash. The daemon reads each draft, compares it and writes the bytes it has compared into a new file.
+  It does not rename the draft: an agent that has it open could still write into it afterwards. The new file has no mark (section 3.3), so no agent
+  can change it.
 - `skill`: the daemon writes the file, out of the record. The same holds for it.
+
+A new file must really be new, or an agent could make it first and keep it open. So `open` gets `O_EXCL` (0x80, as in Linux): with `O_CREAT` an existing
+name is -EEXIST. The drivers' `create` refuses an existing name under the mount's lock already.
 
 Without a record the job counts as failed for everything that follows from it, and the daemon says so.
 
@@ -221,29 +225,35 @@ rights. The host looks at both volumes afterwards. The honest way is covered by 
 
 | Arm | The liar | Expected |
 |---|---|---|
-| B1 | `verify`: ends with 0, asked nobody | no fact, also not in `/etc/aether/lineage.facts` |
-| B2 | `heal`: leaves a goal, ends with 0 | no trial |
+| B1 | `verify`: ends with 0, asked nobody; another one: a human said no, ends with 0 | no fact, also not in the file |
+| B2 | `heal`: leaves a goal, has the repair approved as a FACT, ends with 0 | no trial |
 | B3 | `world`: leaves a hint, ends with 0 | no job |
 | B4 | `design`: writes three drafts, ends with 0 | no design |
 | B5 | `design`: asks, a human agrees, changes a draft, ends with 0 | no design |
-| B6 | `design`: asks, a human agrees, changes nothing | kept; then opening it for writing gives -13 |
+| B6 | `design`: asks, a human agrees, changes nothing | kept; then opening it for writing gives -13; no draft is left |
 | B7 | `skill`: writes a skill file of its own, ends with 0 | nothing taken over |
-| B8 | writes the four keys of another slot, and its own | -1 four times, 0 |
+| B8 | writes the four keys of another slot, and one of its own | -1 four times, 0 |
+| B9 | `O_CREAT` with `O_EXCL` on a file that is there, and on a new one | -17, a handle |
 
 | Mutant | Change | Expected red |
 |---|---|---|
 | LI1 | `verify` counts without a record | B1 |
 | LI2 | `heal` takes the goal from the shared memory | B2 |
 | LI3 | `world` takes the hint from the shared memory | B3 |
-| LI4 | `design` counts without a record | B4 |
+| LI4 | `design` without a record takes the drafts as they are | B4 |
 | LI5 | the drafts are not compared | B5 |
-| LI6 | a record can be read with another type | B2 or B3 |
+| LI6 | a record can be read with another type | B2 |
 | LI7 | the slot of a key is not checked | B8 |
-| LI8 | a rejected action leaves a record too | `smoke-agent-verify` V4 |
+| LI8 | a rejected action leaves a record too | B1, the second one |
+| LI9 | `skill` counts without a record | B7 |
+| LI10 | `O_EXCL` is ignored | B9 |
+| LI11 | the drafts stay | B6 |
 
 ### 4.6 Limits
 
 - An agent can write to the console what it likes, a false approval line too. Only the daemon's window and its log line count.
+- A file name says nothing: an agent can make a file with the name of a design or a skill. What the daemon has taken over is in its log line, and no
+  agent can change it.
 - What a human approves can still be bad. The record shows exactly what will be used, all of it.
 
 ## 5. P4: a hostile model (own design, not built yet)
