@@ -10,6 +10,7 @@
 #include "rolecfg.h"
 
 #define TASK_FLAG_ROLE 32u                     /* kernel/aether/aether.h */
+#define TASK_FLAG_EXEC 64u
 #define JOBS  16
 #define KINDS 10
 
@@ -153,7 +154,8 @@ static void roles_start(void) {
         }
         if (!next) continue;
         char task[32] = "role:";
-        const struct { unsigned long ticks, bytes; unsigned actions, flags; } b = { 0, 0, 0, TASK_FLAG_ROLE };
+        const struct { unsigned long ticks, bytes; unsigned actions, flags; } b = {
+            0, 0, 0, TASK_FLAG_ROLE | (strcmp(next->kind, "invent") ? 0 : TASK_FLAG_EXEC) };
         kind_of(next->kind);
         mem_put("cfg/goal/", 0, slot, next->goal, (long)strlen(next->goal));
         mem_put("out/", 0, slot, "", 1);       /* the note of the one before */

@@ -1,0 +1,98 @@
+/* user/rolewatch.c -- DDR-1256: looks at what the domain agents have really done, for
+ * their gates. Sovereign, started by the kernel with QEMU_PROBES=rolewatch.
+ *
+ * Part i (smoke-agent-invent): the kernel's own list of program runs, one line per
+ * agent, and the claims the agents left in the shared memory. The agents have no say
+ * in the first.
+ *
+ * NO WRITABLE GLOBALS (DDR-826).
+ */
+#include "uline.h"
+
+#define SYS_EXIT        4
+#define SYS_WRITE       6
+#define SYS_MEMORY_READ 83
+#define SYS_EXP_RESULT  101
+#define SYS_NANOSLEEP   121
+
+#define RING 16                                /* EXP_RESULTS_N, kernel/aether/experiment.h */
+
+struct __attribute__((packed)) run {
+    unsigned long seq;
+    unsigned pid;
+    int status;
+    long value;
+    unsigned steps, code_len;
+};
+
+static inline long nsi(long n, long a1, long a2, long a3) {
+    long r;
+    __asm__ volatile("syscall" : "=a"(r)
+                     : "a"(n), "D"(a1), "S"(a2), "d"(a3)
+                     : "rcx", "r11", "memory");
+    return r;
+}
+
+static void say(uline *u) {
+    ul_s(u, " .\n");
+    const char *l = ul_end(u);
+    unsigned n = 0;
+    while (l[n]) n++;
+    nsi(SYS_WRITE, 1, (long)l, n);
+}
+
+static long claim(int slot, char *v) {
+    char key[8] = { 'c', 'l', 'a', 'i', 'm', '/', (char)('0' + slot), 0 };
+    unsigned n = 0;
+    long r = nsi(SYS_MEMORY_READ, (long)key, (long)v, (long)&n);
+    v[r == 0 ? n : 0] = 0;
+    return r;
+}
+
+static void invent(void) {
+    struct run r[RING];
+    char v[257];
+    const long nap[2] = { 0, 200000000 };
+    int n = 0;
+    /* Until the three claims are there and one agent has had its five runs. */
+    for (int t = 0; t < 500; t++) {
+        int five = 0;
+        for (n = 0; n < RING && nsi(SYS_EXP_RESULT, n, (long)&r[n], 0) == 0; n++) {
+            int k = 0;
+            for (int i = 0; i <= n; i++) k += r[i].pid == r[n].pid;
+            five |= k == 5;
+        }
+        if (five && claim(0, v) == 0 && claim(1, v) == 0 && claim(3, v) == 0) break;
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+    }
+    for (int i = 0; i < n; i++) {
+        int first = 1;
+        for (int k = 0; k < i; k++) first &= r[k].pid != r[i].pid;
+        if (!first) continue;
+        uline u; ul_init(&u);
+        ul_s(&u, "PRADYOS_INVENT runs");
+        for (int k = i; k < n; k++) {
+            if (r[k].pid != r[i].pid) continue;
+            ul_c(&u, ' ');
+            if (r[k].status) { ul_c(&u, 'e'); ul_d(&u, r[k].status); }
+            else ul_d(&u, r[k].value);
+        }
+        say(&u);
+    }
+    for (int s = 0; s < 4; s++) {
+        uline u; ul_init(&u);
+        ul_s(&u, "PRADYOS_INVENT claim"); ul_d(&u, s);
+        ul_s(&u, " r="); ul_d(&u, claim(s, v)); ul_c(&u, ' ');
+        for (char *p = v; *p; p++) if (*p == '\n') *p = ' ';
+        ul_s(&u, v);
+        say(&u);
+    }
+}
+
+__attribute__((noreturn, force_align_arg_pointer, used)) void xmain(long *sp) {
+    const char *part = sp[0] > 1 ? (const char *)sp[2] : "";
+    if (part[0] == 'i') invent();
+    for (;;) nsi(SYS_EXIT, 0, 0, 0);
+}
+
+__asm__(".globl _start\n_start:\n\tmov %rsp, %rdi\n\tand $-16, %rsp\n\tcall xmain\n\tud2\n");

@@ -206,8 +206,9 @@ static int ask_until(const struct model *m, const char *(*check)(const char *)) 
         if (g_q.over) return 0;
         g_asks++;
         const char *why = ask(m, g_q.p, g_ans, sizeof g_ans) < 0 ? "there was no answer" : check(g_ans);
-        if (!why) return 1;
         g_q.n = base;
+        g_q.p[base] = 0;
+        if (!why) return 1;
         t_s(&g_q, "Your last answer could not be used: "); t_s(&g_q, why); t_s(&g_q, ".\n");
     }
     return 0;
@@ -289,6 +290,8 @@ static __attribute__((noreturn)) void role_file(const struct model *m, int slot)
     role_exit(has && verdict == AE_APPROVED ? 0 : 1);
 }
 
+#include "agent_invent.h"
+
 /* `task` is "role:<kind>:<slot>". */
 static __attribute__((noreturn)) void role_main(char *task) {
     static union { struct model m; char b[VALUE_MAX + 1]; } model;
@@ -311,6 +314,7 @@ static __attribute__((noreturn)) void role_main(char *task) {
         t_s(&g_q, "- "); t_s(&g_q, val); t_c(&g_q, '\n');
     }
     if (!strcmp(kind, "file")) role_file(&model.m, slot);
+    if (!strcmp(kind, "invent")) role_invent(&model.m, slot);
     printf("PRADYOS_ROLE kind=%s slot=%d is not known .\n", kind, slot);
     role_exit(2);
 }

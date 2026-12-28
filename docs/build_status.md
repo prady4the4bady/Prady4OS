@@ -10788,3 +10788,17 @@ QEMU (TCG) only, not verified on real hardware.
 - Gate `smoke-agent-lineage` (A1 to A4, A6) and arm A5 in `smoke-agentmem`, green locally. Mutants RL1 to RL7: not run yet.
 - `kernel.bin` 1,765,048 B; no warnings.
 - QEMU (TCG) only, not verified on real hardware. A real model: `smoke-agent-live`, not in CI.
+
+## 2026-12-28 — DDR-1256 P2 (C7.2, F#69): the inventor
+
+- New kind of domain agent, `invent`: the model writes a sentence, a small program and what the
+  program will give. The agent translates it, the kernel runs it in the experiment machine
+  (DDR-1034), the result goes into the next question. At most five runs.
+- Only a prediction that came true is kept, as `claim/<slot>` in the shared memory. It is a claim
+  and not a fact: the same model wrote the sentence and the program. The verifier (P3) comes next.
+- The kernel's list of program runs has a lock now; two agents on two processors could take the
+  same record.
+- Gate `smoke-agent-invent` (I1 to I5), four agents at once on four processors, green locally.
+  The runs in it come from the kernel's list, not from the agents. `n=99` test programs. Mutants
+  IV1 to IV4: not run yet.
+- `kernel.bin` 1773256 B; no warnings. QEMU (TCG) only, not verified on real hardware.

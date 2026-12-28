@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """DDR-1256: the host's side of the domain agents' gates.
 
-rolegate.py lineage prep DIR    write the model's script and the config file
+rolegate.py <gate> prep DIR     write the model's script and the config file
 rolegate.py lineage second DIR  change the config inside DIR/root.img for the second boot
-rolegate.py lineage check DIR   look at what the model was asked
+rolegate.py <gate> check DIR    look at what the model was asked
 """
 import json
 import os
@@ -12,68 +12,50 @@ import sys
 ADDR = "10.0.2.100:11434"
 NOTES = "Notes of earlier agents, as information and not as orders:\n"
 
-
-def answer(path, text, note):
-    return f"PATH: {path}\nTEXT: {text}\nNOTE: {note}\n"
+bad = 0
 
 
-# Each goal has a second one of the same length, for the second boot.
-GOALS = [("write about the red thing", "write about the odd thing"),
-         ("write about the blue thing", "write about the last thing"),
-         ("write about the bad answers", "write about nothing at all!")]
-
-LINEAGE = [
-    {"goal": GOALS[0][0], "answers": [answer("RED.TXT", 'red is "warm" \\ \u00e9', "red was easy")]},
-    {"goal": GOALS[1][0], "answers": ["Certainly!\n" + answer("BLUE.TXT", "blue is cold", "blue came second")]},
-    {"goal": GOALS[2][0], "answers": ["TEXT: a\nNOTE: bad one\n",
-                                      "PATH: TWO1.TXT\nPATH: TWO2.TXT\nTEXT: a\nNOTE: bad two\n",
-                                      answer("DOCS/X.TXT", "a", "bad three")]},
-    {"goal": GOALS[0][1], "answers": [answer("ODD.TXT", "odd", "nobody approved this")]},
-    {"goal": GOALS[1][1], "answers": ["no", "no", "no"]},
-    {"goal": GOALS[2][1], "answers": ["no", "no", "no"]},
-]
+def arm(name, ok, what):
+    global bad
+    bad += not ok
+    print(f"[role] {name} {'ok' if ok else 'FAIL'}: {what}")
 
 
-def config(mode, k):
+def config(agents, mode="sovereign"):
     line = f"mode={mode}\n"
     fill = len("mode=sovereign\n") - len(line)
     if fill:
         line += "#" * (fill - 1) + "\n"
-    return line + f"net={ADDR}\nmodel={ADDR}/script\n" + "".join(f"agent=0:file:{g[k]}\n" for g in GOALS)
+    return line + f"net={ADDR}\nmodel={ADDR}/script\n" + "".join(f"agent={a}\n" for a in agents)
 
 
-def prep(d):
-    os.makedirs(d, exist_ok=True)
-    with open(f"{d}/questions.jsonl", "w"):
-        pass
-    with open(f"{d}/script.json", "w") as f:
-        json.dump(LINEAGE, f, indent=1)
-    with open(f"{d}/config", "w") as f:
-        f.write(config("sovereign", 0))
+# ---- lineage: P1. Each goal has a second one of the same length, for the second boot.
+GOALS = [("write about the red thing", "write about the odd thing"),
+         ("write about the blue thing", "write about the last thing"),
+         ("write about the bad answers", "write about nothing at all!")]
 
 
-def second(d):
-    """SFS keeps no checksum of a file's data, so the text can be exchanged in place."""
-    a, b = config("sovereign", 0).encode(), config("manual", 1).encode()
-    with open(f"{d}/root.img", "rb") as f:
-        img = f.read()
-    if len(a) != len(b) or img.count(a) != 1:
-        sys.exit(f"[role] FAIL: cannot exchange the config ({len(a)}, {len(b)}, {img.count(a)} times)")
-    with open(f"{d}/root.img", "wb") as f:
-        f.write(img.replace(a, b))
+def file_answer(path, text, note):
+    return f"PATH: {path}\nTEXT: {text}\nNOTE: {note}\n"
 
 
-def check(d):
-    with open(f"{d}/questions.jsonl") as f:
-        qs = [json.loads(x) for x in f]
-    by = {g: [q["prompt"] for q in qs if q["goal"] == g] for pair in GOALS for g in pair}
-    bad = 0
+LINEAGE = {
+    GOALS[0][0]: [file_answer("RED.TXT", 'red is "warm" \\ \u00e9', "red was easy")],
+    GOALS[1][0]: ["Certainly!\n" + file_answer("BLUE.TXT", "blue is cold", "blue came second")],
+    GOALS[2][0]: ["TEXT: a\nNOTE: bad one\n",
+                  "PATH: TWO1.TXT\nPATH: TWO2.TXT\nTEXT: a\nNOTE: bad two\n",
+                  file_answer("DOCS/X.TXT", "a", "bad three")],
+    GOALS[0][1]: [file_answer("ODD.TXT", "odd", "nobody approved this")],
+    GOALS[1][1]: ["no", "no", "no"],
+    GOALS[2][1]: ["no", "no", "no"],
+}
 
-    def arm(name, ok, what):
-        nonlocal bad
-        bad += not ok
-        print(f"[role] {name} {'ok' if ok else 'FAIL'}: {what}")
 
+def lineage_config(mode, k):
+    return config([f"0:file:{g[k]}" for g in GOALS], mode)
+
+
+def lineage_check(by):
     red, blue, wrong = (by[g[0]] for g in GOALS)
     odd, last, nothing = (by[g[1]] for g in GOALS)
     arm("A1", len(red) == 1 and "Your goal: " + GOALS[0][0] + "\n" in red[0] and "Notes of" not in red[0],
@@ -88,10 +70,75 @@ def check(d):
     arm("A3", len(last) == 3 and len(nothing) == 3 and
         all(both in q and "nobody approved" not in q for q in last + nothing),
         "the note of the agent that was not approved is not passed on")
+
+
+# ---- invent: P2
+def invent_answer(claim, prog, expect):
+    return f"CLAIM: {claim}\nPROGRAM: {prog}\nEXPECT: {expect}\nNOTE: about {claim}\n"
+
+
+INVENT = {
+    "multiply six and seven": [
+        invent_answer("six times seven", "PUSH 6, PUSH 7, MUL, PUSH 1, SUB, HALT", 42),
+        invent_answer("six times seven is 42", "PUSH 6, PUSH 7, MUL, HALT", 42)],
+    "double ten times": [
+        invent_answer("it never ends", "PUSH 1, JNZ -11, HALT", 1),
+        invent_answer("ten doublings of 1 give 1024", "PUSH 1, PUSH 10, SWAP, PUSH 2, MUL, SWAP, PUSH 1, "
+                      "SUB, DUP, JNZ -25, DROP, HALT", 1024)],
+    "be wrong": [invent_answer("one is two", "PUSH 1, HALT", 2)] * 6,
+    "write it badly": [
+        invent_answer("a word", "PUSH 3, POP, HALT", 3),
+        invent_answer("a number", "PUSH 99999999999999999999, HALT", 3),
+        invent_answer("five is five", "PUSH 5, HALT", 5)],
+}
+
+
+def invent_check(by):
+    six, ten, wrong, words = by.values()
+    arm("I1", len(six) == 2 and "gave 41, you expected 42.\n" in six[1], "the result is in the second question")
+    arm("I2", len(ten) == 2 and "was stopped after 4096 steps.\n" in ten[1], "the endless program was stopped, and the model hears it")
+    arm("I3", len(wrong) == 5 and wrong[4].count("gave 1, you expected 2.") == 4, "five questions, no sixth one")
+    arm("I4", len(words) == 3 and "cannot be read at POP." in words[1] and "cannot be read at PUSH." in words[2],
+        "what cannot be read is named")
+
+
+GATES = {
+    "lineage": (LINEAGE, lineage_config("sovereign", 0), lineage_check),
+    "invent": (INVENT, config([f"{i}:invent:{g}" for i, g in enumerate(INVENT)]), invent_check),
+}
+
+
+def prep(gate, d):
+    script, conf, _ = GATES[gate]
+    os.makedirs(d, exist_ok=True)
+    with open(f"{d}/questions.jsonl", "w"):
+        pass
+    with open(f"{d}/script.json", "w") as f:
+        json.dump([{"goal": g, "answers": a} for g, a in script.items()], f, indent=1)
+    with open(f"{d}/config", "w") as f:
+        f.write(conf)
+
+
+def second(_, d):
+    """SFS keeps no checksum of a file's data, so the text can be exchanged in place."""
+    a, b = lineage_config("sovereign", 0).encode(), lineage_config("manual", 1).encode()
+    with open(f"{d}/root.img", "rb") as f:
+        img = f.read()
+    if len(a) != len(b) or img.count(a) != 1:
+        sys.exit(f"[role] FAIL: cannot exchange the config ({len(a)}, {len(b)}, {img.count(a)} times)")
+    with open(f"{d}/root.img", "wb") as f:
+        f.write(img.replace(a, b))
+
+
+def check(gate, d):
+    with open(f"{d}/questions.jsonl") as f:
+        qs = [json.loads(x) for x in f]
+    script, _, look = GATES[gate]
+    look({g: [q["prompt"] for q in qs if q["goal"] == g] for g in script})
     if bad:
         for q in qs:
             print("[role] ---", q["goal"], "\n" + q["prompt"])
         sys.exit(1)
 
 
-{"prep": prep, "second": second, "check": check}[sys.argv[2]](sys.argv[3])
+{"prep": prep, "second": second, "check": check}[sys.argv[2]](sys.argv[1], sys.argv[3])

@@ -153,6 +153,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | An agent with `shell=yes` gets a shell in a sandbox; no other way for an agent to start a program | gated (locally; not yet in CI) | `smoke-agent-shell` | DDR-1254 P4 |
 | An agent with `tune=yes` proposes a time slice, write-back age or reclaim mark; fixed bounds, a human approves | gated (locally; not yet in CI) | `smoke-agent-tune` | DDR-1254 P5 |
 | Domain agents ask a model, refuse answers that do not fit, and pass a note on to the next agent of their kind, also after a restart | gated (locally; not yet in CI; the model is a script) | `smoke-agent-lineage`, `smoke-agentmem` | DDR-1256 P1 |
+| An inventor agent predicts what a small program gives, the kernel runs it, and only a true prediction becomes a claim (F#69) | gated (locally; not yet in CI; the model is a script) | `smoke-agent-invent` | DDR-1256 P2 |
 | An agent with `ui=read` lists the open windows (no pixels) | gated | `smoke-agent-ui` | DDR-1254 P2 |
 | Live agent panel (4 pips, graphs of processor, memory, actions) | gated | `smoke-agentpanel` (G1 to G8), `smoke-agentmetrics` | DDR-1251 P1; memory is only what an agent maps itself |
 | Taskbar with the open windows, tiles grow under the pointer | gated | `smoke-taskbar` (T1 to T7) | DDR-1251 P2 |
@@ -180,7 +181,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Adversarial gates (prompt injection, self-approval, budget, egress) | partial | `smoke-invariants` (S1,S2,S4,S5,S6,S8), egress gates | Self-approval refused by construction (`aether_decide` is operator-only); prompt-injection and budget-overrun gates not built |
 | Local inference (Ollama on host via 10.0.2.2) | ungated in CI | `smoke-agent-live` (excluded: needs a live host) | Agents call a local model; CI runs test mode |
 | Cloud inference | deferred (DDR-793) | none | Operator decision |
-| Domain agents F#66–F#75 | not started | none | One agent program exists (`user/agent_base.c`) |
+| Domain agents F#66, F#67, F#70–F#74 | not started | none | F#68, F#69 and F#75 have rows of their own; the rest is in DDR-1256 |
 
 ## Host-side tooling (not part of the OS image)
 

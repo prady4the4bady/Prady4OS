@@ -1,10 +1,12 @@
 /* kernel/aether/experiment.c — DDR-1034. See experiment.h for the argument. */
 #include "experiment.h"
 #include <errno.h>
+#include "spinlock.h"
 
 /* The result ring. Kernel-owned; the executor below is its ONLY writer. */
 static exp_result_t g_exp[EXP_RESULTS_N];
 static uint64_t     g_exp_seq;          /* monotonic; first record gets seq 1 */
+static spinlock_t   g_exp_lk;           /* DDR-1256: agents run on several CPUs */
 
 /* Record an outcome. static, so the linker makes it unnameable outside this
  * translation unit -- the same structural argument metric_page.c uses for the
@@ -12,6 +14,7 @@ static uint64_t     g_exp_seq;          /* monotonic; first record gets seq 1 */
 static void exp_record(uint32_t pid, int32_t status, int64_t value,
                        uint32_t steps, uint32_t code_len)
 {
+    uint64_t fl = spin_lock_irqsave(&g_exp_lk);
     uint64_t seq = ++g_exp_seq;
     exp_result_t *r = &g_exp[(seq - 1) % EXP_RESULTS_N];
     r->pid      = pid;
@@ -21,6 +24,7 @@ static void exp_record(uint32_t pid, int32_t status, int64_t value,
     r->code_len = code_len;
     r->seq      = seq;                  /* published LAST: a reader that sees a
                                          * non-zero seq sees a complete record */
+    spin_unlock_irqrestore(&g_exp_lk, fl);
 }
 
 /* Little-endian load of an unaligned int64 immediate. The code buffer is a byte

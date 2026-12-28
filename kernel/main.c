@@ -1322,6 +1322,8 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
         tune_grant(ut);
     if (b && (b->flags & TASK_FLAG_ROLE))
         ut->is_memory = 1;             /* DDR-1256: CAP_MEMORY */
+    if (b && (b->flags & TASK_FLAG_EXEC))
+        exec_grant(ut);
     sched_unblock(ut);                 /* elf_load returns the thread BLOCKED */
     return (long)ut->pid;
 }
@@ -3919,6 +3921,14 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         if (part[i] == 'b')
                             uiinput_grant(yt);
                         sched_unblock(yt);
+                    }
+                }
+                if (probe_enabled("rolewatch")) {              /* DDR-1256: what the domain agents did */
+                    struct exec_args ea = { "W\0i", 4, 2, 0 };
+                    struct tcb *wt = probe_spawn_args("rolewatch", "ROLEWATCH", &ea);
+                    if (wt) {
+                        wt->is_sovereign = 1;
+                        sched_unblock(wt);
                     }
                 }
                 if (probe_enabled("agenttune")) {
