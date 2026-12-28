@@ -1,0 +1,114 @@
+# DDR-1256: the domain agents (C7.2, F#66 to F#75)
+
+Status: design. On top of DDR-1254 P5. QEMU only, not verified on real hardware.
+F#68 (metric lockbox) and F#76 (audit chain) exist already (DDR-1022 §3).
+
+## 1. What an agent is here
+
+There is one agent program, `user/agent_base.c`. With a task it does not know it writes one fixed
+file. DDR-1022 left the nine agents out for a good reason: an agent that only prints its name has
+a gate that shows nothing.
+
+So the rule is: **an agent is a loop with an effect that can be measured.**
+
+1. It collects its input (files, shared memory, results that only the kernel can write).
+2. It asks a model.
+3. It checks the answer in code. An answer that does not fit is refused, never repaired.
+4. It acts, through the actions a human or the policy approves (DDR-1254).
+5. It leaves a record.
+
+**What the gates show:** the loop. Which input reached the model, which answers were refused, what
+changed, what needed approval. In CI the model is a script on the host that gives fixed answers,
+right and wrong ones. **They do not show that an agent is clever.** That depends on the model, and
+inference is C7.3.
+
+An answer from a model is text from outside, like a web page. No step may do something because the
+answer says so; the code decides what an answer can cause. C7.4 attacks exactly this.
+
+## 2. The parts
+
+| Part | Agent | Loop | Effect the gate measures |
+|---|---|---|---|
+| P1 | the frame, and F#75 lineage memory | §3 | a later agent's question contains what an earlier one of its kind learned, also after a restart of the machine |
+| P2 | F#72 verifier | takes a claim (program, value, model). Runs the program itself in the experiment machine and asks **another** model whether the value supports the claim | a false value, and a true value that the second model rejects, are both refused; a claim by its own model is not judged |
+| P3 | F#69 inventor | hypothesis, program, run, look at the result, again. Then a claim for the verifier, then a proposal to store it | the error of the first run is in the second question; nothing is stored without the verifier and a human |
+| P4 | F#70 tournament | several lines of programs, scored by the kernel's results; the best two of each generation go on | a line that wins by being a copy is thrown out; each generation waits for a human |
+| P5 | F#67 healer | an agent failed: collect its last records, ask for a diagnosis and a changed task, try the changed task, keep it or put the old one back | a repair that fails again is taken back |
+| P6 | F#71 world model | condenses memory, windows and results into one short text, and sends a hint to an agent that has nothing to do | the text changes when the world does; a busy agent gets no hint |
+| P7 | F#66 architect | turns a request into a design record, a C stub and a gate, as files in one directory | one approval for the whole set; a file outside the directory is refused |
+| P8 | F#73 plain-language control | a window: the operator types a wish, the model picks one command from a fixed list, the operator confirms | a command that is not on the list is refused; nothing happens without the confirmation |
+| P9 | F#74 finding skills | reads a list of skills from an allowed address, tries one in a sandbox (DDR-1254 P4), keeps it apart until a human approves | a skill that fails in the sandbox never gets out. From the internet itself only with TLS, which waits for the operator (#45, 8077807294) |
+
+Each part is one PR with its own gate and mutants, and gets its own section here before its code.
+The parts that give an agent something new say so, and the operator merges those.
+
+## 3. P1: the frame, and lineage memory
+
+**3.1 The config file** gets two kinds of line. Without them everything is as before.
+
+    model=10.0.2.100:11434/llama3
+    agent=0:file:write a note about the boot
+
+- `model=` (at most two): address, port and name. The address must also be allowed by `net=`.
+- `agent=<slot>:<kind>:<goal>` (at most 16). Agents in different slots run at the same time, those
+  with the same slot one after the other. With such a line the `task=` agent is not started.
+
+**3.2 Shared memory gets two reserved prefixes.** `cfg/` (the models) and `lin/` (the lineage) can
+be written by the sovereign only: an agent gets -EPERM. Before, any agent with `CAP_MEMORY` could
+write every key. The rest stays shared, as DDR-836 says.
+
+**3.3 The right.** `TASK_FLAG_ROLE` (32) gives an agent `CAP_MEMORY`. The daemon sets it for agents
+from an `agent=` line.
+
+**3.4 Asking.** One function, `ask(model, question, answer)`: the Ollama call `POST /api/generate`
+over the socket calls, with escaping in both directions, a limit of 4 KiB for the answer and of 60
+seconds. The answer is read as lines `NAME: value`. A missing or doubled name, or a value that is
+too long, is a bad answer. After three bad ones the agent gives up, exit code 1.
+
+**3.5 The kind `file`** (KRYOS). It asks for `PATH:` and `TEXT:`. The path must be a plain name in the
+root directory of the boot volume, letters, digits and one dot. Then `ACTION_WRITE_FILE`, wait,
+write, read back.
+
+**3.6 Lineage.** Before an agent ends with exit code 0 it writes what it learned, at most 200
+bytes, under `out/<slot>`. The daemon reaps it. Only for exit code 0 it appends that text to
+`/etc/aether/lineage.<kind>` and keeps the last four texts of each kind in `lin/<kind>/0` to `3`.
+At the start of the machine it fills them from the file. Every agent puts the texts of its kind
+in front of its first question, marked as notes of earlier agents and not as orders.
+
+So a killed or failed agent leaves nothing, and the agent itself has no say in that.
+
+### Gate `smoke-agent-lineage`
+
+Two boots on one SFS image. The model is `tools/ci/modelserver.py`, started by QEMU for each
+connection (`guestfwd ... -cmd:`). It answers from a script and writes every question to a file.
+The host checks that file, the guest prints what it did.
+
+| Arm | Shows | Expected |
+|---|---|---|
+| A1 | the goal reaches the model, the answer becomes a file | question 1 has the goal and no notes; `file=1` |
+| A2 | the next agent of the kind | its question has the first one's note |
+| A3 | an agent that is killed (it runs out of its budget) after it wrote its note | exit code not 0; its note is in no later question |
+| A4 | bad answers: no `PATH:`, two of them, a path with a directory | three questions, no file, exit code 1, no note |
+| A5 | an agent writes `cfg/model0` and `lin/file/0` | `-1 -1`, and `out/0` works |
+| A6 | second boot | the first question has the notes of the first boot, the oldest first |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| RL1 | the notes are not put into the question | A2 |
+| RL2 | the exit code is not looked at | A3 |
+| RL3 | a doubled name is accepted | A4 |
+| RL4 | the path is not checked | A4 |
+| RL5 | the reserved prefixes are not checked | A5 |
+| RL6 | the daemon does not read the file at the start | A6 |
+| RL7 | the file is written without the approval | A1 (`asked=1`) |
+
+**Not covered:** the time limit of a question; a real model (`smoke-agent-live`, not in CI); an
+answer in several network pieces is, because the script sends it in two.
+
+## 4. Limits
+
+- Shared memory has no owners below the reserved prefixes: an agent can write `out/<slot>` of
+  another one and so put a text into its lineage. The text stays a note in a question.
+- A model reached over the network without TLS can be read and changed on the way. The gate and a
+  model on the same machine do not have this problem. TLS waits for the operator.
+- `/etc/aether/lineage.<kind>` only grows. SFS can not cut a file from the front.
