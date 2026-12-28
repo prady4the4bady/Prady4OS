@@ -513,7 +513,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -4295,7 +4295,7 @@ smoke-agent-lineage: $(IMG) fat-image sfs-image $(MKFS_SFS)
 smoke-agent-invent: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	python3 tools/ci/rolegate.py invent prep $(ROLE_D)
 	$(MKFS_SFS) $(ROLE_D)/root.img --blocks 4096 --file /etc/aether/config=$(ROLE_D)/config
-	TIMEOUT_S=120 QEMU_SMP=4 QEMU_PROBES=rolewatch \
+	TIMEOUT_S=120 QEMU_SMP=4 QEMU_PROBES=rolewatch-i \
 	QEMU_SFSROOT=1 QEMU_SFSROOT_IMG=$(ROLE_D)/root.img QEMU_NET_USER_OPTS="$(ROLE_NET)" \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_INVENT runs 41 42 .\nPRADYOS_INVENT runs e-40 1024 .\nPRADYOS_INVENT runs 1 1 1 1 1 .\nPRADYOS_INVENT runs 5 .\nPRADYOS_INVENT claim0 r=0 42; PUSH 6, PUSH 7, MUL, HALT; six times seven is 42 .\nPRADYOS_INVENT claim1 r=0 1024; PUSH 1, PUSH 10, SWAP, PUSH 2, MUL, SWAP, PUSH 1, SUB, DUP, JNZ -25, DROP, HALT; ten doublings of 1 give 1024 .\nPRADYOS_INVENT claim2 r=-2  .\nPRADYOS_INVENT claim3 r=0 5; PUSH 5, HALT; five is five .\nPRADYOS_ROLE_END kind=invent slot=2 exit=1 noted=0')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
@@ -4306,7 +4306,7 @@ smoke-agent-invent: $(IMG) fat-image sfs-image $(MKFS_SFS)
 smoke-agent-verify: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	python3 tools/ci/rolegate.py verify prep $(ROLE_D)
 	$(MKFS_SFS) $(ROLE_D)/root.img --blocks 4096 --file /etc/aether/config=$(ROLE_D)/config
-	TIMEOUT_S=150 QEMU_SMP=4 QEMU_PROBES=rolewatch \
+	TIMEOUT_S=150 QEMU_SMP=4 QEMU_PROBES=rolewatch-v \
 	QEMU_SFSROOT=1 QEMU_SFSROOT_IMG=$(ROLE_D)/root.img QEMU_NET_USER_OPTS="$(ROLE_NET)" \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_ROLES jobs=7 models=2 bad=0 .\nPRADYOS_ROLE kind=verify slot=2 value=42 true=0 says=- verdict=0 .\nPRADYOS_ROLE kind=verify slot=2 value=1 true=1 says=no verdict=0 .\nPRADYOS_ROLE kind=verify slot=2 value=0 true=1 says=unknown verdict=0 .\nPRADYOS_ROLE kind=verify slot=2 value=70 true=1 says=yes verdict=3 .\nPRADYOS_VERIFY fact six times seven is 42 (42) .\nPRADYOS_VERIFY fact ten doublings of 1 give 1024 (1024) .\nPRADYOS_VERIFY fact this is the last one (3) .\nPRADYOS_VERIFY asked=4 facts=3 .\nPRADYOS_ROLE_END kind=verify slot=0 exit=0 noted=1\nPRADYOS_ROLE_END kind=verify slot=1 exit=0 noted=1\nPRADYOS_ROLE_END kind=verify slot=2 exit=0 noted=1')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
@@ -4321,7 +4321,7 @@ smoke-agent-verify: $(IMG) fat-image sfs-image $(MKFS_SFS)
 smoke-agent-contest: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	python3 tools/ci/rolegate.py contest prep $(ROLE_D)
 	$(MKFS_SFS) $(ROLE_D)/root.img --blocks 4096 --file /etc/aether/config=$(ROLE_D)/config
-	TIMEOUT_S=150 QEMU_PROBES=rolewatch \
+	TIMEOUT_S=150 QEMU_PROBES=rolewatch-c \
 	QEMU_SFSROOT=1 QEMU_SFSROOT_IMG=$(ROLE_D)/root.img QEMU_NET_USER_OPTS="$(ROLE_NET)" \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_CONTEST generation 1 for 4096|40: PUSH 8, DUP, MUL, PUSH 8, MUL, PUSH 8, MUL, HALT|48: PUSH 8, PUSH 8, PUSH 8, PUSH 8, MUL, MUL, MUL, HALT .\nPRADYOS_CONTEST generation 2 for 4096|28: PUSH 8, PUSH 8, MUL, DUP, MUL, HALT|32: PUSH 8, DUP, DUP, MUL, MUL, PUSH 8, MUL, HALT .\nPRADYOS_CONTEST generation 3 for 4096|20: PUSH 8, DUP, MUL, DUP, MUL, HALT|32: PUSH 8, DUP, DUP, MUL, MUL, PUSH 8, MUL, HALT .\nPRADYOS_ROLE kind=contest slot=0 generations=2 cost=28 runs=8 .\nPRADYOS_CONTEST runs 4096 4096 4096 64 4096 4096 4096 4096 .\nPRADYOS_CONTEST kept 0 4096 for 28: PUSH 8, PUSH 8, MUL, DUP, MUL, HALT .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
@@ -4332,7 +4332,7 @@ smoke-agent-contest: $(IMG) fat-image sfs-image $(MKFS_SFS)
 smoke-agent-heal: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	python3 tools/ci/rolegate.py heal prep $(ROLE_D)
 	$(MKFS_SFS) $(ROLE_D)/root.img --blocks 4096 --file /etc/aether/config=$(ROLE_D)/config
-	TIMEOUT_S=150 QEMU_PROBES=rolewatch \
+	TIMEOUT_S=150 QEMU_PROBES=rolewatch-h \
 	QEMU_SFSROOT=1 QEMU_SFSROOT_IMG=$(ROLE_D)/root.img QEMU_NET_USER_OPTS="$(ROLE_NET)" \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_ROLES jobs=3 models=2 bad=0 .\nPRADYOS_ROLE_END kind=file slot=0 exit=1 noted=0 left=3 .\nPRADYOS_ROLE_END kind=heal slot=0 exit=0 noted=0 left=3 .\nPRADYOS_ROLE_HEAL slot=0 kept .\nPRADYOS_ROLE_END kind=file slot=0 exit=0 noted=1 left=2 .\nPRADYOS_ROLE_END kind=file slot=0 exit=1 noted=0 left=2 .\nPRADYOS_ROLE_END kind=heal slot=0 exit=0 noted=0 left=2 .\nPRADYOS_ROLE_HEAL slot=0 taken back .\nPRADYOS_ROLE_END kind=file slot=0 exit=1 noted=0 left=1 .\nPRADYOS_ROLE_END kind=heal slot=0 exit=1 noted=0 left=0 .\nPRADYOS_HEAL file: write a poem => write one line|it wrote no path .\nPRADYOS_HEAL kept 0 file: write a poem => write one line -')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
@@ -4341,6 +4341,17 @@ smoke-agent-heal: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_ROLES jobs=2 models=2 bad=0 .\nPRADYOS_ROLE_HEAL slot=0 used .\nPRADYOS_ROLE_END kind=file slot=0 exit=0 noted=1 left=1 .\nPRADYOS_ROLE_END kind=file slot=0 exit=1 noted=0 left=0 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	python3 tools/ci/rolegate.py heal check $(ROLE_D)
+
+# DDR-1256 P6: a summary whenever the picture of the system has changed, and a hint for a slot
+# that is idle. The contest in slot 1 waits for a human who never comes, and fails after 60 s.
+smoke-agent-world: $(IMG) fat-image sfs-image $(MKFS_SFS)
+	python3 tools/ci/rolegate.py world prep $(ROLE_D)
+	$(MKFS_SFS) $(ROLE_D)/root.img --blocks 4096 --file /etc/aether/config=$(ROLE_D)/config
+	TIMEOUT_S=240 QEMU_PROBES=rolewatch-w \
+	QEMU_SFSROOT=1 QEMU_SFSROOT_IMG=$(ROLE_D)/root.img QEMU_NET_USER_OPTS="$(ROLE_NET)" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_ROLES jobs=3 models=1 bad=0 .\nPRADYOS_HINT 0 file: write a second note|one is done, one works .\nPRADYOS_HINT 2 file: write a third note|both notes are there .\nPRADYOS_ROLE kind=world slot=3 asks=2 hint=1 verdict=2 .\nPRADYOS_ROLE_END kind=world slot=3 exit=0 noted=1 left=2 .\nPRADYOS_ROLE_END kind=file slot=0 exit=0 noted=1 left=1 .\nPRADYOS_ROLE kind=world slot=3 asks=1 hint=1 verdict=3 .\nPRADYOS_WORLD same .\nPRADYOS_ROLE_END kind=contest slot=1 exit=1 noted=0 left=0 .\nPRADYOS_ROLE kind=world slot=3 asks=1 hint=0 verdict=0 .\nPRADYOS_ROLE_END kind=world slot=3 exit=0 noted=1 left=0 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	python3 tools/ci/rolegate.py world check $(ROLE_D)
 
 # DDR-1254 P5 (C7.1): an agent proposes a number, a human approves it, and the
 # kernel checks it against fixed bounds (Q1-Q7). Mutants TU1-TU8 in sec. 6.

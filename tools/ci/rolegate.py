@@ -209,12 +209,46 @@ def heal_check(by):
     arm("H5", len(one) == 2 and n[6:] == [3, 6, 3], "after the restart the repaired goal and the other old one")
 
 
+# ---- world: P6
+def summary(text, hint):
+    return f"SUMMARY: {text}\nHINT: {hint}\n"
+
+
+WORLD = {
+    "The system now": [summary("one is done, one works", "1 file: disturb the contest"),
+                       summary("one is done, one works", "0 file: write a second note"),
+                       summary("both notes are there", "2 file: write a third note"),
+                       summary("the contest failed", "none")],
+    "Your goal: write a first note": [file_answer("ONE.TXT", "one", "the first is there")],
+    "Your goal: write a second note": [file_answer("TWO.TXT", "two", "the second is there")],
+    "Your goal: write a third note": [file_answer("THREE.TXT", "three", "never")],
+    "Your goal: 4096": CONTEST["Your goal: 4096"],
+}
+
+
+def world_check(by):
+    q, one, two, three, _ = by.values()
+    n = len(q)
+    first = ("idle slots: 0 2 4 5 6 7\nslot 0: file, goal: write a first note, ended well\n"
+             "slot 1: contest, goal: 4096, working\nwindows:")
+    arm("W1", n and first in q[0] and " BETA" in q[0], "the first picture")
+    arm("W2", n > 1 and "slot 1 is not idle.\n" in q[1], "the hint for a busy slot was refused with the reason")
+    arm("W3", len(two) == 1 and not three, "the approved hint ran, the other one did not")
+    arm("W4", n == 4, "four questions and no more")
+    old = "Your earlier summaries, the oldest first:\n- one is done, one works\n- both notes are there\n"
+    arm("W5", n > 3 and old in q[3] and "slot 1: contest, goal: 4096, failed\n" in q[3] and "idle slots: 0 1 2" in q[3],
+        "the contest's end and both earlier summaries")
+    arm("W6", len(one) == 1 and "state of the system" not in one[0] and len(two) == 1 and
+        "The state of the system: one is done, one works\n" in two[0], "the later agent knows the summary")
+
+
 # name: the script, the config of the first boot, that of the second one, the look at the questions
 GATES = {
     "lineage": (LINEAGE, lineage_config("sovereign", 0), lineage_config("manual", 1), lineage_check),
     "invent": (INVENT, config([f"{i}:invent:{g}" for i, g in enumerate(INVENT)]), None, invent_check),
     "contest": (CONTEST, config(["0:contest:4096"]), None, contest_check),
     "heal": (HEAL, heal_config(POEM, LIST, SONG) + "heal=yes\n", heal_config(POEM, LIST), heal_check),
+    "world": (WORLD, config(["0:file:write a first note", "1:contest:4096"]) + "world=3:15\n", None, world_check),
     "verify": (VERIFY, VERIFY_1, config(["0:invent:add two and two"]), verify_check),
 }
 MODELS = {}

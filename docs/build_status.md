@@ -10837,3 +10837,16 @@ QEMU (TCG) only, not verified on real hardware.
 - It repairs goals and not program code; ADR-035's exception to W^X is not used.
 - Gate `smoke-agent-heal` (H1 to H6, two boots), green locally. Mutants HL1 to HL7: not run yet.
 - `kernel.bin` 1,789,624 B; no warnings. QEMU (TCG) only, not verified on real hardware. The models are a script.
+
+## 2026-12-28 — DDR-1256 P6 (C7.2, F#71): the world model
+
+- With `world=<slot>:<seconds>` in the config the daemon writes down at each period what runs, what ended how,
+  the windows and the number of facts. If that changed, an agent of the kind `world` asks a model for a
+  summary and at most one hint for an idle slot. If nothing changed, nobody is asked.
+- A hint for a busy slot is refused. Each hint waits for a human; on yes it runs with the rights of an
+  `agent=` line of its kind. The newest summary is in the question of every later agent. It is not
+  kept over a restart.
+- Gate `smoke-agent-world` (W1 to W6), green locally in 89 s. Its first run was red: another part of the
+  test program approved an action that nobody should decide about. Each gate starts only its own part now.
+  Mutants WD1 to WD7: not run yet.
+- `kernel.bin` 1,797,816 B; no warnings. QEMU (TCG) only, not verified on real hardware. The model is a script.

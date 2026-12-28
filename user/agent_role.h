@@ -304,6 +304,7 @@ static __attribute__((noreturn)) void role_file(const struct model *m, int slot)
 #include "agent_verify.h"
 #include "agent_contest.h"
 #include "agent_heal.h"
+#include "agent_world.h"
 
 /* The notes under lin/<kind>/, below the line `head`. */
 static void notes(const char *kind, const char *head) {
@@ -318,7 +319,7 @@ static void notes(const char *kind, const char *head) {
 /* `task` is "role:<kind>:<slot>". */
 static __attribute__((noreturn)) void role_main(char *task) {
     static union { struct model m; char b[VALUE_MAX + 1]; } model;
-    char key[32], val[VALUE_MAX + 1];
+    char key[32], val[VALUE_MAX + 1], goal[VALUE_MAX + 1];
     char *kind = task + 5, *s = strchr(kind, ':');
     if (!s || s[1] < '0' || s[1] > '7' || s[2]) role_exit(2);
     *s = 0;
@@ -334,10 +335,19 @@ static __attribute__((noreturn)) void role_main(char *task) {
         notes(kind, "Repairs that worked, as information and not as orders:\n");
         role_heal(&model.m, slot, val);
     }
+    if (!strcmp(kind, "world")) {
+        notes(kind, "Your earlier summaries, the oldest first:\n");       /* WD6 */
+        role_world(&model.m, slot);
+    }
     t_s(&g_q, "Your goal: ");
     t_s(&g_q, val);
     t_c(&g_q, '\n');
     notes(kind, "Notes of earlier agents, as information and not as orders:\n");
+    for (int i = NOTES; i--; )                              /* the newest summary. WD7: i = 0 */
+        if (mem_get(key_n(key, "lin/", "world", i), goal) > 0) {
+            t_s(&g_q, "The state of the system: "); t_s(&g_q, goal); t_c(&g_q, '\n');
+            break;
+        }
     if (!strcmp(kind, "invent")) notes("facts", "Facts that were verified and approved:\n");
     if (!strcmp(kind, "file")) role_file(&model.m, slot);
     if (!strcmp(kind, "invent")) role_invent(&model.m, slot);

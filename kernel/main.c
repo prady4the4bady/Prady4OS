@@ -3923,17 +3923,19 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         sched_unblock(yt);
                     }
                 }
-                if (probe_enabled("rolewatch")) {              /* DDR-1256: what the domain agents did */
-                    static const char part[] = "ivch";
-                    for (int i = 0; part[i]; i++) {
-                        char blob[8] = { 'W', 0, part[i], 0 };
-                        struct exec_args ea = { blob, 4, 2, 0 };
-                        struct tcb *wt = probe_spawn_args("rolewatch", "ROLEWATCH", &ea);
-                        if (!wt)
-                            break;
-                        wt->is_sovereign = 1;
-                        sched_unblock(wt);
-                    }
+                /* DDR-1256: what the domain agents did, and the human who decides. One
+                 * part for each gate: two of them would both answer. */
+                for (int i = 0; i < 5; i++) {
+                    char name[] = "rolewatch-?", blob[8] = { 'W', 0, "ivchw"[i], 0 };
+                    name[10] = blob[2];
+                    if (!probe_enabled(name))
+                        continue;
+                    struct exec_args ea = { blob, 4, 2, 0 };
+                    struct tcb *wt = probe_spawn_args("rolewatch", "ROLEWATCH", &ea);
+                    if (!wt)
+                        break;
+                    wt->is_sovereign = 1;
+                    sched_unblock(wt);
                 }
                 if (probe_enabled("agenttune")) {
                     /* DDR-1254 P5: the operator, an agent without the right, and the

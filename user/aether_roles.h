@@ -11,6 +11,9 @@
  * With `heal=yes` a job that failed is followed by a job `heal`, and that one, if a human
  * agreed, by a trial with another goal. A trial that ends with 0 is kept as a note
  * of the kind `heal`: the old goal is replaced by the new one at later starts.
+ *
+ * `world=<slot>:<seconds>`: a picture of the system at each period, and if it is another one
+ * than the last, the agent `world` makes a summary of it and may propose a job.
  */
 #ifndef PRADYOS_AETHER_ROLES_H
 #define PRADYOS_AETHER_ROLES_H
@@ -22,19 +25,23 @@
 #define KINDS 10
 #define CASE_LOG 8                             /* so many entries of the audit log for a healer */
 
-#define TEXTS (3 * JOBS)                       /* a claim, a repair and a kept repair for each */
+#define HINTS 16                               /* jobs that `world` may add */
+#define ALL   (JOBS + HINTS)
+#define TEXTS (4 * ALL)                        /* a claim, a repair, a kept repair, a hint for each */
 
 struct job {
-    int slot, model; const char *kind, *goal; long pid; int state;   /* 0 waits, 1 runs, 2 over */
+    int slot, model; const char *kind, *goal; long pid; int state;   /* 0 waits, 1 runs, 2 over, 3 rests */
     const char *was;                           /* a trial: the goal that failed */
     const char *of; int of_model;              /* a healer: whom it heals */
+    int st;                                    /* over: the exit code */
 };
 struct kind { const char *name; char note[NOTES][NOTE_LEN + 1]; int n; };
 
 static struct {
     struct model model[2];
-    int nmodel, njob, nkind, ntext, bad, heal;
-    struct job job[4 * JOBS];                  /* with its healer, its trial and its verifier */
+    int nmodel, njob, nkind, ntext, bad, heal, nhint, period;
+    unsigned long long next;                   /* when to look at the system again */
+    struct job job[4 * ALL];                  /* with its healer, its trial and its verifier */
     char text[TEXTS][VALUE_MAX + 2];
     struct kind kind[KINDS];
 } g_role;
@@ -62,9 +69,9 @@ static int role_model(char *s) {
     return 1;
 }
 
-/* agent=<slot>:<kind>[@<model>]:<goal>; 1 if it can be used. */
+/* <slot>:<kind>[@<model>]:<goal>, from an agent= line or a hint; 1 if it can be used. */
 static int role_job(char *s) {
-    if (g_role.njob == JOBS || s[0] < '0' || s[0] > '7' || s[1] != ':') return 0;
+    if (g_role.njob >= 4 * ALL - 4 || s[0] < '0' || s[0] > '7' || s[1] != ':') return 0;
     char *kind = s + 2, *goal = kind;
     int model = 0;
     while (*goal >= 'a' && *goal <= 'z') goal++;
@@ -76,7 +83,19 @@ static int role_job(char *s) {
     }
     if (*goal != ':' || !goal[1] || strlen(goal + 1) >= VALUE_MAX) return 0;
     *goal++ = 0;
-    g_role.job[g_role.njob++] = (struct job){ s[0] - '0', model, kind, goal, 0, 0, 0, 0, 0 };
+    if (!strcmp(kind, "heal") || !strcmp(kind, "world")) return 0;     /* only the daemon starts these */
+    g_role.job[g_role.njob++] = (struct job){ s[0] - '0', model, kind, goal, 0, 0, 0, 0, 0, 0 };
+    return 1;
+}
+
+/* world=<slot>:<seconds>; 1 if it can be used. */
+static int role_world(const char *s) {
+    int sec = 0, i = 2;
+    if (g_role.period || s[0] < '0' || s[0] > '7' || s[1] != ':') return 0;
+    while (s[i] >= '0' && s[i] <= '9' && sec < 10000) sec = sec * 10 + s[i++] - '0';
+    if (s[i] || sec < 10 || sec > 3600) return 0;
+    g_role.period = sec;
+    g_role.job[g_role.njob++] = (struct job){ s[0] - '0', 0, "world", "-", 0, 3, 0, 0, 0, 0 };
     return 1;
 }
 
@@ -161,13 +180,15 @@ static int agent_text(const char *head, int slot, char v[VALUE_MAX + 2]) {
     return (int)strlen(v);
 }
 
-/* Add a line of n bytes to a kind: in the shared memory and in its file. */
+/* Add a line of n bytes to a kind: in the shared memory and in its file. A summary of
+ * `world` has no file: it is old after a restart. */
 static int lineage_add(const char *kind, char *v, int n) {
     struct kind *k = kind_of(kind);
     char p[48];
     if (!k || !n || n > NOTE_LEN) return 0;
     lineage_keep(k, v);
     lineage_show(k);
+    if (!strcmp(kind, "world")) return 1;
     lineage_path(p, kind);
     long fd = nsi(SYS_OPEN, (long)p, 0x441 /* O_WRONLY|O_CREAT|O_APPEND */, 0600);
     v[n] = '\n';
@@ -224,7 +245,8 @@ static void case_log(long pid, char *d, int max) {
 static void heal_start(int i, int st) {
     static char about[VALUE_MAX];
     const struct job j = g_role.job[i];
-    if (!g_role.heal || j.was || !strcmp(j.kind, "heal") || !strcmp(j.kind, "verify")) return;   /* HL5, HL7 */
+    if (!g_role.heal || j.was || !strcmp(j.kind, "heal") || !strcmp(j.kind, "verify") ||
+        !strcmp(j.kind, "world")) return;   /* HL5, HL7 */
     char num[12], *p = num + sizeof num - 1;
     unsigned u = (unsigned)st;
     *p = 0;
@@ -236,7 +258,7 @@ static void heal_start(int i, int st) {
     case_log(j.pid, about, sizeof about);
     mem_put("cfg/case/", 0, j.slot, about, (long)strlen(about));
     int other = g_role.nmodel == 2 ? !j.model : j.model;
-    job_behind(i, (struct job){ j.slot, other, "heal", j.goal, 0, 0, 0, j.kind, j.model });
+    job_behind(i, (struct job){ j.slot, other, "heal", j.goal, 0, 0, 0, j.kind, j.model, 0 });
 }
 
 /* Job i was a healer, and a human agreed: the trial comes next. */
@@ -245,7 +267,7 @@ static void trial_start(int i) {
     char *t = g_role.text[g_role.ntext];
     if (g_role.ntext == TEXTS || !agent_text("out/", h.slot, t)) return;
     g_role.ntext++;
-    job_behind(i, (struct job){ h.slot, h.of_model, h.of, t, 0, 0, h.goal, 0, 0 });
+    job_behind(i, (struct job){ h.slot, h.of_model, h.of, t, 0, 0, h.goal, 0, 0, 0 });
 }
 
 /* A trial is over: keep the repair, or go back to the old goal. */
@@ -284,7 +306,7 @@ static void claim_check(int i) {
     char *c = g_role.text[g_role.ntext];
     if (g_role.ntext == TEXTS || !agent_text("claim/", j->slot, c)) return;
     g_role.ntext++;
-    job_behind(i, (struct job){ j->slot, other, "verify", c, 0, 0, 0, 0, 0 });
+    job_behind(i, (struct job){ j->slot, other, "verify", c, 0, 0, 0, 0, 0, 0 });
 }
 
 static int runs_programs(const char *kind) {
@@ -309,6 +331,7 @@ static void roles_start(void) {
         mem_put("cfg/goal/", 0, slot, next->goal, (long)strlen(next->goal));
         mem_put("out/", 0, slot, "", 1);       /* the note of the one before */
         if (!next->of) mem_put("err/", 0, slot, "", 1);
+        mem_put("hint/", 0, slot, "", 1);
         scpy(task + 5, next->kind, 12);
         int n = (int)strlen(task);
         task[n] = ':'; task[n + 1] = (char)('0' + slot); task[n + 2] = 0;
@@ -319,7 +342,93 @@ static void roles_start(void) {
     fflush(stdout);
 }
 
+static struct job *world_job(void) {
+    for (int i = 0; i < g_role.njob; i++)
+        if (!strcmp(g_role.job[i].kind, "world")) return &g_role.job[i];
+    return 0;
+}
+
+/* The picture: which slots are idle, what each one did last, the windows, the facts. */
+static void world_picture(char *d, int max, int own) {
+    static struct { unsigned id, w, h; int x, y, z; unsigned focused; char title[16]; unsigned gen; } win[16];
+    char line[96], num[] = "0";
+    int nfact = 0;
+    scpy(d, "idle slots:", max);
+    for (int pass = 0; pass < 2; pass++) {
+        for (int slot = 0; slot < 8; slot++) {
+            const struct job *last = 0;
+            for (int i = 0; i < g_role.njob; i++)
+                if (g_role.job[i].slot == slot && g_role.job[i].state && (!last || last->state != 1)) last = &g_role.job[i];
+            num[0] = (char)('0' + slot);
+            if (slot == own) continue;
+            if (!pass) {
+                if (!last || last->state != 1) { add(d, " ", max); add(d, num, max); }
+            } else if (last) {
+                add(d, "slot ", max); add(d, num, max); add(d, ": ", max); add(d, last->kind, max);
+                scpy(line, last->goal, 81);
+                add(d, ", goal: ", max); add(d, line, max);
+                add(d, last->state == 1 ? ", working\n" : last->st ? ", failed\n" : ", ended well\n", max);     /* WD5 */
+            }
+        }
+        if (!pass) add(d, "\n", max);
+    }
+    long n = nsi(51 /* SYS_SURFACE_POLL */, (long)win, 16, 0);
+    add(d, "windows:", max);
+    for (unsigned id = 0; id < 16; id++)       /* by number, so that a click is no change. WD4: 0 */
+        for (long i = 0; i < n; i++)
+            if (win[i].id == id) { scpy(line, win[i].title, 17); add(d, " ", max); add(d, line, max); }
+    for (int i = 0; i < g_role.nkind; i++)
+        if (!strcmp(g_role.kind[i].name, "facts")) nfact = g_role.kind[i].n;
+    num[0] = (char)('0' + nfact);              /* at most NOTES */
+    add(d, "\nnew facts: ", max); add(d, num, max); add(d, "\n", max);
+}
+
+/* Is it time, and has something changed? Then ask the agent `world`. */
+static void world_look(void) {
+    static char now[WORLD_PARTS * WORLD_PART + 1], was[sizeof now];
+    static int same;
+    if (!g_role.period || *(volatile unsigned long long *)0x00007FFFFFF00000ull < g_role.next) return;
+    g_role.next = *(volatile unsigned long long *)0x00007FFFFFF00000ull + (unsigned long long)g_role.period * 1000000000ull;
+    struct job *j = world_job();
+    if (!j || j->state != 3) return;           /* it still runs, or there is no model */
+    world_picture(now, sizeof now, j->slot);
+    if (!strcmp(now, was)) {                   /* WD2: 0 && */
+        if (!same++) printf("PRADYOS_WORLD same .\n");
+        fflush(stdout);
+        return;
+    }
+    same = 0;
+    scpy(was, now, sizeof was);
+    for (int i = 0, n = (int)strlen(now); i < WORLD_PARTS; i++) {
+        int from = i * WORLD_PART, len = n - from > WORLD_PART ? WORLD_PART : n - from;
+        mem_put("cfg/world/", 0, i, len > 0 ? &now[from] : "", len > 0 ? len : 1);
+    }
+    j->state = 0;
+    roles_start();
+}
+
+/* The agent `world` has ended with 0: a hint that a human approved becomes a job. */
+static void hint_take(int slot) {
+    char *t = g_role.text[g_role.ntext];
+    if (g_role.ntext == TEXTS || !agent_text("hint/", slot, t) || t[1] != ' ') return;
+    t[1] = ':';                                /* "0 file: goal" -> "0:file:goal" */
+    char *c = strchr(t + 2, ':');
+    if (!c || c[1] != ' ' || g_role.nhint == HINTS) return;
+    for (c++; (c[0] = c[1]) != 0; c++) ;
+    if (!role_job(t)) return;
+    g_role.ntext++;
+    g_role.nhint++;
+}
+
 static void roles_begin(void) {
+    const struct job *w = world_job();
+    for (int i = 0; w && i < g_role.njob; i++)
+        if (&g_role.job[i] != w && g_role.job[i].slot == w->slot) {    /* the slot is its own */
+            g_role.period = 0;
+            g_role.bad++;
+            break;
+        }
+    g_role.next = *(volatile unsigned long long *)0x00007FFFFFF00000ull + (unsigned long long)g_role.period * 1000000000ull;
     for (int i = 0; i < g_role.njob; i++)
         if (g_role.job[i].model >= g_role.nmodel) {
             g_role.job[i].state = 2;           /* there is no such model */
@@ -337,12 +446,14 @@ static int roles_ended(long pid, int st) {
         struct job *j = &g_role.job[i];
         if (j->state != 1 || j->pid != pid) continue;
         int noted = st == 0 && job_take(j), left = 0;      /* RL2: 1 && */
-        j->state = 2;
+        j->state = strcmp(j->kind, "world") ? 2 : 3;
+        j->st = st;
         if (j->was) trial_ended(j, st);
         if (st == 0 && !strcmp(j->kind, "invent")) claim_check(i);
         if (st == 0 && !strcmp(j->kind, "heal")) trial_start(i);
+        if (st == 0 && !strcmp(j->kind, "world")) hint_take(j->slot);
         if (st != 0 && st != 2) heal_start(i, st);
-        for (int k = 0; k < g_role.njob; k++) left += g_role.job[k].state != 2;
+        for (int k = 0; k < g_role.njob; k++) left += g_role.job[k].state < 2;
         j = &g_role.job[i];
         printf("PRADYOS_ROLE_END kind=%s slot=%d exit=%d noted=%d left=%d .\n", j->kind, j->slot, st, noted, left);
         roles_start();

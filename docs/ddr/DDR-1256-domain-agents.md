@@ -363,6 +363,11 @@ idle slot, and there is one world agent.
 Slot 0 writes a file and is then idle. Slot 1 holds a contest whose first generation nobody approves, so it is busy for
 60 seconds and then fails. The test program approves the first hint and refuses the second.
 
+**One part of the test program per gate.** `rolewatch` had started all its parts in every boot. The contest's part
+approves each generation, so in this gate's first run it approved the contest that nobody should decide about, the
+picture was another one than designed, and the gate was red. A gate now names the part it needs
+(`QEMU_PROBES=rolewatch-w`), in all five gates that use the program. Arms and expected lines did not change.
+
 | Arm | Shows |
 |---|---|
 | W1 | the first question has both slots with goal and state, and the windows |

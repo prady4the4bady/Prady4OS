@@ -12,6 +12,7 @@
  * the third.
  *
  * Part h (smoke-agent-heal): the human again. Approves two repairs and refuses the third.
+ * Part w (smoke-agent-world): approves the first hint and refuses the second.
  *
  * NO WRITABLE GLOBALS (DDR-826).
  */
@@ -132,8 +133,8 @@ static void runs_of(const char *head, const struct run *r, int n, unsigned pid) 
 
 struct human { unsigned long last; unsigned pid; int asked; };
 
-/* Show each new action of a type, approve the first two and refuse the others. */
-static void decide(struct human *h, unsigned type, const char *head) {
+/* Show each new action of a type, approve the first `yes` and refuse the others. */
+static void decide(struct human *h, unsigned type, const char *head, int yes) {
     struct { unsigned long id; unsigned type, agent, status, pad; char data[512]; } a;
     uline u;
     a.id = h->last + 1;
@@ -146,7 +147,7 @@ static void decide(struct human *h, unsigned type, const char *head) {
         ul_init(&u);
         ul_s(&u, head); ul_s(&u, a.data);
         say(&u);
-        nsi(++h->asked < 3 ? SYS_APPROVE_ACTION : SYS_REJECT_ACTION, (long)h->last, 0, 0);
+        nsi(++h->asked <= yes ? SYS_APPROVE_ACTION : SYS_REJECT_ACTION, (long)h->last, 0, 0);
     }
 }
 
@@ -156,13 +157,22 @@ static void heal(void) {
     struct human h = { 0, 0, 0 };
     uline u;
     for (int t = 0; t < 800 && h.asked < 3; t++) {
-        decide(&h, ACTION_SPAWN_PROCESS, "PRADYOS_HEAL ");
+        decide(&h, ACTION_SPAWN_PROCESS, "PRADYOS_HEAL ", 2);
         nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
     }
     ul_init(&u);
     ul_s(&u, "PRADYOS_HEAL kept "); ul_d(&u, note("heal", 0, v)); ul_c(&u, ' '); ul_s(&u, v);
     ul_c(&u, ' '); ul_d(&u, note("heal", 1, v));
     say(&u);
+}
+
+static void world(void) {
+    const long nap[2] = { 0, 200000000 };
+    struct human h = { 0, 0, 0 };
+    for (int t = 0; t < 800 && h.asked < 2; t++) {
+        decide(&h, ACTION_SPAWN_PROCESS, "PRADYOS_HINT ", 1);
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+    }
 }
 
 static void contest(void) {
@@ -173,7 +183,7 @@ static void contest(void) {
     int n = 0;
     uline u;
     for (int t = 0; t < 800 && !(h.asked >= 3 && note("contest", 0, v) == 0); t++) {
-        decide(&h, ACTION_EVOLVE_GENOME, "PRADYOS_CONTEST ");
+        decide(&h, ACTION_EVOLVE_GENOME, "PRADYOS_CONTEST ", 2);
         nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
     }
     while (n < RING && nsi(SYS_EXP_RESULT, n, (long)&r[n], 0) == 0) n++;
@@ -220,6 +230,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void xmain(long *sp) {
     if (part[0] == 'v') human();
     if (part[0] == 'c') contest();
     if (part[0] == 'h') heal();
+    if (part[0] == 'w') world();
     for (;;) nsi(SYS_EXIT, 0, 0, 0);
 }
 

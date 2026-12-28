@@ -4,6 +4,8 @@
 #define VALUE_MAX 256                          /* MEM_MAX_VAL, kernel/aether/agentmem.h */
 #define NOTE_LEN  200                          /* the longest note */
 #define NOTES     4                            /* so many of each kind are kept */
+#define WORLD_PARTS 4                          /* cfg/world/<n>, the picture for `world` */
+#define WORLD_PART  250
 struct model { unsigned char addr[16]; unsigned port; char name[64]; };   /* cfg/model/<slot> */
 
 /* A claim is "value; program; sentence". The fact made of it, "sentence (value)": the
