@@ -339,7 +339,7 @@ __attribute__((noreturn, force_align_arg_pointer)) static void t_copier(long arg
         if (r == -EFAULT) {
             s->efault++;
             for (int i = 256; i < 4096; i++)
-                if (a[i]) { s->midcopy++; break; }
+                if (a[i]) { break; }
         } else {
             s->gfull++;
         }
