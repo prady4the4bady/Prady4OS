@@ -9742,19 +9742,6 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
 
-## 2026-12-26 — DDR-1223 A1: the scratch disk is never `/persist`
-
-- **Defect:** on a second boot with the same disk image and no fourth disk, boot
-  mounted the scratch disk as `/persist`, and the self-tests then formatted it
-  under that mount. Harmless until something writes there; the audit log
-  (DDR-1221, not merged yet) will. Found by `smoke-battery` (not merged yet).
-- **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
-  scratch disk, and boot says so.
-- New arm B4 in `smoke-dmount`; mutant DM3 takes the fix away.
-- `argpar` (`smoke-execve-argv`): a chain that cannot be pinned to its CPU now
-  counts as failed (CodeRabbit on #258).
-- QEMU (TCG) only, not verified on real hardware.
-
 ## 2026-12-24 — DDR-1230: `execve` replaces its page tables under the address space lock
 
 - `sys_execve` stored the new page tables and freed the old ones without the
@@ -9767,10 +9754,48 @@ QEMU (TCG) only, not verified on real hardware.
 - New line in `smoke-execve-argv`: a probe holds the address spaces of four
   processes in turn, as reclaim does, while they call `execve`.
   `PRADYOS_ARGV_RC done=2 held=1 moved=3 busy=2 thr=-16` on the unfixed kernel,
-  `done=4 held=1 moved=0 busy=0 thr=-16` with the fix. Mutants EM1 to EM3.
+  `done=4 met=1 waited=1 moved=0 busy=0 thr=-16` with the fix: `execve` itself
+  says that it met the probe at both places. Mutants EM1 to EM3.
 - The corruption itself was not reproduced: the probe only watches.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-26 — DDR-1237 A1: a listing line is one write
+
+- `smoke-fs-ext4` went red once in CI, in a run whose change it does not use
+  (run 52000132007): another program's exit line stood between a file's name and
+  its size. The boot listing printed each entry with five console writes.
+- `fs_list` now builds the line and writes it once. `smoke-fs` had the same
+  weakness. Not gated: nothing can force the split.
+
+## 2026-12-26 — DDR-1223 A1: the scratch disk is never `/persist`
+
+- **Defect:** on a second boot with the same disk image and no fourth disk, boot
+  mounted the scratch disk as `/persist`, and the self-tests then formatted it
+  under that mount. A background write through it could then damage the disk
+  or crash the kernel (mutant DM3 did in CI). The audit log (DDR-1221, not
+  merged yet) writes there all the time. Found by `smoke-battery` (not merged
+  yet).
+- **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
+  scratch disk, and boot says so.
+- **The same through the root (A2):** with a blank FAT disk, boot took the scratch
+  disk as the root. That is what B4's first version did, and its boot was red once
+  (`[sfs] btree churn FAIL`). The search for a root now leaves that disk out.
+- New arms B4 and B5 in `smoke-dmount`; mutants DM3 and DM4 take the two fixes away.
+- `argpar` (`smoke-execve-argv`): a chain that cannot be pinned to its CPU now
+  counts as failed (CodeRabbit on #258).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1215 Amendment 3: eight more test programs leave the kernel
+
+- `vfstest`, `agstest`, `privacynettest`, `ftrunctest`, `dnstest1` to
+  `dnstest3` and `auditchaintest` are in `build/probes.pack` now. The pack
+  holds 25 programs; `smoke-probepack` counts them.
+- `probe_spawn_args` passes arguments, for two modes of `vfstest`. Mutant K4
+  drops them: red in CI in shard 4 only (`smoke-vfs`, run 51934086460).
+- `kernel.bin`: 1,876,560 B before, 1,770,064 B now. With `LOCKDEP=1`
+  1,790,544 B, 110,000 B under the size gate. QEMU (TCG) only, not verified on
+  real hardware.
 
 ## 2026-12-26 — DDR-1246: SFS checks a tree node before it uses it
 

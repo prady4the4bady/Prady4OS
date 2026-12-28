@@ -35,8 +35,8 @@ struct mm;
                                  * -EFAULT absent; -EPERM unless probe "dynlink" */
 #define SWAP_PROBE_HOLD     15  /* DDR-1230: hold each other address space for a
                                  * tick, as reclaim does; (held << 32) | page
-                                 * tables replaced meanwhile; -EPERM unless
-                                 * probe "argv" */
+                                 * tables replaced meanwhile; va 1: only
+                                 * exec_overlaps(); -EPERM unless probe "argv" */
 
 /* Swap in every swapped-out page of [va, va+len). 0, or a negative errno; on
  * a failure the calling thread has been sent SIGKILL (A1.10 point 4). */
