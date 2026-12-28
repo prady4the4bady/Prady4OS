@@ -449,7 +449,67 @@ it exchanges one letter in a draft and then approves; the third job it refuses.
 | DN6 | the drafts are not deleted | E5, E6 |
 | DN7 | the machine may approve type 26 | E4 |
 
-## 11. Limits
+## 11. P8: the control window (F#73)
+
+F#73: "goals in plain English, sovereign/manual toggle, audit log, approve/reject, hypothesis tree and world model. No CLI,
+no prompt templates". Written before its code.
+
+**11.1 Who does what.** `control=<slot>` in the config opens a window that belongs to the daemon. The operator types a wish.
+An agent of the kind `wish` puts it to a model and gives back one line of text; that is all it can do. The
+daemon looks the line up in its list, says in its own words what it would do, and does it only after `y`. No program
+gets a right that it did not have: the daemon has always set the mode, started agents and decided about actions.
+
+**11.2 The list**
+
+| Command | The daemon does |
+|---|---|
+| `mode manual`, `mode sovereign` | `SYS_SET_MODE` |
+| `start <kind> <goal>` | a job in the first idle slot; kinds `file`, `invent`, `contest`, `design` |
+| `stop <slot>` | `SYS_KILL_AGENT` for the agent in it |
+| `approve <number>`, `reject <number>` | decides about that action |
+| `show state`, `show log`, `show facts` | the picture of 9.2 and the newest summary; the last entries of the kernel's audit log; the facts |
+| `none` | says that nothing on the list fits |
+
+Compared whole, not by the beginning. **Only the daemon checks this**, once; a second check in the agent would hide a
+hole in the first (DDR-1149).
+
+**11.3 The confirmation.** For `approve` and `reject` the window shows the agent, the type and the content of the action as the
+kernel has them, not what the model says about them. An action keeps its number and its content, so what was shown is what gets
+approved. `y` and nothing else means yes. After 60 seconds without a key it means no.
+
+**11.4 What the model sees.** The wish, the list, the idle slots, and number, type and agent of the actions that wait.
+Not their content: that is text from other agents and could tell the model what to answer.
+
+An agent that may type (DDR-1254 P3) could type into this window too, if a human approved exactly that text. That is no new
+way around a human.
+
+The drawing of text in a window moves out of `term.c` into a header, for both programs.
+
+### Gate `smoke-agent-control`
+
+The test program sends the keys to the window (`SYS_SURFACE_SENDKEY`), reads the mode and looks at the files. The daemon
+writes each line of the window to the console too.
+
+| Arm | Shows |
+|---|---|
+| U1 | "please ask me before anything happens" becomes `mode manual`; until the `y` the mode is still sovereign, afterwards manual |
+| U2 | the way back is answered with `x`: the mode stays manual |
+| U3 | `mode manual; stop 1`, `start heal a` and `delete all` are refused |
+| U4 | a wish starts an agent; its write waits, because the mode is manual |
+| U5 | `approve`: the window shows the kernel's content of the action; after `y` the file is there |
+| U6 | `show log` has the change of the mode and the approval |
+| U7 | the model was told the number of the waiting action, and not its content |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| OC1 | done without asking | U1 |
+| OC2 | any key is a yes | U2 |
+| OC3 | commands are compared by their beginning | U3 |
+| OC4 | every kind may be started | U3 |
+| OC5 | the window shows the model's line, not the action | U5 |
+| OC6 | the model gets the content too | U7 |
+
+## 12. Limits
 
 - Shared memory has no owners below the reserved prefixes: an agent can write `out/<slot>` of
   another one and so put a text into its lineage. The text stays a note in a question.
