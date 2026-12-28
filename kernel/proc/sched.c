@@ -2264,7 +2264,7 @@ static void sched_tcb_free_mem(struct tcb *t) {
      * a zombie child found by pid), but that is a property of the callers, and
      * this change would make it silently load-bearing. State it here instead. */
     if (kb && !idle)
-        kfree((void *)(uintptr_t)kb);
+        (void)0;
     kfree(t);
 }
 
