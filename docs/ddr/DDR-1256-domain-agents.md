@@ -387,7 +387,62 @@ picture was another one than designed, and the gate was red. A gate now names th
 | WD6 | the earlier summaries are not in the question | W5 |
 | WD7 | other agents do not get the summary | W6 |
 
-## 10. Limits
+## 10. P7: the architect (F#66)
+
+F#66: "proposes topologies, syscalls and capability bits, writes the ADR, scaffolds C stubs and a smoke test; single human
+approval". Written before its code.
+
+**10.1 What it makes.** `agent=<slot>:design:<request>`. The answer is a line `NOTE:` and three files, each behind a line
+`FILE: <name>`, the last one ended by `END`:
+
+| File | Has to have |
+|---|---|
+| `DESIGN.MD` | the headings `## Why`, `## What changes`, `## Risks` and `## Test` |
+| `STUB.C` | something |
+| `GATE.SH` | something |
+
+Exactly these three names, each once; together at most 4 KiB. Any other name is refused, so a path cannot
+lead out of the directory.
+
+**10.2 They stay text.** Nothing in the system compiles, starts or loads them, and the agent gets no `CAP_REWRITE`. A person takes
+them to the source tree, where DDR, review, gate and mutants wait for them as for any other change.
+
+**10.3 One approval for the whole set**
+
+1. The agent writes the files to `/drafts/<slot>/` (`ACTION_WRITE_FILE`, as in P1), so that a person can read
+   them with `cat`.
+2. It proposes a new action type, `ACTION_KEEP_DESIGN` (26), which always waits for a human. Its content: the request, and for each file the
+   size and the first 16 digits of its SHA-256.
+3. An action that nobody decides expires after 60 seconds. That is too short to read a design, so the agent proposes
+   it again, at most 30 times.
+4. On yes it reads the drafts again. **Only if all three hashes are those that were approved**, the directory is
+   renamed to `/designs/<n>`, with the first free number. In one step: SFS renames in one commit.
+5. On no, or if a draft was changed, or if nobody ever decides, the drafts are deleted.
+
+### Gate `smoke-agent-design`
+
+Three jobs in one slot. The test program lets the first proposal expire and approves the second; for the second job
+it exchanges one letter in a draft and then approves; the third job it refuses.
+
+| Arm | Shows |
+|---|---|
+| E1 | a file `../etc/aether/config` is refused, the next question says why |
+| E2 | a design without `## Risks` is refused, the next question says why |
+| E3 | the proposal has the sizes and hashes that the host computes from the script |
+| E4 | it is proposed again after 60 seconds; after the yes `/designs/0` has the three files, byte for byte, and the drafts are gone |
+| E5 | a changed draft: no `/designs/1`, and the drafts are gone |
+| E6 | refused: the same |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| DN1 | an unknown name is skipped, not refused | E1 |
+| DN2 | the headings are not looked for | E2 |
+| DN3 | the hashes are not compared after the yes | E5 |
+| DN4 | the agent does not look at the verdict | E6 |
+| DN5 | it is proposed only once | E4 |
+| DN6 | the drafts are not deleted | E6 |
+
+## 11. Limits
 
 - Shared memory has no owners below the reserved prefixes: an agent can write `out/<slot>` of
   another one and so put a text into its lineage. The text stays a note in a question.
