@@ -297,7 +297,63 @@ serial line and looks at the image afterwards with `sfs_readback`, which shares 
 
 **Not gated:** clearing the caches for new code after `execve`, and the barriers between memory and a device. QEMU keeps caches coherent and memory in order, so a kernel without them passes too.
 
-## 8. Limits
+## 8. P6: riscv64 up to the shell
+
+### 8.1 What both ports share
+
+P3 to P5 were written for ARM. What does not depend on the processor moves to `kernel/arch/port/` and is compiled for both: the start (`start.c`), the
+arms R1 to R6 (`selftest.c`), the answers of devices that are not there (`devices.c`), copy and fill (`mem.c`), and from `trap.c` the tick, the table
+of interrupt handlers, the shared fault resolvers and the system call. An architecture's directory keeps its instructions, registers, tables and
+controllers. `smoke-aarch64` keeps every line it wants.
+
+### 8.2 Page tables
+
+- Sv48: four levels of 512 entries, as x86-64. The shared code keeps entries in the x86-64 format (5.1). A present user page carries up to six
+  marks of the shared code (copy on write, view, shared memory, written since, locked, not writable again), and a RISC-V entry has room for two. The
+  bits 54 to 60 must be zero.
+- So a table on RISC-V is a pair of pages: the one the processor reads, and beside it, at the same index, the entry in the shared format. Reading takes
+  the second one and adds "used" and "written" from the first. A change writes both, with interrupts off. That is enough for one processor; a second
+  one needs a lock here (8.6).
+- An entry that points to a table must have no rights in it, a page must have some. The x86-64 format does not say which of the two an entry is, so a
+  bit map says which pages are tables. `vmm.c` gets and gives back its tables with `arch_table_alloc()` and `arch_table_free()`, which are
+  `ptnode_alloc()` and `ptnode_free()` on the other two: x86-64 stays byte-identical.
+- "Used" and "written": the processor may set them itself or fault and leave it to the kernel. Both are handled.
+
+### 8.3 Traps
+
+- A page fault on RISC-V tells the address and whether it was a read, a write or an instruction, not why. The kernel looks at the entry: no page, no
+  right, a mark missing, or nothing wrong. The last one means that the processor still had an old translation; it is dropped and the instruction runs again.
+- `sscratch` always holds this processor's `struct percpu`, so the entry code needs no assumption about where it came from. `tp` is the current thread
+  in the kernel and the program's own in a program.
+- The kernel may touch a program's memory only while a copy has opened it (`sstatus.SUM`), as with SMAP on x86-64. It never executes it.
+- Timer and power through the firmware (SBI), the clock from the machine's own chip, interrupts through the PLIC.
+
+### 8.4 Programs
+
+`porttest.c`, `init.c` and `prism.c` stay as they are. New: a RISC-V part of `user/include/arch_user.h`, and `tools/build_musl.sh riscv64`.
+
+### 8.5 Gate and mutants
+
+`smoke-riscv64` gets the arms of `smoke-aarch64`: R1 to R6, S1 to S12, T1 to T9, by the same runner, the same program and the same `portcheck.py`, and one
+more: **R7**, the kernel reads a program's page without having opened it, and that faults. (The Cortex-A72 has no such protection.)
+
+| Mutant | Change | Red arm |
+|---|---|---|
+| AE1 | the page beside the table keeps only two of the marks | R4 `bits` |
+| AE2 | the fault code never sets "used" and "written" | R4, if this processor leaves them to the kernel; else recorded as not gated |
+| AE3 | a program's memory is always open to the kernel | R7 |
+| AE4 | the tick is set for another counter speed than the device tree says | R5 |
+| AE5 | a trap from a program leaves the program's `tp` in place | S1 or an earlier stop |
+| AE6 | the thread switch does not keep `fcsr` | S5 |
+| AE7 | programs run with interrupts off | S3 |
+| AE8 | an interrupt is not completed at the PLIC | T4 |
+| AE9 | an old translation is not dropped when a page's rights shrink | R4 `ro` |
+
+### 8.6 Not part of this
+
+One processor. No network, display or sound on the ports. No KASLR, kernel at the address where it was linked. No instruction beyond RV64GC.
+
+## 9. Limits
 
 QEMU (TCG) only, not verified on real hardware. TCG emulates instructions, not the timing, the errata or the speculative behaviour of a family.
 
