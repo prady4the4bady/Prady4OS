@@ -9785,3 +9785,14 @@ QEMU (TCG) only, not verified on real hardware.
 - `argpar` (`smoke-execve-argv`): a chain that cannot be pinned to its CPU now
   counts as failed (CodeRabbit on #258).
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1215 Amendment 3: eight more test programs leave the kernel
+
+- `vfstest`, `agstest`, `privacynettest`, `ftrunctest`, `dnstest1` to
+  `dnstest3` and `auditchaintest` are in `build/probes.pack` now. The pack
+  holds 25 programs; `smoke-probepack` counts them.
+- `probe_spawn_args` passes arguments, for two modes of `vfstest`. Mutant K4
+  drops them: red in CI in shard 4 only (`smoke-vfs`, run 51934086460).
+- `kernel.bin`: 1,876,560 B before, 1,770,064 B now. With `LOCKDEP=1`
+  1,790,544 B, 110,000 B under the size gate. QEMU (TCG) only, not verified on
+  real hardware.

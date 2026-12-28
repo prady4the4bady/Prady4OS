@@ -440,3 +440,47 @@ an unpinned image run. They are fixed here so the pack does not keep them.
   existence check still tests the path as given.
 - **Not gated:** every gate passes a fixed path under `build/` with no comma.
   An arm for it would add a boot to every CI run for a path no gate uses.
+
+## Amendment 3 (before code): batch 2, eight programs from shard 4
+
+**Why now.** What comes next no longer fits. With DDR-1188 A12, DDR-1237,
+DDR-1238, DDR-1229, DDR-1230 and the snapshots (DDR-1219 P3), the `LOCKDEP=1`
+kernel has 3,504 B left under the 1,900,544 B gate. With the audit log
+(DDR-1221) as well, it is 1,901,136 B, 592 B over (local builds, 2026-12-25).
+Raising the gate would mean changing the boot loader, which is the operator's
+decision. The batch is not a checklist item, and the checklist's order does not
+change.
+
+**What moves** (stripped ELF sizes; 106,448 B in all): `vfstest`, `agstest`,
+`privacynettest`, `ftrunctest`, `dnstest1`, `dnstest2`, `dnstest3`,
+`auditchaintest`. Every launch site is already behind `probe_enabled`, so no
+default boot and no installed system starts any of them, before or after.
+
+**A3.1 Rules kept at each site.** Authority flags, root mount and `smnt_pid`
+are set on the blocked thread, before `sched_unblock`. `aether_audit_tamper()`
+still runs before the audit-chain program loads. `netallow_add` still runs
+before the privacy program, and between DNS phases 1 and 2.
+
+**A3.2 Arguments.** `VFSTEST3` and `VFSTEST4` take an `argv`. `probe_spawn`
+becomes `probe_spawn_args(pin, name, args)` with a wrapper that passes no
+arguments. `elf_load_args` with none is `elf_load` (`elf.h`). The checks in
+`probe_get` do not change.
+
+**A3.3 Failure lines.** A program that does not load prints `[probe] LOADFAIL`,
+`REFUSED` or `skip`. `smoke-vfs` forbids `vfs probe FAILED to load`; that line
+stays in the kernel, so the forbidden text can still appear. The AGS and
+audit-chain `elf_load FAILED rc=` lines go: no gate names them, and `LOADFAIL`
+carries the same code.
+
+**A3.4 Gates and mutants.** No new behaviour, so no new gate. `smoke-probepack`
+counts the pack exactly: 17 becomes 25. Each moved program is run by its own
+gate, whose sentinel is missing if the program does not start. K1 to K3 (§7)
+already cover the loader. One new mutant, for the new argument path:
+
+| Mutant | Change | Red on |
+|---|---|---|
+| K4 | `probe_spawn_args` drops `args` | `smoke-vfs`, the mount-point arms (M1 to M3C, M5) |
+
+**A3.5 Not covered.** `skip` is not in every gate's forbidden list; a missing
+pack shows as a missing sentinel, as in P1. QEMU (TCG) only, not verified on
+real hardware.
