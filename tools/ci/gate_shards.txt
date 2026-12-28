@@ -275,6 +275,7 @@
 4	smoke-netns	120	strict
 4	smoke-cowpages	60	strict
 0	smoke-harden	120	strict
+0	smoke-agent-contest	90	strict
 1	smoke-ownerdisk	240	strict
 5	smoke-fpu-state	90	strict
 5	smoke-userns	120	strict

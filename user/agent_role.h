@@ -292,6 +292,7 @@ static __attribute__((noreturn)) void role_file(const struct model *m, int slot)
 
 #include "agent_invent.h"
 #include "agent_verify.h"
+#include "agent_contest.h"
 
 /* The notes under lin/<kind>/, below the line `head`. */
 static void notes(const char *kind, const char *head) {
@@ -325,6 +326,7 @@ static __attribute__((noreturn)) void role_main(char *task) {
     if (!strcmp(kind, "invent")) notes("facts", "Facts that were verified and approved:\n");
     if (!strcmp(kind, "file")) role_file(&model.m, slot);
     if (!strcmp(kind, "invent")) role_invent(&model.m, slot);
+    if (!strcmp(kind, "contest")) role_contest(&model.m, slot, val);
     printf("PRADYOS_ROLE kind=%s slot=%d is not known .\n", kind, slot);
     role_exit(2);
 }

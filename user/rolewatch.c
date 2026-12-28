@@ -8,6 +8,9 @@
  * Part v (smoke-agent-verify): is the human. Approves every fact but the one with the
  * word "seventy", and says which facts were kept.
  *
+ * Part c (smoke-agent-contest): the human again. Approves two generations and refuses
+ * the third.
+ *
  * NO WRITABLE GLOBALS (DDR-826).
  */
 #include "uline.h"
@@ -21,6 +24,7 @@
 #define SYS_NANOSLEEP   121
 #define SYS_UI          162
 #define UI_ACTION       3
+#define ACTION_EVOLVE_GENOME 12
 #define ACTION_KEEP_FACT 25
 #define AE_PENDING      1
 
@@ -59,9 +63,13 @@ static int has(const char *s, const char *word) {
     return 0;
 }
 
-static long fact(int n, char *v) {
-    char key[12] = { 'l', 'i', 'n', '/', 'f', 'a', 'c', 't', 's', '/', (char)('0' + n), 0 };
-    unsigned len = 0;
+static long note(const char *kind, int n, char *v) {     /* lin/<kind>/<n> */
+    char key[24] = "lin/";
+    unsigned len = 0, i = 4;
+    while (*kind) key[i++] = *kind++;
+    key[i++] = '/';
+    key[i++] = (char)('0' + n);
+    key[i] = 0;
     long r = nsi(SYS_MEMORY_READ, (long)key, (long)v, (long)&len);
     v[r == 0 ? len : 0] = 0;
     return r;
@@ -83,11 +91,11 @@ static void human(void) {
             nsi(has(a.data, "seventy") ? SYS_REJECT_ACTION : SYS_APPROVE_ACTION, (long)last, 0, 0);
         }
         nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
-        for (n = end = 0; n < 4 && fact(n, v) == 0; n++) end |= has(v, "the last one");
+        for (n = end = 0; n < 4 && note("facts", n, v) == 0; n++) end |= has(v, "the last one");
     }
     uline u;
     for (int i = 0; i < n; i++) {
-        fact(i, v);
+        note("facts", i, v);
         ul_init(&u);
         ul_s(&u, "PRADYOS_VERIFY fact "); ul_s(&u, v);
         say(&u);
@@ -104,6 +112,50 @@ static long claim(int slot, char *v) {
     long r = nsi(SYS_MEMORY_READ, (long)key, (long)v, (long)&n);
     v[r == 0 ? n : 0] = 0;
     return r;
+}
+
+static void runs_of(const char *head, const struct run *r, int n, unsigned pid) {
+    uline u;
+    ul_init(&u);
+    ul_s(&u, head);
+    for (int k = 0; k < n; k++) {
+        if (r[k].pid != pid) continue;
+        ul_c(&u, ' ');
+        if (r[k].status) { ul_c(&u, 'e'); ul_d(&u, r[k].status); }
+        else ul_d(&u, r[k].value);
+    }
+    say(&u);
+}
+
+static void contest(void) {
+    struct { unsigned long id; unsigned type, agent, status, pad; char data[512]; } a;
+    struct run r[RING];
+    char v[257];
+    const long nap[2] = { 0, 200000000 };
+    unsigned long last = 0;
+    unsigned pid = 0;
+    int asked = 0, n = 0;
+    uline u;
+    for (int t = 0; t < 800 && !(asked >= 3 && note("contest", 0, v) == 0); t++) {
+        a.id = last + 1;
+        while (nsi(SYS_UI, UI_ACTION, (long)&a, sizeof a) == 0) {
+            last = a.id++;
+            if (a.type != ACTION_EVOLVE_GENOME || a.status != AE_PENDING) continue;
+            a.data[511] = 0;
+            for (char *p = a.data; *p; p++) if (*p == '\n') *p = '|';
+            pid = a.agent;
+            ul_init(&u);
+            ul_s(&u, "PRADYOS_CONTEST "); ul_s(&u, a.data);
+            say(&u);
+            nsi(++asked < 3 ? SYS_APPROVE_ACTION : SYS_REJECT_ACTION, (long)last, 0, 0);
+        }
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+    }
+    while (n < RING && nsi(SYS_EXP_RESULT, n, (long)&r[n], 0) == 0) n++;
+    runs_of("PRADYOS_CONTEST runs", r, n, pid);
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_CONTEST kept "); ul_d(&u, note("contest", 0, v)); ul_c(&u, ' '); ul_s(&u, v);
+    say(&u);
 }
 
 static void invent(void) {
@@ -126,15 +178,7 @@ static void invent(void) {
         int first = 1;
         for (int k = 0; k < i; k++) first &= r[k].pid != r[i].pid;
         if (!first) continue;
-        uline u; ul_init(&u);
-        ul_s(&u, "PRADYOS_INVENT runs");
-        for (int k = i; k < n; k++) {
-            if (r[k].pid != r[i].pid) continue;
-            ul_c(&u, ' ');
-            if (r[k].status) { ul_c(&u, 'e'); ul_d(&u, r[k].status); }
-            else ul_d(&u, r[k].value);
-        }
-        say(&u);
+        runs_of("PRADYOS_INVENT runs", r, n, r[i].pid);
     }
     for (int s = 0; s < 4; s++) {
         uline u; ul_init(&u);
@@ -149,6 +193,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void xmain(long *sp) {
     const char *part = sp[0] > 1 ? (const char *)sp[2] : "";
     if (part[0] == 'i') invent();
     if (part[0] == 'v') human();
+    if (part[0] == 'c') contest();
     for (;;) nsi(SYS_EXIT, 0, 0, 0);
 }
 

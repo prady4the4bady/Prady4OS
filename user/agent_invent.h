@@ -16,6 +16,14 @@ static unsigned char g_code[CODE_MAX];
 static int g_ncode;
 static long g_want;
 
+static const char MACHINE[] =
+    "The programs are for a stack machine.\n"
+    "It knows whole numbers of 64 bits, at most 32 on the stack, and does at most 4096 steps:\n"
+    "PUSH n puts n on the stack. ADD, SUB, MUL take two and put the result (SUB: the lower\n"
+    "minus the upper). DUP doubles the top, DROP removes it, SWAP exchanges the upper two.\n"
+    "JNZ d takes the top; if it is not 0 the program goes on d bytes after the JNZ (d may be\n"
+    "negative; PUSH is 9 bytes long, JNZ 2, all others 1). HALT ends, the top is the result.\n";
+
 static char *put_long(char *end, long v) {     /* backwards from `end`; the first digit */
     unsigned long u = v < 0 ? 0ul - (unsigned long)v : (unsigned long)v;
     *--end = 0;
@@ -63,8 +71,9 @@ static const char *assemble(const char *s) {
         long v = 0;
         int size = k == 1 ? 9 : k == 8 ? 2 : 1;
         while (*s == ' ') s++;
-        if (k == 9 || (size > 1 && !number(&s, &v)) || (k == 8 && (v < -128 || v > 127)) ||
-            (*s && *s != ',')) {
+        int bad = k == 9 || (size > 1 && !number(&s, &v)) || (k == 8 && (v < -128 || v > 127));
+        while (*s == ' ') s++;
+        if (bad || (*s && *s != ',')) {
             struct text t = { why, 0, sizeof why, 0 };
             t_s(&t, "PROGRAM cannot be read at "); t_s(&t, w);
             return why;
@@ -85,13 +94,9 @@ static const char *invent_check(const char *a) {
 }
 
 static __attribute__((noreturn)) void role_invent(const struct model *m, int slot) {
-    t_s(&g_q, "You find out something by writing small programs for a stack machine.\n"
-              "It knows whole numbers of 64 bits, at most 32 on the stack, and does at most 4096 steps:\n"
-              "PUSH n puts n on the stack. ADD, SUB, MUL take two and put the result (SUB: the lower\n"
-              "minus the upper). DUP doubles the top, DROP removes it, SWAP exchanges the upper two.\n"
-              "JNZ d takes the top; if it is not 0 the program goes on d bytes after the JNZ (d may be\n"
-              "negative; PUSH is 9 bytes long, JNZ 2, all others 1). HALT ends, the top is the result.\n"
-              "Answer with exactly these four lines:\n"
+    t_s(&g_q, "You find out something by writing small programs.\n");
+    t_s(&g_q, MACHINE);
+    t_s(&g_q, "Answer with exactly these four lines:\n"
               "CLAIM: what you have found out, one sentence\n"
               "PROGRAM: PUSH 6, PUSH 7, MUL, HALT\n"
               "EXPECT: the number the program will give\n"

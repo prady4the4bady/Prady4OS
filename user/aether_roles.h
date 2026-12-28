@@ -190,6 +190,10 @@ static void claim_check(int i) {
     g_role.job[i + 1] = (struct job){ j->slot, other, "verify", c, 0, 0 };
 }
 
+static int runs_programs(const char *kind) {
+    return !strcmp(kind, "invent") || !strcmp(kind, "verify") || !strcmp(kind, "contest");
+}
+
 /* Start the next job of every slot in which none runs. */
 static void roles_start(void) {
     for (int slot = 0; slot < 8; slot++) {
@@ -202,8 +206,7 @@ static void roles_start(void) {
         if (!next) continue;
         char task[32] = "role:";
         const struct { unsigned long ticks, bytes; unsigned actions, flags; } b = {
-            0, 0, 0, TASK_FLAG_ROLE |
-                     (strcmp(next->kind, "invent") && strcmp(next->kind, "verify") ? 0 : TASK_FLAG_EXEC) };
+            0, 0, 0, TASK_FLAG_ROLE | (runs_programs(next->kind) ? TASK_FLAG_EXEC : 0) };
         kind_of(next->kind);
         mem_put("cfg/model/", 0, slot, &g_role.model[next->model], sizeof g_role.model[0]);
         mem_put("cfg/goal/", 0, slot, next->goal, (long)strlen(next->goal));

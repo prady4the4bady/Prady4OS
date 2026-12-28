@@ -138,10 +138,40 @@ def verify_check(by):
         "after the restart the inventor's question has the three facts and nothing else")
 
 
+# ---- contest: P4. The first line's first answer cheats, the third line's copies the first.
+def program(*ops):
+    return "PROGRAM: " + ", ".join(ops) + ", HALT\n"
+
+
+P8 = "PUSH 8"
+CONTEST = {"Your goal: 4096": [
+    program("PUSH 4096"),
+    program(P8, P8, P8, P8, "MUL", "MUL", "MUL"),
+    program(*["PUSH 4"] * 6, *["MUL"] * 5),
+    program(P8, P8, P8, P8, "MUL", "MUL", "MUL").replace(", ", " , "),
+    program(P8, "DUP", "MUL", P8, "MUL", P8, "MUL"),
+    program(P8, P8, "MUL"),
+    program(P8, "DUP", "DUP", "MUL", "MUL", P8, "MUL"),
+    program(P8, P8, "MUL", "DUP", "MUL"),
+    program(P8, "DUP", "MUL", "DUP", "MUL"),
+    program(P8, "DUP", "MUL", P8, P8, "MUL", "MUL"),
+]}
+
+
+def contest_check(by):
+    q, = by.values()
+    n = len(q) == 10
+    arm("C1", n and "a number is not one of 0 to 9.\n" in q[1], "PUSH 4096 was refused with the reason")
+    arm("C2", n and "that program has been tried.\n" in q[4], "the copy was refused with the reason")
+    arm("C4", n and "MUL, PUSH 8, MUL, HALT and costs 40." in q[6] and "MUL, MUL, MUL, HALT and costs 48." in q[7],
+        "each line was shown its own program and cost")
+
+
 # name: the script, the config of the first boot, that of the second one, the look at the questions
 GATES = {
     "lineage": (LINEAGE, lineage_config("sovereign", 0), lineage_config("manual", 1), lineage_check),
     "invent": (INVENT, config([f"{i}:invent:{g}" for i, g in enumerate(INVENT)]), None, invent_check),
+    "contest": (CONTEST, config(["0:contest:4096"]), None, contest_check),
     "verify": (VERIFY, VERIFY_1, config(["0:invent:add two and two"]), verify_check),
 }
 MODELS = {}

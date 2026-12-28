@@ -10814,3 +10814,14 @@ QEMU (TCG) only, not verified on real hardware.
 - `agent=<slot>:<kind>@<n>:<goal>` picks a model; two equal `model=` lines are refused.
 - Gate `smoke-agent-verify` (V1 to V6, two boots), green locally. Mutants VF1 to VF6: not run yet.
 - `kernel.bin` 1,777,336 B; no warnings. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1256 P4 (C7.2, F#70): the tournament
+
+- New kind of domain agent, `contest`: `agent=<slot>:contest:<number>` looks for the cheapest program
+  that gives the number, with pushes of 0 to 9 only. Four lines in the first generation; the two
+  cheapest go on, each improved by itself, for at most four generations.
+- The cost (bytes and steps) comes from the kernel's record of the run. A program that any
+  line has or had is not run again. A human decides about each generation; the last approved one is the result.
+- An operand in a program text may have spaces before the comma now (P2's translator refused that).
+- Gate `smoke-agent-contest` (C1 to C6), green locally. Mutants CT1 to CT6: not run yet.
+- `kernel.bin` 1,781,432 B; no warnings. QEMU (TCG) only, not verified on real hardware. The model is a script.
