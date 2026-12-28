@@ -227,6 +227,9 @@ struct vfs_fs_ops {
     int (*create_as)(void *ctx, const char *path, uint32_t mode, uint32_t uid,
                      uint32_t gid, struct vfs_file *out);
     int (*setown)(void *ctx, const struct vfs_file *f, uint32_t uid, uint32_t gid);
+    /* DDR-1258 §3.3: optional. Was the file made by an agent: 1, or 0 or a
+     * negative errno. set: from now on, yes (0 or a negative errno). */
+    int (*agent_made)(void *ctx, const struct vfs_file *f, int set);
     /* DDR-1219 §3.2: optional. Discard every free run of the volume after
      * making its free list durable; the sectors discarded, or a negative
      * errno. Called under the mount lock. NULL: vfs_trim is -ENOSYS. */

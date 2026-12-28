@@ -989,7 +989,7 @@ static int fat32_rename(void *ctx, const char *old_path, const char *new_path,
         return r;
     memcpy(was, de, 32);
     memcpy(rec, was, 11);                        /* the destination's own name */
-    rec[12] = was[12];
+    rec[12] = was[12] & 0x18;                    /* DDR-1258 §3.3 */
     if (ent_change(c, de, rec) != 0)
         return -EIO;
     r = name_drop(c, o.dir, o.from, o.ent);
@@ -1055,6 +1055,22 @@ static int fat32_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
     out->dirent_clus = (uint32_t)(ident >> 16);
     out->dirent_off  = (uint16_t)(ident & 0xFFFF);
     return 0;
+}
+
+/* DDR-1258 §3.3: byte 12 of an entry is reserved but for the two lower-case
+ * bits. A rename takes the mark away; the VFS sets it again for an agent. */
+#define ENT_AGENT 0x40
+static int fat32_agent_made(void *ctx, const struct vfs_file *f, int set) {
+    struct fat32_ctx *c = (struct fat32_ctx *)ctx;
+    uint8_t *de, rec[32];
+    int r = ent_mine(c, f, &de);
+    if (r)
+        return r;
+    if (!set)
+        return (de[12] & ENT_AGENT) != 0;
+    memcpy(rec, de, 32);
+    rec[12] |= ENT_AGENT;
+    return ent_change(c, de, rec) != 0 ? -EIO : 0;
 }
 
 /* DDR-1216 §3.2: FAT32 has no owner or mode. A directory reports 0755, a
@@ -1387,6 +1403,7 @@ static const struct vfs_fs_ops fat32_ops = {
     .lookup          = fat32_lookup,             /* DDR-1213 P3.1 */
     .open_ident      = fat32_open_ident,
     .getattr         = fat32_getattr,            /* DDR-1216 P2 */
+    .agent_made      = fat32_agent_made,         /* DDR-1258 P2 */
     .setmode         = fat32_setmode,
 };
 

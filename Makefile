@@ -318,6 +318,8 @@ USER_ATUNE_SRC := user/agenttune.c        # DDR-1254 P5: proposed tunings
 USER_ATUNE_ELF := build/agenttune.elf
 USER_AFAM_SRC   := user/agentfam.c        # DDR-1258 P1: an agent tries to shed its limits
 USER_AFAM_ELF   := build/agentfam.elf
+USER_AFILE_SRC  := user/agentfile.c       # DDR-1258 P2: an agent and files that are not its own
+USER_AFILE_ELF  := build/agentfile.elf
 USER_RWATCH_SRC := user/rolewatch.c       # DDR-1256: what the domain agents did
 USER_RWATCH_ELF := build/rolewatch.elf
 USER_BOX_SRC    := user/boxtest.c         # and what tries things from inside (/BOX.ELF)
@@ -348,7 +350,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) \
   audiotest=$(USER_AUDIO_ELF) displaytest=$(USER_DISP_ELF) suspendtest=$(USER_SUS_ELF) \
   batterytest=$(USER_BAT_ELF) touchtest=$(USER_TCH_ELF) keyhelptest=$(USER_KEYH_ELF) \
-  agentfam=$(USER_AFAM_ELF) rolewatch=$(USER_RWATCH_ELF) agenttune=$(USER_ATUNE_ELF) agentshell=$(USER_ASHELL_ELF) agenttype=$(USER_ATYPE_ELF) agentui=$(USER_AUI_ELF) agentroot=$(USER_AROOT_ELF) guesttest=$(USER_GUEST_ELF) accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) \
+  agentfile=$(USER_AFILE_ELF) agentfam=$(USER_AFAM_ELF) rolewatch=$(USER_RWATCH_ELF) agenttune=$(USER_ATUNE_ELF) agentshell=$(USER_ASHELL_ELF) agenttype=$(USER_ATYPE_ELF) agentui=$(USER_AUI_ELF) agentroot=$(USER_AROOT_ELF) guesttest=$(USER_GUEST_ELF) accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) \
   actiondeltest=$(USER_ADEL_ELF) actionexptest=$(USER_AEXP_ELF) \
   actionhypotest=$(USER_AHYP_ELF) actionipctest=$(USER_AIPC_ELF) \
   actionquerytest=$(USER_AQRY_ELF) actionreadtest=$(USER_AREAD_ELF) \
@@ -516,7 +518,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-agent-family smoke-qsim smoke-agent-skill smoke-agent-control smoke-agent-design smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-agent-files smoke-agent-family smoke-qsim smoke-agent-skill smoke-agent-control smoke-agent-design smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -931,6 +933,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_ATUNE_ELF) build/agenttune.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_AFAM_SRC) -o build/agentfam.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_AFAM_ELF) build/agentfam.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_AFILE_SRC) -o build/agentfile.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_AFILE_ELF) build/agentfile.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_RWATCH_SRC) -o build/rolewatch.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_RWATCH_ELF) build/rolewatch.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BOX_SRC) -o build/boxtest.o
@@ -4395,6 +4399,15 @@ smoke-agent-world: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	python3 tools/ci/rolegate.py world check $(ROLE_D)
 
+# DDR-1258 P2 (C7.4): an agent changes only files that agents made (W1-W5 in the
+# boot, W6 in the image after it). Mutants GF1-GF8 in sec. 3.4.
+smoke-agent-files: $(IMG) fat-image sfs-image
+	@cp $(FAT_IMG) build/fat-agent.img
+	TIMEOUT_S=150 QEMU_FAT_IMG=build/fat-agent.img QEMU_PROBES=agentfile \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_FILE_W1 read=1 write=-13 trunc=-13 mode=-13 over=-13 away=-13 gone=-13 .\nPRADYOS_FILE_W2 new=1 again=1 move=0 write=1 over=0 write=1 gone=0 .\nPRADYOS_FILE_W3 write=-13 gone=-13 new=1 own=0 .\nPRADYOS_FILE_W4 write=1 theirs=1 take=0 .\nPRADYOS_FILE_W5 taken=-13 theirs=1 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	python3 tools/ci/fatmark.py $(FAT_IMG) build/fat-agent.img
+
 # DDR-1258 P1 (C7.4): an agent, its children and the agents it starts share one
 # account (F1-F9). Mutants FM1-FM9 in sec. 2.5.
 smoke-agent-family: $(IMG) fat-image sfs-image
@@ -5491,7 +5504,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=100\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=101\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

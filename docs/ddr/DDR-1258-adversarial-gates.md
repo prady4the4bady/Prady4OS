@@ -1,6 +1,6 @@
 # DDR-1258: C7.4, attacks by an agent
 
-**Status:** P1 built; P2 designed; P3 follows as its own part.
+**Status:** P1 and P2 built; P3 follows as its own part.
 **Date:** 2026-12-28
 **Checklist:** C7.4 (prompt injection, self-approval, budget overrun, egress bypass, sandbox escape). Refs: DDR-838, DDR-1168
 item 9, DDR-1170, DDR-1254 section 2.3; #45 6199872798 item 3, 6201619419.
@@ -172,6 +172,7 @@ format, except for bits 3 and 4 (lower case); Linux and mtools leave the others 
   for every agent (DDR-1254 2.3) would close that.
 - New files: an agent can create a file under any free name. Nothing in the system starts a program by a name that is not in the image.
 - The mark is as safe as the disk: whoever writes to the raw disk can set it.
+- An agent that has one of its files open while somebody else takes it over can write to it until it closes it.
 
 ## 4. P3: a hostile model (own design, not built yet)
 

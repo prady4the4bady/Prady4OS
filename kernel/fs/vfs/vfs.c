@@ -19,6 +19,8 @@
 #include "mac.h"        /* DDR-1225 P6a: access profiles */
 #include "rgroup.h"     /* DDR-1225 P5a: who wrote this */
 #include "usb_vol.h"    /* DDR-1235 P6: the volume on a stick */
+#include "../../aether/aether.h"       /* DDR-1258 P2: a refusal is recorded */
+#include "../../syscall/syscall.h"     /* its call number */
 
 static const struct vfs_fs_ops *g_fs[VFS_MAX_FS];
 static unsigned                 g_nfs;
@@ -1916,6 +1918,35 @@ static int dac_change(struct vfs_mount *m, const struct cred *c, const char *pat
     return r;
 }
 
+/* DDR-1258 §3.2: an agent and its family change only files that agents made.
+ * The mount lock is held. 0, or -EACCES and a record with the call. A name that
+ * is not there is free. */
+static int agent_file(struct vfs_mount *m, const struct vfs_file *f, long call) {
+    if (!sched_agent_limits(current_thread) ||                    /* GF5: is_agent */
+        (m->fs->agent_made && m->fs->agent_made(m->ctx, f, 0) == 1))
+        return 0;
+    aether_audit(current_thread->pid, 0, (uint64_t)call, AR_CAP_DENIED);
+    return -EACCES;
+}
+
+static int agent_name(struct vfs_mount *m, const char *path, long call) {
+    if (!sched_agent_limits(current_thread) || !m->fs->open)
+        return 0;
+    struct vfs_file f;
+    memset(&f, 0, sizeof f);
+    int r = m->fs->open(m->ctx, path, &f);
+    if (r == 0)
+        return agent_file(m, &f, call);
+    return r == -EISDIR || r == -EIO || r == -ENOMEM ? -EACCES : 0;
+}
+
+/* The mark for a file an agent has just made or renamed. If it cannot be
+ * written, the file is not the agents': the safe side. */
+static void agent_mark(struct vfs_mount *m, const struct vfs_file *f) {
+    if (sched_agent_limits(current_thread) && m->fs->agent_made)  /* GF6: 0 && */
+        (void)m->fs->agent_made(m->ctx, f, 1);
+}
+
 /* DDR-1222 A6: listing a directory needs read on it and search above it. The
  * walk of "<dir>/." reports the directory as the last one, the root too. No
  * pathattr: not checked (A1 item 10). */
@@ -2461,6 +2492,8 @@ static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
         dk = create ? -EACCES : 0;
     if (dk == -ENOENT && !create)
         dk = 0;                           /* the open itself says so */
+    if (dk == 0 && !create && (want & DAC_W))
+        dk = agent_name(m, path, SYS_OPEN);                  /* GF1: delete */
     if (dk) {
         mnt_unlock(m);
         kfree(o);
@@ -2479,6 +2512,8 @@ static int open_desc_r(cap_t cap, int mnt, const char *path, int create,
             r = name_paid(m->fs->create_as
                 ? m->fs->create_as(m->ctx, path, md, cs.euid, cs.egid, &vf)   /* A4: 0 */
                 : m->fs->create(m->ctx, path, &vf));
+        if (r == 0)
+            agent_mark(m, &vf);
     } else if (!nc_on(m)) {
         r = m->fs->open(m->ctx, path, &vf);
     } else {
@@ -2576,6 +2611,8 @@ static int unlink_r(cap_t cap, int mnt, const char *path) {
     cred_snap(current_thread->cred, &cs);   /* DDR-1222 P1b */
     if (!mnt_lock_same(m, fs)) return -EIO;   /* DDR-954, DDR-1220 */
     int dk = dac_change(m, &cs, path, 1);
+    if (dk == 0)
+        dk = agent_name(m, path, SYS_UNLINK);                /* GF2: delete */
     if (dk) {
         mnt_unlock(m);
         return dk;
@@ -2655,6 +2692,10 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
     int dk = dac_change(m, &cs, old_path, 1);
     if (dk == 0)
         dk = dac_change(m, &cs, new_path, 1);
+    if (dk == 0)
+        dk = agent_name(m, old_path, SYS_RENAME);            /* GF3: delete */
+    if (dk == 0)
+        dk = agent_name(m, new_path, SYS_RENAME);            /* GF4: delete */
     if (dk) {
         mnt_unlock(m);
         return dk;
@@ -2760,6 +2801,12 @@ static int rename_r(cap_t cap, int mnt, const char *old_path, const char *new_pa
         if (!orphaned)
             m->fs->release(m->ctx, &dv);
     }
+    if (r == 0 && sched_agent_limits(current_thread) && m->fs->open) {
+        struct vfs_file av;               /* DDR-1258 §3.3; GF8: 0 && */
+        memset(&av, 0, sizeof av);
+        if (m->fs->open(m->ctx, new_path, &av) == 0)
+            agent_mark(m, &av);
+    }
     /* DDR-1213 P2b: a FAT32 rename moves the entry, so the file's ident
      * changes; a referenced inode follows it to the new key and entry. */
     if (r == 0 && shave) {
@@ -2807,6 +2854,8 @@ static int link_r(cap_t cap, int mnt, const char *old_path, const char *new_path
         if (dk == 1)
             dk = -EACCES;
     }
+    if (dk == 0)
+        dk = agent_name(m, old_path, SYS_LINK);
     if (dk) {
         mnt_unlock(m);
         return dk;
@@ -2899,7 +2948,9 @@ int vfs_setmode(cap_t cap, const struct vfs_file *f, uint32_t mode) {
     struct cred cs;
     cred_snap(current_thread->cred, &cs);   /* DDR-1222 §3.2: the owner or root */
     if (!mnt_lock_live(m)) return -EIO;
-    int r = m->fs->setmode ? 0 : -EPERM;    /* P2.4: m->fs read under the lock */
+    int r = agent_file(m, f, SYS_FCHMOD);
+    if (r == 0 && !m->fs->setmode)          /* P2.4: m->fs read under the lock */
+        r = -EPERM;
     if (r == 0 && cs.euid != 0) {           /* A6: skip this check */
         uint32_t md, u, g;                  /* DDR-1222 A5: same hold of the lock */
         r = attr_locked(m, f, &md, &u, &g);

@@ -4476,6 +4476,21 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     while (opid && sched_find_pid(opid) && g_ticks < ddl)
                         yield();
                 }
+                /* DDR-1258 P2, gate smoke-agent-files: an agent, a normal process,
+                 * another agent (user/agentfile.c). */
+                for (int i = 0; probe_enabled("agentfile") && i < 3; i++) {
+                    char blob[5] = { 'F', 0, (char)('1' + i), 0, 0 };
+                    struct exec_args ea = { blob, 4, 2, 0 };
+                    struct tcb *at = probe_spawn_args("agentfile", "AGENTFILE", &ea);
+                    if (!at)
+                        break;
+                    at->is_agent = i != 1;                /* authority BEFORE the first run */
+                    uint32_t apid = at->pid;
+                    sched_unblock(at);
+                    uint64_t ddl = g_ticks + 2000;        /* at most 20 s each */
+                    while (sched_find_pid(apid) && g_ticks < ddl)
+                        yield();
+                }
                 /* DDR-806 settling measurement (stamp B). Its ABSENCE in a
                  * failing run is the confirmation: it means fs_test_thread never
                  * got here, so the proofs below could not have run — which is

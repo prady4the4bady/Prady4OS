@@ -10920,3 +10920,14 @@ QEMU (TCG) only, not verified on real hardware.
   and the agent's sandbox.
 - Gate `smoke-agent-family` (F1 to F9). Mutants FM1 to FM9: not run yet.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1258 P2: an agent changes only files that agents made
+
+- **Defect:** an agent of user 0 could open every file of the boot volume for writing, remove it or replace it,
+  `/PRISM.ELF` and `/TERM.ELF` included. The approval of a file action only binds an honest program.
+- **Now:** a file an agent makes carries a mark in its FAT32 entry (bit 6 of byte 12). An agent and its family may
+  only read every other existing file; each refusal is in the audit log. Another process that renames a marked file
+  takes it over.
+- Gate `smoke-agent-files` (W1 to W5 in the boot, W6 in the image after it). Mutants GF1 to GF8: not run yet.
+- Limits: agents still read every file of their volume (DDR-1258 sec. 3.5).
+- QEMU (TCG) only, not verified on real hardware.
