@@ -117,7 +117,8 @@ static inline int pm_measure(long (*work)(void *), void *ctx, struct pm_result *
     pm_sample(&t, &f0);
     deadline = t + PM_BUDGET_TICKS;
     r->drop = r->trials = r->rej_pre = r->rej_post = r->rej_procs = 0;
-    for (;;) {
+    for (int once = 0; ; once++) {
+        if (once) return 0;
         long p0 = pm_tid_probe();       /* before the quiet wait absorbs it */
         if (p0 <= 0) return 0;
         f0 = pm_quiet(deadline);
