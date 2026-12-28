@@ -2302,9 +2302,10 @@ smoke-kill: $(IMG) fat-image sfs-image
 
 # DDR-756 self-rename gate: the probe SYS_SETNAMEs itself to "KILROY", then walks
 # SYS_GETPROCS to confirm its own process-table entry shows the new name.
+# DDR-1259: a child keeps the name when its parent is gone (mutant NM1).
 smoke-setname: $(IMG) fat-image sfs-image
 	TIMEOUT_S=90 \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_SETNAME_OK')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SETNAME_OK\nPRADYOS_SETNAME_CHILD name=PARENT .')" \
 	FORBIDDEN_SENTINEL="SETNAME FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 

@@ -9796,3 +9796,12 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin`: 1,876,560 B before, 1,770,064 B now. With `LOCKDEP=1`
   1,790,544 B, 110,000 B under the size gate. QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-28 — DDR-1259: a forked process has a name of its own
+
+- **Defect:** after `SYS_SETNAME`, `fork` and `SYS_THREAD_CREATE` handed on a
+  pointer into the parent's thread record. Once the parent was reaped, the
+  process list read freed kernel memory for the child's name.
+- **Fix** (`kernel/proc/sched.c`, `name_from`): the text is copied.
+- `smoke-setname` has a new line for it; mutant NM1 hands on the pointer again.
+- QEMU (TCG) only, not verified on real hardware.

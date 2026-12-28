@@ -1996,6 +1996,15 @@ void sched_fork_snap_take(struct tcb *t) {
     t->fork_snap.r14 = pc->u_r14;  t->fork_snap.r15 = pc->u_r15;
 }
 
+/* DDR-1259: SYS_SETNAME's text lies in the thread's own record, which goes when it
+ * is reaped: t gets a copy. The kernel's names are constants and stay shared. */
+static void name_from(struct tcb *t, const struct tcb *parent) {
+    if (parent->name != parent->name_buf)
+        return;
+    memcpy(t->name_buf, parent->name_buf, sizeof t->name_buf);
+    t->name = t->name_buf;
+}
+
 struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
                                     const struct usnap *snap) {
     /* DDR-1212: the child's registers come from `snap`, the parent's own copy,
@@ -2009,6 +2018,7 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
 
     struct tcb *t = sched_create_state(user_launch, 0, parent->name, THREAD_BLOCKED);
     if (t) {
+        name_from(t, parent);             /* NM1: delete */
         t->is_user     = 1;
         t->pid         = t->tid;
         t->tgid        = t->pid;          /* DDR-1181 P1c: the child is a new group */
@@ -2101,6 +2111,7 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
     struct tcb *t = sched_create_state(user_launch, 0, parent->name, THREAD_BLOCKED);
     if (!t)
         return 0;
+    name_from(t, parent);
     t->is_user    = 1;
     t->is_thread  = 1;
     t->pid        = t->tid;
