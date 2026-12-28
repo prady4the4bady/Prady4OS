@@ -91,10 +91,13 @@ static inline void rg_pay(void) {
         rg_sleep(current_thread, g);
 }
 
-/* DDR-1254 5.4: the caller is about to write this many bytes, for good. 0, or
- * -ENOSPC and nothing counted. rg_disk_back: it did not after all. A changed
- * name or mode counts as RG_NAME_BYTES. */
-#define RG_NAME_BYTES 4096u
+/* DDR-1254 5.4: the caller is about to write this many bytes, in one call. 0, or
+ * -ENOSPC and nothing counted. What counts is the disk it takes: whole pages, and
+ * RG_WRITE_BYTES for the tree and inode blocks that SFS writes anew each time and
+ * does not use again. A changed name or mode is a write of RG_NAME_BYTES.
+ * rg_disk_back, with the same number: nothing was written after all. */
+#define RG_NAME_BYTES  4096u
+#define RG_WRITE_BYTES (6u * 4096u)
 int  rg_disk_take(uint64_t bytes);
 void rg_disk_back(uint64_t bytes);
 

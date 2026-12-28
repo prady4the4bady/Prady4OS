@@ -181,8 +181,10 @@ One approval is for one shell, not for each command. That is the point of the bo
 | network | an empty list of destinations; and the calls are refused anyway |
 | calls | only those a shell and simple programs need (files, memory, processes, signals, time, threads). No windows, sockets, actions, audit log, keys, shared memory, devices |
 | rates | half a CPU, 32 MiB of memory, 4 MiB/s of disk traffic |
-| total | 8 MiB written, for the life of the shell. A new or changed name and a changed mode count as 4 KiB, cutting a file to a length counts as that length. After that -ENOSPC. New in the resource group: a rate alone fills any disk in time |
+| total | 8 MiB of the disk, for the life of the shell. After that -ENOSPC. New in the resource group: a rate alone fills any disk in time. Every write counts as whole pages plus 24 KiB; a new or changed name or mode is a write of 4 KiB, cutting a file to a length one of that length |
 | profile | the agent's |
+
+The 24 KiB: the first version counted bytes, and its gate went red on a full disk. Measured then: a write of 4 KiB takes 6.1 blocks of SFS for good (544 writes, 3346 blocks), because the tree and inode blocks it replaces are not used again (C2.3 P2 waits for the operator, #45 comment 7824376760). A write of one byte takes as many. On a very large tree it can be about twice as much. So 8 MiB are some 290 small writes; a program that writes in large pieces gets nearly all of it.
 
 **5.5 Life.** An agent has at most one shell at a time (-EBUSY). When the agent ends, however it ends, its shell is killed. So the agent's own budget (DDR-1170) bounds the shell too.
 
@@ -201,7 +203,7 @@ The FAT image also holds `BOX.ELF`, a program that tries things from inside. `us
 | B3 | `BOX.ELF` starts inside; the agent itself and its child cannot start the same program | `in=1 self=-1 child=-1` |
 | B4 | from inside: files outside, by four spellings; what the process list shows; a signal to the agent | `out=0 procs=2 kill=-3` |
 | B5 | from inside: seven calls that the box refuses | `calls=7` |
-| B6 | from inside: 48 MiB of memory; writing until it is refused: at most 8 MiB, on a disk of 16 MiB that is not full | `mem=-12 disk=1` |
+| B6 | from inside: 48 MiB of memory; writes of 100 bytes until one is refused: after 201 to 292, where the disk has room for over 500 | `mem=-12 disk=1` |
 | B7 | the agent ends while a program in the box runs on: nothing of it is left | `left=0` |
 | B8 | the agent without the right submits; a start is in the audit log | `submit=-1`, `started=1` |
 
@@ -217,6 +219,7 @@ The FAT image also holds `BOX.ELF`, a program that tries things from inside. `us
 | BX8 | no calls are refused | B5 |
 | BX9 | no memory limit | B6 `mem` |
 | BX10 | no limit on the total | B6 `disk` |
+| BX14 | the total counts bytes | B6 `disk` |
 | BX11 | the shell outlives the agent | B7 |
 | BX12 | the right is not asked for | B8 `submit` |
 | BX13 | nothing is recorded | B8 `started` |

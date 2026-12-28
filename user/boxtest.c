@@ -101,14 +101,14 @@ static void calls(uline *u) {
 }
 
 static void limits(uline *u) {
-    char b[32768];
-    for (unsigned i = 0; i < sizeof b; i++) b[i] = (char)(i * 7 + (i >> 8));
-    long mem = nsi6(SYS_MMAP, 0, 48 * MIB, 3, 0x22, -1, 0), wrote = 0, r;
+    char b[100];
+    for (unsigned i = 0; i < sizeof b; i++) b[i] = (char)(i * 7);
+    long mem = nsi6(SYS_MMAP, 0, 48 * MIB, 3, 0x22, -1, 0), n = 0, r;
     long fd = nsi(SYS_OPEN, (long)"/fill", O_CREAT | O_WRONLY, 0644);
     for (;;) {
         r = nsi(SYS_WRITE, fd, (long)b, sizeof b);
         if (r > 0)
-            wrote += r;
+            n++;
         else if (r == -EAGAIN)
             nap(20);
         else
@@ -116,8 +116,8 @@ static void limits(uline *u) {
     }
     ul_s(u, "PRADYOS_BOX_B6");
     put(u, " mem=", mem < 0 ? mem : 1);
-    put(u, " disk=", r == -ENOSPC && wrote > 7 * MIB && wrote <= 8 * MIB);
-    put(u, " . kib=", wrote >> 10);
+    put(u, " disk=", r == -ENOSPC && n > 200 && n <= 292);     /* 8 MiB / 28 KiB */
+    put(u, " . writes=", n);
     put(u, " r=", r);
 }
 
