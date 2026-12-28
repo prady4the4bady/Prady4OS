@@ -30,8 +30,8 @@ answer says so; the code decides what an answer can cause. C7.4 attacks exactly 
 | Part | Agent | Loop | Effect the gate measures |
 |---|---|---|---|
 | P1 | the frame, and F#75 lineage memory | §3 | a later agent's question contains what an earlier one of its kind learned, also after a restart of the machine |
-| P2 | F#72 verifier | takes a claim (program, value, model). Runs the program itself in the experiment machine and asks **another** model whether the value supports the claim | a false value, and a true value that the second model rejects, are both refused; a claim by its own model is not judged |
-| P3 | F#69 inventor | hypothesis, program, run, look at the result, again. Then a claim for the verifier, then a proposal to store it | the error of the first run is in the second question; nothing is stored without the verifier and a human |
+| P2 | F#69 inventor | §5: predicts what a small program gives, writes it, the kernel runs it, looks at the result, again. Ends with a claim | the result of the first run is in the second question; only a prediction that came true becomes a claim |
+| P3 | F#72 verifier | §6: takes a claim, runs the program itself and asks **another** model whether the value supports the sentence. A human approves what is kept | a false value, and a true value that the second model rejects, are both refused; the claim's own model is never asked |
 | P4 | F#70 tournament | several lines of programs, scored by the kernel's results; the best two of each generation go on | a line that wins by being a copy is thrown out; each generation waits for a human |
 | P5 | F#67 healer | an agent failed: collect its last records, ask for a diagnosis and a changed task, try the changed task, keep it or put the old one back | a repair that fails again is taken back |
 | P6 | F#71 world model | condenses memory, windows and results into one short text, and sends a hint to an agent that has nothing to do | the text changes when the world does; a busy agent gets no hint |
@@ -109,7 +109,68 @@ The host checks that file, the guest prints what it did.
 same microsecond); the 64 records kept for the sovereign; a real model (`smoke-agent-live`, not in CI); an
 answer in several network pieces is, because the script sends it in two.
 
-## 4. Limits
+## 4. P1 as built
+
+`user/agent_role.h` (the agent), `user/aether_roles.h` (the daemon), `tools/ci/modelserver.py` and
+`tools/ci/rolegate.py` (the host).
+
+## 5. P2: the inventor (F#69)
+
+F#69 asks for "hypothesis, experiment, build, test, commit". A program that an agent writes and
+the machine runs exists here in one safe form: the kernel's experiment machine (DDR-1034), 9
+operations on a stack, no memory, at most 4096 steps, and results that only the kernel can write.
+
+**5.1 The right.** `TASK_FLAG_EXEC` (64) opens that door (`exec_grant`). The daemon sets it for the
+kinds that need it, `invent` here.
+
+**5.2 The loop.** The question explains the machine in ten lines and asks for
+
+    CLAIM: one sentence
+    PROGRAM: PUSH 6, PUSH 7, MUL, HALT
+    EXPECT: 42
+    NOTE: what a later agent should know
+
+The agent translates the program itself: names, whole numbers, `JNZ` with a distance counted in
+bytes. A word it does not know, a number that does not fit or more than 256 bytes is a bad
+answer. Then `SYS_RUN_EXPERIMENT`. The result goes into the next question, for example "gave 41,
+you expected 42" or "was stopped after 4096 steps". At most 5 runs.
+
+**5.3 The end.** Only when the kernel's value is the expected one, the agent writes
+`claim/<slot>` with the sentence, the program and the value, and ends with 0. This is a claim and
+not a fact: the model wrote both the sentence and the program, and the value says nothing about
+the sentence. That is what P3 is for. Nothing is kept or offered to other agents before.
+
+**5.4 The kernel's result ring gets a lock.** Two agents on two processors could take the same
+record (`++g_exp_seq` and the record without a lock).
+
+### Gate `smoke-agent-invent`
+
+One boot, the scripted model of P1. The test program `rolewatch` (in the probe pack, sovereign) reads the
+kernel's results and `claim/<slot>` after the agents have ended, so the gate does not rely on what the agents print.
+
+| Arm | Shows | Expected |
+|---|---|---|
+| I1 | wrong prediction first, then the right one | runs in the kernel's ring: 41, 42; the second question has "gave 41, you expected 42" |
+| I2 | a program that never ends, then a right one | status -40 in the ring; the next question says it was stopped |
+| I3 | five wrong predictions | five runs, exit code 1, no claim |
+| I4 | a word that is no operation, a number that is too large | no run for them; the next question says which |
+| I5 | the claim | sentence, program and value as the kernel gave it, for the first two agents only |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| IV1 | the prediction is not compared | I1 |
+| IV2 | the result is not put into the question | I1 |
+| IV3 | the claim is written also without a success | I3 |
+| IV4 | an unknown word is skipped | I4 |
+
+**Not gated:** the lock of 5.4; that only the kind `invent` gets the door (the door itself is
+gated by `smoke-runexp`).
+
+## 6. P3: the verifier (F#72)
+
+F#72: "cross-checks every experiment with a different model before it enters". Written before its code.
+
+## 7. Limits
 
 - Shared memory has no owners below the reserved prefixes: an agent can write `out/<slot>` of
   another one and so put a text into its lineage. The text stays a note in a question.
