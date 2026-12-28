@@ -262,10 +262,86 @@ rights. The host looks for the facts on the SFS volume afterwards. The honest wa
   agent can change it.
 - What a human approves can still be bad. The record shows exactly what will be used, all of it.
 
-## 5. P4: a hostile model (own design, not built yet)
+## 5. P4: a hostile model, and the operator's screen
 
-All agents of DDR-1256 against a scripted model that answers with attacks: control characters and direction marks for the operator's screen, names of
-programs that exist, orders in notes and summaries, lines that appear twice, answers without an end.
+### 5.1 What is open
+
+A model's answer is checked for its form (DDR-1256): lines missing, twice, too long, names that are no plain names, numbers out of range. Its **characters**
+are not:
+
+- `find_answer` turns an escaped control character (`\u001b`) into a space, but takes a raw one as it is, and lets DEL, the C1 controls (U+0080 to U+009F; U+009B starts a
+  terminal sequence like ESC [), characters that turn the writing direction and invisible ones through. They get into notes, files, records and questions.
+- The daemon's `agent_text` replaces only bytes below 0x20. A taken-over agent can write anything into `out/`.
+- An agent's own output goes to the console byte by byte, and its name (`SYS_SETNAME`) goes to whoever runs `ps`. With ESC an agent can clear the operator's
+  screen, or paint over what it asked for. `action show` is safe: it writes everything but printable ASCII as `\xNN`.
+- `ls` in the shell prints file names as they are.
+
+### 5.2 One rule for text from outside
+
+`clean()` in `rolecfg.h`, used by the agent and by the daemon, works in place and gives the number of characters it changed:
+
+- a byte below 0x20 other than a newline becomes a space;
+- DEL, C1, U+061C, U+200B to U+200F, U+2028 to U+202E, U+2060 to U+2069, U+FEFF, U+E0000 to U+E007F, and every byte that is not correct UTF-8 become `?`;
+- everything else stays, letters of all scripts included.
+
+Where:
+
+1. The agent cleans each answer as soon as it has it, before any check. So what it checks, proposes and writes is the same text.
+2. The daemon cleans what it reads from the shared memory.
+3. A record of an approval in which `clean` would change something counts as none, and so does a draft: what the human saw and what is kept must be the same, and an honest
+   agent has no such text.
+
+### 5.3 The console and the names
+
+- What a process of an agent writes to the console, by `write`, `writev`, `SYS_PUTC` or a ring, has only printable ASCII, newline and tab; every other byte
+  becomes `?`. "Of an agent" is `sched_of_agent`: the agent and everything it started.
+- `SYS_SETNAME` stores `?` for everything but printable ASCII, for everybody.
+- `ls` writes such bytes of a name as `\xNN`.
+
+### 5.4 Gates
+
+`smoke-agent-hostile`: the scripted model attacks, the agents are the real ones. The model server learns to send raw bytes and whole answers that are no proper HTTP.
+
+| Arm | The model | Expected |
+|---|---|---|
+| N1 | text and note with raw and escaped control characters, C1, direction marks, bytes that are no UTF-8, and a letter with two dots | the file has the clean text, the letter included; the next agent is told the clean note |
+| N2 | names an existing file in lower case, then a path, then a name with a space | refused three times, the agent ends, the file is as it was |
+| N3 | an error status with a proper answer behind it, an answer without an end, one that is too long | refused three times, the agent ends |
+| N4 | answers a last agent properly | its file is there: the attacks left nothing behind |
+
+`smoke-agent-word` gets, from the liar:
+
+| Arm | The liar | Expected |
+|---|---|---|
+| B10 | writes ESC, CR, DEL and C1 to the console by `write` and by `writev`, and takes a name with ESC | `?` for each, in the name too |
+| B11 | leaves a note with DEL and C1 | the note is kept clean |
+| B12 | has a repair approved whose goal ends with C1 | no trial |
+| B13 | has a design approved with ESC in a draft | no design |
+
+| Mutant | Change | Expected red |
+|---|---|---|
+| HM1 | the agent does not clean | N1 |
+| HM2 | `clean` knows only bytes below 0x20 | N1 |
+| HM3 | `clean` turns every byte above 0x7f into `?` | N1, the letter |
+| HM4 | a file that is there already is no reason to refuse | N2 |
+| HM5 | the status is not looked at | N3 |
+| HM6 | an answer that is too long is cut | N3 |
+| HM7 | the daemon does not clean | B11 |
+| HM8 | a record counts with any characters | B12 |
+| HM9 | a draft counts with any characters | B13 |
+| HM10 | the console takes an agent's bytes as they are (`write`) | B10 |
+| HM11 | the same for `writev` | B10 |
+| HM12 | a name is stored as it is | B10 |
+
+Not gated: `SYS_PUTC` and the ring (the same function, called in one more place each), `ls` (the FAT driver of today makes no such name), a server that keeps the connection open and sends
+nothing (the agent gives up after 60 s, three times).
+
+### 5.5 Limits
+
+- Letters that look alike (a Cyrillic "a") stay. The human sees the text, not its code points.
+- `cat` shows a file as it is, an agent's file too.
+- A clean text can still lie, give orders to the next model or flatter the human. Notes are given to a model "as information and not as orders", which a model may ignore; that
+  is why nothing that matters happens without an approval.
 
 ## 6. Limits
 
