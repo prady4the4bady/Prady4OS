@@ -144,7 +144,74 @@ an empty function. P4 replaces them.
 | AA7 | the timer is set to 50 per second | R5 |
 | AA8 | the first use of a page marks it written too | R4 `marks=0` |
 
-## 6. Limits
+## 6. P4: aarch64 with the shared scheduler, system calls and programs
+
+Measured first: the 117 shared sources, `sys_exec.c` and `sys_proc.c` compile and link for aarch64 (545 KB of code) and miss about 150 names. About 90
+of them are in five files that are nearly free of processor code: `sched.c`, `syscall.c`, `percpu.c`, `tlb.c`, `uaccess_copy`. The other 60 are
+devices. So this part runs the real scheduler and the real system calls, not a smaller copy.
+
+### 6.1 What goes behind a header
+
+| Header | Content |
+|---|---|
+| `arch_regs.h` | `struct regs`, the registers of an interrupted program; `struct usnap`, what `fork` keeps; names for the program counter, stack, result, arguments and call number |
+| `arch_thread.h` | the first stack frame of a thread and its check before a switch, the kernel stack a processor uses next, the thread pointer, the floating-point state |
+
+`kernel.bin` for x86-64 must stay byte for byte the same (default and `LOCKDEP=1`). If one place cannot be written so, that place and the reason are recorded here.
+
+### 6.2 Entry and exit on aarch64
+
+- A program calls with `svc #0`: number in `x8`, arguments in `x0` to `x5`, result in `x0`. Every other register is kept.
+- Every entry from a program stores all registers as `struct regs` at the top of the thread's kernel stack. `fork`, signals and the return path use
+  that one frame. The way back looks at pending signals and at the time slice, as on x86-64.
+- `SP_EL0` is the program's stack while it runs and the current thread while the kernel runs; `TPIDR_EL1` points to the processor's data.
+- A fault of a program goes to the shared code: copy on write, swapped out, stack growth. Anything else ends the program with a line on the
+  console, never the kernel. The kernel's copy to and from a program uses the instructions that check the program's own rights
+  (`LDTR`, `STTR`), so a wrong address cannot reach the kernel's memory even where a check was forgotten.
+- Before a program starts, the first time on this processor, timers and counters are opened for reading (`CNTKCTL_EL1`) and floating point is switched on for programs only
+  (`CPACR_EL1`). The kernel itself uses none.
+
+### 6.3 Not there on aarch64
+
+One processor. `kernel/arch/aarch64/stubs.c` answers for devices that are not there (ACPI, PCI interrupts, keyboard) with the answer the shared code
+expects from a machine without them, and stops the kernel by name where there is none. Sleeps end with the 100 Hz tick, not with a one-shot timer:
+the shared code has that case already. Disks, files, `execve` and PRISM are P5.
+
+### 6.4 Test program
+
+`user/porttest.c`, one source for all three architectures, linked into the ARM kernel. The system call and the few instructions a program needs are in
+`user/include/arch_user.h`.
+
+| Arm | Line | What it shows |
+|---|---|---|
+| S1 | `[port] S1 call ok=1 .` | all other registers survive a system call; an unknown number gives -ENOSYS |
+| S2 | `[port] S2 fork ok=1 .` | a child gets its parent's memory and registers, a write by one is not seen by the other, the exit code arrives |
+| S3 | `[port] S3 slice ok=1 .` | two programs that never call the kernel both go on |
+| S4 | `[port] S4 signal ok=1 .` | a handler interrupts a computing loop, all registers are back afterwards; `SIGKILL` ends a loop |
+| S5 | `[port] S5 fp ok=1 .` | two programs keep their own floating-point registers, control and status register included |
+| S6 | `[port] S6 wall ok=1 .` | a program that reads kernel memory, writes its own code, jumps into its data, reads address 0 or executes a privileged instruction is ended, each one, and the kernel goes on |
+| S7 | `[port] S7 pointer ok=1 .` | addresses of the kernel, unmapped ones, read-only ones and one that crosses into nothing give -EFAULT |
+| S8 | `[port] S8 thread ok=1 .` | threads share memory, have their own thread pointer, and wake each other with a futex |
+| S9 | `[port] S9 time ok=1 .` | a sleep of 100 ms takes at least that and less than 500 ms, by the kernel's clock and by the clock page |
+| S10 | `[port] S10 pipe ok=1 .` | 100,000 bytes through a pipe between two processes, in order, both sides wait |
+| S11 | `[port] S11 stack ok=1 .` | the stack grows on use; past its limit the program ends |
+| S12 | `[port] S12 back ok=1 .` | after all of it as many pages are free as before a repetition of S2 to S11 |
+
+| Mutant | Change | Expected red |
+|---|---|---|
+| AB1 | `x19` is not stored on entry | S1 |
+| AB2 | the child's `x0` is not set to 0 | S2 |
+| AB3 | the timer does not end a time slice | S3 |
+| AB4 | the signal's frame is restored without `x9` | S4 |
+| AB5 | the floating-point registers are not stored at a switch | S5 |
+| AB6 | kernel pages can be read by programs | S6 |
+| AB7 | the copy uses ordinary loads and the shared range check is skipped | S7 |
+| AB8 | the thread pointer is not loaded at a switch | S8 |
+| AB9 | the clock page gets a wrong rate | S9 |
+| AB10 | a fault below the stack is not passed on | S11 |
+| AB11 | an ended thread's kernel stack is not given back | S12 |
+
+## 7. Limits
 
 QEMU (TCG) only, not verified on real hardware. TCG emulates instructions, not the timing, the errata or the speculative behaviour of a family.
 
