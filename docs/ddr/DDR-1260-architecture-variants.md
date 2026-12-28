@@ -173,14 +173,18 @@ devices. So this part runs the real scheduler and the real system calls, not a s
 
 ### 6.3 Not there on aarch64
 
-One processor. `kernel/arch/aarch64/stubs.c` answers for devices that are not there (ACPI, PCI interrupts, keyboard) with the answer the shared code
-expects from a machine without them, and stops the kernel by name where there is none. Sleeps end with the 100 Hz tick, not with a one-shot timer:
+One processor. `kernel/arch/aarch64/devices.c` answers for devices that are not there (ACPI, PCI, keyboard, network, guests) with the answer the shared
+code expects from a machine without them, and stops the kernel by name where there is none. Power-off and restart stop it so. Sleeps end with the 100 Hz tick, not with a one-shot timer:
 the shared code has that case already. Disks, files, `execve` and PRISM are P5.
 
 ### 6.4 Test program
 
-`user/porttest.c`, one source for all three architectures, linked into the ARM kernel. The system call and the few instructions a program needs are in
-`user/include/arch_user.h`.
+`user/porttest.c`, linked into the ARM kernel, and into the RISC-V one with P6. The system call and the few instructions a program needs are in
+`user/include/arch_user.h`. x86-64 has these checks in its own gates. S2 to S11 run twice; S12 compares after the first and after the second time.
+
+Three arms could have passed on a wrong kernel, or failed by chance, as first written: S2 called `fork` with 0 as first argument, which is also the
+child's result; S4's signal could come before the registers were loaded, now the loop says when it is ready; S9 measured one sleep, now it takes
+up to five, because a CI machine can stop for a moment (too early is wrong in every one). S7 takes a page with nothing behind it, because `munmap` gives back whole areas only.
 
 | Arm | Line | What it shows |
 |---|---|---|
@@ -201,10 +205,10 @@ the shared code has that case already. Disks, files, `execve` and PRISM are P5.
 |---|---|---|
 | AB1 | `x19` is not stored on entry | S1 |
 | AB2 | the child's `x0` is not set to 0 | S2 |
-| AB3 | the timer does not end a time slice | S3 |
+| AB3 | a time slice does not end | S3 |
 | AB4 | the signal's frame is restored without `x9` | S4 |
 | AB5 | the floating-point registers are not stored at a switch | S5 |
-| AB6 | kernel pages can be read by programs | S6 |
+| AB6 | the kernel's code can be read by programs | S6 |
 | AB7 | the copy uses ordinary loads and the shared range check is skipped | S7 |
 | AB8 | the thread pointer is not loaded at a switch | S8 |
 | AB9 | the clock page gets a wrong rate | S9 |
