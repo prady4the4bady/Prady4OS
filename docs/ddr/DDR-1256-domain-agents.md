@@ -273,7 +273,65 @@ The number is 4096. The test program approves two generations and refuses the th
 **Not gated:** that the two lines stay apart (7.4) if one is far ahead. By construction each line has one place, so
 there is no code that could mix them up.
 
-## 8. Limits
+## 8. P5: the healer (F#67)
+
+F#67: "checkpoint, diagnose, patch, regression-verify, restore, fully kernel-audited". Written before its code.
+
+**8.1 What is repaired.** The goal of an agent, not its program. All domain agents are one program (DDR-1022), and its machine
+code is not what is wrong when an agent fails. A goal is a text that can be read by the person who approves it.
+Repairing program code would be `ACTION_REWRITE_AGENT_CODE` with the exception to W^X of ADR-035. This part does not
+use it and does not change that rule.
+
+**8.2 When.** Only with the config line `heal=yes`. A job that ends with neither 0 nor 2 has failed: the daemon puts a job
+`heal` directly behind it, in the same slot, on the other model if there are two. 2 means that the config is wrong; no
+new goal helps there. Jobs of the kinds `heal` and `verify` are not healed: a verifier's no is an answer.
+
+**8.3 What the healer sees (checkpoint, diagnose)**
+
+- the kind, the old goal and the exit code, from the daemon;
+- the agent's last eight entries in the kernel's audit log, collected by the daemon (`cfg/case/<slot>`, only the
+  sovereign writes it). The agent cannot change these;
+- the reason why its last answer was refused, which the agent leaves under `err/<slot>`. This one comes from the agent.
+
+It asks for `DIAGNOSIS:` and `GOAL:`, one line each. The same goal again is refused, and so is one that the config
+file could not hold.
+
+**8.4 The trial (patch, regression-verify).** The healer proposes `ACTION_SPAWN_PROCESS` (3) with the kind, both goals and the
+diagnosis; that type always waits for a human. On yes the daemon starts the same kind of agent, on the same model, with the
+new goal. It has no right that the first one did not have.
+
+**8.5 Keep or restore.** If the trial ends with 0, the pair of goals is kept in the lineage of the kind `heal`, and at later starts
+a job with the old goal begins with the new one. If it fails, nothing is kept, the old goal stays in force, and the trial is
+not healed again. The config file itself is never changed: it belongs to the operator.
+
+What the trial did before it failed, such as a file it wrote, stays. Each such act was approved
+on its own. DDR-1171's rollback only undoes a task whose action is refused.
+
+### Gate `smoke-agent-heal`, two boots
+
+Three jobs `file` in slot 0. Each fails because its answers are refused. The test program approves the first two repairs
+and refuses the third. The second boot has the first two jobs and no `heal=yes`.
+
+| Arm | Shows |
+|---|---|
+| H1 | the healer's question has the kind, the exit code, the old goal, the reason and the kernel's entries; the other model got it |
+| H2 | first job: the trial ends with 0, the repair is kept |
+| H3 | second job: the trial fails, is taken back and not healed again |
+| H4 | third job: refused, no agent ever gets the new goal |
+| H5 | second boot: the first job starts with the new goal, the second one with its old goal |
+| H6 | second boot: the second job fails and there is no healer |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| HL1 | the agent does not leave its reason | H1 |
+| HL2 | the daemon collects the entries of all processes | H1 |
+| HL3 | the healer does not look at the verdict | H4 |
+| HL4 | a trial that failed is kept too | H3 |
+| HL5 | a trial that failed is healed again | H3 |
+| HL6 | the kept pair is not looked up at the start | H5 |
+| HL7 | `heal=yes` is not needed | H6 |
+
+## 9. Limits
 
 - Shared memory has no owners below the reserved prefixes: an agent can write `out/<slot>` of
   another one and so put a text into its lineage. The text stays a note in a question.
