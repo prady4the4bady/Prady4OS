@@ -136,7 +136,7 @@ answer. Then `SYS_RUN_EXPERIMENT`. The result goes into the next question, for e
 you expected 42" or "was stopped after 4096 steps". At most 5 runs.
 
 **5.3 The end.** Only when the kernel's value is the expected one, the agent writes
-`claim/<slot>` with the sentence, the program and the value, and ends with 0. This is a claim and
+`claim/<slot>`, one line `value; program; sentence`, and ends with 0. This is a claim and
 not a fact: the model wrote both the sentence and the program, and the value says nothing about
 the sentence. That is what P3 is for. Nothing is kept or offered to other agents before.
 
@@ -168,7 +168,55 @@ gated by `smoke-runexp`).
 
 ## 6. P3: the verifier (F#72)
 
-F#72: "cross-checks every experiment with a different model before it enters". Written before its code.
+F#72: "cross-checks every experiment with a different model before it enters the hypothesis tree".
+
+**6.1 Which model, says the daemon.** `agent=<slot>:<kind>@<n>:<goal>` picks the n-th `model=` line,
+0 without `@`. The daemon writes the chosen one to `cfg/model/<slot>` before it starts the agent, so an agent
+has no say in it. Two equal `model=` lines count as a bad line.
+
+**6.2 From a claim to a verifier.** When an inventor has ended with 0, the daemon reads its claim and puts a
+job `verify` in front of the slot's other jobs, with the claim as its goal and the first model
+that is not the inventor's. Is there none, nothing is verified and nothing is kept; the daemon says so.
+The operator can also write a claim into the config: `agent=2:verify:42; PUSH 6, PUSH 7, MUL, HALT; a sentence`.
+
+**6.3 What the verifier does**
+
+1. It translates the program and lets the kernel run it. Another value, or none: refused, and no
+   model is asked. (Any agent can write `claim/<slot>`, so the value can be false.)
+2. It asks its model for `VERDICT: yes`, `no` or `unknown` and `WHY:`. The question has the sentence, the program and
+   the value, and says that the sentence comes from another agent. Only `yes` goes on.
+3. It proposes `ACTION_KEEP_FACT` (25) with sentence and value. This type always waits for a human
+   (`aether_action_forces_pending`), in sovereign mode too. F#69: "human approves the final commit only".
+4. It ends with 0 only if that was approved.
+
+**6.4 What is kept.** The daemon adds the sentence and the value to the notes of the kind `facts`
+(3.6), so the last four are in `lin/facts/`, all are in a file, and a restart keeps them. An
+inventor's question has them, as "Facts that were verified and approved".
+
+### Gate `smoke-agent-verify`
+
+Two boots. The test program approves every fact except the one with the word "seventy".
+
+| Arm | Shows | Expected |
+|---|---|---|
+| V1 | an inventor on model 0, another on model 1 | their claims are judged by model 1 and by model 0; two facts |
+| V2 | a claim with a false value | no question for it, exit code 1 |
+| V3 | a true value, the model says `no`; another one `unknown` | exit code 1, nothing proposed |
+| V4 | the model says `yes`, the human does not | waited for a decision; exit code 1 |
+| V5 | second boot with one model | no question for the claim; the daemon says why |
+| V6 | an inventor after all that | its question has the facts of V1, and none of V2 to V4 |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| VF1 | the value is not compared | V2 |
+| VF2 | the verifier gets the inventor's model | V1 |
+| VF3 | `unknown` counts as `yes` | V3 |
+| VF4 | the new action type does not wait for a human | V4 |
+| VF5 | the exit code does not depend on the decision | V4 |
+| VF6 | with one model the claim is checked by that one | V5 |
+
+**Limit:** the daemon trusts the verifier's exit code. The verifier is the same program as every agent, started
+by the kernel from its own image; what a model says cannot change its code. The decision itself is in the audit log.
 
 ## 7. Limits
 
