@@ -9797,6 +9797,16 @@ QEMU (TCG) only, not verified on real hardware.
   1,790,544 B, 110,000 B under the size gate. QEMU (TCG) only, not verified on
   real hardware.
 
+## 2026-12-28 — DDR-1230 A1: a test that could be red by chance
+
+- `smoke-execve-argv` wants to see an `execve` while something else holds its address
+  space. The programs called `execve` again so soon after the last one that this
+  happened only about 4 times in 800 calls, and once in CI not at all (run
+  52192596524, a mutant of another change).
+- The programs sleep 20 ms first now, while address spaces are held: 84 times in 800.
+  Test only; the kernel, the wanted line and the mutants EM1 to EM3 are the same.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-28 — DDR-1181 §4.10: `smoke-thread` arm G no longer waits for luck
 
 - Arm G needs a page to disappear while the kernel copies into it. Twice in CI
