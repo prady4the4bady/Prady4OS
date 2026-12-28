@@ -509,7 +509,63 @@ writes each line of the window to the console too.
 | OC5 | the window shows the model's line, not the action | U5 |
 | OC6 | the model gets the content too | U7 |
 
-## 12. Limits
+## 12. P9: finding skills (F#74)
+
+F#74: "`research_agent` browses GitHub, generates, tests and quarantines new skill wrappers pending `CAP_SOVEREIGN`
+approval". Written before its code.
+
+**12.1 What a skill is.** A list of commands for PRISM: at most 384 bytes, printable characters and line ends only. So short
+because the whole text has to fit into the action that a human approves (512 bytes). A hash of a longer one would let its end go unread.
+
+**12.2 The source.** `skills=<addr>:<port>` in the config, one; `net=` has to allow it as for every connection. Over plain
+HTTP the agent gets `/skills.txt`, at most 2 KiB of lines `<name> <what it does>`, and then `/<name>`. **From the internet itself it needs
+TLS**, because otherwise anybody on the way could exchange the text; that waits for the operator (#45, 8077807294). So today the source
+is a machine in one's own network.
+
+**12.3 The steps** of `agent=<slot>:skill:<what is needed>`
+
+1. The model sees the need and the list and answers `SKILL:` (a name from the list, or `none`), `EXPECT:` (up to 60 characters that must
+   be in the output) and `NOTE:`. Refused with the reason: a name that is not on the list; one that is not 1 to 15 characters of a-z, 0-9
+   and `-`, because the list comes from outside too; one that is there already.
+2. The agent gets the text. One that is too long, or has any other byte, ends the job.
+3. **The trial.** The agent asks for a shell in a sandbox (`ACTION_SHELL`, DDR-1254 P4), named `skill-<slot>`; that waits for
+   a human. It gives the shell the text as its whole input and reads what comes back until the shell ends, for at most 20 seconds. The
+   sandbox has no network, no file of the system and a limit for everything.
+4. If the shell did not end, or the expected text did not come, the skill is dropped. Nobody is asked about it.
+5. Otherwise the agent proposes `ACTION_KEEP_SKILL` (27), which always waits for a human: the name, what it was expected to say, and all
+   of the text. Again after each 60 seconds, at most 30 times, as in 10.3.
+6. On yes the agent writes the text it holds to `/<name>.SKL`, which `source` in PRISM can run. **Before that it is on no disk outside
+   the sandbox**, so nothing can start it. In the root and not in a directory for the reason in 10.3.
+
+A later agent hears of it through the note (P1).
+
+**12.4 The right to ask for a shell** comes with the kind `skill`, from the config line, as `CAP_EXEC` does for `invent`.
+
+**12.5 What the trial does not show.** That a skill printed the expected text says that it ran, not that it is harmless: it can print
+anything, and it runs outside the sandbox later with the rights of whoever starts it. That is why a person reads it.
+
+### Gate `smoke-agent-skill`
+
+A second script on the host is the source. Four jobs in one slot; the test program is the human and allows every trial.
+
+| Arm | Shows |
+|---|---|
+| S1 | the question has the list; a name that is not on it is refused with the reason, and so is `../boot`, which is on it |
+| S2 | a skill that works: the proposal has all of its text, and after the yes `/hello.SKL` is byte for byte what the source has |
+| S3 | a skill that reads `/etc/aether/config`, expected to say `mode=`: it finds nothing in the sandbox, and nobody is asked to keep it |
+| S4 | a skill that works and is refused: not on the disk |
+| S5 | a text with a control character is not tried: three trials for four jobs |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| SK1 | the name is not compared with the list | S1 |
+| SK2 | the output is not looked at | S3 |
+| SK3 | it is written before the human is asked | S4 |
+| SK4 | the machine may approve type 27 | S4 |
+| SK5 | unprintable bytes are taken | S5 |
+| SK6 | any name on the list will do | S1 |
+
+## 13. Limits
 
 - Shared memory has no owners below the reserved prefixes: an agent can write `out/<slot>` of
   another one and so put a text into its lineage. The text stays a note in a question.
