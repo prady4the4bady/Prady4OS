@@ -9796,3 +9796,13 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin`: 1,876,560 B before, 1,770,064 B now. With `LOCKDEP=1`
   1,790,544 B, 110,000 B under the size gate. QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-28 — DDR-1230 A1: a test that could be red by chance
+
+- `smoke-execve-argv` wants to see an `execve` while something else holds its address
+  space. The programs called `execve` again so soon after the last one that this
+  happened only about 4 times in 800 calls, and once in CI not at all (run
+  52192596524, a mutant of another change).
+- The programs sleep 20 ms first now, while address spaces are held: 84 times in 800.
+  Test only; the kernel, the wanted line and the mutants EM1 to EM3 are the same.
+- QEMU (TCG) only, not verified on real hardware.
