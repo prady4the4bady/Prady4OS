@@ -9796,3 +9796,15 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin`: 1,876,560 B before, 1,770,064 B now. With `LOCKDEP=1`
   1,790,544 B, 110,000 B under the size gate. QEMU (TCG) only, not verified on
   real hardware.
+
+## 2026-12-28 — DDR-1181 §4.10: `smoke-thread` arm G no longer waits for luck
+
+- Arm G needs a page to disappear while the kernel copies into it. Twice in CI
+  (runs 51531225615 and 52203832334, both mutants of other tests) that did not
+  happen once in 6 s, and the gate was red by chance.
+- **Fix (test only, `user/threadtest.c`):** the page is removed once in each copy,
+  a 64th of a copy later each time. Wanted line and time limits are unchanged.
+- Three local runs: 1233, 689 and 724 hits in 1500 ms (before: 5 to 100 in a
+  usual run). Mutants T8 and G1b are rebuilt on this code.
+- The kernel's code is unchanged; `kernel.bin` differs in the probe pack's hashes.
+  QEMU (TCG) only, not verified on real hardware.
