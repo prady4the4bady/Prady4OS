@@ -97,13 +97,18 @@ unmapped, swapped out and so on). ARM's hardware wants another format (read-only
   that can disagree. A processor with FEAT_HPDS2 can give bits 59 to 62 a meaning, but only when `TCR_EL1` says so; it stays off.
 - riscv64 has two such bits. It gets a second page beside each table in P6; the macros hide that too.
 - A page a program may execute is never executable for the kernel (PXN), and no kernel page is executable for a program (UXN).
-- The access flag is always set in P3. ARMv8.0 does not set accessed and dirty by itself: P4 does that in the fault handler.
+- ARMv8.0 does not note by itself that a page was used or written. A program's page starts as "not used" and as read-only for the first
+  write; the fault handler sets the mark (`mmu_note`) and the program goes on. A write to a page that is really read-only gets the "used"
+  mark first, and then the processor reports the violation. The kernel's own pages are always marked used and are writable at once.
+- An entry that changes to another page, or from a block to a table, is empty in between, as the ARM manual demands
+  ("break-before-make").
 
 ### 5.2 Addresses
 
 The same layout as x86-64: memory one to one in the lowest 512 GiB, programs in the second, devices of the kernel in the upper half. Both
 table registers point to the same root table, so the shared code's index works for both halves. Memory starts at 1 GiB on this machine:
-the limits of the page allocator come from `arch_mem.h`. The kernel runs at its one-to-one address; no higher half and no KASLR on aarch64 (limit).
+the limits of the page allocator come from `arch_mem.h`, its size from the device tree that QEMU puts there. The kernel therefore starts
+2 MiB on (it used to start 512 KiB on, where QEMU found no room for the tree and left it out). The kernel runs at its one-to-one address; no higher half and no KASLR on aarch64 (limit).
 
 ### 5.3 Faults and the timer
 
@@ -113,7 +118,7 @@ the limits of the page allocator come from `arch_mem.h`. The kernel runs at its 
 
 ### 5.4 Shared from this part on
 
-`pmm.c`, `kheap.c`, `vmm.c`, `string.c`, `console.c`, `sha256.c`. What they need and what is not there yet (other processors, swap, NUMA) is
+`pmm.c`, `kheap.c`, `vmm.c`, `string.c`, `console.c`, `sha256.c`, and what they call in `numa.c` and `lock_stat.c`. What they need and what is not there yet (other processors, swap, NUMA) is
 in `kernel/arch/aarch64/stubs.c`, and **each stub that is reached and has no meaning yet stops the kernel with its name**, so that no test passes on
 an empty function. P4 replaces them.
 
@@ -124,19 +129,20 @@ an empty function. P4 replaces them.
 | R1 | `[arm] R1 wx text=1 rodata=1 data=1 null=1 .` | a write to code, a write to constants, a jump into data and a read at 0 each fault, with the right kind and address |
 | R2 | `[arm] R2 pages ok=1 .` | the page allocator hands out memory that is there, never twice, and gets all of it back |
 | R3 | `[arm] R3 heap ok=1 .` | the kernel heap over all sizes, contents checked, no page lost at the end |
-| R4 | `[arm] R4 map rw=1 ro=1 nx=1 gone=1 bits=1 .` | the shared `vmm_map_in`, `vmm_protect_range` and unmap, tried by using the page; every software bit comes back as it was stored |
-| R5 | `[arm] R5 timer ticks=<n> ms=<m> .` | 100 ticks last 1000 ms by the processor's counter, 5 % allowed |
+| R4 | `[arm] R4 map rw=1 marks=1 ro=1 nx=1 gone=1 bits=1 .` | the shared `vmm_map_in`, `vmm_protect_range` and unmap, tried by using the page; the first use marks it used, the first write marks it written; every software bit comes back as it was stored |
+| R5 | `[arm] R5 timer ok=1 .` | 100 ticks last 1000 ms by the processor's counter, 5 % allowed. Up to five measurements: a machine that stands still for a moment spoils one, a wrong rate spoils all |
 | R6 | `[arm] R6 sha256 ok=1 .` | the shared SHA-256 gives the published result for `abc` and for 1,000,000 times `a` |
 
 | Mutant | Change | Expected red |
 |---|---|---|
 | AA1 | code pages stay writable | R1 `text=0` |
 | AA2 | the no-execute bit is not translated | R1 `data=0` |
-| AA3 | the page allocator starts at the first free byte's page minus one (the kernel's own last page) | R2 |
+| AA3 | memory is taken to end 16 MiB later than it does | the kernel stops with a fault at the first address behind memory, before R1 |
 | AA4 | `PTE_PUT` drops one software bit | R4 `bits=0` |
-| AA5 | read-only is not translated | R4 `ro=0` |
-| AA6 | the TLB is not told about an unmapped page | R4 `gone=0` |
+| AA5 | read-only is not translated | R1 `text=0 rodata=0` (a program's page stays protected by its missing "written" mark) |
+| AA6 | `arch_tlb_page` tells the TLB nothing | R4 `ro=0 gone=0` |
 | AA7 | the timer is set to 50 per second | R5 |
+| AA8 | the first use of a page marks it written too | R4 `marks=0` |
 
 ## 6. Limits
 
