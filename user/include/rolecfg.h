@@ -4,5 +4,26 @@
 #define VALUE_MAX 256                          /* MEM_MAX_VAL, kernel/aether/agentmem.h */
 #define NOTE_LEN  200                          /* the longest note */
 #define NOTES     4                            /* so many of each kind are kept */
-struct model { unsigned char addr[16]; unsigned port; char name[64]; };   /* cfg/model<n> */
+struct model { unsigned char addr[16]; unsigned port; char name[64]; };   /* cfg/model/<slot> */
+
+/* A claim is "value; program; sentence". The fact made of it, "sentence (value)": the
+ * same text for the human who approves it and for the file it is kept in. 1, or 0 if it
+ * is no claim or too long. */
+static inline int fact_text(const char *claim, char *out, int max) {
+    const char *v = claim, *s = claim;
+    int n = 0;
+    for (int part = 0; part < 2; part++) {
+        while (*s && *s != ';') s++;
+        if (s[0] != ';' || s[1] != ' ') return 0;
+        s += 2;
+    }
+    if (!*s) return 0;
+    while (*s && n < max - 1) out[n++] = *s++;
+    const char *mid = " (";
+    while (*mid && n < max - 1) out[n++] = *mid++;
+    while (*v != ';' && n < max - 1) out[n++] = *v++;
+    if (n < max - 1) out[n++] = ')';
+    out[n] = 0;
+    return !*s && n < max - 1;
+}
 #endif

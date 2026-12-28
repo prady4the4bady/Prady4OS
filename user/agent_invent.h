@@ -119,7 +119,7 @@ static __attribute__((noreturn)) void role_invent(const struct model *m, int slo
     t_d(&t, value); t_s(&t, "; "); t_s(&t, g_prog); t_s(&t, "; "); t_s(&t, g_claim);
     if (t.over) ok = 0;
     if (ok) {                                              /* IV3: runs */
-        nsi(82 /* SYS_MEMORY_WRITE */, (long)key_n(key, "claim/", 0, slot), (long)v, t.n);
+        ok = nsi(82 /* SYS_MEMORY_WRITE */, (long)key_n(key, "claim/", 0, slot), (long)v, t.n) == 0;
         nsi(82, (long)key_n(key, "out/", 0, slot), (long)g_note, (long)strlen(g_note));
     }
     printf("PRADYOS_ROLE kind=invent slot=%d runs=%d claim=%d value=%ld .\n", slot, runs, ok, value);

@@ -1,9 +1,12 @@
 /* user/aether_roles.h -- DDR-1256: the daemon's side of the domain agents.
  *
- * `agent=<slot>:<kind>:<goal>` lines become jobs. Those of one slot run one after the
+ * `agent=<slot>:<kind>[@<model>]:<goal>` lines become jobs. Those of one slot run one after the
  * other. An agent's note is passed on to later agents of its kind only if it ended
  * with 0; the agent has no say in that. The notes live in /etc/aether/lineage.<kind>,
  * the last NOTES of each kind also in the shared memory.
+ *
+ * A claim of an inventor becomes a job `verify` on another model. If that ends with 0,
+ * the claim is kept as a fact, like a note of the kind `facts`.
  */
 #ifndef PRADYOS_AETHER_ROLES_H
 #define PRADYOS_AETHER_ROLES_H
@@ -14,13 +17,14 @@
 #define JOBS  16
 #define KINDS 10
 
-struct job { int slot; const char *kind, *goal; long pid; int state; };   /* 0 waits, 1 runs, 2 over */
+struct job { int slot, model; const char *kind, *goal; long pid; int state; };   /* 0 waits, 1 runs, 2 over */
 struct kind { const char *name; char note[NOTES][NOTE_LEN + 1]; int n; };
 
 static struct {
     struct model model[2];
-    int nmodel, njob, nkind, bad;
-    struct job job[JOBS];
+    int nmodel, njob, nkind, nclaim, bad;
+    struct job job[2 * JOBS];                  /* one more for each claim */
+    char claim[JOBS][VALUE_MAX + 2];
     struct kind kind[KINDS];
 } g_role;
 
@@ -38,18 +42,30 @@ static int role_model(char *s) {
     *name++ = 0;
     if (!parse_hostport(s, m->addr, &m->port)) return 0;
     scpy(m->name, name, sizeof m->name);
+    if (g_role.nmodel) {                       /* the same one twice is no second opinion */
+        int i = 0;
+        while (i < 16 && m->addr[i] == g_role.model[0].addr[i]) i++;
+        if (i == 16 && m->port == g_role.model[0].port && !strcmp(m->name, g_role.model[0].name)) return 0;
+    }
     g_role.nmodel++;
     return 1;
 }
 
-/* agent=<slot>:<kind>:<goal>; 1 if it can be used. */
+/* agent=<slot>:<kind>[@<model>]:<goal>; 1 if it can be used. */
 static int role_job(char *s) {
     if (g_role.njob == JOBS || s[0] < '0' || s[0] > '7' || s[1] != ':') return 0;
     char *kind = s + 2, *goal = kind;
+    int model = 0;
     while (*goal >= 'a' && *goal <= 'z') goal++;
-    if (goal == kind || goal - kind > 10 || *goal != ':' || !goal[1] || strlen(goal + 1) >= VALUE_MAX) return 0;
+    if (goal == kind || goal - kind > 10) return 0;
+    if (*goal == '@' && (goal[1] == '0' || goal[1] == '1')) {
+        model = goal[1] - '0';
+        *goal = 0;
+        goal += 2;
+    }
+    if (*goal != ':' || !goal[1] || strlen(goal + 1) >= VALUE_MAX) return 0;
     *goal++ = 0;
-    g_role.job[g_role.njob++] = (struct job){ s[0] - '0', kind, goal, 0, 0 };
+    g_role.job[g_role.njob++] = (struct job){ s[0] - '0', model, kind, goal, 0, 0 };
     return 1;
 }
 
@@ -119,28 +135,59 @@ static struct kind *kind_of(const char *name) {
     return k;
 }
 
-/* The agent of a job has ended with 0: take its note over. 1 if there was one. */
-static int lineage_take(const struct job *j) {
-    static char v[VALUE_MAX + 1];
-    char key[8] = "out/0", p[48];
+/* What an agent left under a key, as one line; its length. */
+static int agent_text(const char *head, int slot, char v[VALUE_MAX + 2]) {
+    char key[16];
     unsigned n = 0;
-    struct kind *k = kind_of(j->kind);
-    key[4] = (char)('0' + j->slot);
-    if (!k || nsi(83 /* SYS_MEMORY_READ */, (long)key, (long)v, (long)&n) != 0 || n > NOTE_LEN) return 0;
+    scpy(key, head, sizeof key - 1);
+    int i = (int)strlen(key);
+    key[i] = (char)('0' + slot);
+    key[i + 1] = 0;
+    if (nsi(83 /* SYS_MEMORY_READ */, (long)key, (long)v, (long)&n) != 0 || n > VALUE_MAX) n = 0;
     v[n] = 0;
-    for (unsigned i = 0; i < n && v[i]; i++)
-        if ((unsigned char)v[i] < 0x20) v[i] = ' ';
-    n = (unsigned)strlen(v);
-    if (!n) return 0;
+    for (unsigned c = 0; c < n && v[c]; c++)
+        if ((unsigned char)v[c] < 0x20) v[c] = ' ';
+    return (int)strlen(v);
+}
+
+/* Add a line of n bytes to a kind: in the shared memory and in its file. */
+static int lineage_add(const char *kind, char *v, int n) {
+    struct kind *k = kind_of(kind);
+    char p[48];
+    if (!k || !n || n > NOTE_LEN) return 0;
     lineage_keep(k, v);
     lineage_show(k);
-    lineage_path(p, j->kind);
+    lineage_path(p, kind);
     long fd = nsi(SYS_OPEN, (long)p, 0x441 /* O_WRONLY|O_CREAT|O_APPEND */, 0600);
     v[n] = '\n';
-    if (fd < 0 || nsi(6 /* SYS_WRITE */, fd, (long)v, n + 1) != (long)n + 1 || nsi(126 /* SYS_FSYNC */, fd, 0, 0) != 0)
+    if (fd < 0 || nsi(6 /* SYS_WRITE */, fd, (long)v, n + 1) != n + 1 || nsi(126 /* SYS_FSYNC */, fd, 0, 0) != 0)
         printf("aetherd: cannot write %s\n", p);
     if (fd >= 0) nsi(SYS_CLOSE, fd, 0, 0);
     return 1;
+}
+
+/* The agent of a job has ended with 0: take over its note, or the fact it has checked. */
+static int job_take(const struct job *j) {
+    static char v[VALUE_MAX + 2];
+    if (!strcmp(j->kind, "verify"))
+        return fact_text(j->goal, v, NOTE_LEN + 1) && lineage_add("facts", v, (int)strlen(v));
+    return lineage_add(j->kind, v, agent_text("out/", j->slot, v));
+}
+
+/* Job i was an inventor and has left a claim: the next job of its slot is a verifier,
+ * on the other model. */
+static void claim_check(int i) {
+    const struct job *j = &g_role.job[i];
+    int other = !j->model;                     /* VF2: j->model */
+    if (other >= g_role.nmodel) {              /* VF6: other = j->model */
+        printf("PRADYOS_ROLE_UNCHECKED slot=%d: there is no second model .\n", j->slot);
+        return;
+    }
+    char *c = g_role.claim[g_role.nclaim];
+    if (g_role.nclaim == JOBS || !agent_text("claim/", j->slot, c)) return;
+    g_role.nclaim++;
+    for (int k = g_role.njob++; k > i + 1; k--) g_role.job[k] = g_role.job[k - 1];
+    g_role.job[i + 1] = (struct job){ j->slot, other, "verify", c, 0, 0 };
 }
 
 /* Start the next job of every slot in which none runs. */
@@ -155,8 +202,10 @@ static void roles_start(void) {
         if (!next) continue;
         char task[32] = "role:";
         const struct { unsigned long ticks, bytes; unsigned actions, flags; } b = {
-            0, 0, 0, TASK_FLAG_ROLE | (strcmp(next->kind, "invent") ? 0 : TASK_FLAG_EXEC) };
+            0, 0, 0, TASK_FLAG_ROLE |
+                     (strcmp(next->kind, "invent") && strcmp(next->kind, "verify") ? 0 : TASK_FLAG_EXEC) };
         kind_of(next->kind);
+        mem_put("cfg/model/", 0, slot, &g_role.model[next->model], sizeof g_role.model[0]);
         mem_put("cfg/goal/", 0, slot, next->goal, (long)strlen(next->goal));
         mem_put("out/", 0, slot, "", 1);       /* the note of the one before */
         scpy(task + 5, next->kind, 12);
@@ -170,8 +219,12 @@ static void roles_start(void) {
 }
 
 static void roles_begin(void) {
-    for (int i = 0; i < g_role.nmodel; i++)
-        mem_put("cfg/model", 0, i, &g_role.model[i], sizeof g_role.model[i]);
+    for (int i = 0; i < g_role.njob; i++)
+        if (g_role.job[i].model >= g_role.nmodel) {
+            g_role.job[i].state = 2;           /* there is no such model */
+            g_role.bad++;
+        }
+    kind_of("facts");
     printf("PRADYOS_ROLES jobs=%d models=%d bad=%d .\n", g_role.njob, g_role.nmodel, g_role.bad);
     roles_start();
 }
@@ -181,8 +234,9 @@ static int roles_ended(long pid, int st) {
     for (int i = 0; i < g_role.njob; i++) {
         struct job *j = &g_role.job[i];
         if (j->state != 1 || j->pid != pid) continue;
-        int noted = st == 0 && lineage_take(j), left = 0;      /* RL2: 1 && */
+        int noted = st == 0 && job_take(j), left = 0;      /* RL2: 1 && */
         j->state = 2;
+        if (st == 0 && !strcmp(j->kind, "invent")) claim_check(i);
         for (int k = 0; k < g_role.njob; k++) left += g_role.job[k].state != 2;
         printf("PRADYOS_ROLE_END kind=%s slot=%d exit=%d noted=%d left=%d .\n", j->kind, j->slot, st, noted, left);
         roles_start();

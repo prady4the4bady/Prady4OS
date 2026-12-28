@@ -10802,3 +10802,15 @@ QEMU (TCG) only, not verified on real hardware.
   The runs in it come from the kernel's list, not from the agents. `n=99` test programs. Mutants
   IV1 to IV4: not run yet.
 - `kernel.bin` 1,773,256 B; no warnings. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1256 P3 (C7.2, F#72): the verifier
+
+- A claim of an inventor goes to an agent of the kind `verify` on the other model. The kernel
+  runs the program again, the model answers yes, no or unknown, and on yes a human decides
+  (new action type 25, never approved by the machine alone). Only then it is kept as a fact.
+- The daemon picks the model, so no agent can choose its own judge. With one model nothing is
+  verified and nothing is kept.
+- Facts are in the question of later inventors, also after a restart.
+- `agent=<slot>:<kind>@<n>:<goal>` picks a model; two equal `model=` lines are refused.
+- Gate `smoke-agent-verify` (V1 to V6, two boots), green locally. Mutants VF1 to VF6: not run yet.
+- `kernel.bin` 1,777,336 B; no warnings. QEMU (TCG) only, not verified on real hardware.

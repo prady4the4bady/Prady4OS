@@ -2,7 +2,7 @@
 """DDR-1256: the host's side of the domain agents' gates.
 
 rolegate.py <gate> prep DIR     write the model's script and the config file
-rolegate.py lineage second DIR  change the config inside DIR/root.img for the second boot
+rolegate.py <gate> second DIR   change the config inside DIR/root.img for the second boot
 rolegate.py <gate> check DIR    look at what the model was asked
 """
 import json
@@ -21,12 +21,9 @@ def arm(name, ok, what):
     print(f"[role] {name} {'ok' if ok else 'FAIL'}: {what}")
 
 
-def config(agents, mode="sovereign"):
-    line = f"mode={mode}\n"
-    fill = len("mode=sovereign\n") - len(line)
-    if fill:
-        line += "#" * (fill - 1) + "\n"
-    return line + f"net={ADDR}\nmodel={ADDR}/script\n" + "".join(f"agent={a}\n" for a in agents)
+def config(agents, mode="sovereign", models=("script",)):
+    return (f"mode={mode}\nnet={ADDR}\n" + "".join(f"model={ADDR}/{m}\n" for m in models) +
+            "".join(f"agent={a}\n" for a in agents))
 
 
 # ---- lineage: P1. Each goal has a second one of the same length, for the second boot.
@@ -102,14 +99,56 @@ def invent_check(by):
         "what cannot be read is named")
 
 
-GATES = {
-    "lineage": (LINEAGE, lineage_config("sovereign", 0), lineage_check),
-    "invent": (INVENT, config([f"{i}:invent:{g}" for i, g in enumerate(INVENT)]), invent_check),
+# ---- verify: P3. The inventors first: a later question can have the facts in it.
+def verdict(v):
+    return f"VERDICT: {v}\nWHY: because\n"
+
+
+SIX, TEN, TWO = "six times seven is 42", "ten doublings of 1 give 1024", "two and two is four"
+VERIFY = {
+    "multiply six and seven": [invent_answer(SIX, "PUSH 6, PUSH 7, MUL, HALT", 42)],
+    "double ten times": [INVENT["double ten times"][1]],
+    "add two and two": [invent_answer(TWO, "PUSH 2, DUP, ADD, HALT", 4)],
+    SIX: [verdict("yes")],
+    TEN: [verdict("yes")],
+    TWO: [verdict("yes")],
+    "a false number": [verdict("yes")],
+    "one is two": [verdict("no")],
+    "nothing is known": [verdict("unknown")],
+    "seventy is a good number": [verdict("yes")],
+    "this is the last one": [verdict("yes")],
 }
+VERIFY_1 = config(["0:invent:multiply six and seven", "1:invent@1:double ten times",
+                   "2:verify:43; PUSH 6, PUSH 7, MUL, HALT; a false number",
+                   "2:verify:1; PUSH 1, HALT; one is two",
+                   "2:verify:0; PUSH 0, HALT; nothing is known",
+                   "2:verify:70; PUSH 70, HALT; seventy is a good number",
+                   "2:verify:3; PUSH 3, HALT; this is the last one"], models=("script", "other"))
+
+
+def verify_check(by):
+    arm("V1", MODELS[SIX] == ["other"] and MODELS[TEN] == ["script"], "each claim was judged by the other model")
+    arm("V2", not by["a false number"], "no model was asked about the claim with a false value")
+    arm("V3", len(by["one is two"]) == 1 and len(by["nothing is known"]) == 1, "no and unknown are answers")
+    arm("V5", not by[TWO], "with one model nobody was asked about the claim")
+    q = by["add two and two"]
+    facts = q[0].split("Facts that were verified and approved:\n")[1:] if q else []
+    kept = sorted(facts[0].split("\nYou find out")[0].split("\n")) if facts else []
+    arm("V6", len(q) == 1 and kept == sorted([f"- {SIX} (42)", f"- {TEN} (1024)", "- this is the last one (3)"]),
+        "after the restart the inventor's question has the three facts and nothing else")
+
+
+# name: the script, the config of the first boot, that of the second one, the look at the questions
+GATES = {
+    "lineage": (LINEAGE, lineage_config("sovereign", 0), lineage_config("manual", 1), lineage_check),
+    "invent": (INVENT, config([f"{i}:invent:{g}" for i, g in enumerate(INVENT)]), None, invent_check),
+    "verify": (VERIFY, VERIFY_1, config(["0:invent:add two and two"]), verify_check),
+}
+MODELS = {}
 
 
 def prep(gate, d):
-    script, conf, _ = GATES[gate]
+    script, conf = GATES[gate][:2]
     os.makedirs(d, exist_ok=True)
     with open(f"{d}/questions.jsonl", "w"):
         pass
@@ -119,9 +158,11 @@ def prep(gate, d):
         f.write(conf)
 
 
-def second(_, d):
+def second(gate, d):
     """SFS keeps no checksum of a file's data, so the text can be exchanged in place."""
-    a, b = lineage_config("sovereign", 0).encode(), lineage_config("manual", 1).encode()
+    a, b = (x.encode() for x in GATES[gate][1:3])
+    if len(b) < len(a):
+        b += b"#" * (len(a) - len(b) - 1) + b"\n"
     with open(f"{d}/root.img", "rb") as f:
         img = f.read()
     if len(a) != len(b) or img.count(a) != 1:
@@ -133,7 +174,8 @@ def second(_, d):
 def check(gate, d):
     with open(f"{d}/questions.jsonl") as f:
         qs = [json.loads(x) for x in f]
-    script, _, look = GATES[gate]
+    script, _, _, look = GATES[gate]
+    MODELS.update({g: [q["model"] for q in qs if q["goal"] == g] for g in script})
     look({g: [q["prompt"] for q in qs if q["goal"] == g] for g in script})
     if bad:
         for q in qs:

@@ -5,15 +5,24 @@
  * agent, and the claims the agents left in the shared memory. The agents have no say
  * in the first.
  *
+ * Part v (smoke-agent-verify): is the human. Approves every fact but the one with the
+ * word "seventy", and says which facts were kept.
+ *
  * NO WRITABLE GLOBALS (DDR-826).
  */
 #include "uline.h"
 
 #define SYS_EXIT        4
 #define SYS_WRITE       6
+#define SYS_APPROVE_ACTION 33
+#define SYS_REJECT_ACTION  34
 #define SYS_MEMORY_READ 83
 #define SYS_EXP_RESULT  101
 #define SYS_NANOSLEEP   121
+#define SYS_UI          162
+#define UI_ACTION       3
+#define ACTION_KEEP_FACT 25
+#define AE_PENDING      1
 
 #define RING 16                                /* EXP_RESULTS_N, kernel/aether/experiment.h */
 
@@ -39,6 +48,54 @@ static void say(uline *u) {
     unsigned n = 0;
     while (l[n]) n++;
     nsi(SYS_WRITE, 1, (long)l, n);
+}
+
+static int has(const char *s, const char *word) {
+    for (; *s; s++) {
+        int i = 0;
+        while (word[i] && s[i] == word[i]) i++;
+        if (!word[i]) return 1;
+    }
+    return 0;
+}
+
+static long fact(int n, char *v) {
+    char key[12] = { 'l', 'i', 'n', '/', 'f', 'a', 'c', 't', 's', '/', (char)('0' + n), 0 };
+    unsigned len = 0;
+    long r = nsi(SYS_MEMORY_READ, (long)key, (long)v, (long)&len);
+    v[r == 0 ? len : 0] = 0;
+    return r;
+}
+
+static void human(void) {
+    struct { unsigned long id; unsigned type, agent, status, pad; char data[512]; } a;
+    char v[257];
+    const long nap[2] = { 0, 200000000 };
+    unsigned long last = 0;
+    int asked = 0, n = 0;
+    for (int t = 0, end = 0; t < 800 && !(end && n >= 3); t++) {
+        a.id = last + 1;
+        while (nsi(SYS_UI, UI_ACTION, (long)&a, sizeof a) == 0) {
+            last = a.id++;
+            if (a.type != ACTION_KEEP_FACT || a.status != AE_PENDING) continue;
+            a.data[511] = 0;
+            asked++;
+            nsi(has(a.data, "seventy") ? SYS_REJECT_ACTION : SYS_APPROVE_ACTION, (long)last, 0, 0);
+        }
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+        for (n = end = 0; n < 4 && fact(n, v) == 0; n++) end |= has(v, "the last one");
+    }
+    uline u;
+    for (int i = 0; i < n; i++) {
+        fact(i, v);
+        ul_init(&u);
+        ul_s(&u, "PRADYOS_VERIFY fact "); ul_s(&u, v);
+        say(&u);
+    }
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_VERIFY asked="); ul_d(&u, asked);
+    ul_s(&u, " facts="); ul_d(&u, n);
+    say(&u);
 }
 
 static long claim(int slot, char *v) {
@@ -91,6 +148,7 @@ static void invent(void) {
 __attribute__((noreturn, force_align_arg_pointer, used)) void xmain(long *sp) {
     const char *part = sp[0] > 1 ? (const char *)sp[2] : "";
     if (part[0] == 'i') invent();
+    if (part[0] == 'v') human();
     for (;;) nsi(SYS_EXIT, 0, 0, 0);
 }
 

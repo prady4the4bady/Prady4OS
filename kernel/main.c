@@ -3924,9 +3924,13 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     }
                 }
                 if (probe_enabled("rolewatch")) {              /* DDR-1256: what the domain agents did */
-                    struct exec_args ea = { "W\0i", 4, 2, 0 };
-                    struct tcb *wt = probe_spawn_args("rolewatch", "ROLEWATCH", &ea);
-                    if (wt) {
+                    static const char part[] = "iv";
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'W', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        struct tcb *wt = probe_spawn_args("rolewatch", "ROLEWATCH", &ea);
+                        if (!wt)
+                            break;
                         wt->is_sovereign = 1;
                         sched_unblock(wt);
                     }
