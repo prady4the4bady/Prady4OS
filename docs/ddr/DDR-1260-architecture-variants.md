@@ -84,6 +84,62 @@ Ten families, `-M q35`, four processors, the probe `cputest`:
 | PP1 | `pipe.c` gets an x86-64 instruction | `kernel-aarch64`, `kernel-riscv64` |
 | PP2 | one file is taken off the list | the same, on the number |
 
-## 5. Limits
+## 5. P3: aarch64 with its own page tables, faults, a timer and the shared allocators
+
+### 5.1 One page-table code for three processors
+
+`vmm.c`, `vmm_cow.c` and `swap.c` read and write entries in the x86-64 format, with eight software bits (copy on write, shared, being
+unmapped, swapped out and so on). ARM's hardware wants another format (read-only is a set bit, two no-execute bits, an access flag).
+
+- **The shared code keeps its format.** Every access to an entry goes through `PTE_GET`, `PTE_PUT`, `PTE_AND`, `PTE_OR` in `arch_pte.h`.
+  On x86-64 they are the plain access of today, so its kernel stays byte for byte the same; on aarch64 they translate.
+- **aarch64 has room for all of it in the entry:** bits 55 to 63 of an entry are ignored by an ARMv8.0 processor. No second copy, nothing
+  that can disagree. A processor with FEAT_HPDS2 can give bits 59 to 62 a meaning, but only when `TCR_EL1` says so; it stays off.
+- riscv64 has two such bits. It gets a second page beside each table in P6; the macros hide that too.
+- A page a program may execute is never executable for the kernel (PXN), and no kernel page is executable for a program (UXN).
+- The access flag is always set in P3. ARMv8.0 does not set accessed and dirty by itself: P4 does that in the fault handler.
+
+### 5.2 Addresses
+
+The same layout as x86-64: memory one to one in the lowest 512 GiB, programs in the second, devices of the kernel in the upper half. Both
+table registers point to the same root table, so the shared code's index works for both halves. Memory starts at 1 GiB on this machine:
+the limits of the page allocator come from `arch_mem.h`. The kernel runs at its one-to-one address; no higher half and no KASLR on aarch64 (limit).
+
+### 5.3 Faults and the timer
+
+- A vector table for all sixteen cases. An unexpected fault prints the kind, `ESR`, `ELR`, `FAR` and stops.
+- A test may announce one expected fault: address of the instruction and where to go on. Nothing else is survived.
+- GICv2 and the virtual timer (interrupt 27), 100 per second, `g_ticks` as on x86-64.
+
+### 5.4 Shared from this part on
+
+`pmm.c`, `kheap.c`, `vmm.c`, `string.c`, `console.c`, `sha256.c`. What they need and what is not there yet (other processors, swap, NUMA) is
+in `kernel/arch/aarch64/stubs.c`, and **each stub that is reached and has no meaning yet stops the kernel with its name**, so that no test passes on
+an empty function. P4 replaces them.
+
+### 5.5 Gate `smoke-aarch64` (the old lines stay)
+
+| Arm | Line | What it shows |
+|---|---|---|
+| R1 | `[arm] R1 wx text=1 rodata=1 data=1 null=1 .` | a write to code, a write to constants, a jump into data and a read at 0 each fault, with the right kind and address |
+| R2 | `[arm] R2 pages ok=1 .` | the page allocator hands out memory that is there, never twice, and gets all of it back |
+| R3 | `[arm] R3 heap ok=1 .` | the kernel heap over all sizes, contents checked, no page lost at the end |
+| R4 | `[arm] R4 map rw=1 ro=1 nx=1 gone=1 bits=1 .` | the shared `vmm_map_in`, `vmm_protect_range` and unmap, tried by using the page; every software bit comes back as it was stored |
+| R5 | `[arm] R5 timer ticks=<n> ms=<m> .` | 100 ticks last 1000 ms by the processor's counter, 5 % allowed |
+| R6 | `[arm] R6 sha256 ok=1 .` | the shared SHA-256 gives the published result for `abc` and for 1,000,000 times `a` |
+
+| Mutant | Change | Expected red |
+|---|---|---|
+| AA1 | code pages stay writable | R1 `text=0` |
+| AA2 | the no-execute bit is not translated | R1 `data=0` |
+| AA3 | the page allocator starts at the first free byte's page minus one (the kernel's own last page) | R2 |
+| AA4 | `PTE_PUT` drops one software bit | R4 `bits=0` |
+| AA5 | read-only is not translated | R4 `ro=0` |
+| AA6 | the TLB is not told about an unmapped page | R4 `gone=0` |
+| AA7 | the timer is set to 50 per second | R5 |
+
+## 6. Limits
 
 QEMU (TCG) only, not verified on real hardware. TCG emulates instructions, not the timing, the errata or the speculative behaviour of a family.
+
+- aarch64: QEMU's `virt` machine with a Cortex-A72 only; one processor until P4; no KASLR; its kernel does not run in the higher half.
