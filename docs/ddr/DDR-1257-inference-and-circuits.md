@@ -78,6 +78,8 @@ compares what is printed.
 | Q4 | 1000 shots add up to 1000, and each count is within five standard deviations |
 
 Host part first: the same comparison with `cc` and the address and undefined-behaviour sanitizers.
+A mutant is therefore red before the boot. The boot shows that the shipped program computes the same with PRADYOS's C
+library, its file system and its handling of the FPU.
 
 | Mutant | Change | Expected red |
 |---|---|---|

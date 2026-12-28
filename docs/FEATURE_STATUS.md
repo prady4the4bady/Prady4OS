@@ -186,7 +186,8 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Rollback on rejection | gated (filesystem creates only; network/IPC not undone) | smoke-rollback | DDR-1171 |
 | Adversarial gates (prompt injection, self-approval, budget, egress) | partial | `smoke-invariants` (S1,S2,S4,S5,S6,S8), egress gates | Self-approval refused by construction (`aether_decide` is operator-only); prompt-injection and budget-overrun gates not built |
 | Local inference (Ollama on host via 10.0.2.2) | ungated in CI | `smoke-agent-live` (excluded: needs a live host) | Agents call a local model; CI runs test mode |
-| Cloud inference | deferred (DDR-793) | none | Operator decision |
+| Cloud inference | not built; waits for TLS and a key for the service (8077807294) | none | DDR-1257 section 2; privacy mode, allowlist, firewall and audit hold for it without new code |
+| Quantum circuits: an interface and a simulator for up to 16 qubits; no quantum processor, no speedup (K4) | gated (locally; not yet in CI) | `smoke-qsim` | DDR-1257 P1 |
 | An agent finds a skill on a server in the local network, tries it in the sandbox and keeps it only after a human's yes (F#74) | gated (locally; not yet in CI; model and server are scripts; GitHub needs TLS and is not reached) | `smoke-agent-skill` | DDR-1256 P9 |
 
 ## Host-side tooling (not part of the OS image)

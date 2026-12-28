@@ -10887,3 +10887,14 @@ QEMU (TCG) only, not verified on real hardware.
 - Gate `smoke-agent-skill` (S1 to S5), green locally in 20 s. Mutants SK1 to SK6: not run yet.
 - `kernel.bin` 1,838,776 B. No warnings. QEMU (TCG) only, not verified on real hardware. The model and the
   server are scripts.
+
+## 2026-12-28 — DDR-1257 P1 (C7.3, K4): the circuit simulator
+
+- `/QSIM.ELF` on the FAT volume reads a part of OpenQASM 2.0, up to 16 qubits, computes the state on the processor and prints the
+  likeliest results. The interface for a real device is `struct qdev`; `-d hw` says that there is none.
+- **No speedup:** it is slower than a direct classical computation of the same answer, and the output says that it is a simulation.
+- Gate `smoke-qsim` (Q1 to Q4) compares with a second implementation in Python, first on the host with sanitizers and then on
+  the console. Green locally in 19 s. Mutants QS1 to QS6: red on their arms in the host part.
+- Local inference is covered by the gates of DDR-1256 with a scripted model. Cloud inference waits for the answer on TLS
+  and keys (8077807294).
+- `kernel.bin` 1,838,776 B, unchanged. No warnings. QEMU (TCG) only, not verified on real hardware.
