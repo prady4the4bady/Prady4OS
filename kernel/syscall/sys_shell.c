@@ -22,7 +22,7 @@
 #define BOX_CPU   500u                  /* thousandths of one CPU              */
 #define BOX_MEM   (32ull << 20)
 #define BOX_IO    (4ull << 20)          /* bytes a second                      */
-#define BOX_TOTAL (8ull << 20)          /* bytes written, for ever             */
+#define BOX_TOTAL (8ull << 20)          /* of the disk, for ever               */
 
 extern const unsigned char prism_elf[], prism_elf_end[];
 

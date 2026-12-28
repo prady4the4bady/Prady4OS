@@ -73,15 +73,22 @@ void rg_mem_give(struct rgroup **at, uint64_t pages) {
     rg_put(g);
 }
 
+/* What a write of so many bytes takes from the disk (DDR-1254 5.4). */
+static uint64_t disk_use(uint64_t bytes) {
+    return ((bytes + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1)) + RG_WRITE_BYTES;   /* BX14: bytes */
+}
+
 int rg_disk_take(uint64_t bytes) {
     struct rgroup *g = rg_of(current_thread);
     if (!g || !g->total)                        /* BX10: 1 || */
         return 0;
-    uint64_t was = __atomic_load_n(&g->wrote, __ATOMIC_RELAXED);
+    if (bytes > g->total)                       /* so that disk_use cannot wrap */
+        return -ENOSPC;
+    uint64_t was = __atomic_load_n(&g->wrote, __ATOMIC_RELAXED), use = disk_use(bytes);
     do {
-        if (bytes > g->total - was)             /* was is at most total */
+        if (use > g->total - was)               /* was is at most total */
             return -ENOSPC;
-    } while (!__atomic_compare_exchange_n(&g->wrote, &was, was + bytes, 0,
+    } while (!__atomic_compare_exchange_n(&g->wrote, &was, was + use, 0,
                                           __ATOMIC_RELAXED, __ATOMIC_RELAXED));
     return 0;
 }
@@ -89,7 +96,7 @@ int rg_disk_take(uint64_t bytes) {
 void rg_disk_back(uint64_t bytes) {
     struct rgroup *g = rg_of(current_thread);
     if (g && g->total)
-        __atomic_sub_fetch(&g->wrote, bytes, __ATOMIC_RELAXED);
+        __atomic_sub_fetch(&g->wrote, disk_use(bytes), __ATOMIC_RELAXED);
 }
 
 /* `ns` is what was used, as time at the group's rate. */

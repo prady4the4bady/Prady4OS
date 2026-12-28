@@ -10757,7 +10757,7 @@ QEMU (TCG) only, not verified on real hardware.
 - With `shell=yes` in `/etc/aether/config` an agent may propose `ACTION_SHELL` with the name of a
   sandbox. After a human has approved it, `SYS_SHELL` (163) starts PRISM there, on two pipes of
   the agent. The box: `/sandbox/<name>` as the root, user 100000, processes and network of its
-  own, 47 system calls, half a CPU, 32 MiB, 4 MiB/s and 8 MiB written in all. It ends with the agent.
-- New in a resource group: a total of written bytes (`-ENOSPC`).
-- Gate `smoke-agent-shell` (B1 to B8), `n=97` test programs. Not green yet.
+  own, 46 system calls, half a CPU, 32 MiB, 4 MiB/s and 8 MiB of the disk in all. It ends with the agent.
+- New in a resource group: a total of used disk (`-ENOSPC`); each write counts as its pages plus 24 KiB.
+- Gate `smoke-agent-shell` (B1 to B8), green locally; `n=97` test programs. Mutants BX1 to BX14: not run yet.
 - `kernel.bin` 1,744,552 B; no warnings. QEMU (TCG) only, not verified on real hardware.

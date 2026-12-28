@@ -150,7 +150,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Alt+Tab, Ctrl+Alt+T terminal window | gated | `smoke-alttab`, `smoke-ctrlaltt` | Switching, terminal |
 | Agents are never root: no keyboard, screen, logs or other windows without a capability | gated | `smoke-agent-root` | DDR-1254 P1 |
 | An agent types approved text into the focused window | gated (locally; not yet in CI) | `smoke-agent-type` | DDR-1254 P3 |
-| An agent with `shell=yes` gets a shell in a sandbox; no other way for an agent to start a program | in work, not gated yet | `smoke-agent-shell` | DDR-1254 P4 |
+| An agent with `shell=yes` gets a shell in a sandbox; no other way for an agent to start a program | gated (locally; not yet in CI) | `smoke-agent-shell` | DDR-1254 P4 |
 | An agent with `ui=read` lists the open windows (no pixels) | gated | `smoke-agent-ui` | DDR-1254 P2 |
 | Live agent panel (4 pips, graphs of processor, memory, actions) | gated | `smoke-agentpanel` (G1 to G8), `smoke-agentmetrics` | DDR-1251 P1; memory is only what an agent maps itself |
 | Taskbar with the open windows, tiles grow under the pointer | gated | `smoke-taskbar` (T1 to T7) | DDR-1251 P2 |

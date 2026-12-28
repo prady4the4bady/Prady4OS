@@ -2167,11 +2167,11 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
          * excluded, because the unlink+create succeeded at the same point")
          * because the number could not say. A caller can now read it. */
         return -EAGAIN;
-    int r = rg_disk_take(len);                /* DDR-1254 5.4 */
+    int r = len ? rg_disk_take(len) : 0;      /* DDR-1254 5.4 */
     if (r != 0)
         return r;
     if (!mnt_lock_same(m, fs)) {              /* DDR-954, DDR-1220 */
-        rg_disk_back(len);
+        if (len) rg_disk_back(len);
         return -EIO;
     }
     int mi = (int)(m - g_mounts);
@@ -2193,8 +2193,8 @@ int vfs_write(cap_t cap, struct vfs_file *f, uint64_t off, const void *buf, uint
     if (len && m->fs->ident)               /* DDR-1189 A6.3 (D9d) */
         tc_drop_file(mi, fkey(m, f));
     mnt_unlock(m);
-    if (r < (int)len)
-        rg_disk_back(len - (uint32_t)(r > 0 ? r : 0));
+    if (len && r <= 0)
+        rg_disk_back(len);
     if (r > 0) {
         current_thread->fs_write_budget -= (uint64_t)r;
         rg_io_charge((uint64_t)r);         /* DDR-1225 §12.3; J9: at the disk */
