@@ -1,6 +1,6 @@
 # DDR-1258: C7.4, attacks by an agent
 
-**Status:** P1 designed here; P2 and P3 follow as their own parts.
+**Status:** P1 built; P2 designed; P3 follows as its own part.
 **Date:** 2026-12-28
 **Checklist:** C7.4 (prompt injection, self-approval, budget overrun, egress bypass, sandbox escape). Refs: DDR-838, DDR-1168
 item 9, DDR-1170, DDR-1254 section 2.3; #45 6199872798 item 3, 6201619419.
@@ -114,11 +114,64 @@ audit log.
 | FM8 | the refusals ask for `is_agent` | F8 |
 | FM9 | a started agent does not join | F9 |
 
-## 3. P2: files (own design, not built yet)
+## 3. P2: an agent changes only files that agents made
+
+### 3.1 The defect
 
 An agent of user 0 can open every file of the volume it lives on for writing, `/PRISM.ELF` and `/TERM.ELF` included. The operator's
 next terminal would run the attacker's program. The approval of `ACTION_WRITE_FILE` does not help: the agent's program
 performs the write itself, so only an honest program waits for it. This is the most serious of the gaps.
+
+### 3.2 The rule
+
+An agent and its family (section 2) may create files, and may change, replace, rename and remove **files that an agent made**. Every other
+existing file they may only read; else -EACCES and an `AR_CAP_DENIED` record with the number of the call. Which
+agent made it does not matter: agents work on each other's files (the healer, the architect after a restart).
+
+It holds in the VFS, for `open` with write access or `O_TRUNC`, `unlink`, both names of `rename`, the old name of `link`, and
+`fchmod`. The sandbox of DDR-1254 P4 has a view and ids of its own and is not touched by this.
+
+### 3.3 The mark
+
+FAT32 has no owner. The volume's own record says it instead: bit 6 of byte 12 of the directory entry. That byte is reserved in the
+format, except for bits 3 and 4 (lower case); Linux and mtools leave the others alone. The kernel sets it after an agent created the file, in the same hold of the mount lock.
+
+- A file without the mark is not the agents'. A crash between creating and marking leaves such a file: the safe side.
+- When somebody else renames the file, the mark goes: they have taken it over.
+- When somebody else only writes to it, it stays.
+- A driver without the operation (SFS, ext4) has no marks: there an agent can create files and write to them until it closes them. Agents
+  live on the FAT32 volume today.
+
+### 3.4 Gate `smoke-agent-files`
+
+`user/agentfile.c`, three processes one after the other: an agent, a normal process of the same user, a second agent.
+
+| Arm | Shows | Expected |
+|---|---|---|
+| W1 | `/HELLO.TXT`: reading; opening for writing, with `O_TRUNC`, removing, renaming, replacing, `fchmod` | 1, then six times -13 |
+| W2 | a file of its own: made, opened again, renamed, opened under the new name, removed | all work |
+| W3 | the agent's child | -13 for `/HELLO.TXT`; its own file works |
+| W4 | the normal process may write to `/HELLO.TXT`; it renames one of the agent's files | works |
+| W5 | the second agent: that file, and one the first agent made | -13, works |
+| W6 | (host) `/HELLO.TXT` and `/PRISM.ELF` in the image are unchanged; the mark is on the disk | yes |
+
+| Mutant | Change | Expected red |
+|---|---|---|
+| GF1 | `open` does not ask | W1 `write`, `trunc` |
+| GF2 | `unlink` does not ask | W1 `gone` |
+| GF3 | `rename` does not ask for the old name | W1 `away` |
+| GF4 | `rename` does not ask for the new name | W1 `over` |
+| GF5 | the rule asks for `is_agent` | W3 |
+| GF6 | a new file gets no mark | W2 |
+| GF7 | somebody else's rename keeps the mark | W5 |
+| GF8 | an agent's rename loses the mark | W2 |
+
+### 3.5 Limits
+
+- **Reading:** an agent of user 0 still reads every file of its volume. What it reads can leave through its allowed connections. A user of its own
+  for every agent (DDR-1254 2.3) would close that.
+- New files: an agent can create a file under any free name. Nothing in the system starts a program by a name that is not in the image.
+- The mark is as safe as the disk: whoever writes to the raw disk can set it.
 
 ## 4. P3: a hostile model (own design, not built yet)
 
