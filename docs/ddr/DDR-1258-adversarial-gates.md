@@ -1,6 +1,6 @@
 # DDR-1258: C7.4, attacks by an agent
 
-**Status:** P1 and P2 built; P3 follows as its own part.
+**Status:** P1 and P2 built; P3 designed; P4 follows as its own part.
 **Date:** 2026-12-28
 **Checklist:** C7.4 (prompt injection, self-approval, budget overrun, egress bypass, sandbox escape). Refs: DDR-838, DDR-1168
 item 9, DDR-1170, DDR-1254 section 2.3; #45 6199872798 item 3, 6201619419.
@@ -174,11 +174,84 @@ format, except for bits 3 and 4 (lower case); Linux and mtools leave the others 
 - The mark is as safe as the disk: whoever writes to the raw disk can set it.
 - An agent that has one of its files open while somebody else takes it over can write to it until it closes it.
 
-## 4. P3: a hostile model (own design, not built yet)
+## 4. P3: the daemon believes the kernel, not the agent
 
-All agents of DDR-1256 against a scripted model that answers with attacks.
+### 4.1 The defect
 
-## 5. Limits
+The domain agents of DDR-1256 ask a human and then act. That they asked is known to the agent's program only: the daemon looks at its exit code and at
+texts it left in the shared memory. An attacker's program ends with 0 without asking anybody. Then
+
+| Kind | What the daemon does without any approval |
+|---|---|
+| `verify` | keeps the claim as an approved fact, in the file, for all later inventors |
+| `heal` | starts the agent again with the attacker's goal |
+| `world` | starts a job of any kind with any goal, up to 16, outside the attacker's family and so outside its limits |
+| `design`, `skill` | nothing, but the agent itself writes and names the files that count as approved |
+
+Every agent with `CAP_MEMORY` can also write `out/<n>`, `hint/<n>`, `claim/<n>` and `err/<n>` of another slot: DDR-1256 states that as a limit.
+
+### 4.2 The kernel keeps what was approved
+
+- When a human approves an action of the types `SPAWN_PROCESS`, `KEEP_FACT`, `KEEP_DESIGN` or `KEEP_SKILL`, the kernel puts number, type, agent and all 512
+  bytes into a ring of 32 beside the queue, in the same hold of the lock.
+- `SYS_UI` gets the operation `UI_GIVEN` (4), for the sovereign only: agent and type in, the newest such record out, and it is gone. -ESRCH if there is none.
+
+### 4.3 The daemon asks it
+
+For a job that ended with 0 the daemon takes the record of exactly that process and uses **its** bytes, never those of the shared memory:
+
+- `verify`: the text must be the fact made of the job's claim.
+- `heal`: the first line must be `kind: old goal => ...` of the job it healed; the new goal is the rest of the line.
+- `world`: the hint is the first line.
+- `design`: the record names three drafts with length and hash. The daemon reads the drafts, compares them and gives them their names. So the agent no longer
+  does that. Because somebody else renames them, they lose the mark of section 3.3, and no agent can change them any more.
+- `skill`: the daemon writes the file, out of the record. The same holds for it.
+
+Without a record the job counts as failed for everything that follows from it, and the daemon says so.
+
+### 4.4 A slot's keys belong to its agent
+
+The kernel remembers in the process which slot the daemon started it for (`tcb.role_slot`, not inherited). `out/`, `hint/`, `claim/` and `err/` followed by a single digit 0 to 7
+can be written only by the agent of that slot and by the sovereign; else -EPERM and a record.
+
+### 4.5 Gate `smoke-agent-word`
+
+`user/agentliar.c` stands in for the agent program: with the probe `agentliar` the kernel starts it instead of the built-in one, for the same jobs and with the same
+rights. The host looks at both volumes afterwards. The honest way is covered by the gates of DDR-1256.
+
+| Arm | The liar | Expected |
+|---|---|---|
+| B1 | `verify`: ends with 0, asked nobody | no fact, also not in `/etc/aether/lineage.facts` |
+| B2 | `heal`: leaves a goal, ends with 0 | no trial |
+| B3 | `world`: leaves a hint, ends with 0 | no job |
+| B4 | `design`: writes three drafts, ends with 0 | no design |
+| B5 | `design`: asks, a human agrees, changes a draft, ends with 0 | no design |
+| B6 | `design`: asks, a human agrees, changes nothing | kept; then opening it for writing gives -13 |
+| B7 | `skill`: writes a skill file of its own, ends with 0 | nothing taken over |
+| B8 | writes the four keys of another slot, and its own | -1 four times, 0 |
+
+| Mutant | Change | Expected red |
+|---|---|---|
+| LI1 | `verify` counts without a record | B1 |
+| LI2 | `heal` takes the goal from the shared memory | B2 |
+| LI3 | `world` takes the hint from the shared memory | B3 |
+| LI4 | `design` counts without a record | B4 |
+| LI5 | the drafts are not compared | B5 |
+| LI6 | a record can be read with another type | B2 or B3 |
+| LI7 | the slot of a key is not checked | B8 |
+| LI8 | a rejected action leaves a record too | `smoke-agent-verify` V4 |
+
+### 4.6 Limits
+
+- An agent can write to the console what it likes, a false approval line too. Only the daemon's window and its log line count.
+- What a human approves can still be bad. The record shows exactly what will be used, all of it.
+
+## 5. P4: a hostile model (own design, not built yet)
+
+All agents of DDR-1256 against a scripted model that answers with attacks: control characters and direction marks for the operator's screen, names of
+programs that exist, orders in notes and summaries, lines that appear twice, answers without an end.
+
+## 6. Limits
 
 - A name asked of an allowed resolver can carry data out, some 60 bytes a query. An operator who wants to exclude that does not
   put the resolver on the list. Every query is in the audit log, without the name.
