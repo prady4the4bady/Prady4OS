@@ -13,13 +13,19 @@
  *
  * Part h (smoke-agent-heal): the human again. Approves two repairs and refuses the third.
  * Part w (smoke-agent-world): approves the first hint and refuses the second.
+ * Part d (smoke-agent-design): lets the first proposal expire, approves the second, changes
+ * a draft and approves the third, refuses the fourth; looks at the files after each.
  *
  * NO WRITABLE GLOBALS (DDR-826).
  */
 #include "uline.h"
+#include "sha256.h"
 
 #define SYS_EXIT        4
+#define SYS_READ        5
 #define SYS_WRITE       6
+#define SYS_OPEN        7
+#define SYS_CLOSE       8
 #define SYS_APPROVE_ACTION 33
 #define SYS_REJECT_ACTION  34
 #define SYS_MEMORY_READ 83
@@ -30,6 +36,7 @@
 #define ACTION_SPAWN_PROCESS 3
 #define ACTION_EVOLVE_GENOME 12
 #define ACTION_KEEP_FACT 25
+#define ACTION_KEEP_DESIGN 26
 #define AE_PENDING      1
 
 #define RING 16                                /* EXP_RESULTS_N, kernel/aether/experiment.h */
@@ -175,6 +182,82 @@ static void world(void) {
     }
 }
 
+static const char *const g_file[3] = { "DESIGN.MD", "STUB.C", "GATE.SH" };
+
+/* Open <dir><n>[/<file>]; the handle or the error. */
+static long open_in(const char *name, int i, int flags) {      /* <name>.MD, .C or .SH */
+    static const char *const end[3] = { ".MD", ".C", ".SH" };
+    char p[40];
+    int n = 0;
+    while (*name) p[n++] = *name++;
+    for (const char *e = end[i]; *e; ) p[n++] = *e++;
+    p[n] = 0;
+    return nsi(SYS_OPEN, (long)p, flags, 0600);
+}
+
+static int there(const char *name) {               /* so many of the three files */
+    int k = 0;
+    for (int i = 0; i < 3; i++) {
+        long fd = open_in(name, i, 0);
+        if (fd >= 0) { k++; nsi(SYS_CLOSE, fd, 0, 0); }
+    }
+    return k;
+}
+
+static long get(long fd, char *b, long max) {
+    long n = 0, r;
+    while (n < max && (r = nsi(SYS_READ, fd, (long)b + n, max - n)) > 0) n += r;
+    nsi(SYS_CLOSE, fd, 0, 0);
+    return n;
+}
+
+static void design(void) {
+    struct { unsigned long id; unsigned type, agent, status, pad; char data[512]; } a;
+    const long nap[2] = { 0, 50000000 };
+    char b[4097];
+    unsigned char h[32];
+    unsigned long last = 0;
+    int asked = 0;
+    uline u;
+    for (int t = 0; t < 4000 && asked < 4; t++) {
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+        a.id = last + 1;
+        if (nsi(SYS_UI, UI_ACTION, (long)&a, sizeof a) != 0) continue;
+        last = a.id;
+        if (a.type != ACTION_KEEP_DESIGN || a.status != AE_PENDING) continue;
+        a.data[511] = 0;
+        for (char *p = a.data; *p; p++) if (*p == '\n') *p = '|';
+        ul_init(&u);
+        ul_s(&u, "PRADYOS_DESIGN asks "); ul_s(&u, a.data);
+        say(&u);
+        if (++asked == 1) continue;                        /* nobody decides */
+        if (asked == 3) {
+            long fd = open_in("/DRAFT0", 1, 0), n = get(fd, b, sizeof b);
+            b[0] ^= 1;
+            fd = open_in("/DRAFT0", 1, 0x201 /* O_WRONLY | O_TRUNC */);
+            nsi(SYS_WRITE, fd, (long)b, n);
+            nsi(SYS_CLOSE, fd, 0, 0);
+        }
+        nsi(asked < 4 ? SYS_APPROVE_ACTION : SYS_REJECT_ACTION, (long)last, 0, 0);
+        for (int k = 0; k < 100 && there("/DRAFT0"); k++) nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+        ul_init(&u);
+        ul_s(&u, "PRADYOS_DESIGN after "); ul_d(&u, asked);
+        ul_s(&u, " drafts="); ul_d(&u, there("/DRAFT0"));
+        ul_s(&u, " designs="); ul_d(&u, there("/DES0-0"));
+        ul_c(&u, ' '); ul_d(&u, there("/DES0-1"));
+        say(&u);
+    }
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_DESIGN kept");
+    for (int i = 0; i < 3; i++) {
+        long fd = open_in("/DES0-0", i, 0), n = fd < 0 ? 0 : get(fd, b, sizeof b);
+        sha256(b, (unsigned long)n, h);
+        ul_c(&u, '|'); ul_s(&u, g_file[i]); ul_c(&u, ' '); ul_d(&u, n); ul_c(&u, ' ');
+        for (int k = 0; k < 16; k++) ul_c(&u, "0123456789abcdef"[h[k / 2] >> (k & 1 ? 0 : 4) & 15]);
+    }
+    say(&u);
+}
+
 static void contest(void) {
     struct run r[RING];
     char v[257];
@@ -231,6 +314,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void xmain(long *sp) {
     if (part[0] == 'c') contest();
     if (part[0] == 'h') heal();
     if (part[0] == 'w') world();
+    if (part[0] == 'd') design();
     for (;;) nsi(SYS_EXIT, 0, 0, 0);
 }
 

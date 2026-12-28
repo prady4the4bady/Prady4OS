@@ -10848,5 +10848,17 @@ QEMU (TCG) only, not verified on real hardware.
   kept over a restart.
 - Gate `smoke-agent-world` (W1 to W6), green locally in 89 s. Its first run was red: another part of the
   test program approved an action that nobody should decide about. Each gate starts only its own part now.
-  Mutants WD1 to WD7: not run yet.
+  Mutants WD1 (W2) and WD2 (W4) red locally; WD3 to WD7: not run yet.
 - `kernel.bin` 1,797,816 B; no warnings. QEMU (TCG) only, not verified on real hardware. The model is a script.
+
+## 2026-12-28 — DDR-1256 P7 (C7.2, F#66): the architect
+
+- `agent=<slot>:design:<request>` turns a request into three drafts: a design record, a C stub and a gate script.
+  Any other file name, or a record without its four headings, is refused with the reason.
+- A human approves the set once (`ACTION_KEEP_DESIGN`, 26, never automatic) and is shown its sizes and hashes. The drafts are read
+  again after the yes; if one is not what was approved, all three are deleted. An unanswered proposal comes again every 60 seconds.
+- Nothing in the system compiles, starts or loads the files.
+- The first version put them into directories. An agent's volume is FAT, whose driver makes none, so its gate went red
+  before the first proposal. They are plain files in the root now.
+- Gate `smoke-agent-design` (E1 to E6), green locally in 89 s. Mutants DN1 to DN7: not run yet.
+- `kernel.bin` 1,806,008 B; no warnings. QEMU (TCG) only, not verified on real hardware. The model is a script.

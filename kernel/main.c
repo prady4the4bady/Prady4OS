@@ -3925,8 +3925,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 }
                 /* DDR-1256: what the domain agents did, and the human who decides. One
                  * part for each gate: two of them would both answer. */
-                for (int i = 0; i < 5; i++) {
-                    char name[] = "rolewatch-?", blob[8] = { 'W', 0, "ivchw"[i], 0 };
+                for (int i = 0; i < 6; i++) {
+                    char name[] = "rolewatch-?", blob[8] = { 'W', 0, "ivchwd"[i], 0 };
                     name[10] = blob[2];
                     if (!probe_enabled(name))
                         continue;

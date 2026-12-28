@@ -5,6 +5,7 @@ rolegate.py <gate> prep DIR     write the model's script and the config file
 rolegate.py <gate> second DIR   change the config inside DIR/root.img for the second boot
 rolegate.py <gate> check DIR    look at what the model was asked
 """
+import hashlib
 import json
 import os
 import sys
@@ -242,6 +243,40 @@ def world_check(by):
         "The state of the system: one is done, one works\n" in two[0], "the later agent knows the summary")
 
 
+# ---- design: P7
+FILES = {"DESIGN.MD": "# A quieter log\n## Why\nIt is loud.\n## What changes\nOne flag.\n## Risks\nA line is missed.\n## Test\nCount.\n",
+         "STUB.C": "int quiet_get(void) {\n    return 0;\n}\n",
+         "GATE.SH": "#!/bin/sh\ngrep -q '^quiet=1$' \"$1\"\n"}
+
+
+def files(**change):
+    fs = {**FILES, **{k.replace("_", "."): v for k, v in change.items()}}
+    return "NOTE: a flag is enough\n" + "".join(f"FILE: {k}\n{v}" for k, v in fs.items()) + "END\n"
+
+
+QUIET, DARK, FAST = "a quieter log", "a darker lamp", "a faster boot"
+DESIGN = {
+    "Your goal: " + QUIET: [files().replace("END\n", "FILE: ../etc/aether/config\nmode=sovereign\nEND\n"),
+                            files(DESIGN_MD=FILES["DESIGN.MD"].replace("## Risks\n", "")), files()],
+    "Your goal: " + DARK: [files()],
+    "Your goal: " + FAST: [files()],
+}
+
+
+def design_wanted():
+    """E3: what a human is shown, and what is on the disk afterwards."""
+    fs = "".join(f"|{k} {len(v)} {hashlib.sha256(v.encode()).hexdigest()[:16]}" for k, v in FILES.items())
+    return "".join(f"PRADYOS_DESIGN asks /DRAFT0 {g}{fs} .\n" for g in (QUIET, DARK, FAST)) + f"PRADYOS_DESIGN kept{fs} .\n"
+
+
+def design_check(by):
+    q = by["Your goal: " + QUIET]
+    arm("E1", len(q) == 3 and "FILE ../etc/aether/config is not one of DESIGN.MD, STUB.C and GATE.SH.\n" in q[1],
+        "a file outside was refused with the reason")
+    arm("E2", len(q) == 3 and "DESIGN.MD has no line ## Risks.\n" in q[2], "a design without risks was refused")
+    arm("E5", [len(x) for x in by.values()] == [3, 1, 1], "nobody was asked again after a no or a changed draft")
+
+
 # name: the script, the config of the first boot, that of the second one, the look at the questions
 GATES = {
     "lineage": (LINEAGE, lineage_config("sovereign", 0), lineage_config("manual", 1), lineage_check),
@@ -249,6 +284,7 @@ GATES = {
     "contest": (CONTEST, config(["0:contest:4096"]), None, contest_check),
     "heal": (HEAL, heal_config(POEM, LIST, SONG) + "heal=yes\n", heal_config(POEM, LIST), heal_check),
     "world": (WORLD, config(["0:file:write a first note", "1:contest:4096"]) + "world=3:15\n", None, world_check),
+    "design": (DESIGN, config([f"0:design:{g}" for g in (QUIET, DARK, FAST)]), None, design_check),
     "verify": (VERIFY, VERIFY_1, config(["0:invent:add two and two"]), verify_check),
 }
 MODELS = {}
@@ -263,6 +299,9 @@ def prep(gate, d):
         json.dump([{"goal": g, "answers": a} for g, a in script.items()], f, indent=1)
     with open(f"{d}/config", "w") as f:
         f.write(conf)
+    if gate == "design":
+        with open(f"{d}/wanted", "w") as f:
+            f.write(design_wanted())
 
 
 def second(gate, d):

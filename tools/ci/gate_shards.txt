@@ -290,6 +290,7 @@
 4	smoke-agent-lineage	150	strict
 4	smoke-agent-verify	120	strict
 4	smoke-agent-world	150	strict
+9	smoke-agent-design	150	strict
 6	smoke-nvme-irq	210	strict
 9	smoke-audio	150	strict
 5	smoke-suspend	150	strict
