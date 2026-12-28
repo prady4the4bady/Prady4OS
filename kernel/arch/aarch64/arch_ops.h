@@ -44,9 +44,20 @@
 #define arch_user_open()        ((void)0)
 #define arch_user_close()       ((void)0)
 
-/* The thread that runs here is in SP_EL0 while the kernel runs: one instruction to read it. */
+#define arch_tlb_all()          __asm__ volatile("dsb ishst; tlbi vmalle1; dsb nsh; isb" ::: "memory")
+
+/* This processor's struct percpu. */
+#define arch_cpu_set(p)         __asm__ volatile("msr tpidr_el1, %0; isb" :: "r"(p) : "memory")
+#define arch_cpu_get(p)         __asm__ volatile("mrs %0, tpidr_el1" : "=r"(p))
+
+/* The thread that runs here is in SP_EL0 while the kernel runs: one instruction to read it. A
+ * program has its stack there; the entry takes the thread from percpu->current (offset 8). */
 #define ARCH_CURRENT(type)          ((type *)arch_current_())
-#define ARCH_SET_CURRENT(type, t)   __asm__ volatile("msr sp_el0, %0" :: "r"((type *)(t)) : "memory")
+#define ARCH_SET_CURRENT(type, t) do { \
+        type *t_ = (t); \
+        unsigned long c_; \
+        __asm__ volatile("msr sp_el0, %1; mrs %0, tpidr_el1; str %1, [%0, #8]" : "=&r"(c_) : "r"(t_) : "memory"); \
+    } while (0)
 static inline void *arch_current_(void) {
     void *t;
     __asm__ volatile("mrs %0, sp_el0" : "=r"(t));

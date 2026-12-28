@@ -13,15 +13,16 @@ static uint64_t g_root[512]  __attribute__((aligned(4096)));
 static uint64_t g_low[512]   __attribute__((aligned(4096)));  /* 512 GiB, one to one */
 static uint64_t g_dev[512]   __attribute__((aligned(4096)));  /* its first GiB: devices */
 static uint64_t g_ram[512]   __attribute__((aligned(4096)));  /* its second: memory */
-static uint64_t g_kern[512]  __attribute__((aligned(4096)));  /* the 2 MiB the kernel is in */
+#define KERN 4u
+static uint64_t g_kern[KERN * 512] __attribute__((aligned(4096)));  /* the 8 MiB the kernel is in */
 
 extern char __text_start[], __text_end[], __rodata_end[], __kernel_end[];
 
 void mmu_start(uint64_t ram_end) {
     uint64_t text = (uint64_t)(uintptr_t)__text_start, text_end = (uint64_t)(uintptr_t)__text_end;
     uint64_t ro_end = (uint64_t)(uintptr_t)__rodata_end;
-    if ((uint64_t)(uintptr_t)__kernel_end > ARM_RAM + 2 * BLOCK)
-        arm_stop("the kernel is larger than its 2 MiB");
+    if ((uint64_t)(uintptr_t)__kernel_end > ARM_RAM + (1 + KERN) * BLOCK)
+        arm_stop("the kernel is larger than its 8 MiB");
 
     PTE_PUT(&g_root[0], (uint64_t)(uintptr_t)g_low | VMM_PRESENT | VMM_RW);
     PTE_PUT(&g_low[0], (uint64_t)(uintptr_t)g_dev | VMM_PRESENT | VMM_RW);
@@ -30,8 +31,9 @@ void mmu_start(uint64_t ram_end) {
         PTE_PUT(&g_dev[pa / BLOCK], pa | VMM_PRESENT | VMM_RW | VMM_PCD | VMM_NX | LEAF);
     for (uint64_t pa = ARM_RAM; pa + BLOCK <= ram_end; pa += BLOCK)
         PTE_PUT(&g_ram[(pa - ARM_RAM) / BLOCK], pa | VMM_PRESENT | VMM_RW | VMM_NX | LEAF);
-    PTE_PUT(&g_ram[1], (uint64_t)(uintptr_t)g_kern | VMM_PRESENT | VMM_RW);
-    for (unsigned i = 0; i < 512; i++) {
+    for (unsigned i = 0; i < KERN; i++)
+        PTE_PUT(&g_ram[1 + i], (uint64_t)(uintptr_t)&g_kern[i * 512] | VMM_PRESENT | VMM_RW);
+    for (unsigned i = 0; i < KERN * 512; i++) {
         uint64_t pa = ARM_RAM + BLOCK + i * 4096ull, how = VMM_RW | VMM_NX;
         if (pa >= text && pa < text_end)
             how = 0;                                      /* code: read and execute */

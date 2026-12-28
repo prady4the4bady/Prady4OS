@@ -2,8 +2,6 @@
 #pragma once
 #include <stdint.h>
 
-struct arm_frame { uint64_t x[31], sp, elr, spsr; };      /* vectors.S has the same order */
-
 /* mmu.c */
 void mmu_start(uint64_t ram_end);                         /* tables, W^X, and the MMU on */
 int  mmu_note(uint64_t va, int write);                    /* 1: a program's page got its mark */
@@ -13,7 +11,9 @@ struct arm_expect { volatile uint64_t at, resume, hit, esr, far; };
 extern struct arm_expect g_expect;
 void trap_init(void);                                     /* vectors and the interrupt controller */
 void timer_start(void);                                   /* 100 a second into g_ticks */
+uint64_t timer_rate(void);                                /* counts of the counter in a second */
 __attribute__((noreturn)) void arm_stop(const char *why);
 
-/* start.c, selftest.c */
+/* start.c, selftest.c, program.c */
 int  arm_selftest(uint64_t ram_end);                      /* arms R2 to R6 and R1 of smoke-aarch64 */
+void program_start(void);                                 /* the shared scheduler and the test program */

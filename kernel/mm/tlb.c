@@ -44,12 +44,11 @@ static spinlock_t g_shoot_lock = SPINLOCK_INIT;
 volatile uint64_t g_tlb_shoot_reqs, g_tlb_shoot_ipis;
 
 static inline void flush_all_local(void) {
-    uint64_t v;
-    __asm__ volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(v) :: "memory");
+    arch_tlb_all();
 }
 
 static inline void invlpg_local(uint64_t va) {
-    __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
+    arch_tlb_page(va);
 }
 
 /* The handler body: flush for the published request if not yet seen, and ack

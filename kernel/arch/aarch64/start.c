@@ -17,6 +17,7 @@
 #include "boot_info.h"
 #include "console.h"
 #include "kheap.h"
+#include "percpu.h"
 #include "pmm.h"
 #include "string.h"
 #include "vmm.h"
@@ -103,6 +104,7 @@ void arch_main(void) {
     uart_puts(", MMU off)\n");
 
     uint64_t end = ram_end_from_tree();
+    percpu_init_early();                                  /* before the first lock and the first trap */
     trap_init();
     if (!end)
         arm_stop("the device tree does not say how much memory there is");
@@ -127,6 +129,7 @@ void arch_main(void) {
     kline_d(&k, (uint64_t)bad);
     kline_s(&k, " .\r\n");
     kline_emit(&k);
-    for (;;)
+    program_start();
+    for (;;)                                              /* the idle thread from here on */
         arch_sleep();
 }

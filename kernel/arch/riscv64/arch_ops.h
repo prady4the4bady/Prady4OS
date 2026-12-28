@@ -41,6 +41,8 @@
                                                  :: "r"(ARCH_SATP_SV48 | (unsigned long)(v) >> 12) : "memory")
 #define arch_tlb_page(va)       __asm__ volatile("sfence.vma %0" :: "r"(va) : "memory")
 
+#define arch_tlb_all()          __asm__ volatile("sfence.vma" ::: "memory")
+
 /* sstatus.SUM: only while it is set may the kernel touch a program's memory. */
 #define arch_user_open()        __asm__ volatile("csrs sstatus, %0" :: "r"(1ul << 18) : "memory")
 #define arch_user_close()       __asm__ volatile("csrc sstatus, %0" :: "r"(1ul << 18) : "memory")

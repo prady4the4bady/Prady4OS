@@ -26,6 +26,7 @@
 
 extern void signal_sigreturn(struct regs *saved);   /* arch/x86_64/usermode.asm */
 
+#ifdef __x86_64__
 /* syscall_entry.asm reads these two words on every syscall exit. Its %defines
  * (TCB_SIG_PENDING / TCB_SIG_MASK) must match; a layout change fails here. */
 #define TCB_SIG_PENDING_OFF 4296
@@ -34,10 +35,9 @@ _Static_assert(offsetof(struct tcb, sig_pending) == TCB_SIG_PENDING_OFF,
                "update TCB_SIG_PENDING in syscall_entry.asm");
 _Static_assert(offsetof(struct tcb, sig_mask) == TCB_SIG_MASK_OFF,
                "update TCB_SIG_MASK in syscall_entry.asm");
+#endif
 _Static_assert(sizeof(struct k_sigaction) == 24, "k_sigaction ABI");
 _Static_assert(sizeof(struct k_siginfo) == 16, "k_siginfo ABI");
-
-#define SYSCALL_INSN_LEN 2    /* 0F 05 */
 
 void sig_raise(struct tcb *t, int sig, int32_t pid, int32_t code, int32_t status) {
     if (sig <= 0 || sig >= NSIG)
@@ -228,10 +228,9 @@ void signal_deliver(struct regs *r) {
         /* SA_RESTART: an -EINTR'd syscall frame (orig_rax carried in
          * r->vector by the syscall-exit path, which sets err_code = 1) is
          * rewound so sigreturn re-executes it. */
-        if (r->err_code == 1 && (int64_t)r->rax == -EINTR &&
+        if (r->err_code == 1 && (int64_t)REG_RET(r) == -EINTR &&
             (t->sig_flags[sig] & SA_RESTART)) {
-            r->rax = r->vector;
-            r->rip -= SYSCALL_INSN_LEN;
+            ARCH_RESTART(r);
         }
 
         sched_fpu_store(t->sig_fpu);             /* DDR-1250 A1 */
@@ -240,19 +239,19 @@ void signal_deliver(struct regs *r) {
         t->sig_saved_mask = t->sig_mask;
         t->sig_mask |= (t->sig_amask[sig] | bit) & ~SIG_UNMASKABLE;
         t->sig_active = 1;
-        r->rdi = (uint64_t)sig;
-        r->rip = h;
+        REG_ARG0(r) = (uint64_t)sig;
+        REG_PC(r) = h;
+        ARCH_SIG_ENTRY(r);
         if (t->sig_flags[sig] & SA_SIGINFO) {
             struct k_siginfo si = { sig, t->sig_info[sig].code,
                                     t->sig_info[sig].pid, t->sig_info[sig].status };
-            uint64_t sp = (r->rsp - 128 - sizeof si) & ~0xFull;  /* past the red zone */
+            uint64_t sp = (REG_SP(r) - ARCH_RED_ZONE - sizeof si) & ~0xFull;
             if (copyout((void __user *)sp, &si, sizeof si) < 0) {
                 sched_exit(-1);                  /* cannot build the frame: SIGSEGV-like */
             }
-            r->rsi = sp;
-            r->rdx = 0;                          /* no ucontext */
-            /* Handler entry must look like a CALL: rsp % 16 == 8. */
-            r->rsp = sp - 8;
+            REG_ARG1(r) = sp;
+            REG_ARG2(r) = 0;                     /* no ucontext */
+            REG_SP(r) = ARCH_SIG_SP(sp);
         }
         return;
     }

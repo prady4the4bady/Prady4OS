@@ -11004,3 +11004,21 @@ QEMU (TCG) only, not verified on real hardware.
   yet, only its declarations (P6).
 - Not there yet on ARM: programs, system calls, other processors, disks (P4, P5).
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1260 P4: programs, the scheduler and the system calls on ARM
+
+- The ARM kernel runs the kernel's own scheduler, system calls, `fork`, copy on write, signals,
+  threads, futexes, pipes, clock and program loader: the 117 shared sources and `sched.c`,
+  `syscall.c`, `sys_exec.c`, `sys_proc.c`, `percpu.c`, `tlb.c`. Not a smaller copy of them.
+- What depends on the processor there is in two headers now, `arch_regs.h` (the registers of
+  an interrupted program) and `arch_thread.h` (first stack frame, thread pointer, floating
+  point). **`kernel.bin` for x86-64 is byte for byte the same.**
+- New for ARM: entry and exit for system calls, faults and interrupts of programs, the thread
+  switch, and a copy between kernel and program that has only the program's rights.
+- `smoke-aarch64` has the arms S1 to S12 now: a test program, `user/porttest.c`, checks
+  registers over a system call and a signal, `fork`, time slices, floating point, seven
+  forbidden acts, wrong addresses, threads, the clock, pipes, the stack, and that no memory is
+  lost. Mutants AB1 to AB11: running.
+- Not there yet on ARM: disks, files, `execve`, the shell (P5); more than one processor;
+  network. Power-off and restart stop the kernel by name.
+  QEMU (TCG) only, not verified on real hardware.

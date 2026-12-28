@@ -62,9 +62,7 @@ struct mm;                     /* DDR-1181: kernel/mm/mm.h */
 
 /* DDR-1212: the user registers fork's child resumes with, as syscall_entry.asm
  * saved them. */
-struct usnap {
-    uint64_t rsp, rip, rflags, rbx, rbp, r12, r13, r14, r15;
-};
+/* struct usnap is in arch_regs.h (DDR-1260 P4). */
 
 /* DDR-1170, DDR-1258: what an agent has used of its limits. The budget is set by
  * SYS_SPAWN_TASK before the first run; 0 = no limit on that axis. */

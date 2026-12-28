@@ -42,3 +42,15 @@
 /* The thread that runs here, in one instruction (DDR-1188 A13). percpu.c asserts the 8. */
 #define ARCH_CURRENT(type)          (*(type *volatile __seg_gs *)8)
 #define ARCH_SET_CURRENT(type, t)   (ARCH_CURRENT(type) = (t))
+
+/* Every translation of this processor (no PCID, no global pages). Declares a variable. */
+#define arch_tlb_all() \
+    uint64_t v; \
+    __asm__ volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(v) :: "memory")
+
+/* This processor's struct percpu: GS base (DDR-SMP-3a). arch_cpu_set declares a variable. */
+#define arch_cpu_set(p) \
+    uint64_t base = (uint64_t)(uintptr_t)(p); \
+    __asm__ volatile("wrmsr" :: "c"(0xC0000101u), \
+                     "a"((uint32_t)base), "d"((uint32_t)(base >> 32)))
+#define arch_cpu_get(p)         __asm__ volatile("mov %%gs:0, %0" : "=r"(p))

@@ -7,11 +7,11 @@
 #include "percpu.h"
 #include "lapic.h"
 #include "tss.h"
-
-#define MSR_GS_BASE 0xC0000101u
+#include "arch_ops.h"
 
 static struct percpu g_percpu[PERCPU_MAX];
 
+#ifdef __x86_64__
 /* Fixed offsets consumed by syscall_entry.asm ([gs:16]) — keep in lockstep. */
 _Static_assert(__builtin_offsetof(struct percpu, current) == 8,
                "percpu.current must be at offset 8");
@@ -28,11 +28,10 @@ _Static_assert(__builtin_offsetof(struct percpu, u_r13)    == 96,  "u_r13 @96");
 _Static_assert(__builtin_offsetof(struct percpu, u_r14)    == 104, "u_r14 @104");
 _Static_assert(__builtin_offsetof(struct percpu, u_r15)    == 112, "u_r15 @112");
 _Static_assert(__builtin_offsetof(struct percpu, u_rflags) == 120, "u_rflags @120");
+#endif
 
 static void gs_base_set(struct percpu *p) {
-    uint64_t base = (uint64_t)(uintptr_t)p;
-    __asm__ volatile("wrmsr" :: "c"(MSR_GS_BASE),
-                     "a"((uint32_t)base), "d"((uint32_t)(base >> 32)));
+    arch_cpu_set(p);
 }
 
 void percpu_init_cpu(uint32_t cpu_idx) {
@@ -113,6 +112,6 @@ struct percpu *percpu_by_apic_id(uint32_t id) {
 
 struct percpu *this_cpu(void) {
     struct percpu *p;
-    __asm__ volatile("mov %%gs:0, %0" : "=r"(p));   /* self pointer (DDR-SMP-3a) */
+    arch_cpu_get(p);               /* self pointer (DDR-SMP-3a) */
     return p;
 }

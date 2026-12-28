@@ -12,7 +12,7 @@
 #include "uaccess.h"
 #include "errno.h"
 #include "vmm.h"               /* VMM_USER_MIN/MAX for fs_base validation */
-#include "cpu_mitigations.h"   /* cpu_wrmsr + MSR_IA32_FS_BASE (PROC-D)   */
+#include "arch_thread.h"       /* arch_set_tls (PROC-D, DDR-1260 P4) */
 #include "rtc.h"               /* rtc_now for SYS_CLOCK (DDR-709)          */
 #include "metric_page.h"   /* DDR-812: shutdown commit */
 #include "power.h"             /* power_sleep / power_info (DDR-1243) */
@@ -21,7 +21,7 @@
 #include "lapic.h"             /* lapic_cpu_count (DDR-748)                        */
 #include "irq.h"               /* g_ticks (DDR-748)                               */
 #include "pmm.h"               /* pmm_free_page_count (DDR-748)                    */
-#include "string.h"            /* memset for SYS_SYSINFO (cpu_cpuid via cpu_mitigations.h above) */
+#include "string.h"            /* memset for SYS_SYSINFO (cpu_cpuid via arch_thread.h above) */
 #include "vdso_page.h"         /* ktime_mono_ns / ktime_real_ns (DDR-1188 K7) */
 #include "signal.h"            /* signal_interruptible (nanosleep EINTR)       */
 #include "spinlock.h"
@@ -76,7 +76,7 @@ static long sys_set_tls(long fs_base, long a2, long a3, long a4, long a5, long a
     if (fb != 0 && (fb < VMM_USER_MIN || fb >= VMM_USER_MAX))
         return -EINVAL;
     current_thread->fs_base = fb;
-    cpu_wrmsr(MSR_IA32_FS_BASE, fb);
+    arch_set_tls(fb);
     return 0;
 }
 
@@ -180,6 +180,7 @@ static long sys_sysinfo(long uout, long a2, long a3, long a4, long a5, long a6) 
     struct sysinfo si;
     memset(&si, 0, sizeof si);
 
+#ifdef __x86_64__
     uint32_t a, b, c, d;
     /* CPUID leaf 0: vendor string in EBX,EDX,ECX (12 bytes). */
     cpu_cpuid(0, 0, &a, &b, &c, &d);
@@ -205,6 +206,9 @@ static long sys_sysinfo(long uout, long a2, long a3, long a4, long a5, long a6) 
         }
         si.brand[48] = 0;
     }
+#else
+    arch_cpu_name(si.vendor, si.brand);
+#endif
 
     si.cpu_count    = lapic_cpu_count();
     if (si.cpu_count == 0) si.cpu_count = 1;    /* single-CPU fallback (no MADT) */

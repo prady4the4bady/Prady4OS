@@ -64,6 +64,7 @@ static syscall_fn table[MAX_SYSCALLS];
  * user-register snapshot (rsp/rip/callee-saved/rflags) moved there too at
  * [gs:56..120] — per-CPU, written by syscall_entry.asm (ADR-031 cap-4). */
 
+#ifdef __x86_64__
 extern void syscall_entry(void);   /* arch/x86_64/syscall_entry.asm */
 
 #define MSR_EFER   0xC0000080u
@@ -79,6 +80,7 @@ static inline uint64_t rdmsr(uint32_t msr) {
     __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
     return ((uint64_t)hi << 32) | lo;
 }
+#endif
 
 /* DDR-823 audit. This used to be a bare `if (num < MAX_SYSCALLS)` — an
  * out-of-range registration was SILENTLY DISCARDED. The syscall then returned
@@ -320,6 +322,7 @@ void syscall_init(void) {
     syscall_init_ap();                    /* the BSP's MSRs — same helper as the APs */
 }
 
+#ifdef __x86_64__
 /* ADR-031 cap-4: the SYSCALL machinery MSRs are PER-CPU — an AP without
  * EFER.SCE takes #UD on a user `syscall` instruction. The dispatch table above
  * is global (once, BSP); the MSRs are armed on every CPU that runs ring 3. */
@@ -331,3 +334,4 @@ void syscall_init_ap(void) {
     wrmsr(MSR_LSTAR, (uint64_t)(uintptr_t)syscall_entry);
     wrmsr(MSR_SFMASK, 0x200);                         /* clear IF on kernel entry */
 }
+#endif

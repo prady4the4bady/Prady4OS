@@ -41,7 +41,7 @@
 #include "cred.h"              /* DAC_X */
 #include "mac.h"               /* mac_set */
 #include "../aether/aether.h"  /* aether_audit */
-#include "cpu_mitigations.h"   /* cpu_wrmsr, MSR_IA32_FS_BASE (DDR-1205) */
+#include "arch_thread.h"       /* arch_set_tls (DDR-1205, DDR-1260 P4) */
 #include <stddef.h>
 
 #define PATH_MAX 256
@@ -207,7 +207,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     if (prof)               /* DDR-1225 §15.2: only now, so a failure changes nothing */
         mac_set(t->cred, (unsigned)prof);
     t->fs_base = 0;         /* DDR-1205: nor does the old image's thread pointer; */
-    cpu_wrmsr(MSR_IA32_FS_BASE, 0);   /* IF is clear, so no switch reloads it first */
+    arch_set_tls(0);   /* IF is clear, so no switch reloads it first */
     t->user_rip   = entry;
     t->user_stack = new_rsp;
     shm_release_vmas(t->mm);   /* DDR-1178 A2.2: the old image's attachments end */

@@ -38,6 +38,7 @@ _start:
     b       .Lbss
 .Lbss_done:
 
+    msr     sp_el0, xzr                  /* no current thread yet */
     bl      arch_main
 
 .Lpark:

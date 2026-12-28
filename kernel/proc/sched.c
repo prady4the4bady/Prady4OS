@@ -13,12 +13,11 @@
 #include "numa.h"      /* DDR-885: NUMA-affine steal order */
 #include "kheap.h"
 #include "console.h"
-#include "tss.h"
 #include "syscall.h"
 #include "vmm.h"
 #include "pmm.h"               /* PAGE_SIZE */
 #include "string.h"            /* memcpy for the per-thread FPU template (5d) */
-#include "cpu_mitigations.h"   /* cpu_wrmsr + MSR_IA32_FS_BASE (PROC-D) */
+#include "arch_thread.h"       /* frames, thread pointer (PROC-D), DDR-1260 P4 */
 #include "smp.h"               /* rq-3: smp_resched_one (directed wake IPI) */
 #include "irq.h"               /* ADR-032: g_ticks for the FS write-budget bucket */
 #include "signal.h"            /* DDR-1090: SIGKILL, honoured at the yield choke point */
@@ -42,6 +41,7 @@ extern uint8_t kernel_stack[];
  * in sched_init and copied into every new thread's fpu_state. */
 static uint8_t fpu_init_template[FPU_STATE_MAX] __attribute__((aligned(64)));
 
+#ifdef __x86_64__
 /* DDR-872 (item 18): 1 once XSAVE is enabled with the AVX/AVX-512 components.
  * Both are written on the BSP in sched_init. The APs run already, but read them
  * only after g_sched_ready, whose release and acquire order the two. */
@@ -90,6 +90,10 @@ static void xsave_enable(uint64_t xcr0) {
     __asm__ volatile("mov %0, %%cr4" :: "r"(cr4) : "memory");
     __asm__ volatile("xsetbv" :: "c"(0), "a"((uint32_t)xcr0), "d"((uint32_t)(xcr0 >> 32)));
 }
+#else                                                 /* one fixed format, see arch_thread.h */
+static inline void fpu_save(void *area)          { arch_fp_save(area); }
+static inline void fpu_restore(const void *area) { arch_fp_load(area); }
+#endif
 
 /* execve: a new program starts with the start state, not with the registers of
  * the one before it (DDR-1250 D4). */
@@ -113,8 +117,6 @@ extern void context_switch(uint64_t *save_rsp, uint64_t load_rsp);  /* context.a
 extern void enter_user_mode(uint64_t rip, uint64_t rsp, uint64_t arg); /* usermode.asm */
 extern void signal_sigreturn(struct regs *saved);  /* usermode.asm — full-frame iretq */
 
-#define USER_CS_SEL 0x23u    /* (0x20 | 3): user code64, RPL 3 — matches usermode.asm */
-#define USER_SS_SEL 0x1Bu    /* (0x18 | 3): user data,   RPL 3 */
 
 /* current_thread now lives in the percpu area, read via %gs (DDR-SMP-3b,
  * sched.h macro). NULL until sched_init (safe: sched_tick checks). */
@@ -1490,6 +1492,7 @@ static void init_idle(struct tcb *idle, int cpu, uint64_t kstack_base) {
 }
 
 void sched_init(void) {
+#ifdef __x86_64__
     /* Capture a clean FPU template (SSE already enabled by cpu_enable_sse in
      * kmain, which runs before sched_init). New threads + idle copy this so the
      * first FXRSTOR loads a valid state, not zeros. */
@@ -1556,6 +1559,7 @@ void sched_init(void) {
     memset(fpu_init_template, 0, sizeof fpu_init_template);
     *(uint16_t *)(void *)fpu_init_template        = 0x037F;          /* x87 control word */
     *(uint32_t *)(void *)(fpu_init_template + 24) = 0x1F80;          /* MXCSR */
+#endif                                                               /* else: all zero */
 
     struct tcb *idle = &idle0;          /* the BSP idle + ring anchor */
     /* DDR-1106: the BSP has run on `kernel_stack` since boot.asm:25 set rsp to
@@ -1773,8 +1777,10 @@ void sched_ap_enter(void) {
     }
     /* What sched_init did on the first CPU (DDR-1250 D1). Not in smp_ap_entry:
      * this CPU came up before sched_init had looked. */
+#ifdef __x86_64__
     if (g_xsave_on)
         xsave_enable(g_xcr0);
+#endif
 
     struct tcb *idle = (struct tcb *)kmalloc(sizeof(struct tcb));  /* heap, not BSS */
     if (!idle)
@@ -2016,14 +2022,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
      * trampoline, with interrupts off: the trampoline has the switch to finish
      * first and turns them on itself (DDR-1188 A12). */
     uint64_t *sp = (uint64_t *)(uintptr_t)(base + STACK_SIZE);
-    *--sp = (uint64_t)(uintptr_t)thread_trampoline;  /* return address */
-    *--sp = 0;            /* rbx */
-    *--sp = 0;            /* rbp */
-    *--sp = 0;            /* r12 */
-    *--sp = 0;            /* r13 */
-    *--sp = 0;            /* r14 */
-    *--sp = 0;            /* r15 */
-    *--sp = 0x002;        /* rflags: IF clear, reserved bit 1 */
+    ARCH_FIRST_FRAME(sp, thread_trampoline);
     t->rsp = (uint64_t)(uintptr_t)sp;
 
     /* Insert into the ring after the current thread — topology, under the
@@ -2067,7 +2066,7 @@ static void user_launch(void *arg) {
     (void)arg;
     struct tcb *t = current_thread;
     uint64_t ktop = t->kstack_base + STACK_SIZE;
-    tss_set_rsp0(ktop);
+    arch_set_kstack(ktop);
     this_cpu()->kstack_top = ktop;    /* SYSCALL stack switch reads [gs:16] (3b) */
     if (t->forked)
         signal_sigreturn(&t->fork_regs);   /* resume with the parent's full reg set, RAX=0 */
@@ -2091,12 +2090,7 @@ struct tcb *sched_create_user(const char *name, uint64_t user_rip, uint64_t user
 }
 
 void sched_fork_snap_take(struct tcb *t) {
-    struct percpu *pc = this_cpu();
-    t->fork_snap.rsp = pc->u_rsp;  t->fork_snap.rip = pc->u_rip;
-    t->fork_snap.rflags = pc->u_rflags;
-    t->fork_snap.rbx = pc->u_rbx;  t->fork_snap.rbp = pc->u_rbp;
-    t->fork_snap.r12 = pc->u_r12;  t->fork_snap.r13 = pc->u_r13;
-    t->fork_snap.r14 = pc->u_r14;  t->fork_snap.r15 = pc->u_r15;
+    ARCH_SNAP_TAKE(t);
 }
 
 /* DDR-1259: SYS_SETNAME's text lies in the thread's own record, which goes when it
@@ -2208,8 +2202,8 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
         t->tgid        = t->pid;          /* DDR-1181 P1c: the child is a new group */
         t->parent_pid  = parent->tgid;    /* children belong to the PROCESS, so any
                                            * of the parent's threads can wait4 them */
-        t->user_rip    = snap->rip;
-        t->user_stack  = snap->rsp;
+        t->user_rip    = ARCH_SNAP_PC(snap);
+        t->user_stack  = ARCH_SNAP_SP(snap);
         t->user_arg    = 0;               /* child RDI=0; RAX=0 (fork ret) via enter_user_mode */
         t->cr3         = child_cr3;
         t->fork_retval = 0;
@@ -2240,14 +2234,7 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
         t->forked = 1;
         struct regs *fr = &t->fork_regs;
         memset(fr, 0, sizeof *fr);
-        fr->rbx = snap->rbx;  fr->rbp = snap->rbp;
-        fr->r12 = snap->r12;  fr->r13 = snap->r13;
-        fr->r14 = snap->r14;  fr->r15 = snap->r15;
-        fr->rax = 0;                              /* fork returns 0 in the child */
-        fr->rip = snap->rip;                      /* the parent's return point   */
-        fr->rsp = snap->rsp;
-        fr->rflags = snap->rflags;                /* parent's flags (IF set)     */
-        fr->cs = USER_CS_SEL;  fr->ss = USER_SS_SEL;
+        ARCH_FORK_FRAME(fr, snap);
         /* Replace the fresh (empty) cap + fd tables with copies of the parent's. */
         struct mm *cm = 0;
         struct cred *nc = 0;
@@ -3033,12 +3020,12 @@ static void schedule_locked(uint64_t fl) {
     rg_cpu_start(next, pc);    /* DDR-1225 §12.3 */
     if (next->is_user) {       /* point the CPU at this thread's ring-0 stack */
         uint64_t ktop = next->kstack_base + STACK_SIZE;
-        tss_set_rsp0(ktop);
+        arch_set_kstack(ktop);
         this_cpu()->kstack_top = ktop;    /* SYSCALL stack switch reads [gs:16] (3b) */
         /* PROC-D (ADR-023): restore this thread's FS base. tcb->fs_base is the sole
          * authority (only SYS_SET_TLS changes it), so restore-on-switch-in is both
          * necessary and sufficient — no save in context_switch is needed. */
-        cpu_wrmsr(MSR_IA32_FS_BASE, next->fs_base);
+        arch_set_tls(next->fs_base);
     }
     /* Switch address spaces if the next thread lives in a different one. Kernel
      * stacks are identity-mapped in every AS, so this is safe before the stack
@@ -3148,14 +3135,14 @@ static void schedule_locked(uint64_t fl) {
          * care. DDR-1116 sec.4's claim that "clause 3 proved nrsp + 64 <=
          * nbase + STACK_SIZE BEFORE any dereference" was true of the RFLAGS
          * read, which is guarded by `!bad`, and FALSE of its own two reads. */
-        int outside = (nrsp < nbase) || (nrsp + 64u > nbase + STACK_SIZE);
-        int bad = (nrsp & 7u) || outside;
+        int outside = (nrsp < nbase) || (nrsp + ARCH_FRAME_BYTES > nbase + STACK_SIZE);
+        int bad = (nrsp & ARCH_FRAME_ALIGN) || outside;
         uint64_t fl_slot = 0;
         if (!bad) {
             /* Safe ONLY because the two checks above passed. pushfq is the LAST
              * push, so the RFLAGS slot is at [rsp + 0] -- which is why DDR-1099's
              * faulting popf was the FIRST restore instruction. */
-            fl_slot = *(const volatile uint64_t *)(uintptr_t)nrsp;
+            fl_slot = *(const volatile uint64_t *)(uintptr_t)(nrsp + ARCH_FRAME_FLAGS);
             /* THREE TESTS, OR-ed; the printed rflags= value says which tripped
              * (DDR-1115 sec.4 -- the same way DDR-1105's two mutants were told
              * apart by that field rather than by adding a second one).
@@ -3180,7 +3167,7 @@ static void schedule_locked(uint64_t fl) {
              * the mask caught that occurrence partly by where the bad pointer
              * happened to land, and a corrupt frame in the lower quarter of its
              * own stack would have been taken. */
-            if ((fl_slot & 0x3500u) || !(fl_slot & 0x2u) || (fl_slot >> 22))
+            if (ARCH_FRAME_BAD(fl_slot))
                 bad = 1;
         }
         if (bad) {
@@ -3272,9 +3259,9 @@ static void schedule_locked(uint64_t fl) {
              * dereferenced, which is what the absence marker preserves. */
             if (!outside) {
                 kline_s(&k, " r15=");
-                kline_x(&k, *(const volatile uint64_t *)(uintptr_t)(nrsp + 0x08u));
+                kline_x(&k, *(const volatile uint64_t *)(uintptr_t)(nrsp + ARCH_FRAME_REG));
                 kline_s(&k, " ret=");
-                kline_x(&k, kaslr_unslide(*(const volatile uint64_t *)(uintptr_t)(nrsp + 0x38u)));
+                kline_x(&k, kaslr_unslide(*(const volatile uint64_t *)(uintptr_t)(nrsp + ARCH_FRAME_RET)));
             } else {
                 /* An absence must NAME ITSELF (DDR-1049) -- "no r15= in the
                  * capture" and "the window was out of bounds so we refused to

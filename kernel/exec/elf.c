@@ -73,7 +73,7 @@ _Static_assert(sizeof(struct elf64_phdr) == 56, "Elf64_Phdr must be 56 bytes");
 
 #define ET_EXEC      2
 #define ET_DYN       3
-#define EM_X86_64    62
+#include "arch_thread.h"    /* ARCH_ELF_MACHINE */
 #define PT_LOAD      1
 #define PT_DYNAMIC   2
 #define PT_INTERP    3
@@ -306,7 +306,7 @@ static int elf_check_ehdr(const uint8_t *img, uint64_t hdr_len) {
         eh->e_ident[4] != ELFCLASS64 || eh->e_ident[5] != ELFDATA2LSB ||
         eh->e_ident[6] != EV_CURRENT)
         return ELF_E_MAGIC;
-    if ((eh->e_type != ET_EXEC && eh->e_type != ET_DYN) || eh->e_machine != EM_X86_64)
+    if ((eh->e_type != ET_EXEC && eh->e_type != ET_DYN) || eh->e_machine != ARCH_ELF_MACHINE)
         return ELF_E_MACHINE;
     if (eh->e_phentsize < sizeof(struct elf64_phdr) || eh->e_phnum == 0)
         return ELF_E_PHDR;

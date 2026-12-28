@@ -11,6 +11,7 @@ SECTIONS
     /* Whole pages: the tables in mmu.c give each part its own rights. */
     .text : {
         __text_start = .;
+        __kimg_lo = .;
         KEEP(*(.text.boot))     /* _start must be first — it is the entry */
         KEEP(*(.text.vectors))
         *(.text .text.*)
@@ -19,21 +20,17 @@ SECTIONS
     }
 
     .rodata : ALIGN(4096)  { *(.rodata .rodata.*) . = ALIGN(4096); __rodata_end = .; }
-    .data   : ALIGN(4096)  { *(.data .data.*) }
+    .data   : ALIGN(4096)  { *(.data .data.*) . = ALIGN(16); __data_end = .; }
 
-    /* The boot stack lives INSIDE .bss deliberately. Reserving it in the outer
-     * scope let the 64 KiB land in file-backed space, so the ELF was 67 KiB for
-     * ~1.5 KiB of code. .bss is NOBITS, so here it costs nothing on disk and
-     * boot.S still zeroes it. SP must be 16-byte aligned on AArch64 (PCS), so
-     * __stack_top is aligned explicitly rather than assumed. */
+    /* The boot stack is in .bss, so it takes no room in the file; boot.S zeroes it. It becomes the
+     * idle thread's stack, so it has the size every kernel stack has (STACK_SIZE in sched.c). */
     .bss : ALIGN(16) {
         __bss_start = .;
         *(.bss .bss.*)
         *(COMMON)
         . = ALIGN(16);
-        __stack_bottom = .;
-        . += 0x10000;
-        . = ALIGN(16);
+        kernel_stack = .;
+        . += 16384;
         __stack_top = .;
         __bss_end = .;
     }

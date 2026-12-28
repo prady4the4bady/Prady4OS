@@ -4180,22 +4180,23 @@ ci-portable-aarch64 ci-portable-riscv64: ci-portable-%:
 	  echo "ci-portable-check: $$n shared kernel sources compile for $*"
 
 kernel-aarch64: ci-portable-aarch64 $(ARM64_ELF)
-# The shared sources that are linked so far, and the port's own.
-ARM64_SHARED := kernel/mm/pmm.c kernel/mm/kheap.c kernel/mm/vmm.c kernel/mm/numa.c kernel/string.c \
-                kernel/console.c kernel/lock_stat.c kernel/crypto/sha256.c
-ARM64_OWN    := $(addprefix $(ARM64_DIR)/,start.c mmu.c trap.c mem.c stubs.c selftest.c)
-ARM64_OBJS   := $(patsubst %.c,build/aarch64/%.o,$(ARM64_SHARED) $(ARM64_OWN)) \
-                build/aarch64/boot.o build/aarch64/vectors.o
+# Every shared source, and six more files of the scheduler and the system calls that RISC-V does
+# not compile yet (P6). The linker leaves out what nothing calls.
+ARM64_MORE   := kernel/proc/sched.c kernel/syscall/syscall.c kernel/syscall/sys_exec.c kernel/syscall/sys_proc.c \
+                kernel/apic/percpu.c kernel/mm/tlb.c
+ARM64_SHARED := $(shell cat tools/ci/portable_sources.txt) $(ARM64_MORE)
+ARM64_OWN    := $(addprefix $(ARM64_DIR)/,start.c mmu.c trap.c mem.c devices.c selftest.c program.c)
+ARM64_ASM    := $(addprefix $(ARM64_DIR)/,boot.S vectors.S switch.S images.S)
+ARM64_OBJS   := $(patsubst %,build/aarch64/%.o,$(ARM64_ASM) $(ARM64_SHARED) $(ARM64_OWN))
 ARM64_CC     := $(CC) $(CFLAGS_ARM64) -mgeneral-regs-only -fno-omit-frame-pointer -ffunction-sections -fdata-sections
 $(ARM64_ELF): $(ARM64_SHARED) $(ARM64_OWN) $(wildcard $(ARM64_DIR)/*.S $(ARM64_DIR)/*.h $(ARM64_DIR)/kernel.ld) \
-              $(shell find kernel -name '*.h') Makefile
-	@mkdir -p build
-	@for f in $(ARM64_SHARED) $(ARM64_OWN); do \
-	  mkdir -p build/aarch64/$$(dirname $$f) && \
-	  $(ARM64_CC) $(call PORT_INC,aarch64) -c $$f -o build/aarch64/$${f%.c}.o || exit 1; \
-	done
-	@$(ARM64_CC) -c $(ARM64_DIR)/boot.S -o build/aarch64/boot.o
-	@$(ARM64_CC) -c $(ARM64_DIR)/vectors.S -o build/aarch64/vectors.o
+              $(shell find kernel -name '*.h') user/porttest.c user/include/arch_user.h user/include/uline.h Makefile
+	@mkdir -p $(sort $(dir $(ARM64_OBJS)))
+	@$(CC) --target=$(ARM64_TRIPLE) -O1 -ffreestanding -fno-pic -fno-stack-protector -Wall -Wextra -Werror -Iuser/include \
+	    -c user/porttest.c -o build/aarch64/porttest.o
+	@$(LD) -nostdlib -T $(USER_LD) -o build/aarch64/porttest.elf build/aarch64/porttest.o
+	@printf '%s\n' $(ARM64_ASM) $(ARM64_SHARED) $(ARM64_OWN) | xargs -P 4 -I@ \
+	    $(ARM64_CC) $(call PORT_INC,aarch64) -c @ -o build/aarch64/@.o
 	$(LD) -nostdlib --gc-sections -T $(ARM64_DIR)/kernel.ld -o $@ $(ARM64_OBJS)
 	@echo "kernel-aarch64: $@"
 
@@ -4220,10 +4221,23 @@ define ARM64_WANT
 [arm] R5 timer ok=1 .
 [arm] R6 sha256 ok=1 .
 [arm] done bad=0 .
+[port] S1 call ok=1 .
+[port] S2 fork ok=1 .
+[port] S3 slice ok=1 .
+[port] S4 signal ok=1 .
+[port] S5 fp ok=1 .
+[port] S6 wall ok=1 .
+[port] S7 pointer ok=1 .
+[port] S8 thread ok=1 .
+[port] S9 time ok=1 .
+[port] S10 pipe ok=1 .
+[port] S11 stack ok=1 .
+[port] S12 back ok=1 .
+[port] done ok=1 .
 endef
 smoke-aarch64: export WANT := $(ARM64_WANT)
 smoke-aarch64: kernel-aarch64
-	ARCH=aarch64 QEMU=qemu-system-aarch64 KERNEL_ELF=$(ARM64_ELF) TIMEOUT_S=90 LAST='[arm] done bad=' \
+	ARCH=aarch64 QEMU=qemu-system-aarch64 KERNEL_ELF=$(ARM64_ELF) TIMEOUT_S=150 LAST='[port] done ok=' \
 	    bash tools/qemu_runner/boot_arch.sh
 
 smoke-riscv64: kernel-riscv64
