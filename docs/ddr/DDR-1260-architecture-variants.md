@@ -215,8 +215,74 @@ up to five, because a CI machine can stop for a moment (too early is wrong in ev
 | AB10 | a fault below the stack is not passed on | S11 |
 | AB11 | an ended thread's kernel stack is not given back | S12 |
 
-## 7. Limits
+## 7. P5: disks, file systems and the shell on aarch64
+
+### 7.1 What was found first
+
+- The virtio disk driver, the SOVEREIGN FS, FAT32 and ext4 drivers and the VFS already compile for ARM and are linked into its kernel since P4.
+  Missing is the machine around them: no firmware gives the devices their addresses, and there is no ACPI table that says where PCI is.
+- `kernel/drivers/pcie/pcie.c` is not in the shared list for one reason: 7.2.
+- The CI job that builds and boots the ports has clang, lld, make, python3 and QEMU, but no submodules, `mkfs.fat` or `mtools`. `.github/workflows`
+  stays as it is, so the images come from tools of this repository, and `make` fetches musl itself (7.4).
+- musl's `printf` calculates with `long double`. That has 128 bits on ARM and RISC-V and needs a helper library that the toolchain here does not have.
+
+### 7.2 PCI, `kernel/arch/port/bus.c`
+
+Everything in `kernel/arch/port/` is for both ports; P6 uses it unchanged.
+
+- `acpi_find_table("MCFG")` answers with a table that names the machine's configuration window. So the shared scan runs as it is.
+- Before the scan, `bus_assign()` asks each device on bus 0 how large its memory windows are, gives each an address in the machine's PCI window,
+  aligned to its size, and writes the number of its interrupt line. A window that does not fit is left out and the device stays off.
+- Interrupts come over the four shared lines, not as messages: RISC-V's QEMU machine has no message interrupts, so both ports go the same way.
+  `pcie_msix_find` says "none" when `ARCH_MSI` is 0; the driver then takes the shared line, a path it has had since DDR-714.
+- `pcie.c` joins the shared list; its three lines for the Q35 chipset's ports are for x86-64 only.
+
+### 7.3 Start, `kernel/arch/port/disks.c`
+
+A kernel thread mounts the first SOVEREIGN FS disk as root and a FAT32 disk as `/fat`, checks both (T1 to T3), runs the test program of P4, and starts
+`/INIT.ELF` and `/PRISM.ELF` **from the disk**. Without disks the kernel does what it did in P4. Power-off and restart go to the firmware (PSCI).
+Who may call them does not change: only a sovereign process. The shell is not one, so the test program gets that right for the last step.
+
+### 7.4 Programs
+
+- `init.c` and `prism.c` are the same sources. Their system call instruction moves to `user/include/nsi.h`; for x86-64 it stays the same.
+- `tools/build_musl.sh` takes the architecture. System call numbers are PRADYOS's own on every architecture. For the ports `vfprintf.c` and its three
+  helpers are compiled with `double` in place of `long double`; `%Lf` would print a wrong number, and nothing uses it.
+- If `third_party/musl` is empty, `make` runs `git submodule update --init` for it. The commit is the one recorded in the repository.
+
+### 7.5 Gate
+
+`smoke-aarch64` keeps R1 to R6 and S1 to S12 and gets a second half, `tools/ci/portcheck.py`: it writes the two images, starts one QEMU, types on the
+serial line and looks at the images afterwards with a reader that shares no code with the kernel's drivers.
+
+| Arm | Checks |
+|---|---|
+| T1 | both disks are found, each window lies in the PCI window, and none overlaps another |
+| T2 | a file of 200,000 bytes that the host put on the SOVEREIGN FS has the right SHA-256 in the kernel |
+| T3 | the same for a file with a long name on FAT32 |
+| T4 | reads end by interrupt: the line's handler ran, and 200 reads of one sector take less than two seconds |
+| T5 | PRISM starts from the disk and answers: `echo`, a pipe, `ls`, `cat` of the host's file |
+| T6 | a file is written by the shell, renamed, another removed |
+| T7 | `run` starts a program from the disk with an argument, and its exit code comes back |
+| T8 | restart: the machine really starts again, and the file of T6 is there, the removed one is not |
+| T9 | power-off ends QEMU; the host reads the file of T6 from the image |
+
+### 7.6 Mutants
+
+| Mutant | Change | Red arm |
+|---|---|---|
+| AD1 | every window gets the same address | T1 |
+| AD2 | the window's size is taken as half | T1 |
+| AD3 | the interrupt line's number is one too high | T4 |
+| AD4 | the line is not acknowledged at the interrupt controller | T4 or an earlier one |
+| AD5 | the FAT32 disk is mounted, but not under its name | T3 |
+| AD6 | restart powers off | T8 |
+| AD7 | power-off only stops the processor | T9 |
+
+**Not gated:** clearing the caches for new code after `execve`, and the barriers between memory and a device. QEMU keeps caches coherent and memory in order, so a kernel without them passes too.
+
+## 8. Limits
 
 QEMU (TCG) only, not verified on real hardware. TCG emulates instructions, not the timing, the errata or the speculative behaviour of a family.
 
-- aarch64: QEMU's `virt` machine with a Cortex-A72 only; one processor until P4; no KASLR; its kernel does not run in the higher half.
+- aarch64: QEMU's `virt` machine with a Cortex-A72 only; one processor; no KASLR; its kernel does not run in the higher half.
