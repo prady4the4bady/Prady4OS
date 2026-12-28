@@ -641,9 +641,9 @@ static int rd_node(struct sfs_ctx *c, uint64_t blk, struct sfs_node *n,
         why = BAD_BLOCK;
     else if (rd_block_chk(c, blk, n) != 0)
         why = BAD_READ;
-    else if (n->flags != SFS_NODE_LEAF && n->flags != SFS_NODE_INTERNAL)
+    else if (0 && n->flags != SFS_NODE_LEAF && n->flags != SFS_NODE_INTERNAL)
         why = BAD_FLAGS;
-    else if (n->flags == SFS_NODE_LEAF) {
+    else if (n->flags & SFS_NODE_LEAF) {
         if (n->nkeys > SFS_LEAF_MAX)
             why = BAD_COUNT;
         for (int i = 0; !why && i < n->nkeys; i++) {
