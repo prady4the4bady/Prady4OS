@@ -211,6 +211,11 @@ For a job that ended with 0 the daemon takes the record of exactly that process 
 A new file must really be new, or an agent could make it first and keep it open. So `open` gets `O_EXCL` (0x80, as in Linux): with `O_CREAT` an existing
 name is -EEXIST. The drivers' `create` refuses an existing name under the mount's lock already.
 
+The files are on the agents' volume, the daemon's root is another one, the volume with its policy. My first version used `/fat/...`; the gate's first boot
+was red on B6, because the names of mount points are not followed for a process on another root. That rule is deliberate (DDR-1213 P4.1, mutant V9c)
+and stays. Instead `open` gets the flag `O_AGENTVOL` (0x1000000), and `unlink` the same value as second argument: the path is meant on the volume on
+which agents start. Only the sovereign may say so; for everybody else it is -EPERM.
+
 Without a record the job counts as failed for everything that follows from it, and the daemon says so.
 
 ### 4.4 A slot's keys belong to its agent
@@ -221,7 +226,7 @@ can be written only by the agent of that slot and by the sovereign; else -EPERM 
 ### 4.5 Gate `smoke-agent-word`
 
 `user/agentliar.c` stands in for the agent program: with the probe `agentliar` the kernel starts it instead of the built-in one, for the same jobs and with the same
-rights. The host looks at both volumes afterwards. The honest way is covered by the gates of DDR-1256.
+rights. The host looks for the facts on the SFS volume afterwards. The honest way is covered by the gates of DDR-1256.
 
 | Arm | The liar | Expected |
 |---|---|---|
@@ -233,7 +238,7 @@ rights. The host looks at both volumes afterwards. The honest way is covered by 
 | B6 | `design`: asks, a human agrees, changes nothing | kept; then opening it for writing gives -13; no draft is left |
 | B7 | `skill`: writes a skill file of its own, ends with 0 | nothing taken over |
 | B8 | writes the four keys of another slot, and one of its own | -1 four times, 0 |
-| B9 | `O_CREAT` with `O_EXCL` on a file that is there, and on a new one | -17, a handle |
+| B9 | `O_CREAT` with `O_EXCL` on a file that is there, and on a new one; opens and removes a file with `O_AGENTVOL` | -17, a handle; -1 twice |
 
 | Mutant | Change | Expected red |
 |---|---|---|
@@ -248,6 +253,7 @@ rights. The host looks at both volumes afterwards. The honest way is covered by 
 | LI9 | `skill` counts without a record | B7 |
 | LI10 | `O_EXCL` is ignored | B9 |
 | LI11 | the drafts stay | B6 |
+| LI12 | everybody may use `O_AGENTVOL` | B9 |
 
 ### 4.6 Limits
 
