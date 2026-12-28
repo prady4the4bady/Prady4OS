@@ -184,7 +184,8 @@ the shared code has that case already. Disks, files, `execve` and PRISM are P5.
 
 Three arms could have passed on a wrong kernel, or failed by chance, as first written: S2 called `fork` with 0 as first argument, which is also the
 child's result; S4's signal could come before the registers were loaded, now the loop says when it is ready; S9 measured one sleep, now it takes
-up to five, because a CI machine can stop for a moment (too early is wrong in every one). S7 takes a page with nothing behind it, because `munmap` gives back whole areas only.
+up to five, because a CI machine can stop for a moment (too early is wrong in every one). S11 passed under AB10 at first: the compiler had cut its
+arrays to two bytes each, so 500 calls needed no new page; it measures now how deep it was. S7 takes a page with nothing behind it, because `munmap` gives back whole areas only.
 
 | Arm | Line | What it shows |
 |---|---|---|
@@ -231,7 +232,7 @@ up to five, because a CI machine can stop for a moment (too early is wrong in ev
 Everything in `kernel/arch/port/` is for both ports; P6 uses it unchanged.
 
 - `acpi_find_table("MCFG")` answers with a table that names the machine's configuration window. So the shared scan runs as it is.
-- Before the scan, `bus_assign()` asks each device on bus 0 how large its memory windows are, gives each an address in the machine's PCI window,
+- After the scan, `bus_start()` asks each device on bus 0 how large its memory windows are, gives each an address in the machine's PCI window,
   aligned to its size, and writes the number of its interrupt line. A window that does not fit is left out and the device stays off.
 - Interrupts come over the four shared lines, not as messages: RISC-V's QEMU machine has no message interrupts, so both ports go the same way.
   `pcie_msix_find` says "none" when `ARCH_MSI` is 0; the driver then takes the shared line, a path it has had since DDR-714.
@@ -239,28 +240,42 @@ Everything in `kernel/arch/port/` is for both ports; P6 uses it unchanged.
 
 ### 7.3 Start, `kernel/arch/port/disks.c`
 
-A kernel thread mounts the first SOVEREIGN FS disk as root and a FAT32 disk as `/fat`, checks both (T1 to T3), runs the test program of P4, and starts
-`/INIT.ELF` and `/PRISM.ELF` **from the disk**. Without disks the kernel does what it did in P4. Power-off and restart go to the firmware (PSCI).
-Who may call them does not change: only a sovereign process. The shell is not one, so the test program gets that right for the last step.
+A kernel thread mounts the first SOVEREIGN FS disk as root and a FAT32 disk as `/fat`, and starts `/INIT.ELF` and `/PRISM.ELF` **from the disk**.
+Power-off and restart go to the firmware (PSCI). Who may call them does not change: only a sovereign process.
+
+The kernel's arguments (device tree, `/chosen/bootargs`; QEMU's `-append`) say whether this start is a test. Without one of these words no test runs
+and no process is sovereign:
+
+- `porttest`: the arms S1 to S12 from the program inside the kernel, no disks;
+- `disktest`: the disk thread measures T4 and starts the same program with the argument `disk` as a sovereign process. It reads the files of T2 and
+  T3, and switches off or restarts when the shell, which may do neither, has made a file that asks for it.
+
+**The idle thread (found by T4).** With the first version 200 reads took 678 ms in one start and 3,738 ms in another, with all 200 interrupts there.
+An interrupt that makes a thread ready while the idle thread runs does not switch to it; the idle thread went back to sleep until its time slice was
+over. `sched_idle_first()` does what the idle threads of the other processors do since rq-3: look for a ready thread after every interrupt. The reads
+take 25 to 35 ms now. The first processor of x86-64 ends in the same plain loop; that is measured and repaired in a record of its own, because in this
+one the x86-64 kernel stays byte-identical.
 
 ### 7.4 Programs
 
 - `init.c` and `prism.c` are the same sources. Their system call instruction moves to `user/include/nsi.h`; for x86-64 it stays the same.
 - `tools/build_musl.sh` takes the architecture. System call numbers are PRADYOS's own on every architecture. For the ports `vfprintf.c` and its three
   helpers are compiled with `double` in place of `long double`; `%Lf` would print a wrong number, and nothing uses it.
+- `mkfs.sfs` took files up to 16 KiB, too small for a program. Above that size it now writes extents of 16 blocks, up to 256 KiB; a smaller file gives
+  the same image as before, byte for byte.
 - If `third_party/musl` is empty, `make` runs `git submodule update --init` for it. The commit is the one recorded in the repository.
 
 ### 7.5 Gate
 
 `smoke-aarch64` keeps R1 to R6 and S1 to S12 and gets a second half, `tools/ci/portcheck.py`: it writes the two images, starts one QEMU, types on the
-serial line and looks at the images afterwards with a reader that shares no code with the kernel's drivers.
+serial line and looks at the image afterwards with `sfs_readback`, which shares only the format's header with the kernel.
 
 | Arm | Checks |
 |---|---|
-| T1 | both disks are found, each window lies in the PCI window, and none overlaps another |
+| T1 | asked from QEMU, not from the kernel: two disks, each window lies in the PCI window, and none overlaps another |
 | T2 | a file of 200,000 bytes that the host put on the SOVEREIGN FS has the right SHA-256 in the kernel |
 | T3 | the same for a file with a long name on FAT32 |
-| T4 | reads end by interrupt: the line's handler ran, and 200 reads of one sector take less than two seconds |
+| T4 | reads end by interrupt: the line's handler ran, and 200 reads of one sector take less than 400 ms |
 | T5 | PRISM starts from the disk and answers: `echo`, a pipe, `ls`, `cat` of the host's file |
 | T6 | a file is written by the shell, renamed, another removed |
 | T7 | `run` starts a program from the disk with an argument, and its exit code comes back |
@@ -278,6 +293,7 @@ serial line and looks at the images afterwards with a reader that shares no code
 | AD5 | the FAT32 disk is mounted, but not under its name | T3 |
 | AD6 | restart powers off | T8 |
 | AD7 | power-off only stops the processor | T9 |
+| AD8 | the idle thread only sleeps, as in the first version | T4 |
 
 **Not gated:** clearing the caches for new code after `execve`, and the barriers between memory and a device. QEMU keeps caches coherent and memory in order, so a kernel without them passes too.
 
