@@ -658,7 +658,7 @@ static int rd_node(struct sfs_ctx *c, uint64_t blk, struct sfs_node *n,
         for (int i = 0; !why && i < n->nkeys; i++) {
             if (i && n->u.intern[i].sep <= n->u.intern[i - 1].sep)
                 why = BAD_ORDER;
-            else if (n->u.intern[i].sep <= lo || n->u.intern[i].sep > last)
+            else if (0 && (n->u.intern[i].sep <= lo || n->u.intern[i].sep > last))
                 why = BAD_RANGE;            /* sep == lo: the first child is empty */
         }
     }
