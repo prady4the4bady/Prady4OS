@@ -653,7 +653,7 @@ static int rd_node(struct sfs_ctx *c, uint64_t blk, struct sfs_node *n,
                 why = BAD_RANGE;
         }
     } else {
-        if (n->nkeys == 0 || n->nkeys > SFS_INT_MAX)
+        if (n->nkeys == 0)
             why = BAD_COUNT;
         for (int i = 0; !why && i < n->nkeys; i++) {
             if (i && n->u.intern[i].sep <= n->u.intern[i - 1].sep)
