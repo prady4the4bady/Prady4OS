@@ -218,7 +218,62 @@ Two boots. The test program approves every fact except the one with the word "se
 **Limit:** the daemon trusts the verifier's exit code. The verifier is the same program as every agent, started
 by the kernel from its own image; what a model says cannot change its code. The decision itself is in the audit log.
 
-## 7. Limits
+## 7. P4: the tournament (F#70)
+
+F#70: "scores parallel genome lineages, rejects premature convergence, `CAP_SOVEREIGN` per generation".
+Written before its code.
+
+**7.1 What is bred.** `agent=<slot>:contest:<number>` looks for the cheapest program that gives the number. A
+line is one program and its descendants. The machine has no input, so `PUSH <number>, HALT` would always win; therefore a
+program may only push 0 to 9.
+
+**7.2 The score comes from the kernel.** After each run the agent reads the kernel's record of it (DDR-1034, `SYS_EXP_RESULT`).
+Cost = bytes of the program + steps, both from the record. Another value, or no result: no score.
+
+**7.3 A generation**
+
+1. The first one has four lines, each with a question of its own. A program that does not give the number ends its line.
+   The two cheapest lines go on.
+2. In every later one the model gets the program and the cost of a line and is asked for a cheaper one, once for each line. A
+   child takes the place of its parent only if it costs less.
+3. The agent proposes `ACTION_EVOLVE_GENOME` (12) with both programs and their costs. That type always waits
+   for a human (DDR-842). Only an approved generation counts. Refused or not answered: the contest ends, and the last approved
+   generation is the result.
+4. It also ends when no line got cheaper, and after four generations.
+
+**7.4 Against premature convergence.** Two rules. A program that is, byte for byte, one that any line has or had, is not
+run; the model is told so and asked again. And the two that go on are always from two different lines, never
+a parent and its child: a line that is far ahead cannot push out the other one.
+
+**7.5 What is kept.** The cheapest program of the result is the agent's note, so `lineage.contest` is the archive of all contests, and the
+next one has it in its questions. No approved generation: exit code 1 and no note.
+
+### Gate `smoke-agent-contest`
+
+The number is 4096. The test program approves two generations and refuses the third.
+
+| Arm | Shows | Expected |
+|---|---|---|
+| C1 | a program with a number above 9 | not run, the next question says why |
+| C2 | the program of another line | not run, the next question says why |
+| C3 | the first generation, one program gives 64 | the two cheapest of the other three, with the kernel's costs: 40 and 48 |
+| C4 | the second generation | the model was shown each line's program and cost; 28 and 32 |
+| C5 | the third generation is refused | the result is 28 and not 20 |
+| C6 | runs in the kernel's list | eight, and none for C1 and C2 |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| CT1 | numbers above 9 are allowed | C1 |
+| CT2 | a copy is run | C2 |
+| CT3 | the cost is the length alone, without the steps | C3 |
+| CT4 | the value is not compared | C3 |
+| CT5 | the decision of the human is not looked at | C5 |
+| CT6 | a child always takes its parent's place | C5: the third generation shows 20 and 40, not 20 and 32 |
+
+**Not gated:** that the two lines stay apart (7.4) if one is far ahead. By construction each line has one place, so
+there is no code that could mix them up.
+
+## 8. Limits
 
 - Shared memory has no owners below the reserved prefixes: an agent can write `out/<slot>` of
   another one and so put a text into its lineage. The text stays a note in a question.
