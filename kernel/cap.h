@@ -74,6 +74,7 @@ typedef uint64_t cap_t;
 #define CAP_UI_READ       (1u << 28)  /* list the windows (SYS_UI)          */
 #define CAP_UI_INPUT      (1u << 29)  /* propose ACTION_UI_INPUT            */
 #define CAP_SHELL         (1u << 30)  /* propose ACTION_SHELL               */
+#define CAP_TUNE          (1u << 31)  /* propose ACTION_TUNE                */
 
 /* Resource types a capability can refer to. */
 #define RES_NONE   0u
@@ -99,6 +100,7 @@ typedef uint64_t cap_t;
 #define DOMAIN_RES_BROWSE 0x42525700ull   /* "BRW"  */
 #define DOMAIN_RES_UI     0x55495300ull   /* "UIS"  */
 #define DOMAIN_RES_SHELL  0x5348454Cull   /* "SHEL" */
+#define DOMAIN_RES_TUNE   0x54554E45ull   /* "TUNE" */
 
 struct cap_table;   /* opaque; kernel-private */
 

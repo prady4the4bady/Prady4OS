@@ -1036,6 +1036,13 @@ int main(void) {
                         i = 8;
                         n = 40;
                     }
+                    if (a.type == 24) {                     /* ACTION_TUNE: knob, value */
+                        static const char *const knob[] = { "slice", "writeback", "reclaim" };
+                        unsigned q[2];
+                        memcpy(q, a.data, sizeof q);
+                        printf("%s=%u ", q[0] < 3 ? knob[q[0]] : "?", q[1]);
+                        i = n;
+                    }
                     while (n > i && !a.data[n - 1]) n--;
                     printf("[");
                     for (; i < n; i++) {

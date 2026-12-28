@@ -1,5 +1,6 @@
 /* kernel/sched.c — preemptive round-robin kernel scheduler (Phase 2c/2e). */
 #include "sched.h"
+#include "../aether/tune.h"
 #include "cred.h"            /* DDR-1222 P1a */
 #include "mac.h"             /* DDR-1225 P6a: signals between profiles */
 #include "mm.h"           /* DDR-1181: struct mm */
@@ -34,7 +35,7 @@
 extern uint8_t kernel_stack[];
 
 #define STACK_SIZE   16384u
-#define QUANTUM      2u           /* ticks per slice (PIT @100Hz -> 20 ms) */
+#define SLICE        tune(TUNE_SLICE)   /* ticks per slice (PIT @100Hz), DDR-1254 P5; TU3: 2u */
 
 /* The state a new program starts with (5d, ADR-023 §D8; DDR-1250), written once
  * in sched_init and copied into every new thread's fpu_state. */
@@ -1478,7 +1479,7 @@ static void init_idle(struct tcb *idle, int cpu, uint64_t kstack_base) {
     memset(idle, 0, sizeof(*idle));    /* zero all fields (AP idles are kmalloc'd) */
     idle->name = "idle";
     idle->state = THREAD_RUNNING;
-    idle->quantum = idle->quantum_reset = QUANTUM;
+    idle->quantum = SLICE;
     idle->caps = cap_table_create();
     idle->is_idle = 1;
     idle->pin_cpu = -1;                /* DDR-1186: memset's 0 would read as "pinned to CPU 0" */
@@ -1919,7 +1920,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
                                       * kmalloc does not zero, so an uninitialised
                                       * link here would be a garbage pointer the
                                       * block layer later dereferences. */
-    t->quantum = t->quantum_reset = QUANTUM;
+    t->quantum = SLICE;
     t->entry = entry;
     t->arg = arg;
     t->name = name;
@@ -1995,6 +1996,8 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->uiinput_cap = CAP_NULL;
     t->is_shell = 0;
     t->shell_cap = CAP_NULL;
+    t->is_tune = 0;
+    t->tune_cap = CAP_NULL;
     t->is_memory = 0;              /* DDR-836: no CAP_MEMORY unless granted; kmalloc does
                                     * not zero, so every new field needs this line    */
     t->checkpointed = 0;           /* DDR-837: not frozen                             */
@@ -3691,7 +3694,7 @@ void sched_tick(void) {
     if (current_thread->quantum > 0)
         current_thread->quantum--;
     if (current_thread->quantum == 0) {
-        current_thread->quantum = current_thread->quantum_reset;
+        current_thread->quantum = SLICE;
         /* DDR-887: this CPU may be inside switch_wait_offcpu_sched(), which
          * re-enables interrupts so THIS tick can happen. Take the tick (g_ticks,
          * vDSO clock, lwIP, blk watchdog have all advanced above) but do NOT
@@ -3842,7 +3845,7 @@ void yield(void) {
         sched_exit(-1);                     /* never returns */
 
     current_thread->dbg_yields++;
-    current_thread->quantum = current_thread->quantum_reset;
+    current_thread->quantum = SLICE;
 
     /* DDR-981 — the B#3 / OPEN-2 fix. Every yield() caller is a spin-until-
      * condition loop, and every condition it spins on is set by another thread

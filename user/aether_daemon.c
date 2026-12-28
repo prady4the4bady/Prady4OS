@@ -29,6 +29,7 @@
 #define TASK_FLAG_UI_READ 2u                  /* kernel/aether/aether.h */
 #define TASK_FLAG_UI_INPUT 4u
 #define TASK_FLAG_SHELL 8u
+#define TASK_FLAG_TUNE 16u
 #define SYS_NET_ALLOW6  154
 #define SYS_FIREWALL    156
 #define WNOHANG         1
@@ -45,13 +46,13 @@ static inline long nsi(long n, long a1, long a2, long a3) {
  * moved it off the FAT boot volume). key=value lines:
  * mode=sovereign|manual, task=<str>, slot=<0..7>, ui=read or ui=read,input (DDR-1254:
  * the agent may list the windows, and propose to type), shell=yes (it may propose a
- * shell in a sandbox); unknown keys ignored). Filled
+ * shell in a sandbox), tune=yes (it may propose tunings); unknown keys ignored). Filled
  * with the compiled defaults first, so a missing/garbled file changes nothing —
  * the daemon must never fail to boot over config. Returns 1 iff the file was
  * read and at least one key parsed (the CFG_OK/CFG_DEFAULT distinction). */
 struct aether_cfg {
     int mode; long slot; char task[64];
-    unsigned may;                             /* DDR-1254: TASK_FLAG_UI_*, TASK_FLAG_SHELL */
+    unsigned may;                             /* DDR-1254: TASK_FLAG_* */
     /* DDR-734: net=<a.b.c.d>:<port> or, DDR-1239 P3, net=[<IPv6>]:<port> egress
      * rules (up to 8, matching the kernel list bound); installed via
      * SYS_NET_ALLOW6 before any agent spawns. An IPv4 address is ::ffff:a.b.c.d. */
@@ -130,6 +131,9 @@ static int cfg_load(struct aether_cfg *c) {
             parsed = 1;
         } else if (!strcmp(ln, "shell=yes")) {
             c->may |= TASK_FLAG_SHELL;
+            parsed = 1;
+        } else if (!strcmp(ln, "tune=yes")) {
+            c->may |= TASK_FLAG_TUNE;
             parsed = 1;
         } else if (!strncmp(ln, "fw=", 3)) {
             fw_cfg_add(&c->fw, &ln[3]);

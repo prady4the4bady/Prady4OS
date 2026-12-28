@@ -71,7 +71,6 @@ struct tcb {
     uint32_t   tid;
     uint32_t   state;
     uint32_t   quantum;        /* ticks left in the current slice                 */
-    uint32_t   quantum_reset;  /* slice length in ticks                           */
     struct tcb *next;          /* circular ready ring                             */
     thread_fn  entry;
     void      *arg;
@@ -362,6 +361,8 @@ struct tcb {
     cap_t      uiinput_cap;
     uint32_t   is_shell;         /* DDR-1254 P4: may propose ACTION_SHELL         */
     cap_t      shell_cap;
+    uint32_t   is_tune;          /* DDR-1254 P5: may propose ACTION_TUNE          */
+    cap_t      tune_cap;
 };
 
 /* DDR-1188 Amendment 4 (C1.5 P3). */

@@ -38,6 +38,7 @@ void sys_surface_register(void);  /* kernel/syscall/sys_surface.c (DDR-706) */
 void sys_audio_register(void);    /* kernel/syscall/sys_audio.c (DDR-1241) */
 void sys_vm_register(void);       /* kernel/syscall/sys_vm.c (DDR-1249) */
 void sys_shell_register(void);    /* kernel/syscall/sys_shell.c (DDR-1254) */
+void tune_register(void);         /* kernel/aether/tune.c (DDR-1254) */
 void sys_acc_register(void);      /* kernel/syscall/sys_acc.c (DDR-813) */
 void sys_ags_register(void);      /* kernel/syscall/sys_ags.c (DDR-814) */
 void sys_vault_register(void);    /* kernel/syscall/sys_vault.c (DDR-834) */
@@ -311,6 +312,7 @@ void syscall_init(void) {
     sys_audio_register();                 /* SYS_AUDIO: sound output (DDR-1241) */
     sys_vm_register();                    /* SYS_VM: guests (DDR-1249) */
     sys_shell_register();                 /* SYS_SHELL: an agent's shell in a sandbox (DDR-1254) */
+    tune_register();                      /* SYS_TUNE: an agent's proposed tuning (DDR-1254) */
 
     syscall_init_ap();                    /* the BSP's MSRs — same helper as the APs */
 }

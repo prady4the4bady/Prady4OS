@@ -1,5 +1,6 @@
 /* kernel/fs/vfs/vfs.c — VFS dispatch + mount table + capability gating. */
 #include "vfs.h"
+#include "../../aether/tune.h"
 #include "blk.h"
 #include "sched.h"      /* current_thread for the capability check + write budget */
 #include "irq.h"        /* ADR-032: g_ticks for the token-bucket refill */
@@ -177,7 +178,7 @@ static int mnt_lock_same(struct vfs_mount *m, const struct vfs_fs_ops *fs) {
 
 #define PC_PG        4096u
 #define PC_FH        64u                  /* files with deferred writes      */
-#define PC_AGE_TICKS 500u                 /* V6: write back after 5 s        */
+#define PC_AGE_TICKS tune(TUNE_WRITEBACK)  /* V6: write back after 5 s; TU4: 500u */
 #define PC_RUN_TICKS 100u                 /* the thread wakes every 1 s      */
 
 struct pc_ent {

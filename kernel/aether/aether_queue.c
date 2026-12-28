@@ -6,6 +6,7 @@
  * bound returns an errno; nothing here can panic the kernel.
  */
 #include "aether.h"
+#include "tune.h"
 #include "string.h"
 #include "irq.h"      /* g_ticks */
 #include "errno.h"
@@ -151,6 +152,14 @@ long aether_submit(uint32_t agent_pid, uint32_t action_type,
                    uint64_t parent_action_id) {
     if (!g_queue)
         return -ENOMEM;
+    if (action_type == ACTION_TUNE) {                /* DDR-1254 6.2 */
+        struct tune_req q;
+        if (len != sizeof q)
+            return -EINVAL;
+        memcpy(&q, payload, sizeof q);
+        if (!tune_ok(&q))                            /* TU1: 0 && */
+            return -EINVAL;
+    }
     uint64_t fl = spin_lock_irqsave(&g_queue_lock);
     long r = submit_locked(agent_pid, action_type, payload, len, parent_action_id);
     spin_unlock_irqrestore(&g_queue_lock, fl);

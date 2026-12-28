@@ -22,6 +22,7 @@
  * always taken last: its holder never takes an mm lock.
  */
 #include "swap.h"
+#include "../aether/tune.h"
 #include "vmm.h"
 #include "vmm_cow.h"       /* DDR-1228 D1 */
 #include "mm.h"
@@ -54,8 +55,8 @@
 #define SWAP_DISK_SLOTS  32768u                  /* A2.1: 128 MiB of 4 KiB slots */
 #define SWAP_SECT        8u                      /* A2.4: sectors per slot */
 #define SWAP_RECLAIM_BATCH 32u                   /* A2.2 */
-#define SWAP_WMARK_LOW   2048u                   /* A2.10: reclaim first below this */
-#define SWAP_WMARK_HIGH  3072u                   /* ... until free frames reach this */
+#define SWAP_WMARK_LOW   tune(TUNE_RECLAIM)      /* A2.10: reclaim first below this (DDR-1254 P5) */
+#define SWAP_WMARK_HIGH  (3 * tune(TUNE_RECLAIM) / 2)     /* ... until free frames reach this */
 #define SWAP_WMARK_PASSES 64u
 #define SWAP_WMARK_MIN   512u                    /* A2.11: user allocations stop here */
 
@@ -598,8 +599,9 @@ static int below_floor(void) {
 
 void *swap_frame_alloc(struct mm *own) {
     uint64_t fr = pmm_free_page_count();
-    if (fr < SWAP_WMARK_LOW) {                   /* DDR-1190 A3.6: clean cache first */
-        (void)vfs_pcache_shrink(SWAP_WMARK_HIGH - fr);
+    uint32_t low = SWAP_WMARK_LOW;               /* one value for both lines */
+    if (fr < low) {                              /* DDR-1190 A3.6: clean cache first */
+        (void)vfs_pcache_shrink(low + low / 2 - fr);
         tc_shrink();                             /* DDR-1189 A6.3: the LRU text entry */
     }
     swap_wmark(own);

@@ -445,6 +445,7 @@ void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c 
 void uiread_grant(struct tcb *t);                     /* DDR-1254 */
 void uiinput_grant(struct tcb *t);
 void shell_grant(struct tcb *t);
+void tune_grant(struct tcb *t);
 void shell_set_volume(int mnt);              /* DDR-1254 P4: sys_shell.c */
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
@@ -1317,6 +1318,8 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
         uiinput_grant(ut);
     if (b && (b->flags & TASK_FLAG_SHELL))
         shell_grant(ut);
+    if (b && (b->flags & TASK_FLAG_TUNE))
+        tune_grant(ut);
     sched_unblock(ut);                 /* elf_load returns the thread BLOCKED */
     return (long)ut->pid;
 }
@@ -3914,6 +3917,23 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         if (part[i] == 'b')
                             uiinput_grant(yt);
                         sched_unblock(yt);
+                    }
+                }
+                if (probe_enabled("agenttune")) {
+                    /* DDR-1254 P5: the operator, an agent without the right, and the
+                     * agent under test. */
+                    static const char part[] = "onb";
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'T', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        struct tcb *tt = probe_spawn_args("agenttune", "AGENTTUNE", &ea);
+                        if (!tt)
+                            break;
+                        tt->is_sovereign = part[i] == 'o';
+                        tt->is_agent = part[i] != 'o';
+                        if (part[i] == 'b')
+                            tune_grant(tt);
+                        sched_unblock(tt);
                     }
                 }
                 if (probe_enabled("agentshell")) {

@@ -10761,3 +10761,15 @@ QEMU (TCG) only, not verified on real hardware.
 - New in a resource group: a total of written bytes (`-ENOSPC`).
 - Gate `smoke-agent-shell` (B1 to B8), `n=97` test programs. Not green yet.
 - `kernel.bin` 1,744,552 B; no warnings. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-27 — DDR-1254 P5 (C7.1): an agent proposes a tuning
+
+- Three numbers that were constants can change while the kernel runs, within fixed bounds: the
+  time slice (1 to 10 ticks), the age at which a changed file page is written (1 to 30 s), and the
+  free memory below which pages go to swap (4 to 32 MiB).
+- With `tune=yes` in `/etc/aether/config` an agent may propose one (`ACTION_TUNE`). The kernel
+  refuses anything outside the bounds at once; a human approves the rest; the kernel applies it
+  (`SYS_TUNE`, 164) and records the old and the new value. The operator can reset all three.
+- `tcb.quantum_reset` is gone: every thread had the same value in it.
+- Gate `smoke-agent-tune` (Q1 to Q7), green locally; `n=98` test programs. Mutants TU1 to TU8: not run yet.
+- `kernel.bin` 1,748,664 B; no warnings. QEMU (TCG) only, not verified on real hardware.

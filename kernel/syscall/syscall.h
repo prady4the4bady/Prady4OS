@@ -238,6 +238,7 @@
 #define SYS_INPUT_HELP     160 /* DDR-1245: (op, ptr or key, size or down), ops in keyhelp.h -> 0 | -errno */
 #define SYS_UI             162 /* DDR-1254: (op, ptr or id, len) 1: list the windows, at most len bytes of struct ui_window -> how many there are; needs CAP_UI_READ. 2: type the text of the caller's approved action -> characters | -EAGAIN not decided | -EACCES|-ESRCH|-ENOENT|-EBUSY|-ENOSPC. 3: the first action from a number on (struct ui_action), sovereign -> 0 | -ESRCH. All: -EPERM|-EINVAL|-EFAULT */
 #define SYS_SHELL          163 /* DDR-1254: (action, in, out) starts the shell in the sandbox that the caller's approved ACTION_SHELL names, with its own two pipe ends -> process number | -EAGAIN not decided | -EACCES|-ESRCH|-EINVAL|-EBADF|-EBUSY|-ENODEV|-ENOMEM|-EPERM */
+#define SYS_TUNE           164 /* DDR-1254 P5: (0 get, knob) -> its value | (1 apply, action) by the agent whose approved ACTION_TUNE it is -> 0 | -EAGAIN|-EACCES|-ESRCH | (2 reset) sovereign -> 0; -EINVAL|-EPERM */
 #define SYS_VM             161 /* DDR-1249: (op, handle, ptr, len), ops in virt/vm.h -> op's result | -ENODEV without AMD-V | -EPERM */
 #define SYS_POWER          159 /* DDR-1243: (op, ptr or seconds, len), ops in powerctl.h -> 0 | -errno */
 #define SYS_DISPLAY        158 /* DDR-1242: (op, ptr, len), ops in dispctl.h -> 0 | -errno */
