@@ -389,7 +389,7 @@ static long sys_kill_agent(long a1, long a2, long a3, long a4, long a5, long a6)
      * DDR-1159: find + set sig_pending under g_sched_lock in one shot (was
      * tcb_by_pid then a WRITE after an unlocked walk — the sharpest of the F2
      * SMP UAFs, a |= into possibly-freed memory). -ESRCH if no live user pid. */
-    return sched_signal_user_pid((uint32_t)a1, SIGKILL);
+    return sched_kill_agent((uint32_t)a1);        /* DDR-1258: with its family */
 }
 
 /* DDR-1098: a3 is an OPTIONAL in/out cursor, so the newest 64 stops being the

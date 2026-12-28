@@ -34,13 +34,15 @@ same flag. So a child of an agent has
 - the calls that agents are refused because the cap does not see that memory: shared memory, `mlock`, threads,
 - and it lives on when the operator stops the agent: `SYS_KILL_AGENT` ends one process.
 
+There is a second way out: an agent may start agents (ADR-026 D6, `SYS_SPAWN_AGENT`), and each gets limits of its own and no budget.
+
 DDR-838 bounds the depth (3) and not the number: an agent may have any number of children.
 
 This is from the source. The gate's mutants show each one in a boot.
 
 ### 2.2 The rule
 
-**An agent and everything that descends from it by `fork` are one family with one account.** The first `fork` makes a
+**An agent, everything that descends from it by `fork`, and every agent it starts are one family with one account.** The first makes a
 `struct agent_family`; before that the account stands in the thread, as today, so an agent that never forks costs
 nothing more.
 
@@ -51,7 +53,7 @@ nothing more.
 | bytes | one sum |
 | memory | one sum against the agent's cap; `fork` charges the child's copy and fails with -ENOMEM if it does not fit |
 | processes | at most 16 alive, then `fork` gives -EAGAIN |
-| actions | as before: a child cannot propose any |
+| actions | one sum; a forked child cannot propose any, an agent started by the agent can |
 
 Running out of an account ends **the whole family**, not only the process that made the last call: otherwise the
 others go on without a limit, or a child is sacrificed for each overrun. The audit log gets one record, with the process
@@ -75,7 +77,7 @@ apply, this one and the users' (DDR-1222 A4). A process in the sandbox keeps its
 ### 2.4 Code
 
 - `struct agent_acct` (window, count, budget) in the thread, replacing the single fields; `struct agent_family { lock, refs,
-  acct, mem, mem_cap }` from `kmalloc`; in the thread `fam` (0 = none) and `fam_id`, the agent's number, which `fork` copies.
+  acct, mem, cap }` from `kmalloc`; in the thread `fam` (0 = none) and `fam_id`, the agent's number, which `fork` copies.
 - Walks over other threads compare `fam_id` under the scheduler lock and never follow `fam`: a family is freed by its last
   member, on any processor.
 - Lock order: mm lock, then the family's lock, which is a leaf. The record and the kill come after it is released.
@@ -98,17 +100,19 @@ audit log.
 | F6 | the operator stops the agent; and an agent that has ended while a child lives | nobody left, both times |
 | F7 | a signal to number 1, to the observer, to its own child | -EPERM, -EPERM, 0; a normal process of the same user: 0 |
 | F8 | in a child: shared memory, `mlock`, a thread | all refused |
+| F9 | an agent with a budget of time starts an agent that computes, and ends | that one is killed for time |
 
 | Mutant | Change | Expected red |
 |---|---|---|
 | FM1 | the rate asks for `is_agent` | F1 |
-| FM2 | a child gets an account of its own | F3, and F2 |
+| FM2 | a child joins no account | F1 to F4 |
 | FM3 | only the caller is killed | F1 |
 | FM4 | `fork` does not charge the copy | F4 |
 | FM5 | no limit on processes | F5 |
 | FM6 | `SYS_KILL_AGENT` ends one process | F6 |
 | FM7 | signals: only the users' rule | F7 |
 | FM8 | the refusals ask for `is_agent` | F8 |
+| FM9 | a started agent does not join | F9 |
 
 ## 3. P2: files (own design, not built yet)
 

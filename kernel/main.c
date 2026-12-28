@@ -1269,11 +1269,16 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
         eap = &ea;
     }
 
+    /* DDR-1258: an agent that an agent starts joins its family, or starting one
+     * would be the way out of every limit. */
+    int fam = aether_family_add(current_thread, 0);                 /* FM9: 0 */
+    if (fam < 0)
+        return fam;
     /* DDR-1171: the rollback log is allocated BEFORE the load, so a task that
      * asked for rollback can never run without one (a failed page allocation
      * refuses the spawn rather than starting an unlogged task). */
     void *rb = 0;
-    if (b && (b->flags & TASK_FLAG_ROLLBACK)) {
+    if (b && (b->flags & TASK_FLAG_ROLLBACK)) {      /* sovereign only: no family */
         rb = aether_rb_page();
         if (!rb)
             return -1;
@@ -1284,6 +1289,7 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
     if (nc && !mac_prof(nc))           /* DDR-1225 §15.3: the policy's; K32: 0 && */
         mac_set(nc, mac_agent());
     if (!nc || elf_load_args((void *)(uintptr_t)agent_base_elf, len, "AGENT", eap, &ut) != ELF_OK || !ut) {
+        aether_family_undo(current_thread, 0);
         if (nc)
             cred_put(nc);
         if (rb)
@@ -1293,6 +1299,7 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
     sched_swap_cred(ut, nc);                                         /* A14: keep own */
     if (sched_ns_join(ut) != 0) {      /* DDR-1225: its namespace has ended */
         struct mm *um = ut->mm;
+        aether_family_undo(current_thread, 0);
         sched_destroy(ut);             /* never ran */
         mm_put(um);
         if (rb)
@@ -1307,6 +1314,8 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
     }
     ut->rb_log = rb;                   /* still BLOCKED: no syscall has run yet */
     ut->is_agent = 1;                  /* authority BEFORE the first run */
+    if (current_thread->fam)
+        sched_family_join(ut);
     ut->is_net = 1;                    /* DDR-731: agents are the sanctioned socket users
                                         * (live mode talks to Ollama over SYS_SOCK_*) */
     ut->parent_pid = g_aether_daemon_pid;
@@ -4436,6 +4445,37 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     }
                 }
                 printd_start(cap, it);
+                /* DDR-1258 P1, gate smoke-agent-family: for each part an agent that
+                 * attacks and an observer (user/agentfam.c). init runs by now. */
+                static const char fam_part[] = "123456e789";
+                for (int i = 0; probe_enabled("agentfam") && fam_part[i]; i++) {
+                    char blob[24] = { 'F', 0, fam_part[i], 0, 'a', 0 };
+                    struct exec_args ea = { blob, 6, 3, 0 };
+                    struct tcb *at = probe_spawn_args("agentfam", "AGENTFAM", &ea);
+                    if (!at)
+                        break;
+                    unsigned n = 6, div = 1;
+                    blob[4] = 'o';
+                    while (at->pid / div >= 10) div *= 10;
+                    for (; div; div /= 10) blob[n++] = (char)('0' + at->pid / div % 10);
+                    blob[n++] = 0;
+                    ea.blob_len = n; ea.argc = 4;
+                    struct tcb *ot = probe_spawn_args("agentfam", "AGENTFAM", &ea);
+                    at->is_agent = 1;                     /* authority BEFORE the first run */
+                    struct task_budget b = { 0, 0, 0, 0 };
+                    if (fam_part[i] == '2' || fam_part[i] == '9') b.max_ticks = 100;
+                    if (fam_part[i] == '3') b.max_bytes = 5000;
+                    aether_budget_arm(at, &b);
+                    uint32_t opid = ot ? ot->pid : 0;     /* DDR-967 */
+                    if (ot) {
+                        ot->is_sovereign = 1;             /* SYS_KILL_AGENT, the audit log */
+                        sched_unblock(ot);
+                    }
+                    sched_unblock(at);
+                    uint64_t ddl = g_ticks + 4000;        /* at most 40 s each */
+                    while (opid && sched_find_pid(opid) && g_ticks < ddl)
+                        yield();
+                }
                 /* DDR-806 settling measurement (stamp B). Its ABSENCE in a
                  * failing run is the confirmation: it means fs_test_thread never
                  * got here, so the proofs below could not have run — which is

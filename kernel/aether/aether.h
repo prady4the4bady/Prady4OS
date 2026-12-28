@@ -470,6 +470,12 @@ void aether_budget_arm(struct tcb *t, const struct task_budget *b);
 int  aether_budget_charge(struct tcb *t, unsigned kind, uint64_t amount);
 /* Time check, for syscall entry and the timer's ring-3 return path. */
 int  aether_budget_time(struct tcb *t);
+/* DDR-1258: add counts a process in that `parent` is about to make, with `bytes`
+ * of memory (and makes the family the first time): 0, -EAGAIN (too many) or
+ * -ENOMEM. undo takes that back; leave is for a process that ends. */
+int  aether_family_add(struct tcb *parent, uint64_t bytes);
+void aether_family_undo(struct tcb *parent, uint64_t bytes);
+void aether_family_leave(struct tcb *t);
 
 /* --- DDR-1171 rollback on rejection (aether_mem.c) ------------------------- *
  * The log is one PMM page hung off the TCB (rb_log, NULL unless the task was

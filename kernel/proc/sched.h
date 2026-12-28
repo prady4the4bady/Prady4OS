@@ -65,6 +65,19 @@ struct usnap {
     uint64_t rsp, rip, rflags, rbx, rbp, r12, r13, r14, r15;
 };
 
+/* DDR-1170, DDR-1258: what an agent has used of its limits. The budget is set by
+ * SYS_SPAWN_TASK before the first run; 0 = no limit on that axis. */
+struct agent_acct {
+    uint64_t win_start;         /* g_ticks when the rate window opened             */
+    uint32_t win_n;             /* system calls in it                              */
+    uint32_t tripped;           /* 1 once a limit has run out                      */
+    uint64_t max_ticks;         /* wall ticks the task may run for                 */
+    uint64_t max_bytes;         /* bytes it may write (fds + proxy sockets)        */
+    uint64_t start;             /* g_ticks when the budget was armed               */
+    uint64_t bytes;
+    uint32_t max_actions, actions;
+};
+
 struct tcb {
     uint64_t   rsp;            /* saved stack pointer (offset 0; asm relies on it) */
     uint64_t   kstack_base;    /* base of the thread's kernel stack               */
@@ -157,17 +170,11 @@ struct tcb {
                                  * NON-NEGOTIABLE 10: kmalloc does not zero, so
                                  * sched_create initialises this explicitly. */
     uint32_t   is_sovereign;    /* 1 = CAP_SOVEREIGN (operator/daemon): mode+approve */
-    uint32_t   sc_count;        /* syscalls issued in the current rate window       */
-    uint64_t   sc_window_start; /* g_ticks at the window's open                     */
-    /* DDR-1170: per-task budgets, set by SYS_SPAWN_TASK BEFORE the first run.
-     * A limit of 0 means "no limit on that axis". Not inherited across fork. */
-    uint64_t   bud_max_ticks;   /* wall ticks the task may run for                 */
-    uint64_t   bud_max_bytes;   /* bytes it may write (fds + proxy sockets)        */
-    uint32_t   bud_max_actions; /* actions it may submit                           */
-    uint32_t   bud_tripped;     /* 1 once a budget kill has been audited           */
-    uint64_t   bud_start;       /* g_ticks when the budget was armed               */
-    uint64_t   bud_bytes;       /* bytes charged so far                            */
-    uint32_t   bud_actions;     /* actions charged so far                          */
+    /* DDR-1258: an agent that never forked is charged here. From its first fork
+     * on, it and all its descendants are charged in `fam`. */
+    struct agent_acct acct;
+    struct agent_family *fam;   /* 0 = none; only this thread follows it           */
+    uint32_t   fam_id;          /* the agent's number, for walks over the ring     */
     void      *rb_log;          /* DDR-1171: rollback log page, NULL = not a rollback task */
     uint32_t   rb_n;            /* DDR-1171: entries used in rb_log                */
     uint32_t   rb_pending;      /* DDR-1171: rejected; replay in sched_exit        */
@@ -413,6 +420,12 @@ int  sched_setsched_self(uint32_t policy, uint32_t prio, uint64_t runtime_ns,
 int  sched_grant(struct tcb *t, uint32_t rights);
 /* DDR-1254 P1: an agent, or a process that an agent started. AR2: is_agent only. */
 static inline int sched_of_agent(const struct tcb *t) { return t->is_agent || t->agent_depth; }
+/* DDR-1258: do an agent's limits hold for t? The agent and what it forked; not its
+ * sandbox (DDR-1254 P4), which has a resource group. Rights ask for is_agent. */
+static inline int sched_agent_limits(const struct tcb *t) { return t->is_agent || t->fam; }  /* FM8 */
+void        sched_family_join(struct tcb *t);            /* t has not run yet       */
+void        sched_kill_family(uint32_t id);              /* all of it but the caller */
+int         sched_kill_agent(uint32_t pid);              /* SYS_KILL_AGENT          */
 /* S3: sched_grant on the live process `pid`, found and granted under
  * g_sched_lock (the DDR-1157 pattern). 0, -EPERM, -ESRCH or -EINVAL. */
 int  sched_grant_pid(uint32_t pid, uint32_t rights);

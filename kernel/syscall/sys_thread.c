@@ -44,8 +44,8 @@ static long sys_thread_create(long a_entry, long a_stack, long a_arg,
     /* DDR-1181 §3.2: refused where a thread would escape an accounting
      * boundary that is still per-tcb: a rollback task's log (as fork is,
      * DDR-1171), an agent's and a budgeted task's limits (DDR-1170). */
-    if (!t->mm || t->rb_log || t->is_agent ||
-        t->bud_max_ticks || t->bud_max_bytes || t->bud_max_actions)
+    if (!t->mm || t->rb_log || sched_agent_limits(t) ||
+        t->acct.max_ticks || t->acct.max_bytes || t->acct.max_actions)
         return -EPERM;
 
     /* The same bound SYS_SET_TLS applies: a kernel or non-canonical FS base

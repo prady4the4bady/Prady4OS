@@ -10898,3 +10898,17 @@ QEMU (TCG) only, not verified on real hardware.
 - Local inference is covered by the gates of DDR-1256 with a scripted model. Cloud inference waits for the answer on TLS
   and keys (8077807294).
 - `kernel.bin` 1,838,776 B, unchanged. No warnings. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1258 P1 (C7.4): one account for an agent and its children
+
+- **Defect:** the limits of an agent (60 calls a second, time, bytes, memory, the
+  refusals of memory its cap does not see) asked for `is_agent`, which a forked
+  child does not have. `SYS_KILL_AGENT` ended one process of several. An agent
+  could also start agents without any budget, and signal every process of its
+  user, the supervisor and number 1 included.
+- **Now:** the agent, what it forks and the agents it starts share one account
+  (`struct agent_family`), at most 16 live processes, and end together when a
+  limit runs out or the operator stops the agent. Signals only within the family
+  and the agent's sandbox.
+- Gate `smoke-agent-family` (F1 to F9). Mutants FM1 to FM9: not run yet.
+- QEMU (TCG) only, not verified on real hardware.

@@ -173,7 +173,7 @@ long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
      * peer behaved. The exemption is ENUMERATED, not a category: every other
      * syscall, SYS_MEMORY_READ included, still counts, so an agent spamming
      * real work is killed exactly as before. Widening this list needs an ADR. */
-    if (current_thread && current_thread->is_agent && num != SYS_YIELD &&
+    if (current_thread && sched_agent_limits(current_thread) && num != SYS_YIELD &&
         aether_rate_check(current_thread) < 0)
         sched_exit(137);                         /* never returns */
     /* DDR-1170: the time budget, checked here AND on the timer's ring-3 return

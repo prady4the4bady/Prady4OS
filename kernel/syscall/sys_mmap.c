@@ -501,7 +501,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
         struct fd_entry *se = fd_get(t, (int)a_fd);
         if (!se || (se->kind != FD_SHM && se->kind != FD_VFS) || (flags & MAP_ANONYMOUS))
             return -EINVAL;
-        if (t->is_agent)
+        if (sched_agent_limits(t))
             return -EPERM;                      /* A2.2, as shmat */
         /* DDR-1225 §13.3: the page tables only. The object's pages are paid
          * for once, by whoever made it. */
@@ -834,7 +834,7 @@ static int shmid_obj(struct tcb *t, long id) {
 static long sys_shmget_impl(long a_key, long a_size, long a_flags, long a4, long a5, long a6) {
     (void)a_flags; (void)a4; (void)a5; (void)a6;
     struct tcb *t = current_thread;
-    if (t->is_agent)
+    if (sched_agent_limits(t))
         return -EPERM;               /* A2.2: a segment is memory the agent cap does not see */
     if (a_key != IPC_PRIVATE)
         return -EACCES;              /* D1(c): no global namespace */
@@ -862,7 +862,7 @@ static long sys_shmget_impl(long a_key, long a_size, long a_flags, long a4, long
 static long sys_shmat_locked(long a_id, long a_addr, long a_flags, long a4, long a5, long a6) {
     (void)a4; (void)a5; (void)a6;
     struct tcb *t = current_thread;
-    if (t->is_agent)
+    if (sched_agent_limits(t))
         return -EPERM;
     if (a_addr != 0)
         return -EINVAL;              /* P2: kernel-chosen address only */
@@ -916,7 +916,7 @@ static long sys_shmdt_locked(long a_addr, long a2, long a3, long a4, long a5, lo
 static long sys_shmctl_impl(long a_id, long a_cmd, long a_buf, long a4, long a5, long a6) {
     (void)a_buf; (void)a4; (void)a5; (void)a6;
     struct tcb *t = current_thread;
-    if (t->is_agent)
+    if (sched_agent_limits(t))
         return -EPERM;
     if (a_cmd != IPC_RMID)
         return -EINVAL;              /* IPC_STAT / IPC_SET: not in P2 */
@@ -938,7 +938,7 @@ static long sys_shmctl_impl(long a_id, long a_cmd, long a_buf, long a4, long a5,
 static long sys_shm_open_impl(long a_name, long a_oflag, long a_mode, long a4, long a5, long a6) {
     (void)a_mode; (void)a4; (void)a5; (void)a6;
     struct tcb *t = current_thread;
-    if (t->is_agent)
+    if (sched_agent_limits(t))
         return -EPERM;               /* A2.2: memory the agent cap does not see */
     if (a_name != SHM_ANON)
         return -EACCES;              /* D1(c); the pointer is never read */
@@ -1038,7 +1038,7 @@ static long sys_mlock_locked(struct tcb *t, long a_addr, long a_len) {
     long r = mlock_range(t, a_addr, a_len, &lo, &hi, &huge);
     if (r)
         return r;
-    if (t->is_agent)
+    if (sched_agent_limits(t))
         return -EPERM;                           /* V5 */
     if (huge)
         return 0;                                /* A6.7: never reclaimed, not counted (M24i) */

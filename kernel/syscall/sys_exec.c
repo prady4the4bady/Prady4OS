@@ -211,6 +211,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     t->user_stack = new_rsp;
     shm_release_vmas(t->mm);   /* DDR-1178 A2.2: the old image's attachments end */
     for (int i = 0; i < VM_AREA_MAX; i++) { t->mm->vma[i].base = 0; t->mm->vma[i].npages = 0; }
+    aether_mem_uncharge(t, t->mm->mem_used);   /* DDR-1258: they are gone */
     /* DDR-1189 A1 P1-2: the new image's drawn layout (it used to be the fixed
      * VMM_MMAP_BASE here). Mutant D2b puts that back; arm B catches it. */
     t->mm->stack_top = lay.stack_top;

@@ -471,7 +471,7 @@ int sched_setsched_self(uint32_t policy, uint32_t prio, uint64_t runtime, uint64
 int sched_grant(struct tcb *t, uint32_t rights) {
     if (!t || !t->caps)
         return -EINVAL;
-    if (t->is_agent)
+    if (sched_agent_limits(t))
         return -EPERM;              /* K1: an agent at RT could starve the supervisor */
     /* A repeated grant reuses the handle it made before, so a caller holding
      * CAP_SCHED_GRANT cannot fill the target's table (CodeRabbit on #138). */
@@ -2005,12 +2005,9 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->is_rewrite = 0;             /* DDR-842: no CAP_REWRITE unless granted           */
     t->run_ticks = 0;              /* DDR-735: CPU accounting starts at zero              */
     t->dispatches = 0;
-    t->bud_max_ticks = 0; t->bud_max_bytes = 0;    /* DDR-1170; NON-NEGOTIABLE 10 */
-    t->bud_max_actions = 0; t->bud_tripped = 0;
-    t->bud_start = 0; t->bud_bytes = 0; t->bud_actions = 0;
+    memset(&t->acct, 0, sizeof t->acct);           /* DDR-1170; NON-NEGOTIABLE 10 */
+    t->fam = 0; t->fam_id = 0;                     /* DDR-1258 */
     t->rb_log = 0; t->rb_n = 0; t->rb_pending = 0;  /* DDR-1171; NON-NEGOTIABLE 10 */
-    t->sc_count = 0;               /* L6: syscall rate-limit window (agents only)         */
-    t->sc_window_start = 0;
     memcpy(t->fpu_state, fpu_init_template, sizeof t->fpu_state);  /* 5d: clean FPU */
 
     /* Seed the stack with a context_switch frame whose RET enters the
@@ -2169,6 +2166,18 @@ uint32_t sched_ns_out(uint32_t pid) {
     return n;
 }
 
+/* DDR-1258: t, which the caller has just made and which has not run, joins the
+ * caller's family. Under the lock of the walk that ends a family: that walk finds
+ * t, or we find its SIGKILL at the caller. */
+void sched_family_join(struct tcb *t) {
+    t->fam = current_thread->fam;
+    uint64_t fl = irq_save();
+    t->fam_id = current_thread->fam_id;
+    if (signal_kill_pending(current_thread))
+        __atomic_fetch_or(&t->sig_pending, 1ull << SIGKILL, __ATOMIC_SEQ_CST);
+    irq_restore(fl);
+}
+
 struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
                                     const struct usnap *snap) {
     /* DDR-1212: the child's registers come from `snap`, the parent's own copy,
@@ -2203,7 +2212,7 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
          * DDR-1181: the table now lives in the child's own mm, created last
          * (below) so a failed clone never has an mm the fork path must free --
          * sys_fork destroys child_cr3 itself when this returns NULL. The charge
-         * (mem_used/mem_limit) starts at zero, as it did in the tcb. */
+         * (mem_used/mem_limit) starts at zero, except in an agent's family. */
         /* DDR-838: lineage, not authority. is_agent is deliberately NOT inherited
          * (see the zeroing in sched_create), so the containment cap has to ride
          * on something fork does propagate. A child of an agent, or of anything
@@ -2250,6 +2259,10 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
             mm_wset_set(cm, __atomic_load_n(&parent->mm->wset_high, __ATOMIC_ACQUIRE));
             shm_fork_vmas(cm);   /* DDR-1178 A2.2: the copies are attachments */
             t->mm = cm;
+            if (parent->fam) {   /* DDR-1258: sys_fork has counted the child in */
+                cm->mem_used = parent->mm->mem_used;
+                sched_family_join(t);
+            }
             /* DDR-1188 A4 S3: fork drops RES_SCHED. cap_fork copied every
              * slot, so revoke every RES_SCHED slot in the child's table, not
              * only the one this parent thread names: a thread that missed the
@@ -4218,6 +4231,7 @@ static void sched_exit_common(int status, int group) {
         vm_reap_pid(current_thread->tgid);                                  /* GV13 */
         if (current_thread->is_agent)
             aether_owner_gone(current_thread->tgid);          /* DDR-1253 */
+        aether_family_leave(current_thread);                  /* DDR-1258 */
         agent_metrics_reap(current_thread->pid,
                            current_thread->run_ticks, current_thread->dispatches);
     }
@@ -4462,26 +4476,68 @@ int sched_user_pid_snap(uint32_t pid, struct sched_user_snap *out) {
     return rc;
 }
 
-int sched_signal_user_pid(uint32_t pid, int sig) {
+/* DDR-1258: SIGKILL for every live process of family `id` but `skip`. The
+ * scheduler lock is held; nobody's `fam` is followed. */
+static void kill_family_locked(uint32_t id, const struct tcb *skip) {
+    struct tcb *t = current_thread;
+    do {
+        if (t != skip && t->is_user && t->fam_id == id &&
+            t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+            sig_raise(t, SIGKILL, 0, SI_KERNEL, 0);
+        t = t->next;
+    } while (t != current_thread);
+}
+
+void sched_kill_family(uint32_t id) {
+    uint64_t fl = irq_save();
+    kill_family_locked(id, current_thread);
+    irq_restore(fl);
+}
+
+/* DDR-1258 §2.3: whom may a process of an agent signal? Itself, its family and
+ * the agent's sandbox. The scheduler lock is held. */
+static int family_target(const struct tcb *t) {
+    const struct tcb *me = current_thread;
+    uint32_t id = me->fam_id ? me->fam_id : me->tgid;
+    return t->tgid == me->tgid || t->fam_id == id || (t->cred && t->cred->box == id);
+}
+
+/* `family`: SIGKILL for all of t's family; t may then be named by the number of an
+ * agent that has ended. */
+static int signal_num(uint32_t pid, int sig, int family) {
     struct cred me;
     cred_snap(current_thread->cred, &me);
     uint64_t fl = irq_save();
     struct tcb *t = find_num_locked(pid, 1);            /* DDR-1225: the caller's number */
-    int rc = -ESRCH, mac = 0;
-    if (t && !cred_may_signal(&me, t->cred)) {      /* A15: && 0; DDR-1222 A4 */
+    if (!t && family && pid && !me.ns)
+        for (struct tcb *u = current_thread->next; u != current_thread && !t; u = u->next)
+            if (u->is_user && u->fam_id == pid && u->state != THREAD_ZOMBIE && u->state != THREAD_DONE)
+                t = u;
+    int rc = -ESRCH, mac = 0, cap = 0;
+    if (t && sched_agent_limits(current_thread) && !family_target(t)) {     /* FM7: 0 && */
+        rc = -EPERM;
+        cap = 1;
+    } else if (t && !cred_may_signal(&me, t->cred)) {      /* A15: && 0; DDR-1222 A4 */
         rc = -EPERM;
     } else if (t && !mac_sig_ok(mac_prof(&me), mac_prof(t->cred))) {
         rc = -EPERM;                                /* DDR-1225 §14.3 class 3 */
         mac = 1;
     } else if (t) {
         sig_raise(t, sig, (int32_t)ns_num(t, current_thread), SI_USER, 0);  /* DDR-1174: atomic; X10 */
+        if (family && t->fam_id)                                /* FM6: 0 && */
+            kill_family_locked(t->fam_id, 0);
         rc = 0;
     }
     irq_restore(fl);
     if (mac)
         mac_denied(mac_prof(&me), MAC_SIGNAL);
+    if (cap)
+        aether_audit(current_thread->pid, 0, family ? SYS_KILL_AGENT : SYS_KILL, AR_CAP_DENIED);
     return rc;
 }
+
+int sched_signal_user_pid(uint32_t pid, int sig) { return signal_num(pid, sig, 0); }
+int sched_kill_agent(uint32_t pid)               { return signal_num(pid, SIGKILL, 1); }
 
 /* DDR-1171: a rejection reaches its rollback task. Find + mark + SIGKILL under
  * the same lock as sched_signal_user_pid (DDR-1159), and only for a task that

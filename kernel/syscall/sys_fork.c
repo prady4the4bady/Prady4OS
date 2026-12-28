@@ -24,6 +24,7 @@
 #include "swap.h"         /* DDR-1190 A1.6 */
 #include "syscall.h"      /* syscall_register, syscall_user_rip/rsp */
 #include "errno.h"
+#include "../aether/aether.h"  /* DDR-1258 */
 
 static long sys_fork(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
@@ -56,11 +57,18 @@ static long sys_fork(long a1, long a2, long a3, long a4, long a5, long a6) {
         mm_unlock(parent);
         return -ENOMEM;
     }
+    int fam = aether_family_add(parent, parent->mm->mem_used);         /* DDR-1258 */
+    if (fam < 0) {
+        mm_unlock(parent);
+        rg_mem_uncharge(g, pages);
+        return fam;
+    }
     /* DDR-1190 A1.6: the walk below skips not-present leaves, so every
      * swapped-out page comes back in first, under the same hold. */
     int sw = swap_in_all_locked(parent->mm);
     uint64_t child_cr3 = sw < 0 ? 0 : vmm_fork_address_space_cow(parent->cr3);
     if (!child_cr3) {
+        aether_family_undo(parent, parent->mm->mem_used);
         mm_unlock(parent);
         rg_mem_uncharge(g, pages);
         return sw < 0 && sw != -ENOMEM ? -EFAULT : -ENOMEM;
@@ -69,6 +77,8 @@ static long sys_fork(long a1, long a2, long a3, long a4, long a5, long a6) {
     /* DDR-1212: the parent's own copy of its entry registers, taken before
      * the waits above; the per-CPU slots may belong to another thread now. */
     struct tcb *child = sched_create_user_clone(parent, child_cr3, &parent->fork_snap);
+    if (!child)
+        aether_family_undo(parent, parent->mm->mem_used);
     mm_unlock(parent);
     if (!child) {
         vmm_destroy_address_space(child_cr3);

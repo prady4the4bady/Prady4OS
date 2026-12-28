@@ -81,7 +81,7 @@ void aether_sectest(void) {
             kputs("AETHER_SEC_OOM_OK\r\n");              /* AGENT_OOM_KILLED already logged */
 
         /* (d) Rate limit: >60 syscalls in one window -> kill decision + log. */
-        fake->sc_window_start = g_ticks; fake->sc_count = 0;
+        fake->acct.win_start = g_ticks; fake->acct.win_n = 0;
         int rate_killed = 0;
         for (int i = 0; i < (int)AETHER_RATE_MAX + 5; i++)
             if (aether_rate_check(fake) < 0) { rate_killed = 1; break; }

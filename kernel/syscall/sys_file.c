@@ -245,7 +245,7 @@ static long sys_ftruncate(long fd, long len, long a3, long a4, long a5, long a6)
     if (e->kind == FD_SHM) {
         /* DDR-1178 A3.2: sizes a shm_open object exactly once. Frames an
          * agent's memory cap does not see, so an agent may not (A2.2). */
-        if (current_thread->is_agent)
+        if (sched_agent_limits(current_thread))
             return -EPERM;
         if (len == 0 || (uint64_t)len > (uint64_t)SHM_MAX_PAGES * 4096)
             return -EINVAL;
@@ -412,7 +412,7 @@ static long sys_snapshot(long upath, long op, long arg, long a4, long a5, long a
     struct tcb *t = current_thread;
     if (op != VFS_SNAP_CREATE && op != VFS_SNAP_LIST && op != VFS_SNAP_OPEN)
         return -EINVAL;
-    if (op == VFS_SNAP_CREATE && (t->is_agent || t->rb_log))
+    if (op == VFS_SNAP_CREATE && (sched_agent_limits(t) || t->rb_log))
         return -EPERM;
     if (t->root_mnt < 0)
         return -ENOENT;
