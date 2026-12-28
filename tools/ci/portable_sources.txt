@@ -12,6 +12,7 @@ kernel/aether/metric_page.c
 kernel/aether/tune.c
 kernel/aether/vault.c
 kernel/cap.c
+kernel/console.c
 kernel/cred.c
 kernel/crypto/acc.c
 kernel/crypto/aead.c
@@ -76,6 +77,8 @@ kernel/mm/numa.c
 kernel/mm/pmm.c
 kernel/mm/swap.c
 kernel/mm/uaccess.c
+kernel/mm/vmm.c
+kernel/mm/vmm_cow.c
 kernel/proc/epoll.c
 kernel/proc/fd.c
 kernel/proc/futex.c

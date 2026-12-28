@@ -7,7 +7,8 @@
 # option, for a gate that boots a bare ELF, would complicate the x86_64 harness
 # to serve a case it does not share.
 #
-# Required env: ARCH, QEMU, KERNEL_ELF.  Optional: TIMEOUT_S, SENTINEL.
+# Required env: ARCH, QEMU, KERNEL_ELF.  Optional: TIMEOUT_S, SENTINEL, and (DDR-1260 P3) WANT, more
+# lines that must be there, one per line and taken literally, with LAST, the text that ends the boot.
 set -uo pipefail
 
 : "${ARCH:?ARCH is required}"
@@ -15,6 +16,8 @@ set -uo pipefail
 : "${KERNEL_ELF:?KERNEL_ELF is required}"
 TIMEOUT_S="${TIMEOUT_S:-30}"
 SENTINEL="${SENTINEL:-NEXUS KERNEL OK}"
+WANT="${WANT:-}"
+LAST="${LAST:-$SENTINEL}"
 SERIAL_LOG="${SERIAL_LOG:-$(mktemp)}"
 
 if ! command -v "$QEMU" >/dev/null 2>&1; then
@@ -69,7 +72,8 @@ qemu_pid=$!
 # lands. No forbidden patterns are declared for this gate, so stopping early
 # cannot change the verdict.
 while kill -0 "$qemu_pid" 2>/dev/null; do
-    if grep -q "$SENTINEL" "$SERIAL_LOG" 2>/dev/null; then
+    if grep -qF -- "$LAST" "$SERIAL_LOG" 2>/dev/null || grep -qF "] STOP: " "$SERIAL_LOG" 2>/dev/null; then
+        sleep 0.25                  # the rest of that line
         kill "$qemu_pid" 2>/dev/null
         break
     fi
@@ -84,7 +88,18 @@ if ! grep -q "$SENTINEL" "$SERIAL_LOG" 2>/dev/null; then
     exit 1
 fi
 
+if [ -n "$WANT" ]; then
+    while IFS= read -r line; do
+        if ! grep -qF -- "$line" "$SERIAL_LOG"; then
+            echo "[$ARCH] FAIL — '$line' not found. Serial output was:"
+            cat "$SERIAL_LOG"
+            rm -f "$SERIAL_LOG"
+            exit 1
+        fi
+    done <<< "$WANT"
+fi
+
 echo "[$ARCH] PASS — saw '$SENTINEL'."
-sed -n '1,8p' "$SERIAL_LOG"
+sed -n '1,20p' "$SERIAL_LOG"
 rm -f "$SERIAL_LOG"
 exit 0

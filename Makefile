@@ -4152,6 +4152,8 @@ smoke-fs-liveness: fat-image sfs-image
 	  exit $$rc
 
 # ---------------------------------------------------------------------------
+# DDR-1260 — aarch64 runs the kernel's shared sources (P3 on); riscv64 still
+# has only its boot slice (P6).
 # ADR-034 — aarch64 / riscv64 bootstrap. ADDITIVE: these targets share no
 # object, flag or rule with the x86_64 build, so a break here cannot be a break
 # there. Scope is BOOT ONLY — the smoke-gate set is not ported yet.
@@ -4163,7 +4165,7 @@ RV64_ELF    := build/kernel-riscv64.elf
 
 # DDR-1260 P2: the kernel sources that the three architectures share. Each must compile for
 # all of them with -Werror; the processor's own instructions are in kernel/arch/<arch>/arch_ops.h.
-PORTABLE_N  := 114
+PORTABLE_N  := 117
 PORT_INC     = $(patsubst -Ikernel/arch/x86_64,-Ikernel/arch/$(1),$(filter-out -Ibuild/gen,$(KINCLUDES)))
 PORT_FLAGS_aarch64 := -mgeneral-regs-only
 PORT_FLAGS_riscv64 := -march=rv64imac_zicsr_zifencei -mabi=lp64 -mcmodel=medany
@@ -4178,12 +4180,23 @@ ci-portable-aarch64 ci-portable-riscv64: ci-portable-%:
 	  echo "ci-portable-check: $$n shared kernel sources compile for $*"
 
 kernel-aarch64: ci-portable-aarch64 $(ARM64_ELF)
-$(ARM64_ELF): $(ARM64_DIR)/boot.S $(ARM64_DIR)/start.c $(ARM64_DIR)/kernel.ld
+# The shared sources that are linked so far, and the port's own.
+ARM64_SHARED := kernel/mm/pmm.c kernel/mm/kheap.c kernel/mm/vmm.c kernel/mm/numa.c kernel/string.c \
+                kernel/console.c kernel/lock_stat.c kernel/crypto/sha256.c
+ARM64_OWN    := $(addprefix $(ARM64_DIR)/,start.c mmu.c trap.c mem.c stubs.c selftest.c)
+ARM64_OBJS   := $(patsubst %.c,build/aarch64/%.o,$(ARM64_SHARED) $(ARM64_OWN)) \
+                build/aarch64/boot.o build/aarch64/vectors.o
+ARM64_CC     := $(CC) $(CFLAGS_ARM64) -mgeneral-regs-only -fno-omit-frame-pointer -ffunction-sections -fdata-sections
+$(ARM64_ELF): $(ARM64_SHARED) $(ARM64_OWN) $(wildcard $(ARM64_DIR)/*.S $(ARM64_DIR)/*.h $(ARM64_DIR)/kernel.ld) \
+              $(shell find kernel -name '*.h') Makefile
 	@mkdir -p build
-	$(CC) $(CFLAGS_ARM64) -c $(ARM64_DIR)/boot.S  -o build/aarch64_boot.o
-	$(CC) $(CFLAGS_ARM64) -c $(ARM64_DIR)/start.c -o build/aarch64_start.o
-	$(LD) -nostdlib -T $(ARM64_DIR)/kernel.ld -o $@ \
-	      build/aarch64_boot.o build/aarch64_start.o
+	@for f in $(ARM64_SHARED) $(ARM64_OWN); do \
+	  mkdir -p build/aarch64/$$(dirname $$f) && \
+	  $(ARM64_CC) $(call PORT_INC,aarch64) -c $$f -o build/aarch64/$${f%.c}.o || exit 1; \
+	done
+	@$(ARM64_CC) -c $(ARM64_DIR)/boot.S -o build/aarch64/boot.o
+	@$(ARM64_CC) -c $(ARM64_DIR)/vectors.S -o build/aarch64/vectors.o
+	$(LD) -nostdlib --gc-sections -T $(ARM64_DIR)/kernel.ld -o $@ $(ARM64_OBJS)
 	@echo "kernel-aarch64: $@"
 
 kernel-riscv64: ci-portable-riscv64 $(RV64_ELF)
@@ -4199,8 +4212,18 @@ $(RV64_ELF): $(RV64_DIR)/boot.S $(RV64_DIR)/start.c $(RV64_DIR)/kernel.ld
 # qemu-system-x86_64 and the whole virtio/FAT/SFS disk set, none of which this
 # boot-only slice has. Reusing it would mean threading arch through every disk
 # option for a gate that boots a bare ELF.
+define ARM64_WANT
+[arm] R1 wx text=1 rodata=1 data=1 null=1 .
+[arm] R2 pages ok=1 .
+[arm] R3 heap ok=1 .
+[arm] R4 map rw=1 marks=1 ro=1 nx=1 gone=1 bits=1 .
+[arm] R5 timer ok=1 .
+[arm] R6 sha256 ok=1 .
+[arm] done bad=0 .
+endef
+smoke-aarch64: export WANT := $(ARM64_WANT)
 smoke-aarch64: kernel-aarch64
-	ARCH=aarch64 QEMU=qemu-system-aarch64 KERNEL_ELF=$(ARM64_ELF) \
+	ARCH=aarch64 QEMU=qemu-system-aarch64 KERNEL_ELF=$(ARM64_ELF) TIMEOUT_S=90 LAST='[arm] done bad=' \
 	    bash tools/qemu_runner/boot_arch.sh
 
 smoke-riscv64: kernel-riscv64

@@ -21,6 +21,7 @@
  * opening and disk I/O run outside it. Disk I/O runs under g_io_mx, which is
  * always taken last: its holder never takes an mm lock.
  */
+#include "arch_pte.h"
 #include "arch_ops.h"
 #include "swap.h"
 #include "../aether/tune.h"
@@ -112,7 +113,7 @@ static inline int store_full(void) {
 static uint64_t *sw_leaf(uint64_t cr3, uint64_t va) {
     uint64_t *t = (uint64_t *)(uintptr_t)(cr3 & SW_ADDR);
     for (int lvl = 4; lvl > 1; lvl--) {
-        uint64_t e = t[(va >> (12 + 9 * (lvl - 1))) & 0x1FF];
+        uint64_t e = PTE_GET(&t[(va >> (12 + 9 * (lvl - 1))) & 0x1FF]);
         if (!(e & SW_PRESENT) || (e & SW_PS))
             return 0;
         t = (uint64_t *)(uintptr_t)(e & SW_ADDR);
@@ -247,7 +248,7 @@ static int evict_one(struct mm *mm, uint64_t va, int probe) {
     uint64_t *pte = sw_leaf(cr3, va);
     if (!pte)
         return -EINVAL;
-    uint64_t e = *pte;
+    uint64_t e = PTE_GET(pte);
     if (!(e & SW_PRESENT) || !(e & VMM_USER) ||
         (e & (PTE_SW_SHARED | PTE_SW_SHMEM | PTE_SW_COW | PTE_SW_DYING)))
         return -EINVAL;                          /* V2: never swapped */
@@ -307,7 +308,7 @@ static int evict_one(struct mm *mm, uint64_t va, int probe) {
     spin_unlock_irqrestore(&g_swap_lk, fl);
 
     /* The entry first: from here no CPU can write the page (A1.12 point 2). */
-    __atomic_store_n(pte, (e & ~(SW_ADDR | SW_PRESENT)) | ((uint64_t)slot << 12) |
+    PTE_STORE(pte, (e & ~(SW_ADDR | SW_PRESENT)) | ((uint64_t)slot << 12) |
                           PTE_SW_SWAP, __ATOMIC_RELEASE);
     sw_invlpg(va);
     tlb_shoot(cr3, va, 1);
@@ -329,7 +330,7 @@ static int evict_one(struct mm *mm, uint64_t va, int probe) {
         if (w != 0) {
             /* Not written: the page is still whole in `frame`, and nothing
              * could write it while it was not present. Map it back. */
-            __atomic_store_n(pte, e, __ATOMIC_RELEASE);
+            PTE_STORE(pte, e, __ATOMIC_RELEASE);
             sw_invlpg(va);
             slot_free(slot);
             return -EIO;
@@ -368,17 +369,17 @@ static unsigned reclaim_scan(struct mm *mm, unsigned want, int *stop) {
         if (turns >= 2 && va >= start)
             break;                               /* two full turns from start */
         uint64_t *t4 = (uint64_t *)(uintptr_t)cr3;
-        uint64_t e4 = t4[(va >> 39) & 0x1FF];
+        uint64_t e4 = PTE_GET(&t4[(va >> 39) & 0x1FF]);
         if (!(e4 & SW_PRESENT) || (e4 & SW_PS)) { va = (va | ((1ull << 39) - 1)) + 1; continue; }
-        uint64_t e3 = ((uint64_t *)(uintptr_t)(e4 & SW_ADDR))[(va >> 30) & 0x1FF];
+        uint64_t e3 = PTE_GET(&((uint64_t *)(uintptr_t)(e4 & SW_ADDR))[(va >> 30) & 0x1FF]);
         if (!(e3 & SW_PRESENT) || (e3 & SW_PS)) { va = (va | ((1ull << 30) - 1)) + 1; continue; }
-        uint64_t e2 = ((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF];
+        uint64_t e2 = PTE_GET(&((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF]);
         if (!(e2 & SW_PRESENT) || (e2 & SW_PS)) { va = (va | ((1ull << 21) - 1)) + 1; continue; }
         uint64_t *pte = &((uint64_t *)(uintptr_t)(e2 & SW_ADDR))[(va >> 12) & 0x1FF];
-        uint64_t e = __atomic_load_n(pte, __ATOMIC_ACQUIRE);
+        uint64_t e = PTE_LOAD(pte, __ATOMIC_ACQUIRE);
         if ((e & SW_PRESENT) && (e & VMM_USER)) {
             if (e & SW_ACCESSED) {
-                __atomic_fetch_and(pte, ~SW_ACCESSED, __ATOMIC_RELAXED); /* second chance */
+                PTE_FETCH_AND(pte, ~SW_ACCESSED, __ATOMIC_RELAXED); /* second chance */
                 sw_invlpg(va);                   /* A2.15: this CPU's copy */
                 cleared++;
             } else {
@@ -408,16 +409,16 @@ static uint64_t leaf_count(struct mm *mm, uint64_t lo, uint64_t hi, uint64_t bit
     if (!cr3)
         return 0;
     for (uint64_t va = lo & ~0xFFFull; va < hi; ) {
-        uint64_t e4 = ((uint64_t *)(uintptr_t)cr3)[(va >> 39) & 0x1FF];
+        uint64_t e4 = PTE_GET(&((uint64_t *)(uintptr_t)cr3)[(va >> 39) & 0x1FF]);
         if (!(e4 & SW_PRESENT) || (e4 & SW_PS)) { va = (va | ((1ull << 39) - 1)) + 1; continue; }
-        uint64_t e3 = ((uint64_t *)(uintptr_t)(e4 & SW_ADDR))[(va >> 30) & 0x1FF];
+        uint64_t e3 = PTE_GET(&((uint64_t *)(uintptr_t)(e4 & SW_ADDR))[(va >> 30) & 0x1FF]);
         if (!(e3 & SW_PRESENT) || (e3 & SW_PS)) { va = (va | ((1ull << 30) - 1)) + 1; continue; }
-        uint64_t e2 = ((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF];
+        uint64_t e2 = PTE_GET(&((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF]);
         if (!(e2 & SW_PRESENT) || (e2 & SW_PS)) { va = (va | ((1ull << 21) - 1)) + 1; continue; }
         const uint64_t *pt = (const uint64_t *)(uintptr_t)(e2 & SW_ADDR);
         uint64_t end = (va | ((1ull << 21) - 1)) + 1;
         for (; va < end && va < hi; va += SWAP_PG) {
-            uint64_t e = __atomic_load_n(&pt[(va >> 12) & 0x1FF], __ATOMIC_RELAXED);
+            uint64_t e = PTE_LOAD(&pt[(va >> 12) & 0x1FF], __ATOMIC_RELAXED);
             if ((e & SW_PRESENT) && (e & VMM_USER) && (e & bit) == bit)
                 n++;
         }
@@ -444,17 +445,17 @@ int swap_leaf_mark_locked(struct mm *mm, uint64_t lo, uint64_t hi, uint64_t bit,
     if (on)
         for (uint64_t va = lo; va < hi; va += SWAP_PG) {
             uint64_t *pte = sw_leaf(cr3, va);
-            if (!pte || !(*pte & SW_PRESENT) || !(*pte & VMM_USER))
+            if (!pte || !(PTE_GET(pte) & SW_PRESENT) || !(PTE_GET(pte) & VMM_USER))
                 return -ENOMEM;
         }
     for (uint64_t va = lo; va < hi; va += SWAP_PG) {
         uint64_t *pte = sw_leaf(cr3, va);
-        if (!pte || !(*pte & SW_PRESENT))
+        if (!pte || !(PTE_GET(pte) & SW_PRESENT))
             continue;                            /* munlock: a swap entry has no lock */
         if (on)
-            __atomic_fetch_or(pte, bit, __ATOMIC_RELEASE);
+            PTE_FETCH_OR(pte, bit, __ATOMIC_RELEASE);
         else
-            __atomic_fetch_and(pte, ~bit, __ATOMIC_RELEASE);
+            PTE_FETCH_AND(pte, ~bit, __ATOMIC_RELEASE);
     }
     return 0;
 }
@@ -639,7 +640,7 @@ int swap_in_locked(struct mm *mm, uint64_t va) {
     if (!mm)
         return 0;
     uint64_t *pte = sw_leaf(mm->cr3, va & ~0xFFFull);
-    if (!pte || (*pte & SW_PRESENT) || !(*pte & PTE_SW_SWAP))
+    if (!pte || (PTE_GET(pte) & SW_PRESENT) || !(PTE_GET(pte) & PTE_SW_SWAP))
         return 0;
     psi_mem_enter();
     int r = swap_in_entry(mm, va);
@@ -654,7 +655,7 @@ static int swap_in_entry(struct mm *mm, uint64_t va) {
     uint64_t *pte = sw_leaf(mm->cr3, va);
     if (!pte)
         return 0;
-    uint64_t e = *pte;
+    uint64_t e = PTE_GET(pte);
     if ((e & SW_PRESENT) || !(e & PTE_SW_SWAP))
         return 0;
     uint32_t slot = (uint32_t)((e & SW_ADDR) >> 12);
@@ -702,7 +703,7 @@ static int swap_in_entry(struct mm *mm, uint64_t va) {
         return -EIO;
     }
     /* A1.5: clear the marker, set present, the new frame; nothing else. */
-    *pte = (e & ~(SW_ADDR | PTE_SW_SWAP)) | (frame & SW_ADDR) | SW_PRESENT;
+    PTE_PUT(pte, (e & ~(SW_ADDR | PTE_SW_SWAP)) | (frame & SW_ADDR) | SW_PRESENT);
     sw_invlpg(va);
     slot_free(slot);
     return 1;
@@ -720,11 +721,11 @@ static int swap_walk_locked(struct mm *mm, uint64_t lo, uint64_t hi) {
     __atomic_add_fetch(&mm->rc_hold, 1, __ATOMIC_ACQ_REL);
     for (uint64_t va = lo & ~0xFFFull; va < hi; ) {
         uint64_t *t4 = (uint64_t *)(uintptr_t)cr3;
-        uint64_t e4 = t4[(va >> 39) & 0x1FF];
+        uint64_t e4 = PTE_GET(&t4[(va >> 39) & 0x1FF]);
         if (!(e4 & SW_PRESENT) || (e4 & SW_PS)) { va = (va | ((1ull << 39) - 1)) + 1; continue; }
-        uint64_t e3 = ((uint64_t *)(uintptr_t)(e4 & SW_ADDR))[(va >> 30) & 0x1FF];
+        uint64_t e3 = PTE_GET(&((uint64_t *)(uintptr_t)(e4 & SW_ADDR))[(va >> 30) & 0x1FF]);
         if (!(e3 & SW_PRESENT) || (e3 & SW_PS)) { va = (va | ((1ull << 30) - 1)) + 1; continue; }
-        uint64_t e2 = ((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF];
+        uint64_t e2 = PTE_GET(&((uint64_t *)(uintptr_t)(e3 & SW_ADDR))[(va >> 21) & 0x1FF]);
         if (!(e2 & SW_PRESENT) || (e2 & SW_PS)) { va = (va | ((1ull << 21) - 1)) + 1; continue; }
         r = swap_in_locked(mm, va);
         if (r < 0)
@@ -889,7 +890,7 @@ static long swap_on(void) {
 /* The slot of the caller's swapped-out arena page at va; -1 if it is none. */
 static long probe_slot(struct tcb *t, uint64_t va) {
     uint64_t *pte = (va >= VMM_MMAP_BASE && va < VMM_MMAP_TOP) ? sw_leaf(t->mm->cr3, va) : 0;
-    uint64_t e = pte ? *pte : 0;
+    uint64_t e = pte ? PTE_GET(pte) : 0;
     if ((e & SW_PRESENT) || !(e & PTE_SW_SWAP))
         return -1;
     uint32_t slot = (uint32_t)((e & SW_ADDR) >> 12);
@@ -1057,7 +1058,7 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
     case SWAP_PROBE_STATE: {
         mm_lock(t);
         uint64_t *pte = sw_leaf(t->mm->cr3, va);
-        r = (pte && !(*pte & SW_PRESENT) && (*pte & PTE_SW_SWAP)) ? 1 : 0;
+        r = (pte && !(PTE_GET(pte) & SW_PRESENT) && (PTE_GET(pte) & PTE_SW_SWAP)) ? 1 : 0;
         mm_unlock(t);
         return r;
     }

@@ -10988,3 +10988,19 @@ QEMU (TCG) only, not verified on real hardware.
   `kernel-aarch64` and `kernel-riscv64` check it. They compile; on ARM and RISC-V nothing
   runs them yet (P3).
 - Mutants PP1 and PP2: red for both architectures, by hand.
+
+## 2026-12-28 — DDR-1260 P3: ARM runs the shared memory code
+
+- `kernel-aarch64` starts the MMU with its own tables: code can be read and executed,
+  constants read, everything else read and written. Then it runs the kernel's shared page
+  allocator, heap, page-table code, console and SHA-256 (`pmm.c`, `kheap.c`, `vmm.c`,
+  `console.c`, `string.c`, `sha256.c`), faults and a timer with 100 ticks a second.
+- The shared code keeps page-table entries in the x86-64 format. Each access goes through
+  `arch_pte.h`; for ARM that translates, for x86-64 it is the access of before:
+  **its `kernel.bin` is byte for byte the same** (SHA-256 `253e909e…`).
+- `smoke-aarch64` keeps its old line and has the arms R1 to R6 now, green locally.
+  Mutants AA1 to AA8: all red locally, each on its arm.
+- 117 kernel sources compile for all three architectures. RISC-V has no page-table access
+  yet, only its declarations (P6).
+- Not there yet on ARM: programs, system calls, other processors, disks (P4, P5).
+  QEMU (TCG) only, not verified on real hardware.

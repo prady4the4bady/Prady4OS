@@ -9,6 +9,7 @@
  * The 4-level walk constants/helpers mirror vmm.c's private ones — kept local to
  * avoid widening vmm.c's API for this consumer (as in vmm_fork.c before it).
  */
+#include "arch_pte.h"
 #include "vmm_cow.h"
 #include "vmm.h"
 #include "pmm.h"          /* PAGE_SIZE, pmm_alloc_page/free_page/incref/refcount_get */
@@ -28,19 +29,19 @@ static inline unsigned pte_idx(uint64_t va, unsigned level) {  /* 4=PML4 .. 1=PT
     return (unsigned)((va >> (12 + 9 * (level - 1))) & 0x1FF);
 }
 static inline void invlpg(uint64_t va) {
-    __asm__ volatile("invlpg (%0)" : : "r"(va) : "memory");
+    arch_tlb_page(va);
 }
 
 /* Pointer to the present 4 KiB leaf PTE for `va` in `cr3`, or NULL. */
 static uint64_t *leaf_pte(uint64_t cr3, uint64_t va) {
     uint64_t *t = table_at(cr3);
-    uint64_t e = t[pte_idx(va, 4)];
+    uint64_t e = PTE_GET(&t[pte_idx(va, 4)]);
     if (!(e & VMM_PRESENT) || (e & PG_PS)) return 0;
     t = table_at(e);
-    e = t[pte_idx(va, 3)];
+    e = PTE_GET(&t[pte_idx(va, 3)]);
     if (!(e & VMM_PRESENT) || (e & PG_PS)) return 0;
     t = table_at(e);
-    e = t[pte_idx(va, 2)];
+    e = PTE_GET(&t[pte_idx(va, 2)]);
     if (!(e & VMM_PRESENT) || (e & PG_PS)) return 0;
     t = table_at(e);
     return &t[pte_idx(va, 1)];
@@ -55,16 +56,16 @@ uint64_t vmm_fork_address_space_cow(uint64_t parent_cr3) {
     uint64_t *kpml4 = table_at(vmm_kernel_cr3());
 
     for (unsigned i4 = 0; i4 < 512; i4++) {
-        uint64_t e4 = ppml4[i4];
-        if (!(e4 & VMM_PRESENT) || (e4 & PG_PS) || e4 == kpml4[i4])
+        uint64_t e4 = PTE_GET(&ppml4[i4]);
+        if (!(e4 & VMM_PRESENT) || (e4 & PG_PS) || e4 == PTE_GET(&kpml4[i4]))
             continue;                          /* absent or shared kernel entry */
         uint64_t *pdpt = table_at(e4);
         for (unsigned i3 = 0; i3 < 512; i3++) {
-            uint64_t e3 = pdpt[i3];
+            uint64_t e3 = PTE_GET(&pdpt[i3]);
             if (!(e3 & VMM_PRESENT) || (e3 & PG_PS)) continue;
             uint64_t *pd = table_at(e3);
             for (unsigned i2 = 0; i2 < 512; i2++) {
-                uint64_t e2 = pd[i2];
+                uint64_t e2 = PTE_GET(&pd[i2]);
                 if (!(e2 & VMM_PRESENT)) continue;
                 if (e2 & PG_PS) {
                     /* DDR-1190 A6.3: a 2 MiB user leaf is copied now, into a
@@ -88,7 +89,7 @@ uint64_t vmm_fork_address_space_cow(uint64_t parent_cr3) {
                 }
                 uint64_t *pt = table_at(e2);
                 for (unsigned i1 = 0; i1 < 512; i1++) {
-                    uint64_t e1 = pt[i1];
+                    uint64_t e1 = PTE_GET(&pt[i1]);
                     if (!(e1 & VMM_PRESENT) || !(e1 & VMM_USER))
                         continue;
 
@@ -113,7 +114,7 @@ uint64_t vmm_fork_address_space_cow(uint64_t parent_cr3) {
                         childflags = (e1 & 0xFFFull) | PTE_SW_SHMEM | (e1 & VMM_NX);
                     } else if (e1 & VMM_RW) {
                         /* Writable -> read-only + COW in both parent and child. */
-                        pt[i1] = (e1 & ~VMM_RW) | PTE_SW_COW;   /* rewrite parent PTE */
+                        PTE_PUT(&pt[i1], (e1 & ~VMM_RW) | PTE_SW_COW);   /* rewrite parent PTE */
                         invlpg(va);                              /* parent AS is active */
                         childflags = (e1 & 0xFFFull & ~VMM_RW) | PTE_SW_COW | (e1 & (VMM_NX | PTE_SW_EVERW));
                     } else {
@@ -147,7 +148,7 @@ int vmm_cow_fault(uint64_t cr3, uint64_t fault_va) {
     uint64_t *pte = leaf_pte(cr3, va);
     if (!pte)
         return -1;
-    uint64_t e = *pte;
+    uint64_t e = PTE_GET(pte);
     const uint64_t rw = VMM_PRESENT | VMM_USER | VMM_RW;
     if ((e & rw) == rw) {
         invlpg(va);
@@ -172,13 +173,13 @@ int vmm_cow_fault(uint64_t cr3, uint64_t fault_va) {
         /* DDR-1228 D3: the new frame goes in read-only. Every CPU running this
          * address space must have left the old frame before any thread writes
          * the new one, and before our reference to the old one is given up. */
-        *pte = ((uint64_t)(uintptr_t)copy & PG_ADDR) | (e & ~PG_ADDR);
+        PTE_PUT(pte, ((uint64_t)(uintptr_t)copy & PG_ADDR) | (e & ~PG_ADDR));
         invlpg(va);
         tlb_shoot(cr3, va, 1);
         pmm_free_page(frame);                     /* drop this AS's reference */
         frame = (uint64_t)(uintptr_t)copy & PG_ADDR;
     }
-    *pte = frame | newflags;                      /* sole owner now: grant write */
+    PTE_PUT(pte, frame | newflags);                      /* sole owner now: grant write */
     invlpg(va);
     return 0;
 }
@@ -222,7 +223,7 @@ int vmm_stack_fault(uint64_t cr3, uint64_t fault_va, uint64_t stack_top) {
         return -1;
 
     uint64_t *pte = leaf_pte(cr3, va);
-    if (pte && (*pte & VMM_PRESENT))
+    if (pte && (PTE_GET(pte) & VMM_PRESENT))
         return 0;                    /* SMP: another thread won the race — resume */
 
     /* ptnode_alloc returns a ZEROED page. Zeroing is mandatory, not incidental:
@@ -246,7 +247,7 @@ int vmm_stack_fault(uint64_t cr3, uint64_t fault_va, uint64_t stack_top) {
         ptnode_free(frame);
         mm_uncharge(mm, 1);
         pte = leaf_pte(cr3, va);
-        return (pte && (*pte & VMM_PRESENT)) ? 0 : -1;
+        return (pte && (PTE_GET(pte) & VMM_PRESENT)) ? 0 : -1;
     }
     invlpg(va);
     return 0;

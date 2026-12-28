@@ -6,11 +6,9 @@
  * otherwise thread output interleaves mid-line. (A spinlock arrives with SMP.)
  */
 #include "arch_ops.h"
+#include "arch_console.h"      /* the serial port of this machine */
 #include "console.h"
-#include "io.h"
 #include "irq.h"            /* irq_register + pic_unmask for COM1 RX (5e) */
-
-#define COM1 0x3F8
 
 /* ADR-030 stage 1: the ADR-016 masking helpers now acquire the console
  * spinlock (irqsave — one-CPU semantics unchanged, cross-CPU exclusion added
@@ -148,7 +146,7 @@ static volatile int g_rx_armed;               /* set by console_rx_init */
  * line reaches the operator's serial console and never the SYS_DMESG ring. */
 static void uart_putc(char c) {
     unsigned spins = 0;
-    while ((inb(COM1 + 5) & 0x20) == 0) {     /* wait for THRE */
+    while (CON_TX_BUSY()) {                   /* wait for THRE */
         /* DDR-809/DDR-808: kputs/kwrite hold the console lock with interrupts
          * OFF for the whole buffer, so IRQ4 cannot run and COM1's 16-byte RX
          * FIFO cannot be drained by its handler. A burst of output therefore
@@ -162,7 +160,7 @@ static void uart_putc(char c) {
             return;                           /* bounded (S2); klog already has it */
         }
     }
-    outb(COM1, (uint8_t)c);
+    CON_TX(c);
     /* DDR-916 arm2 (per-character drain here) was tested TWICE and reverted both
      * times. The second test was the valid one: run against deterministic
      * post-b08058b runs and scored on MARKER PRESENCE rather than serial line
@@ -223,8 +221,8 @@ static spinlock_t g_rx_lock = SPINLOCK_INIT;
  * IRQ4 handler AND from kputc's THRE spin, where IRQ4 cannot fire. */
 static void console_rx_drain(void) {
     uint64_t fl = spin_lock_irqsave(&g_rx_lock);
-    while (inb(COM1 + 5) & 0x01) {            /* LSR bit0: data ready */
-        uint8_t c = inb(COM1);               /* read RBR (also clears the IRQ) */
+    while (CON_RX_READY()) {
+        uint8_t c = CON_RX();                /* also clears the interrupt */
         uint32_t nh = (rx_head + 1u) % RX_RING_SZ;
         if (nh != rx_tail) {                 /* space available */
             rx_ring[rx_head] = c;
@@ -245,10 +243,7 @@ static void console_rx_irq(void) {
  * register the IRQ4 handler, and unmask IRQ4 at the PIC. Call once at boot after
  * pic_remap(). */
 void console_rx_init(void) {
-    outb(COM1 + 2, 0x07);                     /* FCR: enable FIFO + clear RX/TX  */
-    outb(COM1 + 1, 0x01);                     /* IER: Received Data Available IRQ */
-    irq_register(4, console_rx_irq);          /* COM1 = IRQ4 */
-    pic_unmask(4);
+    CON_RX_ARM(console_rx_irq);
     /* DDR-809: only now are the RX FIFO and IER configured, so only now is an
      * inline drain meaningful. A plain global with no percpu/LAPIC dependency —
      * kputc prints the earliest boot messages, long before this_cpu() or
@@ -257,6 +252,7 @@ void console_rx_init(void) {
     g_rx_armed = 1;
 }
 
+#ifdef __x86_64__
 /* DDR-1243: the UART over a suspend. Nothing may print between the wake and
  * console_restore. */
 static uint8_t g_uart[5];           /* LCR, MCR, IER, divisor */
@@ -280,6 +276,7 @@ void console_restore(void) {
     outb(COM1 + 4, g_uart[1]);
     outb(COM1 + 1, g_uart[2]);
 }
+#endif
 
 /* Non-blocking console read (5e): one buffered byte, or -1 if the ring is empty.
  * The blocking/line discipline lives in sys_read(FD_CONSOLE), which polls this
@@ -400,9 +397,11 @@ void kline_emit(kline *k) {
     k->n = 0; k->trunc = 0;
 }
 
+#ifdef __x86_64__
 void kvga_line(const char *s, int row) {
     volatile uint16_t *vga = (volatile uint16_t *)0xB8000;
     vga += (uint64_t)row * 80;
     for (int i = 0; s[i]; ++i)
         vga[i] = (uint16_t)((uint8_t)s[i]) | (uint16_t)(0x0F << 8);
 }
+#endif

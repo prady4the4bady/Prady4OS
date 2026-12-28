@@ -13,8 +13,7 @@
 #include "lapic.h"     /* lapic_id() — which node is this CPU on */
 #include "console.h"
 
-#define PMM_MIN_PHYS 0x01000000ull   /* 16 MiB: above kernel/bootloader/BIOS */
-#define PMM_MAX_PHYS 0x40000000ull   /* 1 GiB: identity-map limit (ADR-005)   */
+#include "arch_mem.h"   /* PMM_MIN_PHYS, PMM_MAX_PHYS, PMM_IDX */
 
 #ifdef KASAN
 /* Fill every freed frame with a recognizable pattern so a use-after-free read
@@ -52,7 +51,7 @@ static uint16_t *pmm_refcount;
 static inline void rc_set(uint64_t addr, unsigned order, uint16_t v) {
     if (!pmm_refcount)
         return;
-    uint64_t base = addr >> PAGE_SHIFT;
+    uint64_t base = PMM_IDX(addr);
     for (uint64_t i = 0; i < (1ull << order); i++)
         if (base + i < PMM_NFRAMES)
             pmm_refcount[base + i] = v;
@@ -117,7 +116,7 @@ static void pmm_finish_alloc(uint64_t addr, unsigned order) {
      * about to hand one frame to a second owner — the OPEN-11 signature. Report
      * before overwriting the evidence. */
     if (order == 0 && pmm_refcount) {
-        uint64_t didx = addr >> PAGE_SHIFT;
+        uint64_t didx = PMM_IDX(addr);
         if (didx < PMM_NFRAMES && pmm_refcount[didx] != 0) {
             kputs("[pmm] FREE-LIST DUPLICATE addr=");
             kputhex(addr);
@@ -204,7 +203,7 @@ int pmm_free_pages(uint64_t addr, unsigned order) {
     /* COW: a single frame with other owners is only dereferenced, not freed (and
      * must NOT be poisoned — another address space still maps it). */
     if (order == 0 && pmm_refcount) {
-        uint64_t idx = addr >> PAGE_SHIFT;
+        uint64_t idx = PMM_IDX(addr);
         if (idx < PMM_NFRAMES && pmm_refcount[idx] > 1) {
             pmm_refcount[idx]--;
             irq_restore(fl);
@@ -261,7 +260,7 @@ uint64_t pmm_free_page_count(void)   { return free_pages; }
 uint64_t pmm_total_page_count(void)  { return total_pages; }  /* DDR-752 */
 
 void pmm_incref(uint64_t phys) {
-    uint64_t idx = phys >> PAGE_SHIFT;
+    uint64_t idx = PMM_IDX(phys);
     uint64_t fl = irq_save();
     if (pmm_refcount && idx < PMM_NFRAMES && pmm_refcount[idx] != 0xFFFFu)
         pmm_refcount[idx]++;
@@ -269,7 +268,7 @@ void pmm_incref(uint64_t phys) {
 }
 
 uint16_t pmm_refcount_get(uint64_t phys) {
-    uint64_t idx = phys >> PAGE_SHIFT;
+    uint64_t idx = PMM_IDX(phys);
     return (pmm_refcount && idx < PMM_NFRAMES) ? pmm_refcount[idx] : 0;
 }
 

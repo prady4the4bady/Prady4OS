@@ -1,19 +1,25 @@
-/* aarch64 link script (ADR-034). QEMU virt RAM starts at 0x40000000; 0x40080000
- * is the conventional load offset and leaves the low 512 KiB clear. `-kernel`
+/* aarch64 link script (ADR-034). QEMU virt RAM starts at 0x40000000, with
+ * the device tree there. QEMU pads that to 1 MiB and leaves it out if there is no room below the kernel, so the
+ * kernel starts 2 MiB on. `-kernel`
  * with an ELF honours these addresses and the entry point. */
 ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x40080000;
+    . = 0x40200000;
 
+    /* Whole pages: the tables in mmu.c give each part its own rights. */
     .text : {
+        __text_start = .;
         KEEP(*(.text.boot))     /* _start must be first — it is the entry */
+        KEEP(*(.text.vectors))
         *(.text .text.*)
+        . = ALIGN(4096);
+        __text_end = .;
     }
 
-    .rodata : ALIGN(8)  { *(.rodata .rodata.*) }
-    .data   : ALIGN(8)  { *(.data .data.*) }
+    .rodata : ALIGN(4096)  { *(.rodata .rodata.*) . = ALIGN(4096); __rodata_end = .; }
+    .data   : ALIGN(4096)  { *(.data .data.*) }
 
     /* The boot stack lives INSIDE .bss deliberately. Reserving it in the outer
      * scope let the 64 KiB land in file-backed space, so the ELF was 67 KiB for
