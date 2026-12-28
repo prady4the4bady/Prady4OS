@@ -10801,4 +10801,4 @@ QEMU (TCG) only, not verified on real hardware.
 - Gate `smoke-agent-invent` (I1 to I5), four agents at once on four processors, green locally.
   The runs in it come from the kernel's list, not from the agents. `n=99` test programs. Mutants
   IV1 to IV4: not run yet.
-- `kernel.bin` 1773256 B; no warnings. QEMU (TCG) only, not verified on real hardware.
+- `kernel.bin` 1,773,256 B; no warnings. QEMU (TCG) only, not verified on real hardware.

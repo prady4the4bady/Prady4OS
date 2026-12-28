@@ -83,7 +83,6 @@ static void invent(void) {
         uline u; ul_init(&u);
         ul_s(&u, "PRADYOS_INVENT claim"); ul_d(&u, s);
         ul_s(&u, " r="); ul_d(&u, claim(s, v)); ul_c(&u, ' ');
-        for (char *p = v; *p; p++) if (*p == '\n') *p = ' ';
         ul_s(&u, v);
         say(&u);
     }

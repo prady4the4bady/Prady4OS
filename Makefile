@@ -4297,7 +4297,7 @@ smoke-agent-invent: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	$(MKFS_SFS) $(ROLE_D)/root.img --blocks 4096 --file /etc/aether/config=$(ROLE_D)/config
 	TIMEOUT_S=120 QEMU_SMP=4 QEMU_PROBES=rolewatch \
 	QEMU_SFSROOT=1 QEMU_SFSROOT_IMG=$(ROLE_D)/root.img QEMU_NET_USER_OPTS="$(ROLE_NET)" \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_INVENT runs 41 42 .\nPRADYOS_INVENT runs e-40 1024 .\nPRADYOS_INVENT runs 1 1 1 1 1 .\nPRADYOS_INVENT runs 5 .\nPRADYOS_INVENT claim0 r=0 VALUE: 42 PROGRAM: PUSH 6, PUSH 7, MUL, HALT CLAIM: six times seven is 42 .\nPRADYOS_INVENT claim1 r=0 VALUE: 1024 PROGRAM: PUSH 1, PUSH 10, SWAP, PUSH 2, MUL, SWAP, PUSH 1, SUB, DUP, JNZ -25, DROP, HALT CLAIM: ten doublings of 1 give 1024 .\nPRADYOS_INVENT claim2 r=-2  .\nPRADYOS_INVENT claim3 r=0 VALUE: 5 PROGRAM: PUSH 5, HALT CLAIM: five is five .\nPRADYOS_ROLE_END kind=invent slot=2 exit=1 noted=0')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_INVENT runs 41 42 .\nPRADYOS_INVENT runs e-40 1024 .\nPRADYOS_INVENT runs 1 1 1 1 1 .\nPRADYOS_INVENT runs 5 .\nPRADYOS_INVENT claim0 r=0 42; PUSH 6, PUSH 7, MUL, HALT; six times seven is 42 .\nPRADYOS_INVENT claim1 r=0 1024; PUSH 1, PUSH 10, SWAP, PUSH 2, MUL, SWAP, PUSH 1, SUB, DUP, JNZ -25, DROP, HALT; ten doublings of 1 give 1024 .\nPRADYOS_INVENT claim2 r=-2  .\nPRADYOS_INVENT claim3 r=0 5; PUSH 5, HALT; five is five .\nPRADYOS_ROLE_END kind=invent slot=2 exit=1 noted=0')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	python3 tools/ci/rolegate.py invent check $(ROLE_D)
 

@@ -116,9 +116,7 @@ static __attribute__((noreturn)) void role_invent(const struct model *m, int slo
     }
     char key[32], v[VALUE_MAX];
     struct text t = { v, 0, sizeof v, 0 };
-    t_s(&t, "VALUE: "); t_d(&t, value);
-    t_s(&t, "\nPROGRAM: "); t_s(&t, g_prog);
-    t_s(&t, "\nCLAIM: "); t_s(&t, g_claim);
+    t_d(&t, value); t_s(&t, "; "); t_s(&t, g_prog); t_s(&t, "; "); t_s(&t, g_claim);
     if (t.over) ok = 0;
     if (ok) {                                              /* IV3: runs */
         nsi(82 /* SYS_MEMORY_WRITE */, (long)key_n(key, "claim/", 0, slot), (long)v, t.n);
