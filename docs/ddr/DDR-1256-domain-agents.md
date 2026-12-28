@@ -401,23 +401,29 @@ approval". Written before its code.
 | `STUB.C` | something |
 | `GATE.SH` | something |
 
-Exactly these three names, each once; together at most 4 KiB. Any other name is refused, so a path cannot
-lead out of the directory.
+Exactly these three names, each once; together at most 4 KiB. Any other name is refused, and the names on the
+disk are the agent's own (10.3), so no path in an answer leads anywhere.
 
 **10.2 They stay text.** Nothing in the system compiles, starts or loads them, and the agent gets no `CAP_REWRITE`. A person takes
 them to the source tree, where DDR, review, gate and mutants wait for them as for any other change.
 
 **10.3 One approval for the whole set**
 
-1. The agent writes the files to `/drafts/<slot>/` (`ACTION_WRITE_FILE`, as in P1), so that a person can read
-   them with `cat`.
+1. The agent writes the files to `/DRAFT<slot>.MD`, `.C` and `.SH` (`ACTION_WRITE_FILE`, as in P1), so that a person
+   can read them with `cat`.
 2. It proposes a new action type, `ACTION_KEEP_DESIGN` (26), which always waits for a human. Its content: the request, and for each file the
    size and the first 16 digits of its SHA-256.
 3. An action that nobody decides expires after 60 seconds. That is too short to read a design, so the agent proposes
    it again, at most 30 times.
-4. On yes it reads the drafts again. **Only if all three hashes are those that were approved**, the directory is
-   renamed to `/designs/<n>`, with the first free number. In one step: SFS renames in one commit.
+4. On yes it reads the drafts again. **Only if all three hashes are those that were approved**, they are
+   renamed to `/DES<slot>-<n>.MD`, `.C` and `.SH`, with the first number that has no `.MD`. The `.MD` is the last of the three, so where it is
+   the other two are.
 5. On no, or if a draft was changed, or if nobody ever decides, the drafts are deleted.
+
+The first version of this section had directories, `/drafts/<slot>/` and `/designs/<n>`, and one rename for the
+set. Its gate went red before the first proposal: `SYS_MKDIR` gave -ENOSYS. An agent's root is the boot volume (`elf_load_args`), which is FAT, and
+the FAT driver makes no directories. Giving agents the daemon's volume instead would have put `/etc/aether/config` in
+their reach.
 
 ### Gate `smoke-agent-design`
 
@@ -429,8 +435,8 @@ it exchanges one letter in a draft and then approves; the third job it refuses.
 | E1 | a file `../etc/aether/config` is refused, the next question says why |
 | E2 | a design without `## Risks` is refused, the next question says why |
 | E3 | the proposal has the sizes and hashes that the host computes from the script |
-| E4 | it is proposed again after 60 seconds; after the yes `/designs/0` has the three files, byte for byte, and the drafts are gone |
-| E5 | a changed draft: no `/designs/1`, and the drafts are gone |
+| E4 | it is proposed again after 60 seconds; after the yes `/DES0-0` has the three files, byte for byte, and the drafts are gone |
+| E5 | a changed draft: no `/DES0-1`, and the drafts are gone |
 | E6 | refused: the same |
 
 | Mutant | Change | Red on |
@@ -440,7 +446,8 @@ it exchanges one letter in a draft and then approves; the third job it refuses.
 | DN3 | the hashes are not compared after the yes | E5 |
 | DN4 | the agent does not look at the verdict | E6 |
 | DN5 | it is proposed only once | E4 |
-| DN6 | the drafts are not deleted | E6 |
+| DN6 | the drafts are not deleted | E5, E6 |
+| DN7 | the machine may approve type 26 | E4 |
 
 ## 11. Limits
 
@@ -449,3 +456,6 @@ it exchanges one letter in a draft and then approves; the third job it refuses.
 - A model reached over the network without TLS can be read and changed on the way. The gate and a
   model on the same machine do not have this problem. TLS waits for the operator.
 - `/etc/aether/lineage.<kind>` only grows. SFS can not cut a file from the front.
+- Between the last look at the hashes of a design (10.3) and its rename, another process of the same user could still change a
+  draft. The three renames are not one step either: after a crash between them there is a `.C` or `.SH` without
+  its `.MD`, which is the last.
