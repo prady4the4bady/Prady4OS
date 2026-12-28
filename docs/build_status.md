@@ -9818,3 +9818,11 @@ QEMU (TCG) only, not verified on real hardware.
   usual run). Mutants T8 and G1b are rebuilt on this code.
 - The kernel's code is unchanged; `kernel.bin` differs in the probe pack's hashes.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1185 A1: the page meter does not give up after six tries
+
+- `smoke-thread` arm C2 and `smoke-shm` arm C count memory only while no other process
+  starts or ends. In CI run 52310535768 all six tries met one, and the arm was red without
+  a measurement. `pm_measure` now tries until its 30 s are over. What it accepts and the
+  limits in pages are the same.
+- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
