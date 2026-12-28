@@ -16,6 +16,7 @@
  * Part d (smoke-agent-design): lets the first proposal expire, approves the second, changes
  * a draft and approves the third, refuses the fourth; looks at the files after each.
  *
+ * Part s (smoke-agent-skill): allows every trial, keeps the first skill and refuses the second.
  * Part u (smoke-agent-control): types into the control window, as the operator would.
  *
  * NO WRITABLE GLOBALS (DDR-826).
@@ -42,6 +43,8 @@
 #define ACTION_EVOLVE_GENOME 12
 #define ACTION_KEEP_FACT 25
 #define ACTION_KEEP_DESIGN 26
+#define ACTION_KEEP_SKILL 27
+#define ACTION_SHELL 23
 #define AE_PENDING      1
 
 #define RING 16                                /* EXP_RESULTS_N, kernel/aether/experiment.h */
@@ -336,6 +339,43 @@ static void operator_(void) {
     }
 }
 
+static void skill(void) {
+    struct { unsigned long id; unsigned type, agent, status, pad; char data[512]; } a;
+    const long nap[2] = { 0, 50000000 };
+    char b[513];
+    unsigned long last = 0;
+    int trials = 0, asked = 0;
+    uline u;
+    for (int t = 0; t < 3000 && asked < 2; t++) {
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+        a.id = last + 1;
+        if (nsi(SYS_UI, UI_ACTION, (long)&a, sizeof a) != 0) continue;
+        last = a.id;
+        if (a.status != AE_PENDING) continue;
+        if (a.type == ACTION_SHELL) {
+            trials++;
+            nsi(SYS_APPROVE_ACTION, (long)last, 0, 0);
+        }
+        if (a.type != ACTION_KEEP_SKILL) continue;
+        a.data[511] = 0;
+        for (char *p = a.data; *p; p++) if (*p == '\n') *p = '|';
+        ul_init(&u);
+        ul_s(&u, "PRADYOS_SKILL asks "); ul_s(&u, a.data);
+        say(&u);
+        nsi(++asked == 1 ? SYS_APPROVE_ACTION : SYS_REJECT_ACTION, (long)last, 0, 0);
+    }
+    for (int k = 0; k < 40; k++) nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+    long fd = nsi(SYS_OPEN, (long)"/hello.SKL", 0, 0), n = fd < 0 ? 0 : get(fd, b, sizeof b - 1);
+    long no = nsi(SYS_OPEN, (long)"/files.SKL", 0, 0);
+    b[n > 0 ? n : 0] = 0;
+    for (char *p = b; *p; p++) if (*p == '\n') *p = '|';
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_SKILL end trials="); ul_d(&u, trials);
+    ul_s(&u, " refused="); ul_d(&u, no >= 0);
+    ul_s(&u, " hello="); ul_s(&u, b);
+    say(&u);
+}
+
 static void contest(void) {
     struct run r[RING];
     char v[257];
@@ -394,6 +434,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void xmain(long *sp) {
     if (part[0] == 'w') world();
     if (part[0] == 'd') design();
     if (part[0] == 'u') operator_();
+    if (part[0] == 's') skill();
     for (;;) nsi(SYS_EXIT, 0, 0, 0);
 }
 

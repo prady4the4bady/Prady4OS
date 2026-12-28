@@ -136,24 +136,18 @@ static int send_all(int fd, const char *s, int n, unsigned long long end) {
     return 0;
 }
 
-/* One question to one model: the length of the answer in `out`, or -1. */
-static int ask(const struct model *m, const char *q, char *out, int max) {
+/* Send a request and read until `look` finds the answer: its length in `out`, or -1. `look`
+ * returns -2 for more bytes, as find_answer does. */
+static int talk(const struct model *to, const char *head, int hn, const char *body, int bn,
+                int (*look)(const char *, int, char *, int), char *out, int max) {
     unsigned long long end = now_ns() + 60000000000ull;
-    char head[256];
-    struct text b = { g_body, 0, sizeof g_body, 0 }, h = { head, 0, sizeof head, 0 };
-    t_s(&b, "{\"model\":\""); t_json(&b, m->name);
-    t_s(&b, "\",\"stream\":false,\"prompt\":\""); t_json(&b, q); t_s(&b, "\"}");
-    t_s(&h, "POST /api/generate HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: ");
-    t_u(&h, (unsigned)b.n); t_s(&h, "\r\n\r\n");
-    if (b.over || h.over) return -1;
-
     long fd;
-    while ((fd = nsi(153 /* SYS_SOCK_CONNECT6 */, (long)m->addr, (long)m->port, 0)) < 0) {
+    while ((fd = nsi(153 /* SYS_SOCK_CONNECT6 */, (long)to->addr, (long)to->port, 0)) < 0) {
         if (fd == -1 /* not allowed */ || now_ns() > end) return -1;
         nap(500);                              /* the network may still be coming up */
     }
     int got = 0, r = -1;
-    if (send_all((int)fd, head, h.n, end) == 0 && send_all((int)fd, b.p, b.n, end) == 0) {
+    if (send_all((int)fd, head, hn, end) == 0 && send_all((int)fd, body, bn, end) == 0) {
         while (got < (int)sizeof g_resp - 1) {
             unsigned long long t = now_ns();
             register long r10 __asm__("r10") = 1000;       /* ms */
@@ -164,7 +158,7 @@ static int ask(const struct model *m, const char *q, char *out, int max) {
                              : "rcx", "r11", "memory");
             if (n > 0) {
                 got += (int)n;
-                if ((r = find_answer(g_resp, got, out, max)) != -2) break;
+                if ((r = look(g_resp, got, out, max)) != -2) break;
                 nap(30);
             } else if (n < 0 || now_ns() - t < 500000000ull || now_ns() > end) {
                 break;                         /* an error, the end of the stream, or too late */
@@ -173,6 +167,18 @@ static int ask(const struct model *m, const char *q, char *out, int max) {
     }
     nsi(SYS_SOCK_CLOSE, fd, 0, 0);
     return r < 0 ? -1 : r;
+}
+
+/* One question to one model: the length of the answer in `out`, or -1. */
+static int ask(const struct model *m, const char *q, char *out, int max) {
+    char head[256];
+    struct text b = { g_body, 0, sizeof g_body, 0 }, h = { head, 0, sizeof head, 0 };
+    t_s(&b, "{\"model\":\""); t_json(&b, m->name);
+    t_s(&b, "\",\"stream\":false,\"prompt\":\""); t_json(&b, q); t_s(&b, "\"}");
+    t_s(&h, "POST /api/generate HTTP/1.0\r\nContent-Type: application/json\r\nContent-Length: ");
+    t_u(&h, (unsigned)b.n); t_s(&h, "\r\n\r\n");
+    if (b.over || h.over) return -1;
+    return talk(m, head, h.n, b.p, b.n, find_answer, out, max);
 }
 
 /* Copy the value of the line `name: value`; 0, or what is wrong with the answer. */
@@ -307,6 +313,7 @@ static __attribute__((noreturn)) void role_file(const struct model *m, int slot)
 #include "agent_world.h"
 #include "agent_design.h"
 #include "agent_wish.h"
+#include "agent_skill.h"
 
 /* The notes under lin/<kind>/, below the line `head`. */
 static void notes(const char *kind, const char *head) {
@@ -356,6 +363,7 @@ static __attribute__((noreturn)) void role_main(char *task) {
     if (!strcmp(kind, "invent")) role_invent(&model.m, slot);
     if (!strcmp(kind, "contest")) role_contest(&model.m, slot, val);
     if (!strcmp(kind, "design")) role_design(&model.m, slot, val);
+    if (!strcmp(kind, "skill")) role_skill(&model.m, slot);
     printf("PRADYOS_ROLE kind=%s slot=%d is not known .\n", kind, slot);
     role_exit(2);
 }

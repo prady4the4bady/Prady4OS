@@ -70,7 +70,8 @@ enum aether_action {
     ACTION_SHELL,                /* DDR-1254 P4: the name of a sandbox, for SYS_SHELL */
     ACTION_TUNE,                 /* DDR-1254 P5: struct tune_req (tune.h), for SYS_TUNE */
     ACTION_KEEP_FACT,            /* DDR-1256 P3: a checked claim, as text; the daemon keeps it */
-    ACTION_KEEP_DESIGN           /* DDR-1256 P7: names, sizes and hashes of three drafts, as text */
+    ACTION_KEEP_DESIGN,          /* DDR-1256 P7: names, sizes and hashes of three drafts, as text */
+    ACTION_KEEP_SKILL            /* DDR-1256 P9: a list of shell commands, all of it */
 };
 
 /* Wire-format pins for the pre-existing action types (DDR-832 discipline). */
@@ -152,6 +153,7 @@ _Static_assert(ACTION_SHELL              == 23, "action wire format: user/agents
 _Static_assert(ACTION_TUNE               == 24, "action wire format: user/agenttune.c hardcodes 24");
 _Static_assert(ACTION_KEEP_FACT          == 25, "action wire format: user/agent_verify.h hardcodes 25");
 _Static_assert(ACTION_KEEP_DESIGN        == 26, "action wire format: user/agent_design.h hardcodes 26");
+_Static_assert(ACTION_KEEP_SKILL         == 27, "action wire format: user/agent_skill.h hardcodes 27");
 
 /* DDR-842: never auto-approved, even in sovereign mode (S4 — the human gate is
  * structural). ONE list, used by the queue, so there are not two that must
@@ -163,6 +165,7 @@ static inline int aether_action_forces_pending(uint32_t t) {
            t == ACTION_TUNE  /* DDR-1254 6.2; TU2: 0 */ ||
            t == ACTION_KEEP_FACT /* DDR-1256 6.3; VF4: 0 */ ||
            t == ACTION_KEEP_DESIGN /* DDR-1256 10.3; DN7: 0 */ ||
+           t == ACTION_KEEP_SKILL /* DDR-1256 12.3; SK4: 0 */ ||
            t == ACTION_UI_INPUT /* DDR-1254 4.3; UT1: delete */;
 }
 

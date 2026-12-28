@@ -321,6 +321,47 @@ def control_check(by):
         "the model knows the number of the action and not its content")
 
 
+# ---- skill: P9
+SKILLS = {
+    "skills.txt": "hello says hello\nsettings shows the settings\nbeep makes a sound\nfiles lists the files\n../boot starts again\n",
+    "hello": "echo hello from a skill\nls /\n",
+    "settings": "cat /etc/aether/config\n",
+    "beep": "echo ding\a\n",
+    "files": "touch /one\nls /\n",
+}
+
+
+def pick(name, expect):
+    return f"SKILL: {name}\nEXPECT: {expect}\nNOTE: {name} was there\n"
+
+
+HELLO = "Your goal: say hello"
+SKILL = {
+    HELLO: [pick("wipe", "x"), pick("../boot", "x"), pick("hello", "hello from a skill")],
+    "Your goal: show the settings": [pick("settings", "mode=")],
+    "Your goal: make a sound": [pick("beep", "ding")],
+    "Your goal: list the files": [pick("files", "one")],
+}
+
+
+def skill_wanted():
+    hello, files = (SKILLS[k].replace("\n", "|") for k in ("hello", "files"))
+    end = "PRADYOS_ROLE kind=skill slot=0 asks="
+    return (f"{end}3 bytes={len(SKILLS['hello'])} plain=1 said=1 verdict=2 kept=1 .\n"
+            f"{end}1 bytes={len(SKILLS['settings'])} plain=1 said=0 verdict=0 kept=0 .\n"
+            f"{end}1 bytes={len(SKILLS['beep'])} plain=0 said=0 verdict=0 kept=0 .\n"
+            f"{end}1 bytes={len(SKILLS['files'])} plain=1 said=1 verdict=3 kept=0 .\n"
+            f"PRADYOS_SKILL asks hello|says: hello from a skill|{hello} .\n"
+            f"PRADYOS_SKILL asks files|says: one|{files} .\n"
+            f"PRADYOS_SKILL end trials=3 refused=0 hello={hello} .\n")
+
+
+def skill_check(by):
+    q = by[HELLO]
+    arm("S1", len(q) == 3 and SKILLS["skills.txt"] in q[0] and "SKILL is not on the list.\n" in q[1] and
+        "SKILL is not a plain name.\n" in q[2], "the list was shown, two names were refused with the reason")
+
+
 # name: the script, the config of the first boot, that of the second one, the look at the questions
 GATES = {
     "lineage": (LINEAGE, lineage_config("sovereign", 0), lineage_config("manual", 1), lineage_check),
@@ -328,6 +369,8 @@ GATES = {
     "contest": (CONTEST, config(["0:contest:4096"]), None, contest_check),
     "heal": (HEAL, heal_config(POEM, LIST, SONG) + "heal=yes\n", heal_config(POEM, LIST), heal_check),
     "world": (WORLD, config(["0:file:write a first note", "1:contest:4096"]) + "world=3:15\n", None, world_check),
+    "skill": (SKILL, config([f"0:skill:{g[11:]}" for g in SKILL]) + "net=10.0.2.101:80\nskills=10.0.2.101:80\n",
+              None, skill_check),
     "control": (CONTROL, config([]) + "control=2\n", None, control_check),
     "design": (DESIGN, config([f"0:design:{g}" for g in (QUIET, DARK, FAST)]), None, design_check),
     "verify": (VERIFY, VERIFY_1, config(["0:invent:add two and two"]), verify_check),
@@ -344,9 +387,13 @@ def prep(gate, d):
         json.dump([{"goal": g, "answers": a} for g, a in script.items()], f, indent=1)
     with open(f"{d}/config", "w") as f:
         f.write(conf)
-    if gate in ("design", "control"):
+    want = {"design": design_wanted, "control": lambda: CONTROL_WANTED, "skill": skill_wanted}.get(gate)
+    if want:
         with open(f"{d}/wanted", "w") as f:
-            f.write(design_wanted() if gate == "design" else CONTROL_WANTED)
+            f.write(want())
+    if gate == "skill":
+        with open(f"{d}/skills.json", "w") as f:
+            json.dump(SKILLS, f)
 
 
 def second(gate, d):

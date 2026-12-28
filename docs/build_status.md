@@ -10874,3 +10874,16 @@ QEMU (TCG) only, not verified on real hardware.
 - Gate `smoke-agent-control` (U1 to U7), green locally in 35 s. Mutants OC1 to OC6: not run yet.
 - `kernel.bin` 1,830,584 B, 24,576 B more than with P7: the daemon has the font now. No warnings. QEMU (TCG) only,
   not verified on real hardware. The model is a script.
+
+## 2026-12-28 — DDR-1256 P9 (C7.2, F#74): finding skills
+
+- `skills=<addr>:<port>` names a server that has skills, `agent=<slot>:skill:<need>` looks for one. The agent
+  reads the server's list, lets a model choose, fetches the text and tries it in the sandboxed shell of DDR-1254 P4.
+- Nothing is kept by itself: the trial waits for a human (`ACTION_SHELL`), and so does keeping it
+  (`ACTION_KEEP_SKILL`, 27, always waits). A skill has at most 384 printable bytes, so that the whole text stands in the
+  action a human approves.
+- Not the internet: the server is on the local network and the connection is not encrypted. GitHub needs TLS, which
+  waits for the operator (8077807294).
+- Gate `smoke-agent-skill` (S1 to S5), green locally in 20 s. Mutants SK1 to SK6: not run yet.
+- `kernel.bin` 1,838,776 B. No warnings. QEMU (TCG) only, not verified on real hardware. The model and the
+  server are scripts.

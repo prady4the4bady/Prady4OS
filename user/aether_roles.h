@@ -15,6 +15,7 @@
  * `world=<slot>:<seconds>`: a picture of the system at each period, and if it is another one
  * than the last, the agent `world` makes a summary of it and may propose a job.
  * `control=<slot>`: the operator's window, aether_control.h.
+ * `skills=<addr>:<port>`: where the kind `skill` gets lists of commands.
  */
 #ifndef PRADYOS_AETHER_ROLES_H
 #define PRADYOS_AETHER_ROLES_H
@@ -39,7 +40,7 @@ struct job {
 struct kind { const char *name; char note[NOTES][NOTE_LEN + 1]; int n; };
 
 static struct {
-    struct model model[2];
+    struct model model[2], source;
     int nmodel, njob, nkind, ntext, bad, heal, nhint, period;
     unsigned long long next;                   /* when to look at the system again */
     struct job job[4 * ALL];                  /* with its healer, its trial and its verifier */
@@ -99,6 +100,10 @@ static int role_job(char *s) {
 }
 
 /* world=<slot>:<seconds>; 1 if it can be used. */
+static int role_source(const char *s) {
+    return !g_role.source.port && parse_hostport(s, g_role.source.addr, &g_role.source.port);
+}
+
 static int role_world(const char *s) {
     int sec = 0, i = 2;
     if (g_role.period || s[0] < '0' || s[0] > '7' || s[1] != ':') return 0;
@@ -346,7 +351,8 @@ static void roles_start(void) {
         if (!next) continue;
         char task[32] = "role:";
         const struct { unsigned long ticks, bytes; unsigned actions, flags; } b = {
-            0, 0, 0, TASK_FLAG_ROLE | (runs_programs(next->kind) ? TASK_FLAG_EXEC : 0) };
+            0, 0, 0, TASK_FLAG_ROLE | (runs_programs(next->kind) ? TASK_FLAG_EXEC : 0) |
+                     (!strcmp(next->kind, "skill") ? TASK_FLAG_SHELL : 0) };
         kind_of(next->kind);
         mem_put("cfg/model/", 0, slot, &g_role.model[next->model], sizeof g_role.model[0]);
         mem_put("cfg/goal/", 0, slot, next->goal, (long)strlen(next->goal));
@@ -455,6 +461,7 @@ static void roles_begin(void) {
             g_role.bad++;
         }
     kind_of("facts");
+    if (g_role.source.port) nsi(82 /* SYS_MEMORY_WRITE */, (long)"cfg/source", (long)&g_role.source, sizeof g_role.source);
     for (int i = 0; i < g_role.njob; i++) heal_known(&g_role.job[i]);
     printf("PRADYOS_ROLES jobs=%d models=%d bad=%d .\n", g_role.njob, g_role.nmodel, g_role.bad);
     roles_start();

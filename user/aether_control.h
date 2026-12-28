@@ -70,13 +70,14 @@ static void add_u(char *d, unsigned long v, int max) {
 }
 
 static const char *act_name(unsigned type) {   /* ACTION_*, kernel/aether/aether.h */
-    static const char *const name[27] = {
+    static const char *const name[28] = {
         [1] = "write a file", [2] = "print", [3] = "start work", [5] = "read a file", [6] = "delete a file",
         [7] = "send a message", [8] = "read memory", [9] = "change an agent's code", [10] = "propose an idea",
         [11] = "run a program", [12] = "go on with a contest", [13] = "use the network", [22] = "type into a window",
         [23] = "open a shell", [24] = "tune the system", [25] = "keep a fact", [26] = "keep a design",
+        [27] = "keep a skill",
     };
-    return type < 27 && name[type] ? name[type] : "another action";
+    return type < 28 && name[type] ? name[type] : "another action";
 }
 
 /* What the model may know: idle slots and waiting actions, without the actions' content. */

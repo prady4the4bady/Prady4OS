@@ -46,7 +46,7 @@ static inline long nsi(long n, long a1, long a2, long a3) {
  * moved it off the FAT boot volume). key=value lines:
  * mode=sovereign|manual, task=<str>, slot=<0..7>, ui=read or ui=read,input (DDR-1254:
  * the agent may list the windows, and propose to type), shell=yes (it may propose a
- * shell in a sandbox), tune=yes (it may propose tunings), model=, agent=, heal=yes, world= and control= (DDR-1256,
+ * shell in a sandbox), tune=yes (it may propose tunings), model=, agent=, heal=yes, world=, control= and skills= (DDR-1256,
  * aether_roles.h); unknown keys ignored). Filled
  * with the compiled defaults first, so a missing/garbled file changes nothing —
  * the daemon must never fail to boot over config. Returns 1 iff the file was
@@ -144,6 +144,9 @@ static int cfg_load(struct aether_cfg *c) {
             else g_role.bad++;
         } else if (!strncmp(ln, "world=", 6)) {
             if (role_world(&ln[6])) parsed = 1;
+            else g_role.bad++;
+        } else if (!strncmp(ln, "skills=", 7)) {
+            if (role_source(&ln[7])) parsed = 1;
             else g_role.bad++;
         } else if (!strncmp(ln, "control=", 8)) {
             if (role_control(&ln[8])) parsed = 1;
