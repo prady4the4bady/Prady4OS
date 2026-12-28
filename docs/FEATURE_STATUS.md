@@ -152,6 +152,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | An agent types approved text into the focused window | gated (locally; not yet in CI) | `smoke-agent-type` | DDR-1254 P3 |
 | An agent with `shell=yes` gets a shell in a sandbox; no other way for an agent to start a program | gated (locally; not yet in CI) | `smoke-agent-shell` | DDR-1254 P4 |
 | An agent with `tune=yes` proposes a time slice, write-back age or reclaim mark; fixed bounds, a human approves | gated (locally; not yet in CI) | `smoke-agent-tune` | DDR-1254 P5 |
+| Domain agents ask a model, refuse answers that do not fit, and pass a note on to the next agent of their kind, also after a restart | gated (locally; not yet in CI; the model is a script) | `smoke-agent-lineage`, `smoke-agentmem` | DDR-1256 P1 |
 | An agent with `ui=read` lists the open windows (no pixels) | gated | `smoke-agent-ui` | DDR-1254 P2 |
 | Live agent panel (4 pips, graphs of processor, memory, actions) | gated | `smoke-agentpanel` (G1 to G8), `smoke-agentmetrics` | DDR-1251 P1; memory is only what an agent maps itself |
 | Taskbar with the open windows, tiles grow under the pointer | gated | `smoke-taskbar` (T1 to T7) | DDR-1251 P2 |

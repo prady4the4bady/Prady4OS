@@ -12,12 +12,15 @@
  *      A store that appends instead of replacing makes "what is X?" depend on
  *      scan order, and arms 1-2 pass on such a store.
  *
+ *   5. the keys `cfg/...` and `lin/...` -> -EPERM, `out/...` works (DDR-1256)
+ *
  * Without CAP_MEMORY:
  *   4. both calls -> -EPERM.
  *
  * NO WRITABLE GLOBALS (DDR-826): one R+X PT_LOAD, everything on the stack.
  */
 #include <stdint.h>
+#include "uline.h"
 
 #define SYS_WRITE         6
 #define SYS_EXIT          4
@@ -111,6 +114,15 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
         if (out[i] != v2[i])
             fail("overwrite returned stale bytes", (long)i);
 
+    /* Arm 5, DDR-1256 -- `cfg/` and `lin/` are the sovereign's. */
+    {
+        uline u; ul_init(&u);
+        ul_s(&u, "PRADYOS_AGENTMEM_KEPT cfg="); ul_d(&u, nsi(SYS_MEMORY_WRITE, (long)"cfg/x", (long)"x", 1));
+        ul_s(&u, " lin="); ul_d(&u, nsi(SYS_MEMORY_WRITE, (long)"lin/x", (long)"x", 1));
+        ul_s(&u, " out="); ul_d(&u, nsi(SYS_MEMORY_WRITE, (long)"out/x", (long)"x", 1));
+        ul_s(&u, " .\n");
+        wr(ul_end(&u));
+    }
     wr("PRADYOS_AGENTMEM_OK\r\n");
     nsi(SYS_EXIT, 0, 0, 0);
     for (;;) { }

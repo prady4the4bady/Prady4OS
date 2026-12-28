@@ -446,6 +446,7 @@ struct task_budget {
 #define TASK_FLAG_UI_INPUT  4u  /* DDR-1254: and propose to type into one */
 #define TASK_FLAG_SHELL     8u  /* DDR-1254: the task may propose a shell in a sandbox */
 #define TASK_FLAG_TUNE     16u  /* DDR-1254: the task may propose tunings (tune.h) */
+#define TASK_FLAG_ROLE     32u  /* DDR-1256: a domain agent: it may use the shared memory */
 void aether_set_spawn_hook(long (*fn)(const char *task, const struct task_budget *b));
 
 /* --- DDR-1170 per-task budgets (aether_mem.c) ------------------------------ */

@@ -1320,6 +1320,8 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
         shell_grant(ut);
     if (b && (b->flags & TASK_FLAG_TUNE))
         tune_grant(ut);
+    if (b && (b->flags & TASK_FLAG_ROLE))
+        ut->is_memory = 1;             /* DDR-1256: CAP_MEMORY */
     sched_unblock(ut);                 /* elf_load returns the thread BLOCKED */
     return (long)ut->pid;
 }

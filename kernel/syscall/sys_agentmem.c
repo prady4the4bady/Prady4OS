@@ -35,7 +35,11 @@ static long sys_memory_write(long a1, long a2, long a3, long a4, long a5, long a
     if (copyin(val, (const void __user *)a2, vlen) < 0)
         return -EFAULT;
 
-    int r = agentmem_write(key, val, vlen);
+    if (!current_thread->is_sovereign && agentmem_reserved(key)) {   /* DDR-1256; RL5: 0 && */
+        aether_audit(current_thread->pid, 0, 0, AR_CAP_DENIED);
+        return -EPERM;
+    }
+    int r = agentmem_write(key, val, vlen, current_thread->is_sovereign);
     if (r != MEM_OK)
         return (r == MEM_ERR_NOSPC) ? -ENOSPC : -EINVAL;
 

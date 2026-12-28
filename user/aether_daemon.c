@@ -46,7 +46,8 @@ static inline long nsi(long n, long a1, long a2, long a3) {
  * moved it off the FAT boot volume). key=value lines:
  * mode=sovereign|manual, task=<str>, slot=<0..7>, ui=read or ui=read,input (DDR-1254:
  * the agent may list the windows, and propose to type), shell=yes (it may propose a
- * shell in a sandbox), tune=yes (it may propose tunings); unknown keys ignored). Filled
+ * shell in a sandbox), tune=yes (it may propose tunings), model= and agent= (DDR-1256,
+ * aether_roles.h); unknown keys ignored). Filled
  * with the compiled defaults first, so a missing/garbled file changes nothing —
  * the daemon must never fail to boot over config. Returns 1 iff the file was
  * read and at least one key parsed (the CFG_OK/CFG_DEFAULT distinction). */
@@ -82,6 +83,8 @@ static int parse_hostport(const char *s, unsigned char addr[16], unsigned *port)
     *port = p;
     return 1;
 }
+
+#include "aether_roles.h"
 
 static int cfg_load(struct aether_cfg *c) {
     c->mode = 1;                              /* defaults: sovereign/test/0 */
@@ -135,6 +138,9 @@ static int cfg_load(struct aether_cfg *c) {
         } else if (!strcmp(ln, "tune=yes")) {
             c->may |= TASK_FLAG_TUNE;
             parsed = 1;
+        } else if (!strncmp(ln, "model=", 6) || !strncmp(ln, "agent=", 6)) {   /* DDR-1256 */
+            if (ln[0] == 'm' ? role_model(&buf[i + 6]) : role_job(&buf[i + 6])) parsed = 1;
+            else g_role.bad++;
         } else if (!strncmp(ln, "fw=", 3)) {
             fw_cfg_add(&c->fw, &ln[3]);
             parsed = 1;
@@ -209,12 +215,14 @@ int main(void) {
     nsi(SYS_SET_MODE, cfg.mode, 0, 0);
     /* DDR-1254: struct task_budget without limits, only to carry the flags. */
     const struct { unsigned long ticks, bytes; unsigned actions, flags; } b = { 0, 0, 0, cfg.may };
-    long apid = cfg.may ? nsi(SYS_SPAWN_TASK, (long)cfg.task, cfg.slot, (long)&b)
+    if (g_role.njob)                          /* DDR-1256: in place of the task= agent */
+        roles_begin();
+    long apid = g_role.njob ? 0 : cfg.may ? nsi(SYS_SPAWN_TASK, (long)cfg.task, cfg.slot, (long)&b)
                        : nsi(SYS_SPAWN_AGENT, 0, (long)cfg.task, cfg.slot);
     if (apid > 0) {
         printf("aetherd: spawned agent PID=%ld\n", apid);
         fflush(stdout);
-    } else {
+    } else if (!g_role.njob) {
         printf("aetherd: spawn_agent failed rc=%ld\n", apid);
         fflush(stdout);
     }
@@ -224,7 +232,9 @@ int main(void) {
     for (;;) {
         int st = 0;
         long r = nsi(SYS_WAIT4, -1, (long)&st, WNOHANG);
-        if (r > 0) {
+        if (r > 0 && roles_ended(r, st)) {
+            fflush(stdout);
+        } else if (r > 0) {
             printf("aetherd: reaped PID=%ld exit=%d\n", r, st);
             fflush(stdout);
         } else {

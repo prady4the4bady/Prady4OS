@@ -51,6 +51,8 @@ static inline long nsi(long n, long a1, long a2, long a3) {
     return r;
 }
 
+#include "agent_role.h"
+
 #if !AETHER_TEST_MODE
 /* ---- live mode: fetch a completion from Ollama via the proxy-socket NSI ----- */
 #ifndef OLLAMA_HOST_BE
@@ -186,6 +188,9 @@ int main(int argc, char **argv) {
     printf("PRADYOS_AGENT_START task=%s mode=%s argc=%d\n",
            task, AETHER_TEST_MODE ? "test" : "live", argc);
     fflush(stdout);
+
+    if (!strncmp(task, "role:", 5))
+        role_main(argv[1]);                    /* DDR-1256: a domain agent */
 
     /* DDR-1170: three test behaviours, selected by the task string, that each
      * spend exactly one budget axis. They exist only for smoke-taskbudget and

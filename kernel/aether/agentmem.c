@@ -6,6 +6,7 @@
  */
 #include "agentmem.h"
 #include "string.h"
+#include "spinlock.h"
 
 typedef struct {
     uint8_t  key[MEM_MAX_KEY];      /* NUL-padded; all-zero == free slot */
@@ -14,6 +15,7 @@ typedef struct {
 } mem_rec_t;
 
 static mem_rec_t g_mem[MEM_MAX_RECORDS];
+static spinlock_t g_mem_lk;             /* DDR-1256: agents run on several CPUs */
 
 static int key_eq(const uint8_t a[MEM_MAX_KEY], const uint8_t b[MEM_MAX_KEY]) {
     for (unsigned i = 0; i < MEM_MAX_KEY; i++)
@@ -46,7 +48,11 @@ static int key_pack(uint8_t out[MEM_MAX_KEY], const char *key) {
     return 0;
 }
 
-int agentmem_write(const char *key, const void *val, uint32_t vallen) {
+int agentmem_reserved(const char *key) {
+    return key && (!strncmp(key, "cfg/", 4) || !strncmp(key, "lin/", 4));
+}
+
+int agentmem_write(const char *key, const void *val, uint32_t vallen, int sovereign) {
     if (!val || vallen == 0 || vallen > MEM_MAX_VAL)
         return MEM_ERR_ARG;
 
@@ -55,6 +61,7 @@ int agentmem_write(const char *key, const void *val, uint32_t vallen) {
         return MEM_ERR_ARG;
 
     mem_rec_t *slot = 0;
+    uint64_t fl = spin_lock_irqsave(&g_mem_lk);
     for (unsigned i = 0; i < MEM_MAX_RECORDS; i++) {
         if (!key_is_free(g_mem[i].key) && key_eq(g_mem[i].key, k)) {
             slot = &g_mem[i];
@@ -62,17 +69,17 @@ int agentmem_write(const char *key, const void *val, uint32_t vallen) {
         }
     }
     if (!slot) {
-        for (unsigned i = 0; i < MEM_MAX_RECORDS; i++) {
+        for (unsigned i = sovereign ? 0 : MEM_KEPT; i < MEM_MAX_RECORDS; i++) {
             if (key_is_free(g_mem[i].key)) { slot = &g_mem[i]; break; }
         }
     }
-    if (!slot)
-        return MEM_ERR_NOSPC;                /* reject, never evict — DDR-836 */
-
-    memcpy(slot->key, k, MEM_MAX_KEY);
-    memcpy(slot->val, val, vallen);
-    slot->vallen = vallen;
-    return MEM_OK;
+    if (slot) {
+        memcpy(slot->key, k, MEM_MAX_KEY);
+        memcpy(slot->val, val, vallen);
+        slot->vallen = vallen;
+    }
+    spin_unlock_irqrestore(&g_mem_lk, fl);
+    return slot ? MEM_OK : MEM_ERR_NOSPC;    /* reject, never evict — DDR-836 */
 }
 
 int agentmem_read(const char *key, void *out, uint32_t *outlen) {
@@ -83,12 +90,15 @@ int agentmem_read(const char *key, void *out, uint32_t *outlen) {
     if (key_pack(k, key) != 0)
         return MEM_ERR_ARG;
 
-    for (unsigned i = 0; i < MEM_MAX_RECORDS; i++) {
+    int r = MEM_ERR_NOENT;
+    uint64_t fl = spin_lock_irqsave(&g_mem_lk);
+    for (unsigned i = 0; i < MEM_MAX_RECORDS && r != MEM_OK; i++) {
         if (key_is_free(g_mem[i].key) || !key_eq(g_mem[i].key, k))
             continue;
         memcpy(out, g_mem[i].val, g_mem[i].vallen);
         *outlen = g_mem[i].vallen;
-        return MEM_OK;
+        r = MEM_OK;
     }
-    return MEM_ERR_NOENT;
+    spin_unlock_irqrestore(&g_mem_lk, fl);
+    return r;
 }

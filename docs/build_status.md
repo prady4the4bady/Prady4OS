@@ -10773,3 +10773,18 @@ QEMU (TCG) only, not verified on real hardware.
 - `tcb.quantum_reset` is gone: every thread had the same value in it.
 - Gate `smoke-agent-tune` (Q1 to Q7), green locally; `n=98` test programs. Mutants TU1 to TU8: not run yet.
 - `kernel.bin` 1,748,664 B; no warnings. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1256 P1 (C7.2): the domain agents' frame, and what one agent leaves to the next
+
+- `model=<address>:<port>/<name>` and `agent=<slot>:<kind>:<goal>` in `/etc/aether/config` start
+  domain agents. Such an agent asks a model over the network (Ollama's `/api/generate`), checks the
+  answer in code, refuses what does not fit and asks again with the reason, three times at most.
+- First kind, `file`: writes one new file, after the action is approved, and leaves a note.
+- The daemon passes a note on only if the agent ended with 0. The last four of each kind are in
+  the next agent's question; all are in `/etc/aether/lineage.<kind>` and survive a restart.
+- In the shared memory only the sovereign writes keys that begin with `cfg/` or `lin/`. The table
+  has 128 records in place of 64, 64 of them for the sovereign, and a lock.
+- In the gate the model is a script on the host: the gate shows the loop, not that an agent is clever.
+- Gate `smoke-agent-lineage` (A1 to A4, A6) and arm A5 in `smoke-agentmem`, green locally. Mutants RL1 to RL7: not run yet.
+- `kernel.bin` 1,765,048 B; no warnings.
+- QEMU (TCG) only, not verified on real hardware. A real model: `smoke-agent-live`, not in CI.
