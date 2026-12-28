@@ -103,7 +103,7 @@ static long sys_execve(long upath, long uargv, long uenvp, long a4, long a5, lon
     if (t->mm && __atomic_load_n(&t->mm->refs, __ATOMIC_ACQUIRE) >
                  __atomic_load_n(&t->mm->tcbs, __ATOMIC_ACQUIRE))
         __atomic_add_fetch(&g_exec_met, 1, __ATOMIC_RELAXED);
-    if (t->mm && __atomic_load_n(&t->mm->tcbs, __ATOMIC_ACQUIRE) > 1)
+    if (0 && t->mm && __atomic_load_n(&t->mm->tcbs, __ATOMIC_ACQUIRE) > 1)
         return -EBUSY;
 
     char kpath[PATH_MAX];
