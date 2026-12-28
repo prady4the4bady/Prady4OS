@@ -10825,3 +10825,15 @@ QEMU (TCG) only, not verified on real hardware.
 - An operand in a program text may have spaces before the comma now (P2's translator refused that).
 - Gate `smoke-agent-contest` (C1 to C6), green locally. Mutants CT1 to CT6: not run yet.
 - `kernel.bin` 1,781,432 B; no warnings. QEMU (TCG) only, not verified on real hardware. The model is a script.
+
+## 2026-12-28 — DDR-1256 P5 (C7.2, F#67): the healer
+
+- With `heal=yes` in the config, a job that failed is followed by an agent of the kind `heal` on the other
+  model. It sees the exit code, the last eight entries of that process in the kernel's audit log
+  and why its last answer was refused, and writes a better goal.
+- A human approves the trial (`ACTION_SPAWN_PROCESS`, never automatic). If it ends with 0, the pair of
+  goals is kept in `/etc/aether/lineage.heal` and later starts use the new goal. If it fails, the
+  old goal stays and nobody tries again. The config file is not changed.
+- It repairs goals and not program code; ADR-035's exception to W^X is not used.
+- Gate `smoke-agent-heal` (H1 to H6, two boots), green locally. Mutants HL1 to HL7: not run yet.
+- `kernel.bin` 1,789,624 B; no warnings. QEMU (TCG) only, not verified on real hardware. The models are a script.

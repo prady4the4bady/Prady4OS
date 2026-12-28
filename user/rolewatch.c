@@ -11,6 +11,8 @@
  * Part c (smoke-agent-contest): the human again. Approves two generations and refuses
  * the third.
  *
+ * Part h (smoke-agent-heal): the human again. Approves two repairs and refuses the third.
+ *
  * NO WRITABLE GLOBALS (DDR-826).
  */
 #include "uline.h"
@@ -24,6 +26,7 @@
 #define SYS_NANOSLEEP   121
 #define SYS_UI          162
 #define UI_ACTION       3
+#define ACTION_SPAWN_PROCESS 3
 #define ACTION_EVOLVE_GENOME 12
 #define ACTION_KEEP_FACT 25
 #define AE_PENDING      1
@@ -127,32 +130,54 @@ static void runs_of(const char *head, const struct run *r, int n, unsigned pid) 
     say(&u);
 }
 
-static void contest(void) {
+struct human { unsigned long last; unsigned pid; int asked; };
+
+/* Show each new action of a type, approve the first two and refuse the others. */
+static void decide(struct human *h, unsigned type, const char *head) {
     struct { unsigned long id; unsigned type, agent, status, pad; char data[512]; } a;
+    uline u;
+    a.id = h->last + 1;
+    while (nsi(SYS_UI, UI_ACTION, (long)&a, sizeof a) == 0) {
+        h->last = a.id++;
+        if (a.type != type || a.status != AE_PENDING) continue;
+        a.data[511] = 0;
+        for (char *p = a.data; *p; p++) if (*p == '\n') *p = '|';
+        h->pid = a.agent;
+        ul_init(&u);
+        ul_s(&u, head); ul_s(&u, a.data);
+        say(&u);
+        nsi(++h->asked < 3 ? SYS_APPROVE_ACTION : SYS_REJECT_ACTION, (long)h->last, 0, 0);
+    }
+}
+
+static void heal(void) {
+    char v[257];
+    const long nap[2] = { 0, 200000000 };
+    struct human h = { 0, 0, 0 };
+    uline u;
+    for (int t = 0; t < 800 && h.asked < 3; t++) {
+        decide(&h, ACTION_SPAWN_PROCESS, "PRADYOS_HEAL ");
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
+    }
+    ul_init(&u);
+    ul_s(&u, "PRADYOS_HEAL kept "); ul_d(&u, note("heal", 0, v)); ul_c(&u, ' '); ul_s(&u, v);
+    ul_c(&u, ' '); ul_d(&u, note("heal", 1, v));
+    say(&u);
+}
+
+static void contest(void) {
     struct run r[RING];
     char v[257];
     const long nap[2] = { 0, 200000000 };
-    unsigned long last = 0;
-    unsigned pid = 0;
-    int asked = 0, n = 0;
+    struct human h = { 0, 0, 0 };
+    int n = 0;
     uline u;
-    for (int t = 0; t < 800 && !(asked >= 3 && note("contest", 0, v) == 0); t++) {
-        a.id = last + 1;
-        while (nsi(SYS_UI, UI_ACTION, (long)&a, sizeof a) == 0) {
-            last = a.id++;
-            if (a.type != ACTION_EVOLVE_GENOME || a.status != AE_PENDING) continue;
-            a.data[511] = 0;
-            for (char *p = a.data; *p; p++) if (*p == '\n') *p = '|';
-            pid = a.agent;
-            ul_init(&u);
-            ul_s(&u, "PRADYOS_CONTEST "); ul_s(&u, a.data);
-            say(&u);
-            nsi(++asked < 3 ? SYS_APPROVE_ACTION : SYS_REJECT_ACTION, (long)last, 0, 0);
-        }
+    for (int t = 0; t < 800 && !(h.asked >= 3 && note("contest", 0, v) == 0); t++) {
+        decide(&h, ACTION_EVOLVE_GENOME, "PRADYOS_CONTEST ");
         nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
     }
     while (n < RING && nsi(SYS_EXP_RESULT, n, (long)&r[n], 0) == 0) n++;
-    runs_of("PRADYOS_CONTEST runs", r, n, pid);
+    runs_of("PRADYOS_CONTEST runs", r, n, h.pid);
     ul_init(&u);
     ul_s(&u, "PRADYOS_CONTEST kept "); ul_d(&u, note("contest", 0, v)); ul_c(&u, ' '); ul_s(&u, v);
     say(&u);
@@ -194,6 +219,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void xmain(long *sp) {
     if (part[0] == 'i') invent();
     if (part[0] == 'v') human();
     if (part[0] == 'c') contest();
+    if (part[0] == 'h') heal();
     for (;;) nsi(SYS_EXIT, 0, 0, 0);
 }
 

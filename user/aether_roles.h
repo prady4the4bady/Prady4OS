@@ -7,6 +7,10 @@
  *
  * A claim of an inventor becomes a job `verify` on another model. If that ends with 0,
  * the claim is kept as a fact, like a note of the kind `facts`.
+ *
+ * With `heal=yes` a job that failed is followed by a job `heal`, and that one, if a human
+ * agreed, by a trial with another goal. A trial that ends with 0 is kept as a note
+ * of the kind `heal`: the old goal is replaced by the new one at later starts.
  */
 #ifndef PRADYOS_AETHER_ROLES_H
 #define PRADYOS_AETHER_ROLES_H
@@ -16,15 +20,22 @@
 #define TASK_FLAG_EXEC 64u
 #define JOBS  16
 #define KINDS 10
+#define CASE_LOG 8                             /* so many entries of the audit log for a healer */
 
-struct job { int slot, model; const char *kind, *goal; long pid; int state; };   /* 0 waits, 1 runs, 2 over */
+#define TEXTS (3 * JOBS)                       /* a claim, a repair and a kept repair for each */
+
+struct job {
+    int slot, model; const char *kind, *goal; long pid; int state;   /* 0 waits, 1 runs, 2 over */
+    const char *was;                           /* a trial: the goal that failed */
+    const char *of; int of_model;              /* a healer: whom it heals */
+};
 struct kind { const char *name; char note[NOTES][NOTE_LEN + 1]; int n; };
 
 static struct {
     struct model model[2];
-    int nmodel, njob, nkind, nclaim, bad;
-    struct job job[2 * JOBS];                  /* one more for each claim */
-    char claim[JOBS][VALUE_MAX + 2];
+    int nmodel, njob, nkind, ntext, bad, heal;
+    struct job job[4 * JOBS];                  /* with its healer, its trial and its verifier */
+    char text[TEXTS][VALUE_MAX + 2];
     struct kind kind[KINDS];
 } g_role;
 
@@ -65,7 +76,7 @@ static int role_job(char *s) {
     }
     if (*goal != ':' || !goal[1] || strlen(goal + 1) >= VALUE_MAX) return 0;
     *goal++ = 0;
-    g_role.job[g_role.njob++] = (struct job){ s[0] - '0', model, kind, goal, 0, 0 };
+    g_role.job[g_role.njob++] = (struct job){ s[0] - '0', model, kind, goal, 0, 0, 0, 0, 0 };
     return 1;
 }
 
@@ -171,7 +182,94 @@ static int job_take(const struct job *j) {
     static char v[VALUE_MAX + 2];
     if (!strcmp(j->kind, "verify"))
         return fact_text(j->goal, v, NOTE_LEN + 1) && lineage_add("facts", v, (int)strlen(v));
+    if (!strcmp(j->kind, "heal")) return 0;
     return lineage_add(j->kind, v, agent_text("out/", j->slot, v));
+}
+
+/* Put a job directly behind job i. */
+static void job_behind(int i, struct job j) {
+    for (int k = g_role.njob++; k > i + 1; k--) g_role.job[k] = g_role.job[k - 1];
+    g_role.job[i + 1] = j;
+}
+
+static void add(char *d, const char *s, int max) { scpy(d + strlen(d), s, max - (int)strlen(d)); }
+
+/* The last entries of a process in the kernel's audit log, as words. */
+static void case_log(long pid, char *d, int max) {
+    static const char *const word[38] = {       /* AR_*, kernel/aether/aether.h */
+        [1] = "asked for an action", [2] = "action approved", [3] = "action refused", [4] = "action expired",
+        [5] = "out of memory", [6] = "too many calls", [7] = "not allowed", [10] = "connected",
+        [11] = "blocked by privacy mode", [21] = "wrote memory", [22] = "read memory", [23] = "stopped",
+        [24] = "went on", [29] = "budget used up", [30] = "rolled back", [31] = "blocked by policy",
+        [33] = "blocked by firewall",
+    };
+    static struct { unsigned long ts; unsigned pid, type; unsigned long id; unsigned result, pad; } e[64];
+    unsigned last[CASE_LOG];
+    struct { unsigned long from, first; } cur = { 1, 0 };
+    int n = 0;
+    long got;
+    while ((got = nsi(37 /* SYS_READ_AUDIT */, (long)e, 64, (long)&cur)) > 0) {
+        for (long i = 0; i < got; i++)
+            if (e[i].pid == (unsigned)pid) last[n++ % CASE_LOG] = e[i].result;     /* HL2: 1 */
+        cur.from = cur.first + (unsigned long)got;
+    }
+    for (int i = n > CASE_LOG ? n - CASE_LOG : 0; i < n; i++) {
+        unsigned r = last[i % CASE_LOG];
+        if (i && i != n - CASE_LOG) add(d, ", ", max);
+        add(d, r < 38 && word[r] ? word[r] : "other", max);
+    }
+}
+
+/* Job i has failed: a healer comes next, on the other model if there is one. */
+static void heal_start(int i, int st) {
+    static char about[VALUE_MAX];
+    const struct job j = g_role.job[i];
+    if (!g_role.heal || j.was || !strcmp(j.kind, "heal") || !strcmp(j.kind, "verify")) return;   /* HL5, HL7 */
+    char num[12], *p = num + sizeof num - 1;
+    unsigned u = (unsigned)st;
+    *p = 0;
+    do *--p = (char)('0' + u % 10); while (u /= 10);
+    scpy(about, j.kind, sizeof about);
+    add(about, " ended with exit code ", sizeof about);
+    add(about, p, sizeof about);
+    add(about, ". Its last steps in the kernel's log: ", sizeof about);
+    case_log(j.pid, about, sizeof about);
+    mem_put("cfg/case/", 0, j.slot, about, (long)strlen(about));
+    int other = g_role.nmodel == 2 ? !j.model : j.model;
+    job_behind(i, (struct job){ j.slot, other, "heal", j.goal, 0, 0, 0, j.kind, j.model });
+}
+
+/* Job i was a healer, and a human agreed: the trial comes next. */
+static void trial_start(int i) {
+    const struct job h = g_role.job[i];
+    char *t = g_role.text[g_role.ntext];
+    if (g_role.ntext == TEXTS || !agent_text("out/", h.slot, t)) return;
+    g_role.ntext++;
+    job_behind(i, (struct job){ h.slot, h.of_model, h.of, t, 0, 0, h.goal, 0, 0 });
+}
+
+/* A trial is over: keep the repair, or go back to the old goal. */
+static void trial_ended(const struct job *j, int st) {
+    static char v[NOTE_LEN + 2];
+    int keep = st == 0 && heal_pair(j->kind, j->was, j->goal, v) &&                /* HL4: 1 */
+               lineage_add("heal", v, (int)strlen(v));
+    printf("PRADYOS_ROLE_HEAL slot=%d %s .\n", j->slot, keep ? "kept" : "taken back");
+}
+
+/* Was the goal of job j repaired at an earlier start? */
+static void heal_known(struct job *j) {
+    const struct kind *k = kind_of("heal");
+    size_t a = strlen(j->kind), b = strlen(j->goal);
+    for (int i = k ? k->n - 1 : -1; i >= 0; i--) {             /* the newest first. HL6: -1 */
+        const char *s = k->note[i];
+        if (strncmp(s, j->kind, a) || strncmp(s + a, ": ", 2) || strncmp(s + a + 2, j->goal, b) ||
+            strncmp(s + a + 2 + b, " => ", 4) || g_role.ntext == TEXTS)
+            continue;
+        scpy(g_role.text[g_role.ntext], s + a + b + 6, VALUE_MAX);
+        j->goal = g_role.text[g_role.ntext++];
+        printf("PRADYOS_ROLE_HEAL slot=%d used .\n", j->slot);
+        return;
+    }
 }
 
 /* Job i was an inventor and has left a claim: the next job of its slot is a verifier,
@@ -183,11 +281,10 @@ static void claim_check(int i) {
         printf("PRADYOS_ROLE_UNCHECKED slot=%d: there is no second model .\n", j->slot);
         return;
     }
-    char *c = g_role.claim[g_role.nclaim];
-    if (g_role.nclaim == JOBS || !agent_text("claim/", j->slot, c)) return;
-    g_role.nclaim++;
-    for (int k = g_role.njob++; k > i + 1; k--) g_role.job[k] = g_role.job[k - 1];
-    g_role.job[i + 1] = (struct job){ j->slot, other, "verify", c, 0, 0 };
+    char *c = g_role.text[g_role.ntext];
+    if (g_role.ntext == TEXTS || !agent_text("claim/", j->slot, c)) return;
+    g_role.ntext++;
+    job_behind(i, (struct job){ j->slot, other, "verify", c, 0, 0, 0, 0, 0 });
 }
 
 static int runs_programs(const char *kind) {
@@ -211,6 +308,7 @@ static void roles_start(void) {
         mem_put("cfg/model/", 0, slot, &g_role.model[next->model], sizeof g_role.model[0]);
         mem_put("cfg/goal/", 0, slot, next->goal, (long)strlen(next->goal));
         mem_put("out/", 0, slot, "", 1);       /* the note of the one before */
+        if (!next->of) mem_put("err/", 0, slot, "", 1);
         scpy(task + 5, next->kind, 12);
         int n = (int)strlen(task);
         task[n] = ':'; task[n + 1] = (char)('0' + slot); task[n + 2] = 0;
@@ -228,6 +326,7 @@ static void roles_begin(void) {
             g_role.bad++;
         }
     kind_of("facts");
+    for (int i = 0; i < g_role.njob; i++) heal_known(&g_role.job[i]);
     printf("PRADYOS_ROLES jobs=%d models=%d bad=%d .\n", g_role.njob, g_role.nmodel, g_role.bad);
     roles_start();
 }
@@ -239,8 +338,12 @@ static int roles_ended(long pid, int st) {
         if (j->state != 1 || j->pid != pid) continue;
         int noted = st == 0 && job_take(j), left = 0;      /* RL2: 1 && */
         j->state = 2;
+        if (j->was) trial_ended(j, st);
         if (st == 0 && !strcmp(j->kind, "invent")) claim_check(i);
+        if (st == 0 && !strcmp(j->kind, "heal")) trial_start(i);
+        if (st != 0 && st != 2) heal_start(i, st);
         for (int k = 0; k < g_role.njob; k++) left += g_role.job[k].state != 2;
+        j = &g_role.job[i];
         printf("PRADYOS_ROLE_END kind=%s slot=%d exit=%d noted=%d left=%d .\n", j->kind, j->slot, st, noted, left);
         roles_start();
         return 1;

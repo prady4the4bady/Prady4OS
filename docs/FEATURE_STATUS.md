@@ -156,6 +156,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | An inventor agent predicts what a small program gives, the kernel runs it, and only a true prediction becomes a claim (F#69) | gated (locally; not yet in CI; the model is a script) | `smoke-agent-invent` | DDR-1256 P2 |
 | A claim is run again and judged by another model, and kept as a fact only after a human's yes (F#72) | gated (locally; not yet in CI; the models are a script) | `smoke-agent-verify` | DDR-1256 P3 |
 | A contest looks for the cheapest program for a number: the kernel gives the costs, copies are thrown out, a human approves each generation (F#70) | gated (locally; not yet in CI; the model is a script) | `smoke-agent-contest` | DDR-1256 P4 |
+| An agent that failed gets a better goal from another model; a human approves the trial; it is kept only if it works (F#67) | gated (locally; not yet in CI; the models are a script) | `smoke-agent-heal` | DDR-1256 P5 |
 | An agent with `ui=read` lists the open windows (no pixels) | gated | `smoke-agent-ui` | DDR-1254 P2 |
 | Live agent panel (4 pips, graphs of processor, memory, actions) | gated | `smoke-agentpanel` (G1 to G8), `smoke-agentmetrics` | DDR-1251 P1; memory is only what an agent maps itself |
 | Taskbar with the open windows, tiles grow under the pointer | gated | `smoke-taskbar` (T1 to T7) | DDR-1251 P2 |
@@ -183,7 +184,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Adversarial gates (prompt injection, self-approval, budget, egress) | partial | `smoke-invariants` (S1,S2,S4,S5,S6,S8), egress gates | Self-approval refused by construction (`aether_decide` is operator-only); prompt-injection and budget-overrun gates not built |
 | Local inference (Ollama on host via 10.0.2.2) | ungated in CI | `smoke-agent-live` (excluded: needs a live host) | Agents call a local model; CI runs test mode |
 | Cloud inference | deferred (DDR-793) | none | Operator decision |
-| Domain agents F#66, F#67, F#71, F#73, F#74 | not started | none | F#68, F#69, F#70, F#72 and F#75 have rows of their own; the rest is in DDR-1256 |
+| Domain agents F#66, F#71, F#73, F#74 | not started | none | F#67 to F#70, F#72 and F#75 have rows of their own; the rest is in DDR-1256 |
 
 ## Host-side tooling (not part of the OS image)
 

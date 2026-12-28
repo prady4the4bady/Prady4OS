@@ -167,11 +167,54 @@ def contest_check(by):
         "each line was shown its own program and cost")
 
 
+# ---- heal: P5. The healers first: their questions have the goals of others in them.
+POEM, LIST, SONG = "write a poem", "write a list", "write a song"
+NO_PATH = ["TEXT: a\nNOTE: b\n"] * 6
+
+
+def better(why, goal):
+    return f"DIAGNOSIS: {why}\nGOAL: {goal}\n"
+
+
+HEAL = {
+    "Its goal was: " + POEM: [better("nothing", POEM), better("it wrote no path", "write one line")],
+    "Its goal was: " + LIST: [better("it needs a number", "write ten lines")],
+    "Its goal was: " + SONG: [better("it cannot sing", "write a tune")],
+    "Your goal: write one line": [file_answer("ONE.TXT", "one", "one line works"),
+                                  file_answer("TWO.TXT", "two", "it still works")],
+    "Your goal: write ten lines": NO_PATH,
+    "Your goal: write a tune": NO_PATH,
+    "Your goal: " + POEM: NO_PATH,
+    "Your goal: " + LIST: NO_PATH,
+    "Your goal: " + SONG: NO_PATH,
+}
+
+
+def heal_config(*goals):
+    return config([f"0:file:{g}" for g in goals], models=("script", "other"))
+
+
+def heal_check(by):
+    n = [len(q) for q in by.values()]
+    poem, lst, song, one, ten, tune = list(by.values())[:6]
+    # An agent reads its model, its goal and each note: the later two have the first repair's note.
+    steps = ["It is of the kind file and ended with exit code 1. Its last steps in the kernel's log: " +
+             "read memory, " * k + "connected, connected, connected, wrote memory\n" for k in (2, 2, 3, 3)]
+    arm("H1", n[:3] == [2, 1, 1] and all(k in q and "\nIts last answer was refused: PATH is missing\n" in q
+        for k, q in zip(steps, poem + lst + song)) and "GOAL is the old goal." in poem[1] and
+        all(MODELS[g] == ["other"] * len(by[g]) for g in list(by)[:3]),
+        "the healer, on the other model, sees the exit code, the kernel's log and the reason")
+    arm("H3", len(ten) == 3 and "- file: write a poem => write one line\n" in lst[0], "the second trial ran once")
+    arm("H4", not tune, "nobody got the goal that was refused")
+    arm("H5", len(one) == 2 and n[6:] == [3, 6, 3], "after the restart the repaired goal and the other old one")
+
+
 # name: the script, the config of the first boot, that of the second one, the look at the questions
 GATES = {
     "lineage": (LINEAGE, lineage_config("sovereign", 0), lineage_config("manual", 1), lineage_check),
     "invent": (INVENT, config([f"{i}:invent:{g}" for i, g in enumerate(INVENT)]), None, invent_check),
     "contest": (CONTEST, config(["0:contest:4096"]), None, contest_check),
+    "heal": (HEAL, heal_config(POEM, LIST, SONG) + "heal=yes\n", heal_config(POEM, LIST), heal_check),
     "verify": (VERIFY, VERIFY_1, config(["0:invent:add two and two"]), verify_check),
 }
 MODELS = {}

@@ -26,4 +26,19 @@ static inline int fact_text(const char *claim, char *out, int max) {
     out[n] = 0;
     return !*s && n < max - 1;
 }
+
+/* A repair, "kind: old goal => new goal": for the human who approves it and for the file
+ * it is kept in. `out` has NOTE_LEN + 1 bytes. 0 if it is too long or cannot be read back. */
+static inline int heal_pair(const char *kind, const char *was, const char *goal, char *out) {
+    const char *part[] = { kind, ": ", was, " => ", goal };
+    int n = 0, arrows = 0;
+    for (int i = 0; i < 5; i++)
+        for (const char *s = part[i]; *s; s++) {
+            if (n == NOTE_LEN) return 0;
+            out[n++] = *s;
+        }
+    out[n] = 0;
+    for (int i = 0; i + 1 < n; i++) arrows += out[i] == '=' && out[i + 1] == '>';
+    return arrows == 1;
+}
 #endif
