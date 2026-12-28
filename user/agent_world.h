@@ -48,9 +48,7 @@ static __attribute__((noreturn)) void role_world(const struct model *m, int slot
     if (strcmp(g_hint, "none")) {
         struct text t = { pl, 0, sizeof pl, 0 };
         t_s(&t, g_hint); t_c(&t, '\n'); t_s(&t, g_note);
-        verdict = propose(3 /* ACTION_SPAWN_PROCESS */, pl, t.n + 1);
-        if (verdict == AE_APPROVED)                        /* WD3: verdict > 0 */
-            nsi(82, (long)key_n(key, "hint/", 0, slot), (long)g_hint, (long)strlen(g_hint));
+        verdict = propose(3 /* ACTION_SPAWN_PROCESS */, pl, t.n + 1);      /* the daemon asks the kernel */
     }
     printf("PRADYOS_ROLE kind=world slot=%d asks=%d hint=%d verdict=%ld .\n",
            slot, g_asks, strcmp(g_hint, "none") != 0, verdict);

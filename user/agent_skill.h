@@ -126,29 +126,11 @@ static int skill_try(int slot) {
     return over && contains(g_body, g_must);                        /* SK2: over */
 }
 
-static int skill_write(void) {
-    char p[24], back[SKILL_MAX + 1];
-    int n = (int)strlen(g_skill);
-    long fd = nsi(SYS_OPEN, (long)skill_path(p), O_CREAT | O_WRONLY, 0600), r = 0;
-    if (fd < 0) return 0;
-    nsi(SYS_WRITE, fd, (long)g_skill, n);
-    nsi(126 /* SYS_FSYNC */, fd, 0, 0);
-    nsi(SYS_CLOSE, fd, 0, 0);
-    fd = nsi(SYS_OPEN, (long)p, O_RDONLY, 0);
-    if (fd >= 0) {
-        r = nsi(SYS_READ, fd, (long)back, (long)sizeof back);
-        nsi(SYS_CLOSE, fd, 0, 0);
-    }
-    if (r == n && !strncmp(back, g_skill, (size_t)n)) return 1;
-    nsi(68 /* SYS_UNLINK */, (long)p, 0, 0);
-    return 0;
-}
-
 static __attribute__((noreturn)) void role_skill(const struct model *m, int slot) {
     static char pl[512];
     char key[32];
     long verdict = 0;
-    int got = -1, plain = 0, said = 0, kept = 0;
+    int got = -1, plain = 0, said = 0;
     if (mem_get("cfg/source", g_body) == (long)sizeof g_source) memcpy(&g_source, g_body, sizeof g_source);
     if (!g_source.port || get("skills.txt", g_list, sizeof g_list) <= 0) {
         printf("agent: there is no list of skills\n");
@@ -167,16 +149,15 @@ static __attribute__((noreturn)) void role_skill(const struct model *m, int slot
             if (g_skill[i] != '\n' && (g_skill[i] < 0x20 || g_skill[i] > 0x7e)) plain = 0;       /* SK5: plain = 1 */
         said = plain && skill_try(slot);
     }
-    if (said) {                                /* SK3: skill_write(); */
+    if (said) {                                /* the daemon writes the file (DDR-1258) */
         struct text t = { pl, 0, sizeof pl, 0 };
         t_s(&t, g_sname); t_s(&t, "\nsays: "); t_s(&t, g_must); t_c(&t, '\n'); t_s(&t, g_skill);
         for (int i = 0; !t.over && i < SKILL_ASKS; i++)
             if ((verdict = propose(27 /* ACTION_KEEP_SKILL */, pl, t.n + 1)) != 4 /* AE_EXPIRED */) break;
-        kept = verdict == AE_APPROVED && skill_write();
     }
-    if (kept) nsi(82 /* SYS_MEMORY_WRITE */, (long)key_n(key, "out/", 0, slot), (long)g_note, (long)strlen(g_note));
-    printf("PRADYOS_ROLE kind=skill slot=%d asks=%d bytes=%d plain=%d said=%d verdict=%ld kept=%d .\n",
-           slot, g_asks, got, plain, said, verdict, kept);
-    role_exit(!kept);
+    if (verdict == AE_APPROVED) nsi(82 /* SYS_MEMORY_WRITE */, (long)key_n(key, "out/", 0, slot), (long)g_note, (long)strlen(g_note));
+    printf("PRADYOS_ROLE kind=skill slot=%d asks=%d bytes=%d plain=%d said=%d verdict=%ld .\n",
+           slot, g_asks, got, plain, said, verdict);
+    role_exit(verdict != AE_APPROVED);
 }
 #endif

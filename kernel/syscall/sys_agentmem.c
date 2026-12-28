@@ -14,6 +14,18 @@
 #include "agentmem.h"
 #include "mac.h"
 
+/* DDR-1258 4.4: the key belongs to the agent of a slot, and this is another one. */
+static int others_key(const char *key) {
+    static const char head[4][8] = { "out/", "hint/", "claim/", "err/" };
+    for (int i = 0; i < 4; i++) {
+        int n = 0;
+        while (head[i][n] && key[n] == head[i][n]) n++;
+        if (!head[i][n] && key[n] >= '0' && key[n] <= '7' && !key[n + 1])
+            return current_thread->role_slot != (uint32_t)(key[n] - '0' + 1);
+    }
+    return 0;
+}
+
 /* ring-3 ABI: (key, val, vallen) */
 static long sys_memory_write(long a1, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
@@ -35,7 +47,8 @@ static long sys_memory_write(long a1, long a2, long a3, long a4, long a5, long a
     if (copyin(val, (const void __user *)a2, vlen) < 0)
         return -EFAULT;
 
-    if (!current_thread->is_sovereign && agentmem_reserved(key)) {   /* DDR-1256; RL5: 0 && */
+    if (!current_thread->is_sovereign &&
+        (agentmem_reserved(key) /* DDR-1256; RL5: 0 && */ || others_key(key) /* LI7: 0 && */)) {
         aether_audit(current_thread->pid, 0, 0, AR_CAP_DENIED);
         return -EPERM;
     }

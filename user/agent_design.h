@@ -97,17 +97,6 @@ static void design_drop(int slot, int n) {
     for (int i = 0; i < 3; i++) nsi(68 /* SYS_UNLINK */, (long)design_path(p, slot, n, i), 0, 0);
 }
 
-/* The drafts get their names. The record is the last: where it is, all three are. */
-static int design_keep(int slot, int n) {
-    char p[32], to[32];
-    for (int i = 2; i >= 0; i--)
-        if (nsi(95 /* SYS_RENAME */, (long)design_path(p, slot, -1, i), (long)design_path(to, slot, n, i), 0) != 0) {
-            design_drop(slot, n);
-            return 0;
-        }
-    return 1;
-}
-
 static void hex16(char h[17], const void *v, int n) {      /* 64 bits of the SHA-256 */
     unsigned char d[32];
     sha256(v, (unsigned long)n, d);
@@ -115,26 +104,11 @@ static void hex16(char h[17], const void *v, int n) {      /* 64 bits of the SHA
     h[16] = 0;
 }
 
-/* Are the drafts still the bytes that were approved? */
-static int drafts_same(int slot, char h[3][17]) {
-    static char back[sizeof g_ans];
-    char p[32], now[17];
-    for (int i = 0; i < 3; i++) {
-        long fd = nsi(SYS_OPEN, (long)design_path(p, slot, -1, i), O_RDONLY, 0), n = 0, got;
-        if (fd < 0) return 0;
-        while (n < (long)sizeof back && (got = nsi(SYS_READ, fd, (long)back + n, (long)sizeof back - n)) > 0) n += got;
-        nsi(SYS_CLOSE, fd, 0, 0);
-        hex16(now, back, (int)n);
-        if (n != g_dfile[i].n || strcmp(now, h[i])) return 0;      /* DN3: 0 && */
-    }
-    return 1;
-}
-
 static __attribute__((noreturn)) void role_design(const struct model *m, int slot, const char *goal) {
     static char pl[512];
-    char key[32], p[32], to[32] = "-", h[3][17];
+    char key[32], p[32], h[3][17];
     long verdict = 0;
-    int tries = 0, same = 0, kept = 0, ok;
+    int tries = 0, ok;
     t_s(&g_q, "Design this change to the system. Answer with exactly this form and nothing else:\n"
               "NOTE: what a later agent should know, one line\n"
               "FILE: DESIGN.MD\n"
@@ -166,18 +140,11 @@ static __attribute__((noreturn)) void role_design(const struct model *m, int slo
         verdict = propose(26 /* ACTION_KEEP_DESIGN */, pl, t.n + 1);
         if (verdict != 4 /* AE_EXPIRED */) break;
     }
-    if (ok && verdict == AE_APPROVED && (same = drafts_same(slot, h)) != 0) {      /* DN4: verdict > 0 */
-        int n = 0;
-        for (long fd; n < 1000 && (fd = nsi(SYS_OPEN, (long)design_path(to, slot, n, 0), O_RDONLY, 0)) >= 0; n++) {
-            nsi(SYS_CLOSE, fd, 0, 0);
-            nap(50);
-        }
-        kept = n < 1000 && design_keep(slot, n);
-    }
-    if (kept) nsi(82 /* SYS_MEMORY_WRITE */, (long)key_n(key, "out/", 0, slot), (long)g_note, (long)strlen(g_note));
-    else design_drop(slot, -1);                            /* DN6: nothing */
-    printf("PRADYOS_ROLE kind=design slot=%d tries=%d verdict=%ld same=%d kept=%s .\n",
-           slot, tries, verdict, same, kept ? to : "-");
-    role_exit(kept ? 0 : 1);
+    /* The daemon asks the kernel what was approved, compares the drafts, writes the files
+     * and removes the drafts (DDR-1258). */
+    if (verdict == AE_APPROVED)
+        nsi(82 /* SYS_MEMORY_WRITE */, (long)key_n(key, "out/", 0, slot), (long)g_note, (long)strlen(g_note));
+    printf("PRADYOS_ROLE kind=design slot=%d tries=%d verdict=%ld .\n", slot, tries, verdict);
+    role_exit(verdict == AE_APPROVED ? 0 : 1);
 }
 #endif

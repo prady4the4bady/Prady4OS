@@ -58,7 +58,7 @@ static int slot_of_pid(uint32_t pid) {
 
 /* The kernel-side agent spawner is provided by kmain (it closes over the SFS
  * mount + cap + embedded agent ELF). Returns the new pid, or <0. */
-typedef long (*aether_spawn_fn)(const char *task, const struct task_budget *b);
+typedef long (*aether_spawn_fn)(const char *task, const struct task_budget *b, int slot);
 static aether_spawn_fn g_spawn_hook;
 void aether_set_spawn_hook(aether_spawn_fn fn) { g_spawn_hook = fn; }
 
@@ -264,7 +264,7 @@ static long sys_spawn_agent(long a1, long a2, long a3, long a4, long a5, long a6
     if (a2 && copyinstr(task, (const void __user *)a2, sizeof task, 0) < 0)
         return -EFAULT;
     if (!a2) task[0] = 0;
-    long pid = g_spawn_hook(task, 0);         /* DDR-1170: unbudgeted, as before */
+    long pid = g_spawn_hook(task, 0, -1);         /* DDR-1170: unbudgeted, as before */
     if (pid >= 0 && a3 >= 0 && a3 < AGENT_ROSTER_N) {  /* DDR-707/730: claim the slot */
         g_agent[a3].used = 1;
         g_agent[a3].pid = (uint32_t)pid;
@@ -293,7 +293,7 @@ static long sys_spawn_task(long a1, long a2, long a3, long a4, long a5, long a6)
         return -EFAULT;
     if (!a3 || copyin(&b, (const void __user *)a3, sizeof b) < 0)
         return -EFAULT;
-    long pid = g_spawn_hook(task, &b);
+    long pid = g_spawn_hook(task, &b, a2 >= 0 && a2 < 8 ? (int)a2 : -1);
     if (pid >= 0 && a2 >= 0 && a2 < AGENT_ROSTER_N) {
         g_agent[a2].used = 1;
         g_agent[a2].pid = (uint32_t)pid;

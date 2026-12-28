@@ -10918,7 +10918,7 @@ QEMU (TCG) only, not verified on real hardware.
   (`struct agent_family`), at most 16 live processes, and end together when a
   limit runs out or the operator stops the agent. Signals only within the family
   and the agent's sandbox.
-- Gate `smoke-agent-family` (F1 to F9). Mutants FM1 to FM9: not run yet.
+- Gate `smoke-agent-family` (F1 to F9). Mutants FM1 and FM2 red locally on F1; FM3 to FM9: not run yet.
 - QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-28 — DDR-1258 P2: an agent changes only files that agents made
@@ -10928,6 +10928,26 @@ QEMU (TCG) only, not verified on real hardware.
 - **Now:** a file an agent makes carries a mark in its FAT32 entry (bit 6 of byte 12). An agent and its family may
   only read every other existing file; each refusal is in the audit log. Another process that renames a marked file
   takes it over.
-- Gate `smoke-agent-files` (W1 to W5 in the boot, W6 in the image after it). Mutants GF1 to GF8: not run yet.
+- Gate `smoke-agent-files` (W1 to W5 in the boot, W6 in the image after it). Mutants GF1 to GF8 all red locally: GF1 to GF4 on W1
+  (`write` and `trunc`, `gone`, `away`, `over`), GF5 on W3, GF6 and GF8 on W2, GF7 on W5.
 - Limits: agents still read every file of their volume (DDR-1258 sec. 3.5).
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1258 P3: the daemon believes the kernel, not the agent
+
+- Until now the daemon kept a fact, started a repair or a job, and counted a design or a
+  skill as approved, because the agent ended with 0 and had left a text in the shared
+  memory. A taken-over agent needed no human for that.
+- Now the kernel keeps what a human approved (the last 32 of the four types that matter)
+  and hands it out once, to the sovereign only (`SYS_UI` op 4). The daemon uses those bytes
+  and writes the design's and the skill's files itself, new ones (`O_EXCL`) that no agent
+  can change. `O_AGENTVOL` lets it, and nobody else, name a file on the agents' volume.
+- The keys `out/`, `hint/`, `claim/` and `err/` of a slot can be written only by its agent.
+- Gate `smoke-agent-word` (B1 to B9), green locally in 34 s: a lying program stands in for
+  the agents. Its first boot was red on B6: the daemon could not reach the agents' volume.
+  Mutants LI1 to LI12: not run yet.
+- `smoke-agent-design` and `smoke-agent-skill` want other lines now, because the daemon
+  writes the files: `same=` and `kept=` of the agent are gone, the daemon's
+  `PRADYOS_ROLE_KEPT` and `PRADYOS_ROLE_UNPROVEN` say the same.
+- `kernel.bin` 1,855,160 B. The probe pack holds 102 programs. QEMU (TCG) only, not verified
+  on real hardware.

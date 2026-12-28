@@ -1238,9 +1238,11 @@ static void smpuser_proof(void) {
  * bytes (NOT from SFS — that mount is gone by scheduler time) and marks the new
  * process CAP_AGENT so it is rate-limited + mem-capped (ADR-026). */
 static uint32_t g_aether_daemon_pid;
-static long aether_spawn_agent_hook(const char *task, const struct task_budget *b) {
+static long aether_spawn_agent_hook(const char *task, const struct task_budget *b, int slot) {
     struct tcb *ut = 0;
-    uint64_t len = (uint64_t)((uintptr_t)agent_base_elf_end - (uintptr_t)agent_base_elf);
+    const void *img = agent_base_elf;
+    uint64_t len = (uint64_t)((uintptr_t)agent_base_elf_end - (uintptr_t)agent_base_elf), pg = 0;
+    unsigned order = 0;
 
     /* DDR-1085: hand the CONFIGURED task to the agent as argv[1].
      *
@@ -1285,10 +1287,15 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
     }
     /* DDR-1222 A3: the child runs with its spawner's ids, as fork's does.
      * Copied before the load, so a failure refuses the spawn. */
+    if (b && (b->flags & TASK_FLAG_ROLE) && probe_enabled("agentliar") &&
+        probe_get("agentliar", &img, &len, &pg, &order) != 0)
+        len = 0;                       /* DDR-1258 4.5: the gate's agent, or none */
     struct cred *nc = cred_dup(current_thread->cred);
     if (nc && !mac_prof(nc))           /* DDR-1225 §15.3: the policy's; K32: 0 && */
         mac_set(nc, mac_agent());
-    if (!nc || elf_load_args((void *)(uintptr_t)agent_base_elf, len, "AGENT", eap, &ut) != ELF_OK || !ut) {
+    int lr = nc && len ? elf_load_args((void *)(uintptr_t)img, len, "AGENT", eap, &ut) : -1;
+    probe_put(pg, order);
+    if (lr != ELF_OK || !ut) {
         aether_family_undo(current_thread, 0);
         if (nc)
             cred_put(nc);
@@ -1329,8 +1336,10 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
         shell_grant(ut);
     if (b && (b->flags & TASK_FLAG_TUNE))
         tune_grant(ut);
-    if (b && (b->flags & TASK_FLAG_ROLE))
+    if (b && (b->flags & TASK_FLAG_ROLE)) {
         ut->is_memory = 1;             /* DDR-1256: CAP_MEMORY */
+        ut->role_slot = (uint32_t)(slot + 1);
+    }
     if (b && (b->flags & TASK_FLAG_EXEC))
         exec_grant(ut);
     sched_unblock(ut);                 /* elf_load returns the thread BLOCKED */
@@ -3934,8 +3943,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 }
                 /* DDR-1256: what the domain agents did, and the human who decides. One
                  * part for each gate: two of them would both answer. */
-                for (int i = 0; i < 8; i++) {
-                    char name[] = "rolewatch-?", blob[8] = { 'W', 0, "ivchwdus"[i], 0 };
+                for (int i = 0; i < 9; i++) {
+                    char name[] = "rolewatch-?", blob[8] = { 'W', 0, "ivchwdusl"[i], 0 };
                     name[10] = blob[2];
                     if (!probe_enabled(name))
                         continue;

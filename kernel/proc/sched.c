@@ -2000,6 +2000,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->tune_cap = CAP_NULL;
     t->is_memory = 0;              /* DDR-836: no CAP_MEMORY unless granted; kmalloc does
                                     * not zero, so every new field needs this line    */
+    t->role_slot = 0;              /* DDR-1258 */
     t->checkpointed = 0;           /* DDR-837: not frozen                             */
     t->agent_depth = 0;            /* DDR-838: outside any agent lineage by default    */
     t->is_rewrite = 0;             /* DDR-842: no CAP_REWRITE unless granted           */

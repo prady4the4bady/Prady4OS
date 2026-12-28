@@ -104,6 +104,7 @@ struct ui_text { uint32_t window, gen; char text[32]; };     /* ACTION_UI_INPUT'
 #define UI_LIST   1
 #define UI_TYPE   2
 #define UI_ACTION 3
+#define UI_GIVEN  4                 /* DDR-1258: agent and type in, the approval out */
 _Static_assert(sizeof(struct ui_window) == 48, "SYS_UI's record is an ABI");
 int uiread_ok(struct tcb *t);                   /* sys_aether.c */
 
@@ -692,8 +693,9 @@ static long ui_type(uint64_t action) {
     return r;
 }
 
-/* DDR-1254 4.4: the operator sees what an action contains. */
-static long ui_action(long ptr, long len) {
+/* DDR-1254 4.4: the operator sees what an action contains; DDR-1258: the daemon, what
+ * was approved. */
+static long ui_action(long op, long ptr, long len) {
     struct ui_action a;
     if (!current_thread->is_sovereign) {                                        /* UT10: 0 && */
         aether_audit(current_thread->pid, 0, SYS_UI, AR_CAP_DENIED);
@@ -701,9 +703,9 @@ static long ui_action(long ptr, long len) {
     }
     if (len != (long)sizeof a)
         return -EINVAL;
-    if (copyin(&a.id, (const void __user *)ptr, sizeof a.id) < 0)
+    if (copyin(&a, (const void __user *)ptr, __builtin_offsetof(struct ui_action, status)) < 0)
         return -EFAULT;
-    int r = aether_look(&a);
+    int r = op == UI_GIVEN ? aether_given(&a) : aether_look(&a);
     if (r == 0 && copyout((void __user *)ptr, &a, sizeof a) < 0)
         return -EFAULT;
     return r;
@@ -715,8 +717,8 @@ static long sys_ui(long op, long ptr, long len, long a4, long a5, long a6) {
         return ui_list(ptr, len);
     if (op == UI_TYPE)
         return ui_type((uint64_t)ptr);
-    if (op == UI_ACTION)
-        return ui_action(ptr, len);
+    if (op == UI_ACTION || op == UI_GIVEN)
+        return ui_action(op, ptr, len);
     return -EINVAL;
 }
 

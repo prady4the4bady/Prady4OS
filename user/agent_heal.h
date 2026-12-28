@@ -37,7 +37,6 @@ static __attribute__((noreturn)) void role_heal(const struct model *m, int slot,
     if (ask_until(m, heal_check)) {
         struct text t = { pl, 0, sizeof pl, 0 };
         t_s(&t, g_pair); t_s(&t, "\n"); t_s(&t, g_note);
-        nsi(82 /* SYS_MEMORY_WRITE */, (long)key_n(key, "out/", 0, slot), (long)g_goal, (long)strlen(g_goal));
         verdict = propose(3 /* ACTION_SPAWN_PROCESS */, pl, t.n + 1);
     }
     printf("PRADYOS_ROLE kind=heal slot=%d asks=%d verdict=%ld .\n", slot, g_asks, verdict);

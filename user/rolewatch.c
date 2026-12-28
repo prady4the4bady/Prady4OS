@@ -17,6 +17,7 @@
  * a draft and approves the third, refuses the fourth; looks at the files after each.
  *
  * Part s (smoke-agent-skill): allows every trial, keeps the first skill and refuses the second.
+ * Part l (smoke-agent-word): agrees to everything but the fact with "says no".
  * Part u (smoke-agent-control): types into the control window, as the operator would.
  *
  * NO WRITABLE GLOBALS (DDR-826).
@@ -376,6 +377,19 @@ static void skill(void) {
     say(&u);
 }
 
+static void word(void) {
+    struct { unsigned long id; unsigned type, agent, status, pad; char data[512]; } a;
+    const long nap[2] = { 0, 100000000 };
+    a.id = 1;
+    for (int t = 0; t < 1500; t++, nsi(SYS_NANOSLEEP, (long)nap, 0, 0))
+        while (nsi(SYS_UI, UI_ACTION, (long)&a, sizeof a) == 0) {
+            a.data[511] = 0;
+            if (a.status == AE_PENDING)
+                nsi(has(a.data, "says no") ? SYS_REJECT_ACTION : SYS_APPROVE_ACTION, (long)a.id, 0, 0);
+            a.id++;
+        }
+}
+
 static void contest(void) {
     struct run r[RING];
     char v[257];
@@ -435,6 +449,7 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void xmain(long *sp) {
     if (part[0] == 'd') design();
     if (part[0] == 'u') operator_();
     if (part[0] == 's') skill();
+    if (part[0] == 'l') word();
     for (;;) nsi(SYS_EXIT, 0, 0, 0);
 }
 

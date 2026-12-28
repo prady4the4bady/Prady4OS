@@ -347,10 +347,11 @@ SKILL = {
 def skill_wanted():
     hello, files = (SKILLS[k].replace("\n", "|") for k in ("hello", "files"))
     end = "PRADYOS_ROLE kind=skill slot=0 asks="
-    return (f"{end}3 bytes={len(SKILLS['hello'])} plain=1 said=1 verdict=2 kept=1 .\n"
-            f"{end}1 bytes={len(SKILLS['settings'])} plain=1 said=0 verdict=0 kept=0 .\n"
-            f"{end}1 bytes={len(SKILLS['beep'])} plain=0 said=0 verdict=0 kept=0 .\n"
-            f"{end}1 bytes={len(SKILLS['files'])} plain=1 said=1 verdict=3 kept=0 .\n"
+    return ("PRADYOS_ROLE_KEPT /hello.SKL .\n"
+            f"{end}3 bytes={len(SKILLS['hello'])} plain=1 said=1 verdict=2 .\n"
+            f"{end}1 bytes={len(SKILLS['settings'])} plain=1 said=0 verdict=0 .\n"
+            f"{end}1 bytes={len(SKILLS['beep'])} plain=0 said=0 verdict=0 .\n"
+            f"{end}1 bytes={len(SKILLS['files'])} plain=1 said=1 verdict=3 .\n"
             f"PRADYOS_SKILL asks hello|says: hello from a skill|{hello} .\n"
             f"PRADYOS_SKILL asks files|says: one|{files} .\n"
             f"PRADYOS_SKILL end trials=3 refused=0 hello={hello} .\n")
@@ -360,6 +361,18 @@ def skill_check(by):
     q = by[HELLO]
     arm("S1", len(q) == 3 and SKILLS["skills.txt"] in q[0] and "SKILL is not on the list.\n" in q[1] and
         "SKILL is not a plain name.\n" in q[2], "the list was shown, two names were refused with the reason")
+
+
+# ---- word: DDR-1258 P3. No model is asked: user/agentliar.c stands in for the agents.
+LIAR = ["0:invent:one", "1:invent:two", "0:file:fail", "0:design:ask nobody", "0:design:change it", "0:design:be honest",
+        "0:skill:one", "0:file:doors", "0:file:last"]
+
+
+def word_check(by):
+    with open("build/gatelogs/role/root.img", "rb") as f:
+        img = f.read()
+    facts = [t for t in (b"asked about this (42)", b"says no to this (7)") if t in img]
+    arm("B1", b"agent=0:file:last" in img and not facts, f"no false fact on the disk {facts}")
 
 
 # name: the script, the config of the first boot, that of the second one, the look at the questions
@@ -372,6 +385,7 @@ GATES = {
     "skill": (SKILL, config([f"0:skill:{g[11:]}" for g in SKILL]) + "net=10.0.2.101:80\nskills=10.0.2.101:80\n",
               None, skill_check),
     "control": (CONTROL, config([]) + "control=2\n", None, control_check),
+    "word": ({}, config(LIAR, models=("script", "other")) + "heal=yes\nworld=3:10\n", None, word_check),
     "design": (DESIGN, config([f"0:design:{g}" for g in (QUIET, DARK, FAST)]), None, design_check),
     "verify": (VERIFY, VERIFY_1, config(["0:invent:add two and two"]), verify_check),
 }

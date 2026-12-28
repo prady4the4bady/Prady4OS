@@ -304,6 +304,7 @@
 8	smoke-battery	150	strict
 8	smoke-agent-family	120	strict
 6	smoke-agent-files	60	strict
+3	smoke-agent-word	90	strict
 2	smoke-touch	90	strict
 2	smoke-keyhelp	90	strict
 3	smoke-screenkeys	150	strict

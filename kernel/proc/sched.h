@@ -227,6 +227,7 @@ struct tcb {
                                  * Granted at agent spawn; NOT inherited across fork. */
     uint32_t   is_memory;       /* DDR-836: CAP_MEMORY — agent memory store (NSI 82/83).
                                  * Granted at spawn; NOT inherited across fork. */
+    uint32_t   role_slot;       /* DDR-1258: a domain agent's slot + 1, or 0; not inherited */
     uint32_t   agent_depth;     /* DDR-838: generations below the founding agent. 0 fo
                                  * processes outside any agent lineage. Keyed on
                                  * LINEAGE, not on is_agent — fork does not inherit

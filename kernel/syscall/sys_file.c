@@ -38,11 +38,21 @@ static int file_busy(const struct vfs_file *f) {
     return shm_file_busy(f->mnt, id);
 }
 
-static int path_busy(struct tcb *t, const char *path) {
+/* DDR-1258 4.3: the volume a call works on. The names of the mount points are not
+ * followed for a process on another root (DDR-1213 P4.1), so the daemon, whose root is
+ * the volume of its policy, has to say it. LI12: 0 && */
+static int vol_of(const struct tcb *t, int agents) {
+    if (agents && !t->is_sovereign)
+        return -EPERM;
+    int m = agents ? vfs_default_mnt() : t->root_mnt;
+    return m < 0 ? -ENOENT : m;
+}
+
+static int path_busy(struct tcb *t, int mnt, const char *path) {
     /* DDR-1213 P4.1: a path may resolve on another mount (/sfs/...), so the
      * test is file_busy's, on the opened file's own mount, not the root's. */
     struct vfs_file tmp;
-    if (vfs_open_want(t->fs_cap, t->root_mnt, path, DAC_W, &tmp) != 0)
+    if (vfs_open_want(t->fs_cap, mnt, path, DAC_W, &tmp) != 0)
         return 0;                              /* absent: nothing maps it; or its
                                                 * profile refuses, as the call will */
     return file_busy(&tmp);
@@ -52,8 +62,9 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
     (void)a5; (void)a6;
     (void)a4;
     struct tcb *t = current_thread;
-    if (t->root_mnt < 0)
-        return -ENOENT;                       /* no filesystem available */
+    int mnt = vol_of(t, (flags & O_AGENTVOL) != 0);
+    if (mnt < 0)
+        return mnt;                           /* no filesystem available, or not allowed */
     /* DDR-1182: the access mode is enforced. Mode 3 has no meaning; and a
      * read-only open never modifies the file, so O_TRUNC with it is refused
      * before anything is looked up (POSIX leaves this case unspecified). */
@@ -81,10 +92,14 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
 
     /* DDR-744: create-if-absent. Try the plain open first; only on failure with
      * O_CREAT set do we create (needs CAP_FS_WRITE, which vfs_create enforces). */
-    int r0 = vfs_open_desc(t->fs_cap, t->root_mnt, path, 0, want, 0, &o);
+    int r0 = vfs_open_desc(t->fs_cap, mnt, path, 0, want, 0, &o);
     if (r0 == -EACCES || r0 == -ENOTDIR || r0 == -EROFS)
         return r0;                            /* DDR-1222 P1b: not "absent" */
     int existed = (r0 == 0);
+    if (existed && (flags & O_CREAT) && (flags & O_EXCL)) {      /* DDR-1258; LI10: 0 && */
+        vfs_ofd_put(o);
+        return -EEXIST;
+    }
     /* DDR-1171: a rollback task may only do what can be undone. O_TRUNC on an
      * existing file destroys data, and a create needs a log slot BEFORE it
      * happens -- an untracked create is worse than a refused one. */
@@ -102,9 +117,9 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
     if (!existed) {
         if (!(flags & O_CREAT))
             return -ENOENT;
-        int r1 = vfs_open_desc(t->fs_cap, t->root_mnt, path, 1, want, (uint32_t)mode, &o);
+        int r1 = vfs_open_desc(t->fs_cap, mnt, path, 1, want, (uint32_t)mode, &o);
         if (r1 != 0)                          /* DDR-1222 P1b: -EACCES stays */
-            return r1 == -EACCES || r1 == -EROFS ? r1 : -ENOENT;
+            return r1 == -EACCES || r1 == -EROFS || (r1 == -EEXIST && (flags & O_EXCL)) ? r1 : -ENOENT;
     }                       /* fd_alloc doesn't claim the slot
                                                * until e->kind is set below */
 
@@ -139,7 +154,7 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
     e->kind  = FD_VFS;
     e->ofd   = o;
     e->off   = 0;                             /* unused for FD_VFS (o->off) */
-    e->mnt   = t->root_mnt;
+    e->mnt   = mnt;
     e->cap   = t->fs_cap;
     e->flags = (int)flags | rb_ro;
     return fd;
@@ -303,20 +318,21 @@ static long sys_getdents(long upath, long index, long ubuf, long a4, long a5, lo
  * caller's root mount + fs cap (per-process roots, DDR-739); vfs_unlink enforces
  * CAP_FS_WRITE and the backend's semantics (SFS tombstones, -ENOTEMPTY for a
  * non-empty dir, -ENOENT for an absent name — surfaced verbatim). */
-static long sys_unlink(long upath, long a2, long a3, long a4, long a5, long a6) {
+static long sys_unlink(long upath, long flags, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
-    (void)a2; (void)a3; (void)a4;
+    (void)a3; (void)a4;
     struct tcb *t = current_thread;
     if (t->rb_log)
         return -EPERM;             /* DDR-1171: a removed file cannot be undone */
-    if (t->root_mnt < 0)
-        return -ENOENT;
+    int mnt = vol_of(t, flags == O_AGENTVOL);      /* older callers pass no second argument */
+    if (mnt < 0)
+        return mnt;
     char path[PATH_MAX];
     if (copyinstr(path, (const void __user *)(uintptr_t)upath, sizeof path, 0) < 0)
         return -EFAULT;
-    if (path_busy(t, path))
+    if (path_busy(t, mnt, path))
         return -EBUSY;                        /* DDR-1178 A4.2 */
-    int r = vfs_unlink(t->fs_cap, t->root_mnt, path);
+    int r = vfs_unlink(t->fs_cap, mnt, path);
     if (r == -EACCES || r == -EPERM || r == -EROFS)
         return r;                             /* DDR-1222 A1 item 16: a refusal */
     return (r == 0) ? 0 : -ENOENT;            /* backend rc collapses to -ENOENT */
@@ -346,7 +362,7 @@ static long sys_rename(long uold, long unew, long a3, long a4, long a5, long a6)
         return -EFAULT;
     if (copyinstr(newp, (const void __user *)(uintptr_t)unew, sizeof newp, 0) < 0)
         return -EFAULT;
-    if (path_busy(t, oldp) || path_busy(t, newp))
+    if (path_busy(t, t->root_mnt, oldp) || path_busy(t, t->root_mnt, newp))
         return -EBUSY;             /* DDR-1178 A4.2: either end may be mapped */
     int r = vfs_rename(t->fs_cap, t->root_mnt, oldp, newp);
     if (r == 0)

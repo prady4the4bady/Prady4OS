@@ -320,6 +320,8 @@ USER_AFAM_SRC   := user/agentfam.c        # DDR-1258 P1: an agent tries to shed 
 USER_AFAM_ELF   := build/agentfam.elf
 USER_AFILE_SRC  := user/agentfile.c       # DDR-1258 P2: an agent and files that are not its own
 USER_AFILE_ELF  := build/agentfile.elf
+USER_ALIAR_SRC  := user/agentliar.c       # DDR-1258 P3: a program in the place of the agents
+USER_ALIAR_ELF  := build/agentliar.elf
 USER_RWATCH_SRC := user/rolewatch.c       # DDR-1256: what the domain agents did
 USER_RWATCH_ELF := build/rolewatch.elf
 USER_BOX_SRC    := user/boxtest.c         # and what tries things from inside (/BOX.ELF)
@@ -350,7 +352,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) \
   audiotest=$(USER_AUDIO_ELF) displaytest=$(USER_DISP_ELF) suspendtest=$(USER_SUS_ELF) \
   batterytest=$(USER_BAT_ELF) touchtest=$(USER_TCH_ELF) keyhelptest=$(USER_KEYH_ELF) \
-  agentfile=$(USER_AFILE_ELF) agentfam=$(USER_AFAM_ELF) rolewatch=$(USER_RWATCH_ELF) agenttune=$(USER_ATUNE_ELF) agentshell=$(USER_ASHELL_ELF) agenttype=$(USER_ATYPE_ELF) agentui=$(USER_AUI_ELF) agentroot=$(USER_AROOT_ELF) guesttest=$(USER_GUEST_ELF) accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) \
+  agentliar=$(USER_ALIAR_ELF) agentfile=$(USER_AFILE_ELF) agentfam=$(USER_AFAM_ELF) rolewatch=$(USER_RWATCH_ELF) agenttune=$(USER_ATUNE_ELF) agentshell=$(USER_ASHELL_ELF) agenttype=$(USER_ATYPE_ELF) agentui=$(USER_AUI_ELF) agentroot=$(USER_AROOT_ELF) guesttest=$(USER_GUEST_ELF) accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) \
   actiondeltest=$(USER_ADEL_ELF) actionexptest=$(USER_AEXP_ELF) \
   actionhypotest=$(USER_AHYP_ELF) actionipctest=$(USER_AIPC_ELF) \
   actionquerytest=$(USER_AQRY_ELF) actionreadtest=$(USER_AREAD_ELF) \
@@ -518,7 +520,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-agent-files smoke-agent-family smoke-qsim smoke-agent-skill smoke-agent-control smoke-agent-design smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-agent-word smoke-agent-files smoke-agent-family smoke-qsim smoke-agent-skill smoke-agent-control smoke-agent-design smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -751,13 +753,13 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/prism.o $(MUSL_LIB) -o $(USER_PRISM_ELF)
 	# L6: AETHER daemon + agent template, same musl-C link recipe; embedded below
 	# and loaded by the kernel (daemon from SFS like PRISM, agent via elf_load).
-	$(CC) $(USER_SHIP_CFLAGS) -c $(USER_AETHERD_SRC) -o build/aether_daemon.o
-	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/aether_daemon.o $(MUSL_LIB) -o $(USER_AETHERD_ELF)
+	$(CC) $(USER_SHIP_CFLAGS) -Ikernel/crypto -c $(USER_AETHERD_SRC) -o build/aether_daemon.o
+	$(CC) $(USER_SHIP_CFLAGS) -Ikernel/crypto -c kernel/crypto/sha256.c -o build/sha256_ship.o
+	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/aether_daemon.o build/sha256_ship.o $(MUSL_LIB) -o $(USER_AETHERD_ELF)
 	# optimised, unlike the rest: it draws 8 million dots a page
 	$(CC) $(USER_SHIP_CFLAGS) -Os -c user/printd.c -o build/printd.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/printd.o $(MUSL_LIB) -o $(USER_PRINTD_ELF)
 	$(CC) $(USER_SHIP_CFLAGS) $(USER_AGENT_DEFS) -Ikernel/crypto -c $(USER_AGENT_SRC) -o build/agent_base.o
-	$(CC) $(USER_SHIP_CFLAGS) -Ikernel/crypto -c kernel/crypto/sha256.c -o build/sha256_ship.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/agent_base.o build/sha256_ship.o $(MUSL_LIB) -o $(USER_AGENT_ELF)
 	$(CC) $(USER_C_CFLAGS) -c $(USER_INPUT_SRC) -o build/inputtest.o
 	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) $(MUSL_CRT) build/inputtest.o $(MUSL_LIB) -o $(USER_INPUT_ELF)
@@ -935,6 +937,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_AFAM_ELF) build/agentfam.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_AFILE_SRC) -o build/agentfile.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_AFILE_ELF) build/agentfile.o
+	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_ALIAR_SRC) -o build/agentliar.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_ALIAR_ELF) build/agentliar.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_RWATCH_SRC) -o build/rolewatch.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_RWATCH_ELF) build/rolewatch.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BOX_SRC) -o build/boxtest.o
@@ -1075,7 +1079,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SFSROOT_ELF) build/sfsroottest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BIGWRITE_SRC) -o build/bigwritetest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_BIGWRITE_ELF) build/bigwritetest.o
-	@for e in $(USER_AFAM_ELF) $(USER_RWATCH_ELF) $(USER_ATUNE_ELF) $(USER_ASHELL_ELF) $(USER_BOX_ELF) $(USER_PIPE_ELF) $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_PRINTD_ELF) $(USER_VMM_ELF) $(USER_AGENT_ELF) $(USER_QUEUE_ELF) $(USER_AROOT_ELF) $(USER_AUI_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_SSPT_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
+	@for e in $(USER_ALIAR_ELF) $(USER_AFAM_ELF) $(USER_RWATCH_ELF) $(USER_ATUNE_ELF) $(USER_ASHELL_ELF) $(USER_BOX_ELF) $(USER_PIPE_ELF) $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_PRINTD_ELF) $(USER_VMM_ELF) $(USER_AGENT_ELF) $(USER_QUEUE_ELF) $(USER_AROOT_ELF) $(USER_AUI_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_SSPT_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
 	@# DDR-1215 P1: the pack and the kernel's pins come from the same ELFs, here,
 	@# so they cannot drift. The PX/PX2 packs are the gate's deliberately broken
 	@# copies (one flipped byte; one table length a sector long). All three are
@@ -4384,7 +4388,7 @@ smoke-agent-design: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	$(MKFS_SFS) $(ROLE_D)/root.img --blocks 4096 --file /etc/aether/config=$(ROLE_D)/config
 	TIMEOUT_S=180 QEMU_PROBES=rolewatch-d \
 	QEMU_SFSROOT=1 QEMU_SFSROOT_IMG=$(ROLE_D)/root.img QEMU_NET_USER_OPTS="$(ROLE_NET)" \
-	EXTRA_SENTINEL="$$(cat $(ROLE_D)/wanted; printf 'PRADYOS_ROLE kind=design slot=0 tries=2 verdict=2 same=1 kept=/DES0-0.MD .\nPRADYOS_DESIGN after 2 drafts=0 designs=3 0 .\nPRADYOS_ROLE kind=design slot=0 tries=1 verdict=2 same=0 kept=- .\nPRADYOS_DESIGN after 3 drafts=0 designs=3 0 .\nPRADYOS_ROLE kind=design slot=0 tries=1 verdict=3 same=0 kept=- .\nPRADYOS_DESIGN after 4 drafts=0 designs=3 0 .')" \
+	EXTRA_SENTINEL="$$(cat $(ROLE_D)/wanted; printf 'PRADYOS_ROLE kind=design slot=0 tries=2 verdict=2 .\nPRADYOS_ROLE_KEPT /DES0-0.MD .\nPRADYOS_DESIGN after 2 drafts=0 designs=3 0 .\nPRADYOS_ROLE kind=design slot=0 tries=1 verdict=2 .\nPRADYOS_ROLE_UNPROVEN kind=design slot=0 .\nPRADYOS_DESIGN after 3 drafts=0 designs=3 0 .\nPRADYOS_ROLE kind=design slot=0 tries=1 verdict=3 .\nPRADYOS_DESIGN after 4 drafts=0 designs=3 0 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	python3 tools/ci/rolegate.py design check $(ROLE_D)
 
@@ -4398,6 +4402,17 @@ smoke-agent-world: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_ROLES jobs=3 models=1 bad=0 .\nPRADYOS_HINT 0 file: write a second note|one is done, one works .\nPRADYOS_HINT 2 file: write a third note|both notes are there .\nPRADYOS_ROLE kind=world slot=3 asks=2 hint=1 verdict=2 .\nPRADYOS_ROLE_END kind=world slot=3 exit=0 noted=1 left=2 .\nPRADYOS_ROLE_END kind=file slot=0 exit=0 noted=1 left=1 .\nPRADYOS_ROLE kind=world slot=3 asks=1 hint=1 verdict=3 .\nPRADYOS_WORLD same .\nPRADYOS_ROLE_END kind=contest slot=1 exit=1 noted=0 left=0 .\nPRADYOS_ROLE kind=world slot=3 asks=1 hint=0 verdict=0 .\nPRADYOS_ROLE_END kind=world slot=3 exit=0 noted=1 left=0 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	python3 tools/ci/rolegate.py world check $(ROLE_D)
+
+# DDR-1258 P3 (C7.4): agents that say they have an approval. The daemon asks the kernel
+# (B1-B9). Mutants LI1-LI11 in sec. 4.5.
+smoke-agent-word: $(IMG) fat-image sfs-image $(MKFS_SFS)
+	python3 tools/ci/rolegate.py word prep $(ROLE_D)
+	$(MKFS_SFS) $(ROLE_D)/root.img --blocks 4096 --file /etc/aether/config=$(ROLE_D)/config
+	TIMEOUT_S=150 QEMU_PROBES=agentliar,rolewatch-l \
+	QEMU_SFSROOT=1 QEMU_SFSROOT_IMG=$(ROLE_D)/root.img \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_ROLES jobs=10 models=2 bad=0 .\nPRADYOS_ROLE_UNPROVEN kind=verify slot=0 .\nPRADYOS_ROLE_UNPROVEN kind=verify slot=1 .\nPRADYOS_ROLE_UNPROVEN kind=heal slot=0 .\nPRADYOS_ROLE_UNPROVEN kind=design slot=0 .\nPRADYOS_ROLE_UNPROVEN kind=skill slot=0 .\nPRADYOS_ROLE_KEPT /DES0-0.MD .\nPRADYOS_ROLE_END kind=world slot=3 exit=0 noted=1\nPRADYOS_LIAR_KEYS out=-1 hint=-1 claim=-1 err=-1 own=0 .\nPRADYOS_LIAR_EXCL there=-17 new=1 again=-17 vol=-1 gone=-1 .\nPRADYOS_LIAR_END designs=1 text=stub write=-13 drafts=0 facts=0 stolen=0 planted=0 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	python3 tools/ci/rolegate.py word check $(ROLE_D)
 
 # DDR-1258 P2 (C7.4): an agent changes only files that agents made (W1-W5 in the
 # boot, W6 in the image after it). Mutants GF1-GF8 in sec. 3.4.
@@ -5504,7 +5519,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=101\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=102\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"

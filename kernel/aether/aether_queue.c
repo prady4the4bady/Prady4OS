@@ -38,14 +38,23 @@ static struct aether_action_entry *g_queue;
 /* DDR-1253: guards the table and g_next_action_id. The audit log's lock is taken
  * inside it, never the other way round. */
 static spinlock_t g_queue_lock = SPINLOCK_INIT;
+/* DDR-1258 4.2: what a human approved, for the daemon, which must not believe the
+ * agent. Behind the queue in the same pages and under the same lock. id 0: free. */
+#define GIVEN_N 32u
+static struct ui_action *g_given;
+static unsigned g_given_at;
+_Static_assert(AETHER_QUEUE_LEN * sizeof(struct aether_action_entry) + GIVEN_N * sizeof(struct ui_action) <= 64 * 4096,
+               "the queue and the approvals fit into 64 pages");
 static uint64_t g_next_action_id = 1;          /* monotonic; never reused this boot */
 static unsigned g_sovereign_mode = 1;          /* ADR-026 D2: default sovereign */
 static unsigned g_privacy_mode   = 0;          /* DDR-802: off unless the operator asks */
 
 void aether_queue_init(void) {
     g_queue = (struct aether_action_entry *)(uintptr_t)pmm_alloc_pages(6); /* 64 pg = 256 KiB */
-    if (g_queue)
-        memset(g_queue, 0, AETHER_QUEUE_LEN * sizeof *g_queue);
+    if (!g_queue)
+        return;
+    memset(g_queue, 0, 64 * 4096);
+    g_given = (struct ui_action *)(void *)&g_queue[AETHER_QUEUE_LEN];
 }
 
 unsigned aether_get_mode(void) { return g_sovereign_mode; }
@@ -203,6 +212,37 @@ int aether_action_type_of(uint64_t action_id, uint32_t *type_out) {
     return e ? 0 : -1;
 }
 
+static void given_keep(const struct aether_action_entry *e) {
+    if (e->action_type != ACTION_SPAWN_PROCESS && e->action_type != ACTION_KEEP_FACT &&
+        e->action_type != ACTION_KEEP_DESIGN && e->action_type != ACTION_KEEP_SKILL)
+        return;
+    struct ui_action *g = &g_given[g_given_at++ % GIVEN_N];
+    g->id = e->action_id;
+    g->type = e->action_type;
+    g->agent = e->agent_pid;
+    memcpy(g->data, e->payload, sizeof g->data);
+}
+
+/* The newest approval of an agent and a type, once. */
+int aether_given(struct ui_action *a) {
+    if (!g_queue)
+        return -ESRCH;
+    uint64_t fl = spin_lock_irqsave(&g_queue_lock);
+    struct ui_action *hit = 0;
+    for (unsigned i = 0; i < GIVEN_N; i++) {
+        struct ui_action *g = &g_given[i];
+        if (g->id && g->agent == a->agent && g->type == a->type && (!hit || g->id > hit->id))      /* LI6: 1 for the type */
+            hit = g;
+    }
+    if (hit) {
+        *a = *hit;
+        a->status = AE_APPROVED;
+        hit->id = 0;
+    }
+    spin_unlock_irqrestore(&g_queue_lock, fl);
+    return hit ? 0 : -ESRCH;
+}
+
 /* Operator decision (caller already proven to hold CAP_SOVEREIGN). */
 static long approve_locked(uint64_t action_id, int approve) {
     for (int i = 0; i < AETHER_QUEUE_LEN; i++) {
@@ -222,6 +262,8 @@ static long approve_locked(uint64_t action_id, int approve) {
                 return -EAGAIN;
         }
         e->status = approve ? AE_APPROVED : AE_REJECTED;
+        if (approve)                           /* LI8: 1 */
+            given_keep(e);
         aether_audit(e->agent_pid, e->action_type, e->action_id,
                      approve ? AR_APPROVE : AR_REJECT);
         return 0;

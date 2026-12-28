@@ -346,6 +346,7 @@ void aether_owner_gone(uint32_t pid);          /* DDR-1253: an agent has ended *
  * expired | -ESRCH. look: any action, for the operator. */
 struct ui_action { uint64_t id; uint32_t type, agent, status, _pad; uint8_t data[512]; };
 long aether_take(uint32_t agent_pid, uint64_t action_id, uint32_t type, void *out, uint32_t len);
+int  aether_given(struct ui_action *a);        /* DDR-1258: what a human approved, by agent and type, once */
 int  aether_look(struct ui_action *a);         /* the first from a->id on; 0 | -ESRCH */
 
 /* --- audit log (aether_audit.c) -------------------------------------------- */
@@ -457,7 +458,8 @@ struct task_budget {
 #define TASK_FLAG_TUNE     16u  /* DDR-1254: the task may propose tunings (tune.h) */
 #define TASK_FLAG_ROLE     32u  /* DDR-1256: a domain agent: it may use the shared memory */
 #define TASK_FLAG_EXEC     64u  /* DDR-1256: and run programs in the experiment machine */
-void aether_set_spawn_hook(long (*fn)(const char *task, const struct task_budget *b));
+/* slot: 0 to 7 for a domain agent (TASK_FLAG_ROLE), or -1 */
+void aether_set_spawn_hook(long (*fn)(const char *task, const struct task_budget *b, int slot));
 
 /* --- DDR-1170 per-task budgets (aether_mem.c) ------------------------------ */
 #define TASK_BUDGET_TIME     1u

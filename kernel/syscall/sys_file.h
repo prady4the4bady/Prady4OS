@@ -8,6 +8,8 @@
 #define O_WRONLY 0x1                          /* the low two bits; see   */
 #define O_RDWR   0x2                          /* fd_can_read/write, fd.h */
 #define O_CREAT  0x40                         /* octal 0100  */
+#define O_EXCL   0x80                         /* octal 0200, DDR-1258 */
+#define O_AGENTVOL 0x1000000                  /* DDR-1258 4.3: on the agents' volume; sovereign */
 #define O_TRUNC  0x200                        /* octal 01000 */
 #define O_APPEND 0x400                        /* octal 02000 */
 

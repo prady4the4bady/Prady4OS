@@ -20,6 +20,7 @@
 #ifndef PRADYOS_AETHER_ROLES_H
 #define PRADYOS_AETHER_ROLES_H
 #include "rolecfg.h"
+#include "sha256.h"
 
 #define TASK_FLAG_ROLE 32u                     /* kernel/aether/aether.h */
 #define TASK_FLAG_EXEC 64u
@@ -213,7 +214,130 @@ static int lineage_add(const char *kind, char *v, int n) {
     return 1;
 }
 
-/* The agent of a job has ended with 0: take over its note, or the fact it has checked. */
+/* ---- DDR-1258 4.3: what a human has approved for a process, from the kernel. That the
+ * process says so counts for nothing: its program may not be ours any more. ---------- */
+static struct { unsigned long id; unsigned type, agent, status, pad; char data[512]; } g_given;
+
+static int given(long pid, unsigned type) {
+    g_given.type = type;
+    g_given.agent = (unsigned)pid;
+    if (nsi(162 /* SYS_UI */, 4 /* UI_GIVEN */, (long)&g_given, sizeof g_given) != 0) return 0;
+    g_given.data[511] = 0;
+    return 1;
+}
+
+#define AGENTVOL 0x1000000     /* O_AGENTVOL: the agents' volume, not ours */
+
+/* A new file on the agents' volume. It must not be there yet: whoever has it open could
+ * change it afterwards. */
+static int fat_new(const char *path, const char *b, long n) {
+    long fd = nsi(SYS_OPEN, (long)path, AGENTVOL | 0xC1 /* O_WRONLY|O_CREAT|O_EXCL */, 0600);
+    if (fd < 0) return 0;
+    int ok = nsi(6 /* SYS_WRITE */, fd, (long)b, n) == n && nsi(126 /* SYS_FSYNC */, fd, 0, 0) == 0;
+    nsi(SYS_CLOSE, fd, 0, 0);
+    if (!ok) nsi(68 /* SYS_UNLINK */, (long)path, AGENTVOL, 0);
+    return ok;
+}
+
+static void add_n(char *d, int v, int max) {
+    char num[12], *p = num + sizeof num - 1;
+    *p = 0;
+    do *--p = (char)('0' + v % 10); while (v /= 10);
+    scpy(d + strlen(d), p, max - (int)strlen(d));
+}
+
+/* /DRAFT<slot>, or /DES<slot>-<n>, with the end of file i. */
+static const char *design_name(char p[32], int slot, int n, int i) {
+    static const char *const end[3] = { ".MD", ".C", ".SH" };
+    scpy(p, n < 0 ? "/DRAFT" : "/DES", 32);
+    add_n(p, slot, 32);
+    if (n >= 0) { scpy(p + strlen(p), "-", 2); add_n(p, n, 32); }
+    scpy(p + strlen(p), end[i], 5);
+    return p;
+}
+
+static void drafts_drop(int slot) {
+    char p[32];
+    for (int i = 0; i < 3; i++) nsi(68 /* SYS_UNLINK */, (long)design_name(p, slot, -1, i), AGENTVOL, 0);      /* LI11: i < 0 */
+}
+
+/* The record says "/DRAFT<slot> goal", and for each file "name length hash". The drafts are
+ * read once, and what was compared is what is written. The record DES*.MD is the last:
+ * where it is, all three are. */
+static int design_take(const struct job *j) {
+    static const char *const name[3] = { "DESIGN.MD ", "STUB.C ", "GATE.SH " };
+    static char b[3][4097];
+    char p[32], h[17];
+    long len[3];
+    if (!given(j->pid, 26 /* ACTION_KEEP_DESIGN */)) return 0;
+    const char *s = strchr(g_given.data, '\n');
+    for (int i = 0; i < 3; i++) {
+        unsigned char d[32];
+        long want = 0, n = 0, got;
+        if (!s || strncmp(++s, name[i], strlen(name[i]))) return 0;
+        for (s += strlen(name[i]); *s >= '0' && *s <= '9' && want < 5000; s++) want = want * 10 + *s - '0';
+        long fd = nsi(SYS_OPEN, (long)design_name(p, j->slot, -1, i), AGENTVOL, 0);
+        if (fd < 0) return 0;
+        while (n < 4097 && (got = nsi(SYS_READ, fd, (long)&b[i][n], 4097 - n)) > 0) n += got;
+        nsi(SYS_CLOSE, fd, 0, 0);
+        sha256(b[i], (unsigned long)n, d);
+        for (int k = 0; k < 16; k++) h[k] = "0123456789abcdef"[d[k / 2] >> (k & 1 ? 0 : 4) & 15];
+        h[16] = 0;
+        if (n != want || *s != ' ' || strncmp(s + 1, h, 16)) return 0;      /* LI5: 0 && */
+        len[i] = n;
+        s = strchr(s, '\n');
+    }
+    for (int n = 0; n < 1000; n++) {
+        int i = 2;
+        while (i >= 0 && fat_new(design_name(p, j->slot, n, i), b[i], len[i])) i--;
+        if (i < 0) {
+            printf("PRADYOS_ROLE_KEPT %s .\n", design_name(p, j->slot, n, 0));
+            return 1;
+        }
+        while (++i < 3) nsi(68, (long)design_name(p, j->slot, n, i), AGENTVOL, 0);
+    }
+    return 0;
+}
+
+/* The record says "name", "says: text", and then all of the skill. */
+static int skill_take(const struct job *j) {
+    char p[32] = "/";
+    int n = 0;
+    if (!given(j->pid, 27 /* ACTION_KEEP_SKILL */)) return 0;      /* LI9: return 1 */
+    const char *s = g_given.data;
+    for (; (*s >= 'a' && *s <= 'z') || (*s >= '0' && *s <= '9') || *s == '-'; s++)
+        if (n++ < 15) p[n] = *s;
+    if (n < 1 || n > 15 || *s != '\n' || !(s = strchr(s + 1, '\n'))) return 0;
+    scpy(p + 1 + n, ".SKL", 5);
+    if (!fat_new(p, s + 1, (long)strlen(s + 1))) return 0;
+    printf("PRADYOS_ROLE_KEPT %s .\n", p);
+    return 1;
+}
+
+/* The record of a healer says "kind: old goal => new goal" in its first line: the new goal. */
+static char *heal_goal(const struct job *h) {
+    char *s = g_given.data, *e = strchr(s, '\n');
+    const char *part[] = { h->of, ": ", h->goal, " => " };
+    if (e) *e = 0;
+    for (int i = 0; i < 4; i++) {
+        if (strncmp(s, part[i], strlen(part[i]))) return 0;
+        s += strlen(part[i]);
+    }
+    return *s ? s : 0;
+}
+
+/* The agent of a job has ended with 0. Has a human approved what that stands for? */
+static int job_proven(const struct job *j) {
+    static char v[NOTE_LEN + 1];
+    if (!strcmp(j->kind, "verify"))                            /* LI1: return 1 */
+        return given(j->pid, 25 /* ACTION_KEEP_FACT */) && fact_text(j->goal, v, sizeof v) && !strcmp(v, g_given.data);
+    if (!strcmp(j->kind, "heal")) return given(j->pid, 3 /* ACTION_SPAWN_PROCESS */) && heal_goal(j);      /* LI2 */
+    if (!strcmp(j->kind, "design")) return design_take(j);
+    if (!strcmp(j->kind, "skill")) return skill_take(j);
+    return 1;
+}
+
+/* The agent of a job has ended well: take over its note, or the fact it has checked. */
 static int job_take(const struct job *j) {
     static char v[VALUE_MAX + 2];
     if (!strcmp(j->kind, "verify"))
@@ -290,8 +414,9 @@ static void heal_start(int i, int st) {
 /* Job i was a healer, and a human agreed: the trial comes next. */
 static void trial_start(int i) {
     const struct job h = g_role.job[i];
-    char *t = g_role.text[g_role.ntext];
-    if (g_role.ntext == TEXTS || !agent_text("out/", h.slot, t)) return;
+    char *t = g_role.text[g_role.ntext], *goal = heal_goal(&h);       /* LI2: agent_text("out/") */
+    if (g_role.ntext == TEXTS || !goal) return;
+    scpy(t, goal, VALUE_MAX);
     g_role.ntext++;
     job_behind(i, (struct job){ h.slot, h.of_model, h.of, t, 0, 0, h.goal, 0, 0, 0 });
 }
@@ -435,9 +560,12 @@ static void world_look(void) {
 }
 
 /* The agent `world` has ended with 0: a hint that a human approved becomes a job. */
-static void hint_take(int slot) {
+static void hint_take(long pid) {
     char *t = g_role.text[g_role.ntext];
-    if (g_role.ntext == TEXTS || !agent_text("hint/", slot, t) || t[1] != ' ') return;
+    if (g_role.ntext == TEXTS || !given(pid, 3 /* ACTION_SPAWN_PROCESS */)) return;      /* LI3: agent_text("hint/") */
+    scpy(t, g_given.data, VALUE_MAX);
+    if (strchr(t, '\n')) *strchr(t, '\n') = 0;
+    if (t[1] != ' ') return;
     t[1] = ':';                                /* "0 file: goal" -> "0:file:goal" */
     char *c = strchr(t + 2, ':');
     if (!c || c[1] != ' ' || g_role.nhint == HINTS) return;
@@ -474,18 +602,24 @@ static int roles_ended(long pid, int st) {
     for (int i = 0; i < g_role.njob; i++) {
         struct job *j = &g_role.job[i];
         if (j->state != 1 || j->pid != pid) continue;
+        int end = st;
+        if (st == 0 && !job_proven(j)) {
+            printf("PRADYOS_ROLE_UNPROVEN kind=%s slot=%d .\n", j->kind, j->slot);
+            st = 1;
+        }
         int noted = st == 0 && job_take(j), left = 0;      /* RL2: 1 && */
+        if (!strcmp(j->kind, "design")) drafts_drop(j->slot);
         j->state = own_kind(j->kind) ? 3 : 2;
         j->st = st;
         if (j->was) trial_ended(j, st);
         if (st == 0 && !strcmp(j->kind, "invent")) claim_check(i);
         if (st == 0 && !strcmp(j->kind, "heal")) trial_start(i);
-        if (st == 0 && !strcmp(j->kind, "world")) hint_take(j->slot);
+        if (st == 0 && !strcmp(j->kind, "world")) hint_take(pid);
         if (!strcmp(j->kind, "wish")) wish_ended(j->slot, st);
         if (st != 0 && st != 2) heal_start(i, st);
         for (int k = 0; k < g_role.njob; k++) left += g_role.job[k].state < 2;
         j = &g_role.job[i];
-        printf("PRADYOS_ROLE_END kind=%s slot=%d exit=%d noted=%d left=%d .\n", j->kind, j->slot, st, noted, left);
+        printf("PRADYOS_ROLE_END kind=%s slot=%d exit=%d noted=%d left=%d .\n", j->kind, j->slot, end, noted, left);
         roles_start();
         return 1;
     }
