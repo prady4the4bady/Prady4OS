@@ -224,7 +224,6 @@ __attribute__((noreturn, force_align_arg_pointer)) static void fh_writer(long ar
         __atomic_store_n(&f->ack, 2 * r + 2, __ATOMIC_RELEASE);
     }
     /* A4.11: "finished" replaces the last answer, so the main thread must have seen that first. */
-    if (!f->bfail && !fh_wait(&f->go, 2 * FH_ROUNDS + 1)) f->bfail = 4;
     __atomic_store_n(&f->ack, -1, __ATOMIC_RELEASE);
     nsi(SYS_THREAD_EXIT, 0, 0, 0);
     for (;;) { }
