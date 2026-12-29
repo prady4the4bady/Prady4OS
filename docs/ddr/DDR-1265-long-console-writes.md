@@ -40,9 +40,9 @@ New gate `smoke-conwrite`, one processor. `user/conwritetest.c` starts a child t
 |---|---|---|
 | W1 | the parent sleeps 50 ms while the child writes | it is awake again before the child's `write` is back: `back=0` |
 | W2 | then it kills the child | the child ends inside its `write`: `back=0 status=-1` |
-| W3 | a second child with a handler for SIGUSR1 gets that signal during its `write` | the handler ran once, and `write` returned a part, in whole pieces: `short=1 runs=1` |
+| W3 | a second child with a handler for SIGUSR1 gets that signal during its `write` | the handler ran once, and `write` returned a part, in whole pieces: `short=1 runs=1 status=7` |
 
-No arm measures time. 4 MiB took more than 5 s in the fuzzer's machine, against the 50 ms the parent sleeps.
+No arm measures time. At the speed seen in the fuzzer's machine 4 MiB take more than 5 s, against the 50 ms the parent sleeps.
 
 Expected on the old code: the parent does not run before the child has written everything, so W1 `back=1`, W2 `back=1 status=7`, W3 `short=0`.
 
