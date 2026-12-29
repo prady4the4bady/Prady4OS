@@ -73,8 +73,9 @@ The first refusal on a mount prints `[sfs] bad node blk=<n> why=<c> .`; later on
 
 Added after the review of PR #266:
 
-- `sfs_open_ident` looks at that answer too. Every open takes this way first, so the check in
-  `sfs_open` alone changed nothing for a program.
+- `sfs_open_ident` looks at that answer too. An open takes this way first, unless a part of the
+  path is longer than 40 bytes (then `sfs_open`) or the file is open already (then neither), so the
+  check in `sfs_open` alone changed next to nothing for a program.
 - `sfs_read` and `sfs_truncate` return -EIO when the inode cannot be read, as `sfs_write` does.
   They returned -1, which is also -EPERM.
 - `sfs_space_ok` has three answers: 1, 0 for "no space", or the error. A damaged tree was reported

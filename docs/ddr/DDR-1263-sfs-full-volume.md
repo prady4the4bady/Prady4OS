@@ -29,6 +29,11 @@ from step 2 on.
 A second hole lies beside it. `sfs_do_create` makes two inserts. If the second fails, it returns without
 putting the first back. The next operation that succeeds publishes an inode without a name.
 
+The second review of #266 found another way to the same hole: `sfs_space_ok` measures the depth of the tree
+on its left edge. A tree made by hand may be two nodes deep there and seven elsewhere, and a write then
+takes more blocks than the check has allowed for. The bound in `alloc_run` closes that way too, so the
+estimate stays as it is. A larger one would refuse good writes on a disk that is nearly full.
+
 ## 2. Design
 
 ### 2.1 One error for the operation
@@ -61,7 +66,17 @@ that is `err` as well, not a failed mount: nothing has been written yet.
 A failure while the free list, the journal or the superblock is written stays what it is (DDR-1213
 P2a): the mount refuses all further changes, because the disk may hold either state.
 
-### 2.3 Nothing changes on the disk
+### 2.3 Errors that got another name (from the same review)
+
+- `sfs_do_create` returns what `bt_insert` said, not -1. `sfs_create` made -ENOSPC of it, a full disk
+  where a node is damaged.
+- `sfs_walk` returns -EIO and -ENOMEM of a lookup, and does not go on to create the directory. `sfs_create`
+  passes them on; they were -ENOENT.
+- `sfs_open_ident` returns -EIO and -ENOMEM of the search; they were -ENOENT.
+- `mkfs.sfs` ends with an error if its files need more blocks than `--blocks` says. It wrote an image whose
+  root lies behind its own end.
+
+### 2.4 Nothing changes on the disk
 
 No field, no version. A volume that was written before reads as before. A volume that already names a
 root outside itself is refused by DDR-1246; this change does not repair it.
@@ -72,12 +87,17 @@ New arms in `smoke-sfs-btree`, in the kernel's own SFS test, on the scratch disk
 
 | Arm | What | Today |
 |---|---|---|
-| E1 | the disk is said to have 40 blocks; create files until it refuses. The error is -ENOSPC | the error comes late and is another one |
-| E2 | the same volume, still mounted: every file made before is found | lost |
-| E3 | mounted again: the same | lost |
+| E1 | disks of 40, 41 and 42 blocks; on each, create files until it refuses. The error is -ENOSPC | on one of the three the last create says that it worked |
+| E2 | the same volumes, still mounted: every file made before is found | lost |
+| E3 | mounted again: the same | lost on that one |
 | E4 | for each of create, mkdir, link, rename, chmod, truncate, unlink, write: let the 1st, 2nd, 3rd … write of the operation fail. The operation reports an error, and after mounting again the volume holds exactly what it held before | lost for every write of a node |
 | E5 | the same, still mounted, for the writes before the commit: the volume holds what it held before, and the same operation without a fault succeeds | lost |
 | E6 | a create in a transaction whose second insert fails, then another create, then the commit: the volume has the second file, and no inode without a name | the inode is there |
+| E7 | the root is a block behind the end: create of `D/Z` and opening by number both say -EIO | -ENOENT |
+
+Three sizes, because a create takes three blocks: an inode and two nodes. Where the disk ends at the
+first node, the second insert reads it back and refuses, and nothing is published. The first version of
+the arms had only 40 blocks, which is that case, and E1 and E3 were green on the old code.
 
 E4 counts how many writes it let fail and wants at least two for each operation, so that it cannot pass
 without having tried.
@@ -86,7 +106,8 @@ Before the repair is written the arms run on the old code, and each has to be re
 
 Mutants: EF1 `alloc_run` without the comparison (E1), EF2 `wr_block` without keeping the disk's error
 (E4), EF3 create does not go back (E6), EF4 `sfs_op_fail` without
-the root (E5), EF5 `sfs_op_fail` without clearing `err` (E5, the retry).
+the root (E5), EF5 `sfs_op_fail` without clearing `err` (E5, the retry), EF6 `sfs_walk` goes on after an error (E7).
+The refusal of `mkfs.sfs` is tried by hand; no gate covers it.
 
 The look at `err` in `sfs_commit` has no mutant: `bt_insert` refuses before it, so it is a second line only.
 
