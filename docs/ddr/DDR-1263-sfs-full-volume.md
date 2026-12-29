@@ -55,6 +55,9 @@ So nothing is written after the first error, and the callers do not each need a 
 - The callers return the error that `sfs_commit` gives instead of a fixed -EIO, so a program sees
   `-ENOSPC` for a full disk.
 
+The two blocks of the free list are allocated by the first commit of a volume. If the disk is full then,
+that is `err` as well, not a failed mount: nothing has been written yet.
+
 A failure while the free list, the journal or the superblock is written stays what it is (DDR-1213
 P2a): the mount refuses all further changes, because the disk may hold either state.
 
@@ -82,13 +85,17 @@ without having tried.
 Before the repair is written the arms run on the old code, and each has to be red there.
 
 Mutants: EF1 `alloc_run` without the comparison (E1), EF2 `wr_block` without keeping the disk's error
-(E4), EF3 `sfs_commit` without looking at `err` inside a transaction (E6), EF4 `sfs_op_fail` without
+(E4), EF3 create does not go back (E6), EF4 `sfs_op_fail` without
 the root (E5), EF5 `sfs_op_fail` without clearing `err` (E5, the retry).
+
+The look at `err` in `sfs_commit` has no mutant: `bt_insert` refuses before it, so it is a second line only.
 
 ## 4. Limits
 
 - **On a full disk nothing can be deleted.** Deleting writes new tree nodes too. SFS takes back single
   blocks and runs only when a run of exactly that length is asked for. A reserve for deleting belongs to
   the free-space tree (C2.3 P2), which waits for the operator (question 7824376760).
+- An operation that is undone does not give back the free runs it had taken for reuse. They are lost until
+  the next mount reads the list from the disk. A leak, never a block used twice.
 - A read error is DDR-1246's subject, not this one's.
 - A disk that says "written" and has not is not noticed. SFS has no checksums on tree nodes.
