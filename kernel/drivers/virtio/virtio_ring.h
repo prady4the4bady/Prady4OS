@@ -38,5 +38,4 @@ struct virtq_used {
     struct virtq_used_elem ring[];   /* ring[queue_size]; (avail_event follows) */
 } __attribute__((packed, aligned(4)));
 
-void virtio_wmb(void);   /* store-store barrier (compiler fence on x86 TSO) */
 void virtio_mb(void);    /* full fence (MFENCE) — used before the MMIO notify  */

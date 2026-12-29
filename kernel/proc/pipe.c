@@ -5,6 +5,7 @@
  * private vfs_file copy). The ring uses a power-of-two size and a mask index
  * (head - tail = bytes buffered), so no modulo. Non-blocking baseline.
  */
+#include "shared.h"
 #include "spinlock.h"
 #include "pipe.h"
 #include "console.h"     /* DDR-790: kputs/kputhex/kputdec for the destroy trace */
@@ -116,10 +117,13 @@ void pipe_close(struct pipe *p, int is_write) {
         pipe_destroy(p);
 }
 
-int pipe_writers(struct pipe *p) { return p ? p->writers : 0; }
-int pipe_readers(struct pipe *p) { return p ? p->readers : 0; }
+/* DDR-1262: the four questions are asked without the lock. The answer may be old; whoever asks looks again or
+ * goes through pipe_read/pipe_write. Acquire: "no writer is left" and then "there is no data" is the end of
+ * the file, so the second answer must not be older than the first. */
+int pipe_writers(struct pipe *p) { return p ? __atomic_load_n(&p->writers, __ATOMIC_ACQUIRE) : 0; }
+int pipe_readers(struct pipe *p) { return p ? __atomic_load_n(&p->readers, __ATOMIC_ACQUIRE) : 0; }
 int pipe_full(struct pipe *p) {
-    return p && (uint32_t)(p->head - p->tail) >= PIPE_SIZE;
+    return p && (uint32_t)(SH_GET(p->head) - SH_GET(p->tail)) >= PIPE_SIZE;
 }
 
 long pipe_write(struct pipe *p, const void *src, uint64_t n) {
@@ -149,7 +153,7 @@ long pipe_read(struct pipe *p, void *dst, uint64_t n) {
 }
 
 int pipe_has_data(struct pipe *p) {
-    return p && p->head != p->tail;
+    return p && SH_GET(p->head) != SH_GET(p->tail);
 }
 
 /* --- syscalls ------------------------------------------------------------- */

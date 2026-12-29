@@ -37,7 +37,7 @@ void virtq_reset(struct virtq *vq) {
 int virtq_idle(const struct virtq *vq) {
     virtio_mb();                          /* look at memory again, not at an old copy */
     uint16_t want = vq->avail->idx;
-    return vq->used->idx == want && vq->last_used == want;
+    return __atomic_load_n(&vq->used->idx, __ATOMIC_ACQUIRE) == want && vq->last_used == want;
 }
 
 int virtq_add(struct virtq *vq, const struct virtq_buf *bufs, int n) {
@@ -66,15 +66,15 @@ int virtq_add(struct virtq *vq, const struct virtq_buf *bufs, int n) {
 }
 
 void virtq_publish(struct virtq *vq, int head) {
-    vq->avail->ring[vq->avail->idx % vq->size] = (uint16_t)head;
-    virtio_wmb();                         /* slot visible before idx bump */
-    vq->avail->idx++;
-    virtio_wmb();
+    uint16_t i = vq->avail->idx;
+    vq->avail->ring[i % vq->size] = (uint16_t)head;
+    /* DDR-1262: the device sees the chain and its slot before the index, on every processor. */
+    __atomic_store_n(&vq->avail->idx, (uint16_t)(i + 1), __ATOMIC_RELEASE);
 }
 
 int virtq_pop_used(struct virtq *vq, uint32_t *len_out) {
-    virtio_wmb();                         /* observe the device's idx update */
-    if (vq->last_used == vq->used->idx)
+    /* DDR-1262: the device writes the index last; acquire, so that the entry is not read before it. */
+    if (vq->last_used == __atomic_load_n(&vq->used->idx, __ATOMIC_ACQUIRE))
         return -1;
     struct virtq_used_elem *e = &vq->used->ring[vq->last_used % vq->size];
     uint16_t head = (uint16_t)e->id;

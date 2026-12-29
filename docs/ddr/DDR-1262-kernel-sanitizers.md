@@ -345,6 +345,17 @@ them; one was a defect:
 - Counters for statistics (steals, placements, free pages) and hints about another processor's queue: atomic
   reads and additions without order, `kernel/include/shared.h`.
 
+Two more came from other machines and from the gate's first run in the queue:
+
+- **The virtio queues** (`virtq_pop_used`, `virtq_publish`): the device writes its index while the kernel reads it.
+  Only the compiler was kept from changing the order of index and entry. On x86-64 the processor keeps that order
+  itself. ARM and RISC-V processors may not: the kernel could have read an entry before the device had written it.
+  The indexes are now read with acquire and written with release order. Such a mix-up was not observed; QEMU's
+  translator does not show it.
+- **The pipe's four questions** (is there a writer, a reader, data, room) are asked without the pipe's lock. An old
+  answer is fine, because whoever asks looks again or goes through the locked call. They are atomic reads now.
+  "No writer is left" is read with acquire order, because "and there is no data" after it means the end of the file.
+
 One mistake in the test itself was found on the way: R10's partner overwrote its own "done" word.
 
 The relocations of the kernel with the calls take 9,710 bytes and the reserved table has 8,192. This test

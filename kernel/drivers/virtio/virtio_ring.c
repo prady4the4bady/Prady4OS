@@ -1,16 +1,8 @@
-/* kernel/drivers/virtio/virtio_ring.c — split-virtqueue memory barriers.
- *
- * On x86 (TSO) stores are not reordered with stores, so a compiler barrier is
- * enough between filling a ring slot and publishing the index. An explicit
- * MFENCE is used before the device notify (MMIO write) to order prior ring
- * writes ahead of the notification.
- */
+/* kernel/drivers/virtio/virtio_ring.c — the full barrier before a device is told (MMIO write) and before a
+ * queue is looked at again. The indexes themselves are read with acquire and written with release order
+ * (virtio.c, DDR-1262). */
 #include "arch_ops.h"
 #include "virtio_ring.h"
-
-void virtio_wmb(void) {
-    __asm__ volatile("" ::: "memory");
-}
 
 void virtio_mb(void) {
     arch_mb();
