@@ -1819,7 +1819,7 @@ static int sfs_unlink(void *ctx, const char *path, int name_only) {
     if (kind) {
         char probe[256]; int cnt = 0;
         int w = sfs_dir_walk(c, ino, 0, &cnt, probe);
-        if (w != 0)                             /* DDR-1246: a failed walk is not "empty" */
+        if (w == 1)                             /* DDR-1246: a failed walk is not "empty" */
             return w < 0 ? w : -1;              /* not empty (ENOTEMPTY) */
     }
 
@@ -1990,7 +1990,7 @@ static int sfs_rename(void *ctx, const char *old_path, const char *new_path,
         if (dk) {
             char probe[256]; int cnt = 0;
             int w = sfs_dir_walk(c, dst_ino, 0, &cnt, probe);
-            if (w != 0)                  /* DDR-1246: a failed walk is not "empty" */
+            if (w == 1)                  /* DDR-1246: a failed walk is not "empty" */
                 return w < 0 ? w : -1;   /* destination directory not empty */
         } else {
             dst_file = 1;
