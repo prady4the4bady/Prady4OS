@@ -11087,6 +11087,10 @@ QEMU (TCG) only, not verified on real hardware.
 - Mutants SA1 to SA13: not run yet.
 - Default `kernel.bin` 1,855,160 B; `SAN=addr` 1,782,016 B. QEMU (TCG) only, not verified on real hardware.
 
+- 2026-12-29, §3.8: the gate was red once (`RGROUPTEST FAIL: read 0`) because the test operation `DISCARD` threw away
+  the unwritten data of every file on the mount, not only of the file it was given. It now writes the other files
+  back first. Only test programs can call it. Not gated by an arm of its own. Default `kernel.bin` 1,855,160 B.
+
 ## 2026-12-29 — DDR-1262 part 2: a kernel that checks for undefined behaviour
 
 - `make SAN=ub` builds a test kernel that notices overflow, wrong shifts, indexes and pointers, division by
@@ -11108,9 +11112,10 @@ QEMU (TCG) only, not verified on real hardware.
 - **Found and repaired in the shipped scheduler:** the clock interrupt read one shared value twice, so that
   fair placement of threads could be switched off for a while by another processor's clock; fairness counters
   that could lose an addition; reads of a thread's state that the compiler was free to repeat.
-- `smoke-san-addr` was red once on part 2's commit: `rgrouptest` read end-of-file from a file it had just
-  written and synced. The same gate was green before and after. Not explained. The test now prints position
-  and size when that happens.
+- **Also found and repaired:** nothing told an ARM or RISC-V processor to read a virtio queue's index before its
+  entry (seen by the kernel for the index alone, the rest by reading the code); the pipe's unlocked questions.
+- `smoke-san-addr` was red once on part 2's commit; explained and repaired in part 1 (§3.8). `rgrouptest` prints
+  position and size should a read end early again.
 - Not covered: wrong order of memory operations; a race whose sides never meet in a boot.
 - Mutants SR1 to SR10: not run yet.
 - Default `kernel.bin` 1,855,160 B; `SAN=race` 1,829,408 B. QEMU (TCG) only, not verified on real hardware.

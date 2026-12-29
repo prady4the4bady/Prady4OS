@@ -356,7 +356,8 @@ void vfs_yieldstall_wait(void);
  * VFS_PC_COUNT returns how many reads the page cache issued on f's mount:
  * cache fills and fallback reads on a cached mount only (a mount without the
  * cache counts none, nor do a filesystem's own internal reads), VFS_PC_DISCARD
- * drops every cached page of that mount unwritten (A3.7, a gate tool), and
+ * drops every cached page of that mount (A3.7, a gate tool; f's own unwritten
+ * data is lost, other files are written back first, DDR-1262 3.8), and
  * VFS_PC_DIRTY returns how many cached pages of f's file are dirty (A3.15),
  * VFS_PC_RESV the units f's append buffer holds reserved, or -ENOENT if f has
  * no buffer (A3.19). */

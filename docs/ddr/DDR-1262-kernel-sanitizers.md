@@ -154,6 +154,21 @@ TCP, neighbour discovery). 100,000 of them showed seven places, all of this one 
 
 No page was given to a program with bytes in it that nobody had written.
 
+### 3.8 One test program threw away the data of another
+
+`smoke-san-addr` was red once: `RGROUPTEST FAIL: read 0`. A program had written 64 KiB to a file, synced it without
+an error and then read "end of file" from it. A boot with prints in the page cache showed how. The gate runs its test
+programs at the same time. The operation `DISCARD` of `SYS_PCACHE_PROBE`, with which a test makes sure that it reads
+from the disk, dropped the unwritten data of every file on the mount. The file system test used it between the group
+test's write and its `fsync`, so 60 of the 64 KiB were gone and the size went back to 4096.
+
+`DISCARD` now writes the other files back first and loses only what the named file has not written. Every caller names
+the file it looks at, so no test loses an arm. If a write-back fails, the operation returns the error and drops
+nothing. Only a sovereign program can call it and only test programs do: the shipped system was not affected.
+
+This is **not gated** by an arm of its own: it needs two programs inside one write-back window. It was found because
+the gate runs them together, and it would make that gate red again by chance.
+
 ## 4. Part 2: `SAN=ub`
 
 ### 4.1 Two forms
@@ -344,6 +359,17 @@ them; one was a defect:
   processor. Harmless; both are marked as meant now.
 - Counters for statistics (steals, placements, free pages) and hints about another processor's queue: atomic
   reads and additions without order, `kernel/include/shared.h`.
+
+Two more came from other machines and from the gate's first run in the queue:
+
+- **The virtio queues** (`virtq_pop_used`, `virtq_publish`): the device writes its index while the kernel reads it.
+  Only the compiler was kept from changing the order of index and entry. On x86-64 the processor keeps that order
+  itself. ARM and RISC-V processors may not: the kernel could have read an entry before the device had written it.
+  The indexes are now read with acquire and written with release order. Such a mix-up was not observed; QEMU's
+  translator does not show it.
+- **The pipe's four questions** (is there a writer, a reader, data, room) are asked without the pipe's lock. An old
+  answer is fine, because whoever asks looks again or goes through the locked call. They are atomic reads now.
+  "No writer is left" is read with acquire order, because "and there is no data" after it means the end of the file.
 
 One mistake in the test itself was found on the way: R10's partner overwrote its own "done" word.
 
