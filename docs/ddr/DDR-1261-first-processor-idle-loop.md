@@ -1,6 +1,6 @@
 # DDR-1261: The first processor looks for work after every interrupt
 
-Status: design. Date: 2026-12-29. Needs: DDR-1188 A3 and A11 (one-shot timers), DDR-1160 (disk
+Status: built. Date: 2026-12-29. Needs: DDR-1188 A3 and A11 (one-shot timers), DDR-1160 (disk
 requests sleep until the interrupt). Found by: arm T4 of the ARM gate (DDR-1260 P5).
 
 ## 1. The defect
@@ -29,6 +29,8 @@ other thread was started. The disk was limited to 1000 requests a second.
 | 50 sleeps of 1 ms, 50 one-shots armed | 1,003 ms | 20 ms | 1 to 2 ms |
 
 20 ms is two ticks, the idle thread's slice.
+
+With the change of section 3, same machine: 199 ms (longest read 3.0 ms) and 53 ms.
 
 With a disk that answers at once the defect hides: the request is often done before the thread
 sleeps.

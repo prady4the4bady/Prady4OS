@@ -1747,6 +1747,19 @@ void sched_ap_enter(void) {
     }
 }
 
+/* DDR-1261: the idle loop of the first processor. Look for a ready thread after
+ * every interrupt; one that comes after the cli stays pending until the hlt. */
+__attribute__((noreturn)) void sched_idle_first(void) {
+    for (;;) {
+        schedule();
+        __asm__ volatile("cli" ::: "memory");
+        if (rq_has_ready())
+            __asm__ volatile("sti" ::: "memory");
+        else
+            __asm__ volatile("sti; hlt" ::: "memory");
+    }
+}
+
 /* Core creator. `initial_state` is READY for kernel threads (fully runnable at
  * insert — no post-init) and BLOCKED for user threads (the caller sets
  * cr3/user_rip/authority, THEN sched_unblock — closing the create-then-init race

@@ -497,6 +497,7 @@ void        sched_steal_counts(uint64_t *local, uint64_t *remote);
 void        sched_trace_dump(void);
 
 int         sched_unblock(struct tcb *t);   /* mark a blocked thread ready; 1 = it waits for this CPU (A11) */
+__attribute__((noreturn)) void sched_idle_first(void);   /* DDR-1261: the first processor */
 void        sched_oneshot_preempt(void);    /* DDR-1188 A11: from the timer vector */
 struct tcb *sched_find_pid(uint32_t pid);                       /* DDR-837: live thread by pid, or NULL */
 

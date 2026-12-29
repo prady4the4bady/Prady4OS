@@ -9826,3 +9826,14 @@ QEMU (TCG) only, not verified on real hardware.
   a measurement. `pm_measure` now tries until its 30 s are over. What it accepts and the
   limits in pages are the same.
 - Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
+
+## 2026-12-29 — DDR-1261: the first processor looks for work after every interrupt
+
+- The idle loop of processor 0 was `for (;;) hlt`: a thread that a disk or timer interrupt made
+  ready ran only when the idle thread's slice of two ticks was over. The other processors look at
+  the queues after every interrupt; now processor 0 does too (`sched_idle_first`).
+- Measured on one processor (QEMU, TCG): 300 reads from a disk that answers 1000 times a second
+  took 5,918 ms and take 199 ms; 50 sleeps of 1 ms took 1,003 ms and take 53 ms.
+- New gate `smoke-idlewake` (arms W1 disk, W2 timer); the runner knows `QEMU_FAT_IOPS`.
+- Mutants IW1 and IW2: not run yet.
+- QEMU (TCG) only, not verified on real hardware.
