@@ -9797,6 +9797,36 @@ QEMU (TCG) only, not verified on real hardware.
   1,790,544 B, 110,000 B under the size gate. QEMU (TCG) only, not verified on
   real hardware.
 
+## 2026-12-28 — DDR-1230 A1: a test that could be red by chance
+
+- `smoke-execve-argv` wants to see an `execve` while something else holds its address
+  space. The programs called `execve` again so soon after the last one that this
+  happened only about 4 times in 800 calls, and once in CI not at all (run
+  52192596524, a mutant of another change).
+- The programs sleep 20 ms first now, while address spaces are held: 84 times in 800.
+  Test only; the kernel, the wanted line and the mutants EM1 to EM3 are the same.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1181 §4.10: `smoke-thread` arm G no longer waits for luck
+
+- Arm G needs a page to disappear while the kernel copies into it. Twice in CI
+  (runs 51531225615 and 52203832334, both mutants of other tests) that did not
+  happen once in 6 s, and the gate was red by chance.
+- **Fix (test only, `user/threadtest.c`):** the page is removed once in each copy,
+  a 64th of a copy later each time. Wanted line and time limits are unchanged.
+- Three local runs: 1233, 689 and 724 hits in 1500 ms (before: 5 to 100 in a
+  usual run). Mutants T8 and G1b are rebuilt on this code.
+- The kernel's code is unchanged; `kernel.bin` differs in the probe pack's hashes.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1185 A1: the page meter does not give up after six tries
+
+- `smoke-thread` arm C2 and `smoke-shm` arm C count memory only while no other process
+  starts or ends. In CI run 52310535768 all six tries met one, and the arm was red without
+  a measurement. `pm_measure` now tries until its 30 s are over. What it accepts and the
+  limits in pages are the same.
+- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
+
 ## 2026-12-26 — DDR-1246: SFS checks a tree node before it uses it
 
 - SFS used the count, the block numbers and the order in a tree node as they
