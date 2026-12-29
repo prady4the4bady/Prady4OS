@@ -6,6 +6,7 @@
 #include "console.h"
 #include "fault_expect.h"
 #include "kreloc.h"
+#include "ub.h"
 
 #define GUARD_IMAGE 0x5AFEC0DE5AFEC0DEull    /* what the kernel's file holds */
 
@@ -69,6 +70,9 @@ void harden_report(const struct regs *r) {
         kputs("[cfi] indirect call refused, target=");
         kputhex(kaslr_unslide(cfi_target(r)));
     } else {
+#if SAN_UB
+        ub_report(r->rip);
+#endif
         return;
     }
     kputs("\r\n");
@@ -149,6 +153,10 @@ TRAPS long cfi_victim(long f) {
 }
 
 long trap_body(long what, long arg) {
+#if SAN_UB
+    if (what == 2)
+        return ub_victim(arg);
+#endif
     return what ? cfi_victim(arg) : ssp_victim(arg);
 }
 
@@ -208,6 +216,23 @@ static int cfi_try(long f, uint32_t *vec) {
     }
     return hit;
 }
+
+#if SAN_UB
+int harden_ub_try(long what) {             /* DDR-1262: T1 to T5 */
+    uint32_t vec = 0;
+    int hit = 0;
+    uint64_t fl;
+    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    if (fault_expect_arm((uint64_t)(uintptr_t)__trap_test_lo, (uint64_t)(uintptr_t)__trap_test_hi,
+                         (uint64_t)(uintptr_t)trap_back)) {
+        trap_try(2, what);
+        hit = fault_expect_taken(&vec, 0);
+    }
+    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    int k = hit && vec == 6 ? ub_trap_kind(fault_expect_rip()) : 0;
+    return !hit ? 0 : k ? k : -1;
+}
+#endif
 
 static void cfi_selftest(void) {
     kline k;

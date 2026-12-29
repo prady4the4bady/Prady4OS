@@ -5827,6 +5827,10 @@ __attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
     extern void san_selftest(void);
     san_selftest();                      /* DDR-1262: each mistake once, on purpose */
 #endif
+#if SAN_UB
+    extern void ub_selftest(void);
+    ub_selftest();
+#endif
 
     /* DDR-804: read the boot-time probe list before anything can consult it.
      * Two port reads, no wait, no allocation; fails closed when absent. */

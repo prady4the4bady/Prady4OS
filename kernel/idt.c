@@ -403,6 +403,9 @@ static void timer_tick(struct regs *r) {
 #if SAN_ADDR
         { extern void san_beat(void); san_beat(); }
 #endif
+#if SAN_UB
+        { extern void ub_beat(void); ub_beat(); }
+#endif
         kputs("[hb] t="); kputdec(now);
         { extern uint64_t g_thre_drops, g_rx_drops;
           kputs(" thre_drops="); kputdec(g_thre_drops);
@@ -1169,6 +1172,9 @@ void isr_dispatch(struct regs *r) {
 
     if (r->vector == 6 && (r->cs & 3) == 0)
         harden_report(r);                   /* DDR-1232: one of the kernel's own checks? */
+#if SAN_UB
+    { extern void ub_beat(void); ub_beat(); }   /* what was found before this */
+#endif
 
     g_panic_stage = 3;                      /* exception identified */
     dump_line("RIP=", kaslr_unslide(r->rip));   /* DDR-1179 A2: link-time, for sym_at.sh */

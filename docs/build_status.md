@@ -11086,3 +11086,15 @@ QEMU (TCG) only, not verified on real hardware.
 - Not covered: variables on the stack, global variables.
 - Mutants SA1 to SA13: not run yet.
 - Default `kernel.bin` 1,855,160 B; `SAN=addr` 1,782,016 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1262 part 2: a kernel that checks for undefined behaviour
+
+- `make SAN=ub` builds a test kernel that notices overflow, wrong shifts, indexes and pointers, division by
+  zero, null and unaligned addresses, and lines that must never be reached. It is never shipped.
+- Gate `smoke-san-ub` (shard 2): four processors, the test programs of part 1, and fifteen mistakes or
+  non-mistakes made on purpose (B1 to B10, T1 to T5). The default kernel has to come back with its hash.
+- **Found and repaired:** the ACPI table's entries were read as if they were aligned (harmless on x86-64);
+  a self-test read a field of a thread before there was one, and was right only because that memory was zero.
+- Not covered: addresses used through a pointer to `volatile`, device registers for example.
+- Mutants SU1 to SU13: not run yet.
+- Default `kernel.bin` 1,855,160 B; `SAN=ub` 1,851,616 B. QEMU (TCG) only, not verified on real hardware.

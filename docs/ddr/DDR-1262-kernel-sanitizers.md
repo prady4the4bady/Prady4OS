@@ -216,7 +216,7 @@ Arm B10: the self-test records one more place, marked as wanted, and the heartbe
 Mutants: SU1 to SU8, one kind of call does not record (B1 to B8); SU9, the same place is recorded each
 time (B1 runs its line twice and wants one report); SU10, built without the checks (all arms); SU11,
 the heartbeat does not print (B10); SU12, an overflow planted in the timer (`[san] BUG`); SU13, the trap
-handler does not know the instruction (T1).
+handler does not know the instruction (T1 to T5).
 
 ### 4.4 Limits
 
@@ -224,6 +224,25 @@ handler does not know the instruction (T1).
 - A test kernel with `-Os`; the shipped one has `-O0`. The compiler may use a defect in one and not in
   the other.
 - What no test program does is not checked.
+- Clang does not check an address that is used through a pointer to `volatile`, so device registers and
+  shared words read that way are not covered (found when T1 and T2 did not trap in their first form).
+- The checks of lwIP's own files are the same, but none of its faults is planted.
+
+### 4.5 What the first boots found
+
+Because the first trap ends a boot, a survey came first: the same kernel with these three checks as
+calls in an eighth (one file group: a sixteenth or less) of the files and left out in the rest, so that
+it fits. Every file of the kernel was covered, four processors and all test programs each time. Then
+the strict kernel on five machines: one processor; four with all test programs; three with every
+feature QEMU has; and two with either the graphics, input, sound and NVMe devices or USB, Intel network
+and SATA. Two places, both repaired:
+
+| Place | What | Effect today |
+|---|---|---|
+| `acpi_table` | the entries of the XSDT start 36 bytes into a table, so its 8-byte addresses are never aligned; they were read as aligned ones | none on x86-64, which allows it |
+| `aether_set_mem_limit` | the boot's self-test calls it before there is a thread; it read a field of a thread at address 0, which this kernel has mapped, and refused because that memory happened to be zero | the refusal depended on what the firmware left there |
+
+No overflow, shift, index or pointer arithmetic was reported anywhere.
 
 ## 5. Part 3: `SAN=race` (outline)
 

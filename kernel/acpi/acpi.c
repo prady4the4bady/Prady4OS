@@ -113,9 +113,12 @@ const struct acpi_sdt_header *acpi_table(uint32_t i) {
     if (!g_root || i >= g_count)
         return 0;
     const uint8_t *ents = (const uint8_t *)g_root + sizeof(struct acpi_sdt_header);
+    /* DDR-1262: the firmware puts this table at any address, and in an XSDT the entries start at 36. */
+    typedef uint64_t any64 __attribute__((aligned(1)));
+    typedef uint32_t any32 __attribute__((aligned(1)));
     uint64_t addr = g_use_xsdt
-        ? ((const uint64_t *)ents)[i]
-        : (uint64_t)((const uint32_t *)ents)[i];
+        ? ((const any64 *)ents)[i]
+        : (uint64_t)((const any32 *)ents)[i];
     return (const struct acpi_sdt_header *)(uintptr_t)addr;
 }
 

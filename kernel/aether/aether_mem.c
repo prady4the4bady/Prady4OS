@@ -162,7 +162,7 @@ long aether_set_mem_limit(uint32_t pid, uint64_t bytes) {
      * whatever was at that offset, so the escalation was ACCEPTED
      * (smoke-aether-sec lost AETHER_SEC_CAP_DENIED, run 39502463241). With
      * no address space there is no cap to change. */
-    if (!t->mm)
+    if (!t || !t->mm)                    /* DDR-1262: before the scheduler starts there is no thread */
         return -1;
     /* DDR-1181 §4.4 R3: the cap is shared by every thread of the mm; check
      * and store as one step, or two lowering siblings can raise it. */
