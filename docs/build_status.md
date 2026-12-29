@@ -11087,6 +11087,10 @@ QEMU (TCG) only, not verified on real hardware.
 - Mutants SA1 to SA13: not run yet.
 - Default `kernel.bin` 1,855,160 B; `SAN=addr` 1,782,016 B. QEMU (TCG) only, not verified on real hardware.
 
+- 2026-12-29, §3.8: the gate was red once (`RGROUPTEST FAIL: read 0`) because the test operation `DISCARD` threw away
+  the unwritten data of every file on the mount, not only of the file it was given. It now writes the other files
+  back first. Only test programs can call it. Not gated by an arm of its own. Default `kernel.bin` 1,855,160 B.
+
 ## 2026-12-29 — DDR-1262 part 2: a kernel that checks for undefined behaviour
 
 - `make SAN=ub` builds a test kernel that notices overflow, wrong shifts, indexes and pointers, division by

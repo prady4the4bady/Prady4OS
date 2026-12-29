@@ -792,15 +792,16 @@ static int pc_writeback(struct vfs_mount *m, int mi, uint64_t ident, int all) {
     return rc;
 }
 
-/* Write back every file of a mount that has deferred writes. Mount lock held. */
-static int pc_writeback_mount(struct vfs_mount *m, int mi, int all) {
+/* Write back every file of a mount that has deferred writes, but not the one named by `but` (0: all of them).
+ * Mount lock held. */
+static int pc_writeback_but(struct vfs_mount *m, int mi, int all, const uint64_t *but) {
     int rc = 0;
     for (unsigned k = 0; k < PC_FH; k++) {
         uint64_t fl = spin_lock_irqsave(&g_pc_lk);
         int go = g_pc_fh[k].used && g_pc_fh[k].mnt == mi;
         uint64_t ident = g_pc_fh[k].ident;
         spin_unlock_irqrestore(&g_pc_lk, fl);
-        if (go) {
+        if (go && !(but && ident == *but)) {
             int r = pc_writeback(m, mi, ident, all);
             if (r && !rc) rc = r;
         }
@@ -810,12 +811,16 @@ static int pc_writeback_mount(struct vfs_mount *m, int mi, int all) {
         int go = g_pc_ab[k].used && g_pc_ab[k].mnt == mi;
         uint64_t ident = g_pc_ab[k].ident;
         spin_unlock_irqrestore(&g_pc_lk, fl);
-        if (go) {
+        if (go && !(but && ident == *but)) {
             int r = pc_writeback(m, mi, ident, all);
             if (r && !rc) rc = r;
         }
     }
     return rc;
+}
+
+static int pc_writeback_mount(struct vfs_mount *m, int mi, int all) {
+    return pc_writeback_but(m, mi, all, 0);
 }
 
 /* Drop pages: one file (file = 1) or the whole mount, dirty pages included,
@@ -3273,7 +3278,7 @@ int vfs_open_snap(cap_t cap, int mnt, const char *path, uint64_t id,
 }
 
 /* A3.7: COUNT, the filesystem reads the VFS made on f's mount; DISCARD, drop
- * every cached page of f's mount without writing it back. */
+ * every cached page of f's mount: f's unwritten data is lost, other files are written back first. */
 long vfs_pcache_probe(int op, const struct vfs_file *f) {
     struct vfs_mount *m = mnt_get(f->mnt);
     if (!m)
@@ -3365,7 +3370,17 @@ long vfs_pcache_probe(int op, const struct vfs_file *f) {
     if (op != VFS_PC_DISCARD)
         return -EINVAL;
     if (!mnt_lock_live(m)) return -EIO;
-    if (g_pc) pc_drop(f->mnt, 0, 0);
+    if (g_pc && m->fs->ident) {
+        /* DDR-1262 3.8: only f loses what it has not written. Other programs' files on this mount are written
+         * back first; they did not ask for this. */
+        uint64_t key = fkey(m, f);
+        int r = pc_writeback_but(m, f->mnt, 1, &key);
+        if (r) {
+            mnt_unlock(m);
+            return r;
+        }
+        pc_drop(f->mnt, 0, 0);
+    }
     tc_drop_mount(f->mnt);                /* DDR-1189 A6.3 */
     mnt_unlock(m);
     return 0;
