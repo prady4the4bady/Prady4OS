@@ -1,0 +1,59 @@
+# DDR-1265: a long write to the console gives up the processor
+
+Status: design, before code. Ref: DDR-981 (`yield` opens an interrupt window), DDR-1090 (SIGKILL is honoured in `yield`), DDR-1174 (`EINTR`), DDR-1264 (the fuzzer that found it).
+
+## 1. The defect
+
+`write` to the console (`fd_write_user`, `kernel/syscall/sys_io.c`) copies and prints 256 bytes at a time until the whole length is out, all inside one system call. A system call runs with interrupts off (`SFMASK` clears IF, and nothing sets it again). So for as long as the serial port needs:
+
+- the processor takes no timer interrupt: no other program on it runs, and on the boot processor the system's clock (`g_ticks`) stands still;
+- it takes no interrupt from a disk or the network card;
+- the writer cannot be killed.
+
+Every program may write to its console, no right is needed.
+
+**Seen.** The fuzzer's first search over all system calls reported "no answer". Played alone on a fresh machine with one processor, this program of an ordinary user did it again:
+
+```
+mmap(0, 0x4000000, 3, 0x22, -1, 0)
+write(1, <that>, 0x4000000)
+```
+
+The machine gave no answer for the 30 s that the fuzzer waits. 16 MB had come out by then.
+
+On real hardware it would be worse: a serial port at 115200 baud sends about 11 KB a second, so 1 MB would take about 90 s. That is arithmetic, not a measurement.
+
+## 2. Change
+
+Between two pieces the writer looks at the clock (`ktime_mono_ns`, which does not need the timer interrupt). When it has written for 10 ms, one tick, it calls `yield()`. That opens the interrupt window, lets others run, and ends the process if it has been killed (DDR-1090). After that, if a signal with a handler waits, `write` returns the number of bytes written so far, as a pipe write does (DDR-1174).
+
+- **Why not after every piece:** beside a program that computes, each `yield` costs up to its whole slice of 20 ms, so a listing would come out at 256 bytes per 20 ms.
+- **What stays:** a piece of 256 bytes is still printed as one, with interrupts off. That is about 22 ms on a real port at 115200 baud (arithmetic). Lines of up to 256 bytes still come out whole.
+- **`writev`** longer than 256 bytes goes through the same function. io_uring writes at most 256 bytes per entry and needs no change.
+- Nothing is held over the `yield`: the piece is on the thread's own stack, the console's lock is taken and given back inside `kwrite`.
+
+## 3. Gate
+
+New gate `smoke-conwrite`, one processor. `user/conwritetest.c` starts a child that writes 4 MiB to the console and notes in shared memory when `write` came back.
+
+| Arm | What runs | Expected |
+|---|---|---|
+| W1 | the parent sleeps 50 ms while the child writes | it is awake again before the child's `write` is back: `back=0` |
+| W2 | then it kills the child | the child ends inside its `write`: `back=0 status=-1` |
+| W3 | a second child with a handler for SIGUSR1 gets that signal during its `write` | the handler ran once, and `write` returned a part, in whole pieces: `short=1 runs=1` |
+
+No arm measures time. 4 MiB took more than 5 s in the fuzzer's machine, against the 50 ms the parent sleeps.
+
+Expected on the old code: the parent does not run before the child has written everything, so W1 `back=1`, W2 `back=1 status=7`, W3 `short=0`.
+
+| Mutant | Change | Must fail |
+|---|---|---|
+| CO1 | no `yield` | W1 (and W2, W3, which need it) |
+| CO2 | a waiting signal does not end the write | W3 |
+| CO3 | a write ended by a signal returns `-EINTR`, not what it has written | W3 |
+
+## 4. Limits
+
+- Several programs that write at the same time still share one port: the console stays as slow as it is.
+- Other system calls that work for a long time without giving up the processor may exist. The fuzzer goes on looking for them. `read` of a large file that is already in memory is a candidate, not measured.
+- QEMU (TCG) only, not verified on real hardware.
