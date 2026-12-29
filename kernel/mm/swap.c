@@ -1095,7 +1095,7 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
     case SWAP_PROBE_HOLD:
         if (!probe_enabled("argv"))
             return -EPERM;                       /* not on an installed system */
-        return probe_hold(t->mm);
+        return a_va == 1 ? (long)exec_overlaps() : probe_hold(t->mm);
     default:
         return -EINVAL;
     }
