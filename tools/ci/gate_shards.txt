@@ -321,3 +321,4 @@
 5	smoke-agent-invent	90	strict
 7	smoke-san-addr	420	strict
 9	smoke-fuzz	420	strict
+4	smoke-conwrite	60	strict

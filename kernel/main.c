@@ -4318,6 +4318,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
                     }
                 }
+                if (probe_enabled("conwrite")) {     /* DDR-1265 */
+                    struct tcb *cw = probe_spawn("conwrite", "CONWRITE");
+                    if (cw)
+                        sched_unblock(cw);
+                }
                 /* DDR-1228: private pages still shared after fork. */
                 if (probe_enabled("piperace")) {     /* DDR-1255 */
                     struct tcb *pt = probe_spawn("pipetest", "PIPETEST");
