@@ -1,6 +1,6 @@
 # DDR-1263: SFS, a full disk and a failed write
 
-- Status: design
+- Status: built; gate `smoke-sfs-btree`, arms E1 to E7
 - Date: 2026-12-29
 - Needs: DDR-1246 (#266)
 - Touches: `kernel/fs/sfs/sfs.c`, `kernel/main.c`, `Makefile` (gate `smoke-sfs-btree`)

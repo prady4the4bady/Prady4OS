@@ -9842,3 +9842,19 @@ QEMU (TCG) only, not verified on real hardware.
 - `smoke-sfs-btree` has ten more lines, `[sfs] badnode N1` to `N10`. Mutants ND1
   to ND8 are red locally, each on the arm that DDR-1246 names.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1263: SFS on a full disk, and after a write that failed
+
+- SFS handed out blocks behind the end of the disk, threw away the result of writing a tree
+  node, and then published a superblock that named it. After that nothing on the volume could
+  be found again. Create, mkdir, link, rename, unlink, chmod and truncate could all get there.
+- The first error of an operation is now kept (`struct sfs_ctx.err`). While it is set nothing
+  is written and nothing is published, and the operation is undone in memory. A full disk
+  gives `-ENOSPC`, a failed write `-EIO`; the files that were there stay there.
+- From the second review of PR #266: a damaged node is no longer reported as "disk full" or
+  "no such file" by create and by open, and `mkfs.sfs` refuses files that need more than
+  `--blocks`.
+- `smoke-sfs-btree` has seven more lines, `[sfs] full E1` to `E7`. On the old code all seven
+  are red. Mutants EF1 to EF6: not run yet.
+- On a full disk nothing can be deleted either: that needs the free-space tree (C2.3 P2).
+- QEMU (TCG) only, not verified on real hardware.
