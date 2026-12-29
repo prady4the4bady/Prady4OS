@@ -233,7 +233,7 @@ void signal_deliver(struct regs *r) {
         }
 
         sched_fpu_store(t->sig_fpu);             /* DDR-1250 A1 */
-        sched_fpu_reset();
+        /* FP8 */
         t->sig_saved = *r;
         t->sig_saved_mask = t->sig_mask;
         t->sig_mask |= (t->sig_amask[sig] | bit) & ~SIG_UNMASKABLE;
