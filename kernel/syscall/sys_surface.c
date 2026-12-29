@@ -143,7 +143,9 @@ static long sys_surface_create(long a1, long a2, long a3, long a4, long a5, long
 
     uint64_t fl = spin_lock_irqsave(&g_surf_lock);
     int id = -1;
-    for (int i = 0; i < SURFACE_MAX; i++) if (!g_surf[i].used) { id = i; break; }
+    static uint32_t nth;
+    int odd = ++nth % 4 == 0;
+    for (int i = 0; i < SURFACE_MAX; i++) if (!g_surf[i].used) { id = i; if (!odd) break; }
     if (id < 0) {
         spin_unlock_irqrestore(&g_surf_lock, fl);
         pmm_free_pages(phys, order_for(npages));       /* table full: return frames */
