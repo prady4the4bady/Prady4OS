@@ -275,7 +275,7 @@ serial line and looks at the image afterwards with `sfs_readback`, which shares 
 | T1 | asked from QEMU, not from the kernel: two disks, each window lies in the PCI window, and none overlaps another |
 | T2 | a file of 200,000 bytes that the host put on the SOVEREIGN FS has the right SHA-256 in the kernel |
 | T3 | the same for a file with a long name on FAT32 |
-| T4 | reads end by interrupt: the line's handler ran, and 200 reads of one sector take less than 400 ms |
+| T4 | reads end by interrupt: the line's handler ran, and 200 reads of one sector take less than 400 ms, in both boots (see 8.6) |
 | T5 | PRISM starts from the disk and answers: `echo`, a pipe, `ls`, `cat` of the host's file |
 | T6 | a file is written by the shell, renamed, another removed |
 | T7 | `run` starts a program from the disk with an argument, and its exit code comes back |
@@ -313,11 +313,13 @@ controllers. `smoke-aarch64` keeps every line it wants.
   bits 54 to 60 must be zero.
 - So a table on RISC-V is a pair of pages: the one the processor reads, and beside it, at the same index, the entry in the shared format. Reading takes
   the second one and adds "used" and "written" from the first. A change writes both, with interrupts off. That is enough for one processor; a second
-  one needs a lock here (8.6).
+  one needs a lock here (8.7).
 - An entry that points to a table must have no rights in it, a page must have some. The x86-64 format does not say which of the two an entry is, so a
-  bit map says which pages are tables. `vmm.c` gets and gives back its tables with `arch_table_alloc()` and `arch_table_free()`, which are
+  bit map says which pages are tables. An entry with "no execution" in the shared format is a page whatever the map says: `vmm.c` never sets that on a
+  table. `vmm.c` gets and gives back its tables with `arch_table_alloc()` and `arch_table_free()`, which are
   `ptnode_alloc()` and `ptnode_free()` on the other two: x86-64 stays byte-identical.
-- "Used" and "written": the processor may set them itself or fault and leave it to the kernel. Both are handled.
+- "Used" and "written": the processor may set them itself or fault and leave it to the kernel. Both are handled, and the gate boots both kinds: the
+  first half `-cpu rv64,svadu=off`, the second half QEMU's default.
 
 ### 8.3 Traps
 
@@ -345,11 +347,29 @@ more: **R7**, the kernel reads a program's page without having opened it, and th
 | AE4 | the tick is set for another counter speed than the device tree says | R5 |
 | AE5 | a trap from a program leaves the program's `tp` in place | S1 or an earlier stop |
 | AE6 | the thread switch does not keep `fcsr` | S5 |
-| AE7 | programs run with interrupts off | S3 |
+| AE7 | programs run with the timer masked | S2 or S3: nothing takes the processor from a program |
 | AE8 | an interrupt is not completed at the PLIC | T4 |
 | AE9 | an old translation is not dropped when a page's rights shrink | R4 `ro` |
+| AE10 | the virtio structures do not state their alignment | T4 |
 
-### 8.6 Not part of this
+### 8.6 What the work itself showed (added with the code)
+
+- **Shared structures of a device.** The first boot could not set up a disk queue. `struct virtio_pci_common_cfg` and the rings are `packed`, which tells
+  the compiler that they may lie at any address. On RISC-V it then reads a 16-bit register byte by byte (`lbu 0x18`, `lbu 0x19`), and the device must
+  not be read like that (virtio 1.x, 4.1.3.1). x86-64 and ARM allow accesses at any address, so nothing was seen there. The structures state their real
+  alignment now; no field moves, and x86-64 stays byte-identical. Mutant AE10 takes it back.
+  I read the other `packed` structures of the drivers: request headers, network headers, input events, e1000e descriptors and an ACPI table. Each
+  belongs to one side at a time, so how they are read does not matter.
+- **The thread pointer.** A program sets `tp` itself and the entry code saves it with the other registers. So a thread switch has nothing to load for it on
+  RISC-V: `arch_switch_tls()` is empty there and `arch_set_tls()` on the other two. musl's `__set_thread_area` for RISC-V is a new overlay file.
+- **T4 could be passed by luck.** Repeated on the split code, AD8 was green. Its first boot needed 5 ms for the 200 reads: the emulator's disk answered before
+  the thread that asked had gone to sleep, so there was nobody to wake. Its second boot needed 3,819 ms and said `ok=0`, which the gate did not read. Now the
+  root disk answers at most 1000 times a second, and a line with `ok=0` in either boot makes the gate red.
+- **AE7** was planned as "programs run with interrupts off". RISC-V has no such state: in a program, supervisor interrupts are always on. The mutant masks the
+  timer on the way out to the program instead.
+- The stack protector: clang has only the global guard for riscv64 and refuses the option that names it, so the build leaves it out there.
+
+### 8.7 Not part of this
 
 One processor. No network, display or sound on the ports. No KASLR, kernel at the address where it was linked. No instruction beyond RV64GC.
 
@@ -358,3 +378,4 @@ One processor. No network, display or sound on the ports. No KASLR, kernel at th
 QEMU (TCG) only, not verified on real hardware. TCG emulates instructions, not the timing, the errata or the speculative behaviour of a family.
 
 - aarch64: QEMU's `virt` machine with a Cortex-A72 only; one processor; no KASLR; its kernel does not run in the higher half.
+- riscv64: QEMU's `virt` machine with its `rv64` processor and OpenSBI only; one processor; no KASLR; its kernel does not run in the higher half.
