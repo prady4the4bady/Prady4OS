@@ -1401,7 +1401,7 @@ static int sfs_space_ok(struct sfs_ctx *c, uint64_t data, uint64_t writes) {
     }
     pmm_free_page(np);
     if (bad)
-        return bad;
+        return 0;
     uint64_t need = data + writes * (2 * (2 * d + 1) + 1 + 2);
     return c->total_blocks > c->next_free && c->total_blocks - c->next_free >= need;
 }
