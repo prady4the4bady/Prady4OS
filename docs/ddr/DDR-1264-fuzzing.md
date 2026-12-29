@@ -1,0 +1,124 @@
+# DDR-1264: Fuzzing (C9.2)
+
+Status: design of part 1; parts 2 to 4 in outline. Date: 2026-12-29. Checklist: C9.2. Order of the
+owner: #45, comment 6201619419, test and harden phase, items 2, 3 and 6.
+
+## 1. What exists
+
+- `smoke-syscallfuzz` (DDR-758): 3,000 calls with wrong numbers, or with one wild pointer in every argument of
+  13 calls. It knows numbers up to 80; there are 164 now. No call ever gets as far as a second check.
+- `smoke-net-fuzz`: 512 random frames. Nearly all fail at the first checksum.
+- Mutated images for SFS and FAT32 in host tests, each written for one defect.
+
+None of them knows whether an input reached new code. The item asks for that.
+
+## 2. Parts
+
+| Part | What |
+|---|---|
+| P1 | the engine, coverage in the kernel, system calls |
+| P2 | parsers as programs on the host: ELF loader, SFS, FAT32, ext4 with its journal, partition tables, USB descriptors, ACPI byte code |
+| P3 | the network stack inside the kernel, with well-formed packets as the start |
+| P4 | long runs until nothing new is reached, with the hours, what was found, and what was not reached |
+
+## 3. Part 1: system calls
+
+### 3.1 Two halves
+
+The parts are those of syzkaller. No code is taken from it.
+
+- **The engine** (`tools/fuzz/`, C, runs on the host) knows the calls, makes and changes programs, keeps the ones
+  that reached something new, restarts the machine after a crash, and repeats and shortens what crashed.
+- **The executor** (`user/fuzzexec.c`, a test program) does what it is told and decides nothing.
+
+They share memory: QEMU's RAM is a file (`memory-backend-file,share=on`), so the engine maps the machine's
+memory and finds the common area by its mark. No driver, no copying, no waiting for a device. A machine that has
+crashed can still be read, and the last program of each processor stands in the area.
+
+### 3.2 The kernel for it: `SAN=fuzz`
+
+`SAN=addr` with `-fsanitize-coverage=trace-pc` added: a call at the start of every basic block. Measured: 138 KB
+more code, about 20 KB too much for the 1,900,544 B. Left without coverage are therefore the files that no
+program reaches: start code, self-tests, and ciphers, whose path does not depend on what they are given.
+
+- The call does something only if the running thread is being measured and it is not in an interrupt. It writes
+  the pair (this block, the one before) into the thread's list if the pair is new in this program; a bitmap of
+  32 KiB per executor knows that.
+- `SYS_FUZZ` (191) exists only in this kernel: `MAP` gives an executor its area, `ON` and `OFF` start and stop
+  the measuring, `BUG` is for the gate (3.6). In every other kernel the number gives -ENOSYS.
+- Never shipped, like the other three.
+
+### 3.3 A program
+
+Up to 16 calls. A call is a number and six arguments; an argument is a value, the result of an earlier call, a
+word that an earlier call wrote into memory (a pipe's ends), or an address in the program's data. Data up to
+4 KiB. The same thing as text, one call a line, is what is kept in the repository and printed for a crash.
+
+`tools/fuzz/calls.txt` describes every call: `open(path, flags[...], mode) -> fd`. Kinds: number with a range or
+a list, flags, length of another argument, path, address of a structure with fields, `fd`, `pid`, `socket` and so
+on. The engine makes a value of the right kind most of the time and a wrong one sometimes. A gate checks that
+every number in `kernel/syscall/syscall.h` is either described or in the list of left-out calls with a reason.
+
+Left out: power off, restart, sleep, install (they end the machine or its disks as they should), and `SYS_FUZZ`.
+
+### 3.4 Running it
+
+- Four executors on four processors, so programs also meet each other.
+- Each program runs in a child in a process namespace of its own, killed after one second and with everything it
+  started. Three kinds of child: root, user 1000, an agent. A fourth, with the sovereign's right, comes from its
+  own list and is only for calls that nobody else may make.
+- A program that reached something new is run three times more. What it reaches each time is kept; the program is
+  then shortened call by call as long as it still does.
+- Changes: insert a call, remove one, change an argument, join two programs, change bytes of the data.
+
+### 3.5 What counts as a finding
+
+- a panic, a line that no gate may see (`GLOBAL_FORBIDDEN`, with `[san] BUG`), a processor that stops;
+- a child that is still there ten seconds after it was killed;
+- memory: a program run 64 times that leaves the machine with fewer free pages each time.
+
+The engine then starts a fresh machine, runs the last programs of all executors, then each alone, then shortens.
+The result is a text program, or, if it does not come again, the four programs and the log.
+
+### 3.6 Gate `smoke-fuzz`
+
+| Arm | What |
+|---|---|
+| Z1 | a door behind four comparisons, one after the other, is found by its coverage within a fixed number of programs |
+| Z2 | a use after free behind it is found, repeated on a fresh machine and shortened to the calls that are needed |
+| Z3 | a child that cannot be killed is reported |
+| Z4 | a call that keeps a page each time is reported |
+| Z5 | the programs kept in the repository run without a finding and reach at least as many blocks as written there |
+| Z6 | every system call is described or left out with a reason |
+
+Mutants: FZ1, new coverage does not keep a program (Z1); FZ2, coverage is not recorded (Z1, Z5); FZ3, a crash is
+not repeated (Z2); FZ4, it is not shortened (Z2); FZ5, no limit for a killed child (Z3); FZ6, free pages are not
+compared (Z4); FZ7, a kept program is changed so that it stops early (Z5); FZ8, a call without a description (Z6).
+
+The gate does not look for new defects: random programs in a gate would make an unrelated change red. New ones
+are found by the long runs of part 4. What they find gets a repair, a program in the repository, and a gate arm.
+
+### 3.7 Limits
+
+- QEMU without KVM is slow; the number of programs a second is written down with the hours.
+- A defect that needs two processors at an exact moment is found by luck and may not come again. `SAN=race` is
+  the tool for those.
+- Coverage counts blocks reached, not values tried. Reaching a line proves nothing about it.
+
+## 4. Part 2: parsers on the host
+
+The kernel's own source files, compiled for the host with address and undefined-behaviour checks and coverage,
+the engine's loop around them, and bytes instead of calls. Some hundred times as fast as in the machine. A small
+layer stands in for the block device, the heap and the locks. Checksums that a file system or a packet needs are
+put right after a change, or nothing gets past them. The start is a set of valid small images.
+
+## 5. Part 3: network
+
+The generator that found the unwritten bytes of DDR-1262 3.7 (right lengths, right checksums, chained IPv6
+headers) becomes a source of the engine: the program's calls include "this packet arrives".
+
+## 6. Part 4: the long run
+
+Until 24 hours in a row bring no new block, on each of the targets. Written down: hours, programs, blocks reached
+of those in the kernel and per file, every finding with its repair, and the largest files that stay unreached,
+with the reason.
