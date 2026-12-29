@@ -1530,7 +1530,7 @@ void sched_init(void) {
      * unmask every SSE exception. */
     memset(fpu_init_template, 0, sizeof fpu_init_template);
     *(uint16_t *)(void *)fpu_init_template        = 0x037F;          /* x87 control word */
-    *(uint32_t *)(void *)(fpu_init_template + 24) = 0x1F80;          /* MXCSR */
+    /* FP3 */          /* MXCSR */
 
     struct tcb *idle = &idle0;          /* the BSP idle + ring anchor */
     /* DDR-1106: the BSP has run on `kernel_stack` since boot.asm:25 set rsp to
