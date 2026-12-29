@@ -17,7 +17,7 @@ static inline void fpu_op_xsave(void *area) {
     __asm__ volatile("xsave64 (%0)" :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu) : "memory");
 }
 static inline void fpu_op_xrstor(const void *area) {
-    __asm__ volatile("xrstor64 (%0)" :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu) : "memory");
+    __asm__ volatile("xrstor (%0)" :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu) : "memory");
 }
 
 #endif
