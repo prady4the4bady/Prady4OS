@@ -9866,5 +9866,6 @@ QEMU (TCG) only, not verified on real hardware.
 - `xsave64`, `xrstor64`, `fxsave64`, `fxrstor64` instead, in `kernel/proc/fpu_ops.h`.
 - New arm F7 of `smoke-fpu-state`. QEMU does not have these pointers, so
   `tools/ci/fpuptr.c` runs the kernel's four instructions on the build machine's processor.
-- Mutants FQ1 to FQ4 (one old form each): not run yet.
+- Mutants FQ1 to FQ4 (one old form each): all four red locally on F7, each on the pair
+  its instruction belongs to.
 - The kernel around them: QEMU (TCG) only, not verified on real hardware.
