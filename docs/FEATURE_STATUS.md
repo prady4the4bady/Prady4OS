@@ -52,6 +52,9 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | KASAN UAF regression | gated (seyp3n) | `smoke-kasan-uaf` | Freed memory read is caught |
 | CPU model matrix | partial | `smoke-chipset` (4 QEMU models) | Runtime CPUID dispatch exists for ERMS (memcpy/memset) and NX/SMEP/SMAP/MCE; no per-microarchitecture code paths beyond that. Log path fixed in DDR-1166 §3. |
 | KASLR (kernel image, 510 slots of 2 MiB) | gated | `smoke-kaslr`; build-time `kreloc.py --verify` and `--slide-check` | The kernel address varies between boots (DDR-1179, C1.7): about 9 bits, and two boots can draw the same slot; a TSC-sourced slot is labelled `weak`. QEMU only, not verified on real hardware |
+| x86-64 processor families: ten QEMU models with four processors each; UMIP where the processor has it | gated (locally; not yet in CI) | `smoke-cpu-family` | DDR-1260 P1 |
+| aarch64: shared kernel, disks, SOVEREIGN FS, FAT32 and PRISM on QEMU's `virt` machine, one processor, no network or display | gated (locally; not yet in CI) | `smoke-aarch64` | DDR-1260 P3–P5 |
+| riscv64: the same as aarch64 | gated (locally; not yet in CI) | `smoke-riscv64` | DDR-1260 P6 |
 
 ## Scheduler, SMP, IPC
 
@@ -202,7 +205,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 
 ## Deferred (operator list; do not pull forward)
 
-aarch64 / riscv64 beyond boot, Apple Silicon, quantum, Rust rewrites, cloud
+Apple Silicon, Rust rewrites, cloud
 bridge activation, CMake/Makefile hybrid, SFS on-disk free tree, NVMe completion
 IRQ. (KASLR left this list when the operator put it in scope as C1.7; it is gated
 since #170, DDR-1179.)

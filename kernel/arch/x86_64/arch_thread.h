@@ -11,6 +11,7 @@
 
 #define arch_set_kstack(top)   tss_set_rsp0(top)
 #define arch_set_tls(v)        cpu_wrmsr(MSR_IA32_FS_BASE, v)
+#define arch_switch_tls(v)     arch_set_tls(v)       /* the same, for the next thread */
 
 /* DDR-1212: from this CPU's slots, which syscall_entry.asm has just written. */
 #define ARCH_SNAP_TAKE(t) do { \

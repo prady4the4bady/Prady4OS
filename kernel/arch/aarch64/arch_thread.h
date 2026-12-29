@@ -9,6 +9,8 @@
 #define arch_set_kstack(top)   ((void)(top))
 #define arch_set_tls(v)        __asm__ volatile("msr tpidr_el0, %0" :: "r"((uint64_t)(v)))
 
+#define arch_switch_tls(v)     arch_set_tls(v)
+
 void arch_fp_save(void *area);                   /* switch.S: q0 to q31, FPCR, FPSR; 528 bytes */
 void arch_fp_load(const void *area);
 void arch_cpu_name(char vendor[16], char brand[64]);

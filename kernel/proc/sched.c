@@ -3040,7 +3040,7 @@ static void schedule_locked(uint64_t fl) {
         /* PROC-D (ADR-023): restore this thread's FS base. tcb->fs_base is the sole
          * authority (only SYS_SET_TLS changes it), so restore-on-switch-in is both
          * necessary and sufficient — no save in context_switch is needed. */
-        arch_set_tls(next->fs_base);
+        arch_switch_tls(next->fs_base);
     }
     /* Switch address spaces if the next thread lives in a different one. Kernel
      * stacks are identity-mapped in every AS, so this is safe before the stack

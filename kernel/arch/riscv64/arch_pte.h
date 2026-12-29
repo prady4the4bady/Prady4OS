@@ -1,15 +1,16 @@
-/* kernel/arch/riscv64/arch_pte.h: access to a page-table entry (DDR-1260 P3, 5.1).
+/* kernel/arch/riscv64/arch_pte.h: access to a page-table entry (DDR-1260 P6, 8.2).
  *
  * The shared code keeps entries in the x86-64 format. A riscv64 entry has room for two bits of
- * software only, so the rest needs a place beside the table: these functions come with P6. Until
- * then only their names are here, so that the shared code compiles; a kernel that used them would
- * not link. */
+ * software only, so every table has a second page behind it with the entries in the shared format:
+ * mmu.c. A pointer to an entry is always a pointer into such a table. */
 #pragma once
 #include <stdint.h>
 
 uint64_t rv_pte_get(const uint64_t *p);
 void     rv_pte_put(uint64_t *p, uint64_t v);
 uint64_t rv_pte_change(uint64_t *p, uint64_t keep, uint64_t set);   /* gives the old one */
+void    *arch_table_alloc(void);                          /* an empty table, or 0 */
+void     arch_table_free(void *p);
 
 #define PTE_GET(p)               rv_pte_get(p)
 #define PTE_PUT(p, v)            rv_pte_put(p, v)

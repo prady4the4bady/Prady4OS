@@ -1,9 +1,10 @@
 /* kernel/arch/port/tree.c: the device tree, in which the machine describes itself (DDR-1260 P3, P5).
- * Wanted are two things: how much memory there is, and what the boot loader passes on. Runs before
+ * Wanted are how much memory there is, what the boot loader passes on, and how fast the counter is. Runs before
  * the MMU is on, so it reads byte by byte. */
 #include "port.h"
 #include "string.h"
 
+uint32_t g_counter_rate __attribute__((section(".data")));
 char g_bootargs[128] __attribute__((section(".data"))) = "";
 
 static uint32_t be32(const uint8_t *p) {
@@ -38,6 +39,8 @@ uint64_t tree_read(const void *tree, uint64_t ram) {
                 if (base == ram)
                     end = base + n;
             }
+            if (len == 4 && strcmp((const char *)t + name, "timebase-frequency") == 0)
+                g_counter_rate = be32(v);
             if (chosen && strcmp((const char *)t + name, "bootargs") == 0)
                 for (uint32_t i = 0; i < len && i < sizeof g_bootargs - 1; i++)
                     g_bootargs[i] = (char)v[i];

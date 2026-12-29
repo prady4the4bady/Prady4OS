@@ -47,9 +47,18 @@
 #define arch_user_open()        __asm__ volatile("csrs sstatus, %0" :: "r"(1ul << 18) : "memory")
 #define arch_user_close()       __asm__ volatile("csrc sstatus, %0" :: "r"(1ul << 18) : "memory")
 
-/* The thread that runs here is in tp. */
+/* This processor's struct percpu is in sscratch, always. */
+#define arch_cpu_set(p)         __asm__ volatile("csrw sscratch, %0" :: "r"(p) : "memory")
+#define arch_cpu_get(p)         __asm__ volatile("csrr %0, sscratch" : "=r"(p))
+
+/* The thread that runs here is in tp while the kernel runs. A program has its own thread pointer
+ * there; the entry takes the thread from percpu->current (offset 8). */
 #define ARCH_CURRENT(type)          ((type *)arch_current_())
-#define ARCH_SET_CURRENT(type, t)   __asm__ volatile("mv tp, %0" :: "r"((type *)(t)) : "memory")
+#define ARCH_SET_CURRENT(type, t) do { \
+        type *t_ = (t); \
+        unsigned long c_; \
+        __asm__ volatile("mv tp, %1; csrr %0, sscratch; sd %1, 8(%0)" : "=&r"(c_) : "r"(t_) : "memory"); \
+    } while (0)
 static inline void *arch_current_(void) {
     void *t;
     __asm__ volatile("mv %0, tp" : "=r"(t));

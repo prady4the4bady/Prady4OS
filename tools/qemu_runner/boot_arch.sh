@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# ADR-034 — boot gate for the aarch64 / riscv64 bootstrap.
+# ADR-034, DDR-1260 — boots the aarch64 / riscv64 kernel without disks.
 #
 # Separate from boot_test.sh on purpose: that script hard-codes
-# qemu-system-x86_64 and the full virtio/FAT/SFS/ext4/NVMe disk set, none of
-# which this boot-only slice has. Threading an arch switch through every disk
-# option, for a gate that boots a bare ELF, would complicate the x86_64 harness
-# to serve a case it does not share.
+# qemu-system-x86_64, its machine and its disks. The half of the gate that needs
+# disks is tools/ci/portcheck.py.
 #
 # Required env: ARCH, QEMU, KERNEL_ELF.  Optional: TIMEOUT_S, SENTINEL, and (DDR-1260 P3) WANT, more
 # lines that must be there, one per line and taken literally, with LAST, the text that ends the boot.
@@ -41,7 +39,9 @@ case "$ARCH" in
   riscv64)
     # -bios default is OpenSBI, which hands off to the payload at 0x80200000
     # in S-mode (ADR-034 platform facts).
-    MACHINE=(-machine virt -cpu rv64 -bios default)
+    # svadu=off: this processor does not mark a page as used or written by itself, so the kernel must
+    # (DDR-1260 P6). tools/ci/portcheck.py boots the one that does.
+    MACHINE=(-machine virt -cpu rv64,svadu=off -bios default)
     ;;
   *)
     echo "[$ARCH] FAIL — unknown architecture."

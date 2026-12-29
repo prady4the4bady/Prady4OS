@@ -112,3 +112,7 @@ static inline uint64_t arm_pte_change(uint64_t *p, uint64_t keep, uint64_t set) 
 #define PTE_STORE(p, v, mo)      arm_pte_put(p, v)
 #define PTE_FETCH_AND(p, v, mo)  arm_pte_change(p, v, 0)
 #define PTE_FETCH_OR(p, v, mo)   arm_pte_change(p, ~0ull, v)
+
+/* A table: one page (kheap.h). */
+#define arch_table_alloc()       ptnode_alloc()
+#define arch_table_free(p)       ptnode_free(p)

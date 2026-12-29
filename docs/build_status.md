@@ -10974,7 +10974,7 @@ QEMU (TCG) only, not verified on real hardware.
   kernel address. On processors without it that leak stays.
 - New gate `smoke-cpu-family`: ten families, four processors each. The expected features come
   from the emulator (QMP), not from the kernel. Green locally on the first run.
-  Mutants CF11 to CF14: not run yet.
+  Mutants CF11 to CF14: all red locally. CF14 stops the boot, so all four arms miss, not F2 alone.
 - `kernel.bin` 1,855,160 B, `smoke-probepack` counts 103 programs. QEMU (TCG) only, not
   verified on real hardware.
 
@@ -11037,6 +11037,27 @@ QEMU (TCG) only, not verified on real hardware.
   (200 reads: 678 ms and 3,738 ms; 25 to 35 ms now). x86-64's first processor has the same
   loop; that gets a record and a gate of its own.
 - **`kernel.bin` for x86-64 is byte for byte the same.** 118 shared sources compile for all three.
-- Mutants AD1 to AD8: @AD@
+- Mutants AD1 to AD8: all red locally, each on its arm; again after P6 moved their code.
 - Not there yet on ARM: network, more than one processor, display. QEMU (TCG) only, not
+  verified on real hardware.
+
+## 2026-12-29 — DDR-1260 P6: disks, file systems and the shell on RISC-V
+
+- The RISC-V kernel runs the shared scheduler, system calls, signals, threads, the virtio disk
+  driver, SOVEREIGN FS, FAT32, `init` and PRISM. What does not depend on the processor is in
+  `kernel/arch/port/` now and is compiled for ARM and RISC-V.
+- RISC-V page table entries have room for two of the kernel's marks, not six, so a table is a
+  pair of pages: the processor's, and the kernel's own entry beside it.
+- `smoke-riscv64` wants what `smoke-aarch64` wants (R1 to R6, S1 to S12, T1 to T9) and R7:
+  the kernel cannot read a program's memory without opening it. Both gates green locally.
+- **Found by the first boot:** the structures over the virtio disk's registers were declared as
+  if they could lie anywhere, and on RISC-V a 16-bit register was read byte by byte. They state
+  their alignment now.
+- **`kernel.bin` for x86-64 is byte for byte the same**, in the default and the `LOCKDEP=1`
+  build (`253e909ef0fd4278`, `c2ae60408702f906`).
+- Mutants AE1 to AE10: all red locally. AE7 fails at S2, before S3.
+- T4 could be passed by luck on both ports: the emulator's disk may answer before the waiting thread
+  sleeps, and the second boot was not checked. The gate slows the disk now and reads both boots;
+  AD8, green once, is red in both boots again.
+- Not there yet on RISC-V: network, more than one processor, display. QEMU (TCG) only, not
   verified on real hardware.

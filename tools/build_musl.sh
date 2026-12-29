@@ -68,6 +68,7 @@ CFLAGS="-std=c99 -nostdinc -ffreestanding -fno-pic -fno-pie $ARCHF \
 # set. That list is musl's own (NOSSP_OBJS in its Makefile); crt1 and
 # __set_thread_area are compiled below, without it.
 SSP="-fstack-protector-strong -mstack-protector-guard=global"
+[ "$ARCH" != riscv64 ] || SSP="-fstack-protector-strong"      # the global one is the only one there
 NOSSP=" src/env/__libc_start_main.c src/env/__init_tls.c src/env/__stack_chk_fail.c \
   src/string/memset.c src/string/memcpy.c "
 INC="-I$GENI -I$MUSL/arch/$ARCH -I$MUSL/arch/generic \

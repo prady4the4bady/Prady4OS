@@ -1,5 +1,4 @@
-/* kernel/arch/riscv64/arch_console.h: the NS16550A of QEMU's `virt` machine for console.c (DDR-1260 P3).
- * Compiled by ci-portable-check; first used by a kernel in P6. */
+/* kernel/arch/riscv64/arch_console.h: the NS16550A of QEMU's `virt` machine for console.c (DDR-1260 P3). */
 #pragma once
 #include <stdint.h>
 

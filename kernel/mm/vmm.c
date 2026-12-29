@@ -277,7 +277,7 @@ static uint64_t descend(uint64_t *table, unsigned i, int create, int user) {
     }
     if (!create)
         return 0;
-    void *frame = ptnode_alloc();     /* zeroed page from the PMM */
+    void *frame = arch_table_alloc(); /* zeroed page from the PMM */
     if (!frame)
         return 0;
     uint64_t fphys = (uint64_t)(uintptr_t)frame;
@@ -375,7 +375,7 @@ int vmm_map_huge_in(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t f
         uint64_t pt = PTE_GET(e) & PTE_ADDR;
         PTE_PUT(e, 0);
         tlb_shoot(pml4_phys, virt, VMM_HUGE_SIZE >> 12);
-        ptnode_free((void *)(uintptr_t)pt);
+        arch_table_free((void *)(uintptr_t)pt);
     } else if (PTE_GET(e)) {
         return -1;                                   /* a non-present entry in use */
     }
@@ -402,10 +402,10 @@ void vmm_unmap_huge(uint64_t pml4_phys, uint64_t virt) {
     tlb_shoot(pml4_phys, virt, VMM_HUGE_SIZE >> 12);
     pmm_free_pages(e & PTE_ADDR & ~VMM_HUGE_MASK, 9);
     if (table_empty(pd)) {
-        ptnode_free(pd);
+        arch_table_free(pd);
         PTE_PUT(&pdpt[idx(virt, 3)], 0);
         if (table_empty(pdpt)) {
-            ptnode_free(pdpt);
+            arch_table_free(pdpt);
             PTE_PUT(&pml4[idx(virt, 4)], 0);
         }
     }
@@ -596,13 +596,13 @@ int vmm_unmap(uint64_t virt) {
     /* Reclaim now-empty tables bottom-up: each parent's entry is at the index
      * for the child's level (PD entry -> level 2, PDPT entry -> 3, PML4 -> 4). */
     if (table_empty(pt)) {
-        ptnode_free(pt);
+        arch_table_free(pt);
         PTE_PUT(&pd[idx(virt, 2)], 0);
         if (table_empty(pd)) {
-            ptnode_free(pd);
+            arch_table_free(pd);
             PTE_PUT(&pdpt[idx(virt, 3)], 0);
             if (table_empty(pdpt)) {
-                ptnode_free(pdpt);
+                arch_table_free(pdpt);
                 PTE_PUT(&pml4[idx(virt, 4)], 0);
             }
         }
@@ -611,7 +611,7 @@ int vmm_unmap(uint64_t virt) {
 }
 
 uint64_t vmm_new_address_space(void) {
-    void *frame = ptnode_alloc();         /* zeroed PML4 */
+    void *frame = arch_table_alloc();     /* zeroed PML4 */
     if (!frame)
         return 0;
     uint64_t pml4 = (uint64_t)(uintptr_t)frame;
@@ -647,7 +647,7 @@ static void free_subtree(uint64_t table_phys, int level) {
         else if (!(e & PTE_SW_SHARED))
             ptnode_free((void *)(uintptr_t)(e & PTE_ADDR));   /* user data page (skip shared, e.g. vDSO) */
     }
-    ptnode_free((void *)(uintptr_t)table_phys);
+    arch_table_free((void *)(uintptr_t)table_phys);
 }
 
 void vmm_destroy_address_space(uint64_t pml4_phys) {
@@ -665,7 +665,7 @@ void vmm_destroy_address_space(uint64_t pml4_phys) {
             free_subtree(e & PTE_ADDR, 3);
     }
     swap_as_gone(pml4_phys);                /* DDR-1190 A1.12 point 9 */
-    ptnode_free((void *)(uintptr_t)pml4_phys);
+    arch_table_free((void *)(uintptr_t)pml4_phys);
 }
 
 /* Walk the tables rooted at `cr3` and confirm every page spanned by

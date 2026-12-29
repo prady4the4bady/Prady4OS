@@ -4152,11 +4152,10 @@ smoke-fs-liveness: fat-image sfs-image
 	  exit $$rc
 
 # ---------------------------------------------------------------------------
-# DDR-1260 — aarch64 runs the kernel's shared sources (P3 on); riscv64 still
-# has only its boot slice (P6).
-# ADR-034 — aarch64 / riscv64 bootstrap. ADDITIVE: these targets share no
-# object, flag or rule with the x86_64 build, so a break here cannot be a break
-# there. Scope is BOOT ONLY — the smoke-gate set is not ported yet.
+# DDR-1260 — aarch64 (P3 to P5) and riscv64 (P6) run the kernel's shared
+# sources, disks, file systems and PRISM. What only the ports need is in
+# kernel/arch/port. ADR-034 — these targets share sources with the x86_64 build,
+# but no object, flag or rule.
 # ---------------------------------------------------------------------------
 ARM64_DIR   := kernel/arch/aarch64
 RV64_DIR    := kernel/arch/riscv64
@@ -4179,43 +4178,41 @@ ci-portable-aarch64 ci-portable-riscv64: ci-portable-%:
 	    || { echo "ci-portable-check: FAIL - a shared source does not compile for $*"; exit 1; }; \
 	  echo "ci-portable-check: $$n shared kernel sources compile for $*"
 
-kernel-aarch64: ci-portable-aarch64 $(ARM64_ELF)
-# Every shared source, and six more files of the scheduler and the system calls that RISC-V does
-# not compile yet (P6). The linker leaves out what nothing calls.
-ARM64_MORE   := kernel/proc/sched.c kernel/syscall/syscall.c kernel/syscall/sys_exec.c kernel/syscall/sys_proc.c \
-                kernel/apic/percpu.c kernel/mm/tlb.c
-ARM64_SHARED := $(shell cat tools/ci/portable_sources.txt) $(ARM64_MORE)
-ARM64_OWN    := $(addprefix $(ARM64_DIR)/,start.c mmu.c trap.c mem.c devices.c selftest.c) \
-                $(addprefix kernel/arch/port/,tree.c bus.c program.c disks.c)
-ARM64_ASM    := $(addprefix $(ARM64_DIR)/,boot.S vectors.S switch.S images.S)
-ARM64_OBJS   := $(patsubst %,build/aarch64/%.o,$(ARM64_ASM) $(ARM64_SHARED) $(ARM64_OWN))
-ARM64_CC     := $(CC) $(CFLAGS_ARM64) -mgeneral-regs-only -fno-omit-frame-pointer -ffunction-sections -fdata-sections
-$(ARM64_ELF): $(ARM64_SHARED) $(ARM64_OWN) $(wildcard $(ARM64_DIR)/*.S $(ARM64_DIR)/*.h $(ARM64_DIR)/kernel.ld) \
-              $(shell find kernel -name '*.h') user/porttest.c user/include/arch_user.h user/include/uline.h Makefile
-	@mkdir -p $(sort $(dir $(ARM64_OBJS)))
-	@$(CC) --target=$(ARM64_TRIPLE) -O1 -ffreestanding -fno-pic -fno-stack-protector -Wall -Wextra -Werror -Iuser/include -Ikernel/crypto \
-	    -c user/porttest.c -o build/aarch64/porttest.o
-	@$(CC) --target=$(ARM64_TRIPLE) -O1 -ffreestanding -fno-pic -fno-stack-protector -Wall -Wextra -Werror -Ikernel/crypto \
-	    -c kernel/crypto/sha256.c -o build/aarch64/sha256_user.o
-	@$(LD) -nostdlib -T $(USER_LD) -o build/aarch64/porttest.elf build/aarch64/porttest.o build/aarch64/sha256_user.o
-	@printf '%s\n' $(ARM64_ASM) $(ARM64_SHARED) $(ARM64_OWN) | xargs -P 4 -I@ \
-	    $(ARM64_CC) $(call PORT_INC,aarch64) -Ikernel/arch/port -c @ -o build/aarch64/@.o
-	$(LD) -nostdlib --gc-sections -T $(ARM64_DIR)/kernel.ld -o $@ $(ARM64_OBJS)
-	@echo "kernel-aarch64: $@"
+# Every shared source, and six more files of the scheduler and the system calls that the list does not
+# name because only a kernel with traps and threads can use them. The linker leaves out what nothing calls.
+PORT_MORE   := kernel/proc/sched.c kernel/syscall/syscall.c kernel/syscall/sys_exec.c kernel/syscall/sys_proc.c \
+               kernel/apic/percpu.c kernel/mm/tlb.c
+PORT_SHARED := $(shell cat tools/ci/portable_sources.txt) $(PORT_MORE)
+PORT_START  := $(addprefix kernel/arch/port/,start.c trap.c tree.c bus.c devices.c mem.c program.c disks.c selftest.c images.S)
+PORT_OWN    := boot.S vectors.S switch.S mmu.c trap.c devices.c
+# A program on RISC-V: everything RV64GC has, reached from where the code is.
+RV64_USER   := -march=rv64gc -mabi=lp64d -mcmodel=medany
+# $(1) architecture, $(2) its flags for the kernel, $(3) for a program without a library
+define PORT_KERNEL
+PORT_SRC_$(1) := $$(addprefix kernel/arch/$(1)/,$$(PORT_OWN)) $$(PORT_START) $$(PORT_SHARED)
+PORT_OBJ_$(1) := $$(patsubst %,build/$(1)/%.o,$$(PORT_SRC_$(1)))
+kernel-$(1): ci-portable-$(1) build/kernel-$(1).elf
+build/kernel-$(1).elf: $$(PORT_SRC_$(1)) kernel/arch/$(1)/kernel.ld $$(shell find kernel -name '*.h') \
+              user/porttest.c user/include/arch_user.h user/include/uline.h Makefile
+	@mkdir -p $$(sort $$(dir $$(PORT_OBJ_$(1))))
+	@$$(CC) $(3) -O1 -ffreestanding -fno-pic -fno-stack-protector -Wall -Wextra -Werror -Iuser/include -Ikernel/crypto \
+	    -c user/porttest.c -o build/$(1)/porttest.o
+	@$$(CC) $(3) -O1 -ffreestanding -fno-pic -fno-stack-protector -Wall -Wextra -Werror -Ikernel/crypto \
+	    -c kernel/crypto/sha256.c -o build/$(1)/sha256_user.o
+	@$$(LD) -nostdlib -T $$(USER_LD) -o build/$(1)/porttest.elf build/$(1)/porttest.o build/$(1)/sha256_user.o
+	@printf '%s\n' $$(PORT_SRC_$(1)) | xargs -P 4 -I@ \
+	    $$(CC) $(2) $$(PORT_FLAGS_$(1)) -fno-omit-frame-pointer -ffunction-sections -fdata-sections \
+	    '-DPORTTEST_ELF="build/$(1)/porttest.elf"' $$(call PORT_INC,$(1)) -Ikernel/arch/port -c @ -o build/$(1)/@.o
+	$$(LD) -nostdlib --gc-sections -T kernel/arch/$(1)/kernel.ld -o $$@ $$(PORT_OBJ_$(1))
+	@echo "kernel-$(1): $$@"
+endef
+$(eval $(call PORT_KERNEL,aarch64,$(CFLAGS_ARM64),--target=$(ARM64_TRIPLE)))
 
-kernel-riscv64: ci-portable-riscv64 $(RV64_ELF)
-$(RV64_ELF): $(RV64_DIR)/boot.S $(RV64_DIR)/start.c $(RV64_DIR)/kernel.ld
-	@mkdir -p build
-	$(CC) $(CFLAGS_RV64) -c $(RV64_DIR)/boot.S  -o build/riscv64_boot.o
-	$(CC) $(CFLAGS_RV64) -c $(RV64_DIR)/start.c -o build/riscv64_start.o
-	$(LD) -nostdlib -T $(RV64_DIR)/kernel.ld -o $@ \
-	      build/riscv64_boot.o build/riscv64_start.o
-	@echo "kernel-riscv64: $@"
+$(eval $(call PORT_KERNEL,riscv64,$(CFLAGS_RV64),--target=$(RV64_TRIPLE) $(RV64_USER)))
 
 # Boot gates. Own runner rather than boot_test.sh: that script hard-codes
-# qemu-system-x86_64 and the whole virtio/FAT/SFS disk set, none of which this
-# boot-only slice has. Reusing it would mean threading arch through every disk
-# option for a gate that boots a bare ELF.
+# qemu-system-x86_64 and its machine, disks and options. The first half boots
+# the kernel alone; tools/ci/portcheck.py boots it with disks (DDR-1260 P5).
 define ARM64_WANT
 [arm] R1 wx text=1 rodata=1 data=1 null=1 .
 [arm] R2 pages ok=1 .
@@ -4238,22 +4235,50 @@ define ARM64_WANT
 [port] S12 back ok=1 .
 [port] done ok=1 .
 endef
+define RV64_WANT
+[riscv] R1 wx text=1 rodata=1 data=1 null=1 .
+[riscv] R2 pages ok=1 .
+[riscv] R3 heap ok=1 .
+[riscv] R4 map rw=1 marks=1 ro=1 nx=1 gone=1 bits=1 .
+[riscv] R5 timer ok=1 .
+[riscv] R6 sha256 ok=1 .
+[riscv] R7 closed ok=1 .
+[riscv] done bad=0 .
+[port] S1 call ok=1 .
+[port] S2 fork ok=1 .
+[port] S3 slice ok=1 .
+[port] S4 signal ok=1 .
+[port] S5 fp ok=1 .
+[port] S6 wall ok=1 .
+[port] S7 pointer ok=1 .
+[port] S8 thread ok=1 .
+[port] S9 time ok=1 .
+[port] S10 pipe ok=1 .
+[port] S11 stack ok=1 .
+[port] S12 back ok=1 .
+[port] done ok=1 .
+endef
 # P5: the programs on the disk are the sources of x86-64 (init, the shell), linked with the same musl
 # subset. A checkout without submodules, like the one of the CI job for the ports, gets musl here, in the
 # version this repository names.
 $(MUSL_DIR)/Makefile:
 	git submodule update --init --depth 1 $(MUSL_DIR)
 PORT_MUSL_FLAGS = -ffreestanding -fno-pic -fno-pie -nostdinc -nostdlib -Wall -Wextra -Werror -Os \
-  -fstack-protector-strong -mstack-protector-guard=global -Iuser/include -Ibuild/musl-$(1)/include \
+  -fstack-protector-strong $(if $(filter riscv64,$(1)),,-mstack-protector-guard=global) -Iuser/include -Ibuild/musl-$(1)/include \
   -I$(MUSL_DIR)/arch/$(1) -I$(MUSL_DIR)/arch/generic -I$(MUSL_DIR)/include
-build/musl-aarch64/lib/libc.a: tools/build_musl.sh $(MUSL_DIR)/Makefile $(MUSL_OVL)/syscall_overrides.h \
-              $(MUSL_OVL)/aarch64/__set_thread_area.s
-	bash tools/build_musl.sh aarch64
-build/aarch64/%.elf: user/%.c user/include/nsi.h $(USER_C_LD) build/musl-aarch64/lib/libc.a
-	@mkdir -p build/aarch64
-	$(CC) --target=$(ARM64_TRIPLE) $(call PORT_MUSL_FLAGS,aarch64) -c $< -o build/aarch64/$*.o
-	$(LD) -nostdlib -static -no-pie -T $(USER_C_LD) build/musl-aarch64/lib/crt1.o build/aarch64/$*.o \
-	    build/musl-aarch64/lib/libc.a -o $@
+# $(1) architecture, $(2) its compiler flags
+define PORT_PROGRAMS
+build/musl-$(1)/lib/libc.a: tools/build_musl.sh $$(MUSL_DIR)/Makefile $$(MUSL_OVL)/syscall_overrides.h \
+              $$(MUSL_OVL)/$(1)/__set_thread_area.s
+	bash tools/build_musl.sh $(1)
+build/$(1)/%.elf: user/%.c user/include/nsi.h $$(USER_C_LD) build/musl-$(1)/lib/libc.a
+	@mkdir -p build/$(1)
+	$$(CC) $(2) $$(call PORT_MUSL_FLAGS,$(1)) -c $$< -o build/$(1)/$$*.o
+	$$(LD) -nostdlib -static -no-pie -T $$(USER_C_LD) build/musl-$(1)/lib/crt1.o build/$(1)/$$*.o \
+	    build/musl-$(1)/lib/libc.a -o $$@
+endef
+$(eval $(call PORT_PROGRAMS,aarch64,--target=$(ARM64_TRIPLE)))
+$(eval $(call PORT_PROGRAMS,riscv64,--target=$(RV64_TRIPLE) $(RV64_USER)))
 
 smoke-aarch64: export WANT := $(ARM64_WANT)
 smoke-aarch64: kernel-aarch64 build/aarch64/init.elf build/aarch64/prism.elf $(MKFS_SFS) $(SFS_READBACK)
@@ -4261,9 +4286,11 @@ smoke-aarch64: kernel-aarch64 build/aarch64/init.elf build/aarch64/prism.elf $(M
 	    bash tools/qemu_runner/boot_arch.sh
 	python3 tools/ci/portcheck.py aarch64 $(ARM64_ELF)
 
-smoke-riscv64: kernel-riscv64
-	ARCH=riscv64 QEMU=qemu-system-riscv64 KERNEL_ELF=$(RV64_ELF) \
+smoke-riscv64: export WANT := $(RV64_WANT)
+smoke-riscv64: kernel-riscv64 build/riscv64/init.elf build/riscv64/prism.elf $(MKFS_SFS) $(SFS_READBACK)
+	ARCH=riscv64 QEMU=qemu-system-riscv64 KERNEL_ELF=$(RV64_ELF) TIMEOUT_S=150 LAST='[port] done ok=' APPEND=porttest \
 	    bash tools/qemu_runner/boot_arch.sh
+	python3 tools/ci/portcheck.py riscv64 $(RV64_ELF)
 
 # DDR-759 SMP audit gate (M1 3/3): 4 concurrent workers under -smp 4 each read a
 # sector 64x and verify the bytes against a single-threaded reference checksum, so

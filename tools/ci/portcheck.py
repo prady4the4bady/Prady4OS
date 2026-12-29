@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DDR-1260 section 7.5: the second half of smoke-aarch64. Usage: portcheck.py <arch> <kernel>
+"""DDR-1260 section 7.5: the second half of smoke-aarch64 and smoke-riscv64. Usage: portcheck.py <arch> <kernel>
 
 Writes a SOVEREIGN FS disk with the programs and a FAT32 disk, starts one machine, types on its serial
 line, lets it restart, switches it off, and looks at the disks afterwards."""
@@ -15,8 +15,9 @@ import sys
 import tempfile
 import time
 
-QEMU = {"aarch64": ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72"]}
-PCI = {"aarch64": (0x10000000, 0x3EFF0000)}      # arch_port.h
+QEMU = {"aarch64": ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a72"],
+        "riscv64": ["qemu-system-riscv64", "-machine", "virt", "-cpu", "rv64", "-bios", "default"]}
+PCI = {"aarch64": (0x10000000, 0x3EFF0000), "riscv64": (0x40000000, 0x7FFF0000)}      # arch_port.h
 WORK = "build/gatelogs/port"
 LONG = "A long file name.bin"
 bad = 0
@@ -78,7 +79,9 @@ class Machine:
                             "-display", "none", "-monitor", "none", "-serial", "stdio",
                             "-qmp", "unix:%s,server=on,wait=off" % self.qmp]
         for i, d in enumerate(disks):
-            cmd += ["-drive", "file=%s,if=none,format=raw,id=d%d" % (d, i),
+            # The root disk answers 1000 times a second at most. A faster one can answer before the
+            # thread that asked has gone to sleep, and then T4 shows nothing about waking it.
+            cmd += ["-drive", "file=%s,if=none,format=raw,id=d%d%s" % (d, i, "" if i else ",throttling.iops-total=1000"),
                     "-device", "virtio-blk-pci,drive=d%d" % i]
         self.out = open(self.log, "wb")
         self.vm = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=self.out)
@@ -100,8 +103,11 @@ class Machine:
 
     def line(self, text):
         for c in text.encode() + b"\n":              # as a person types
-            self.vm.stdin.write(bytes([c]))
-            self.vm.stdin.flush()
+            try:
+                self.vm.stdin.write(bytes([c]))
+                self.vm.stdin.flush()
+            except OSError:
+                return                               # the machine is gone: the arm that waits says so
             time.sleep(0.01)
 
     def ask(self, command):
@@ -205,6 +211,7 @@ def main():
     with open(m.log, "rb") as f:
         text = f.read().decode("latin-1")
     arm("no stop", "] STOP: " not in text and "program ended" not in text)
+    arm("nothing failed", " ok=0 " not in text)         # in the boot after the restart too
     if bad:
         print(text[-6000:])
     print("[portcheck] %s" % ("PASS" if not bad else "FAIL: %d" % bad))

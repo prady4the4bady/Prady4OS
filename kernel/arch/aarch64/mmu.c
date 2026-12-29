@@ -3,7 +3,9 @@
 #include "arch_ops.h"
 #include "arch_pte.h"
 #include "arch_mem.h"
-#include "arch_arm.h"
+#include "arch_port.h"
+#include "port.h"
+#include "trap.h"
 #include "vmm.h"
 
 #define BLOCK (1ull << 21)
@@ -22,7 +24,7 @@ void mmu_start(uint64_t ram_end) {
     uint64_t text = (uint64_t)(uintptr_t)__text_start, text_end = (uint64_t)(uintptr_t)__text_end;
     uint64_t ro_end = (uint64_t)(uintptr_t)__rodata_end;
     if ((uint64_t)(uintptr_t)__kernel_end > ARM_RAM + (1 + KERN) * BLOCK)
-        arm_stop("the kernel is larger than its 8 MiB");
+        port_stop("the kernel is larger than its 8 MiB");
 
     PTE_PUT(&g_root[0], (uint64_t)(uintptr_t)g_low | VMM_PRESENT | VMM_RW);
     PTE_PUT(&g_low[0], (uint64_t)(uintptr_t)g_dev | VMM_PRESENT | VMM_RW);

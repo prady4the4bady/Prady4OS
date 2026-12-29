@@ -1,4 +1,4 @@
-/* kernel/arch/aarch64/mem.c: the copy and fill below the shared kernel/string.c (DDR-1260 P3).
+/* kernel/arch/port/mem.c: the copy and fill below the shared kernel/string.c (DDR-1260 P3).
  * Eight bytes at a time when both ends allow it: device memory takes aligned accesses only. */
 #include <stddef.h>
 #include <stdint.h>

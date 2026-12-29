@@ -1,5 +1,5 @@
-/* kernel/arch/riscv64/arch_regs.h: see kernel/arch/aarch64/arch_regs.h. The entry code that fills
- * it comes with P6 (DDR-1260). */
+/* kernel/arch/riscv64/arch_regs.h: see kernel/arch/aarch64/arch_regs.h. vectors.S fills
+ * it (DDR-1260 P6). */
 #pragma once
 #include <stdint.h>
 

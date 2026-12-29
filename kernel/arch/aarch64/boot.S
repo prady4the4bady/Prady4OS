@@ -39,6 +39,7 @@ _start:
 .Lbss_done:
 
     msr     sp_el0, xzr                  /* no current thread yet */
+    mov     x0, #0x40000000              /* QEMU puts the device tree at the start of the memory */
     bl      arch_main
 
 .Lpark:

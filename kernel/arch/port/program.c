@@ -8,6 +8,7 @@
 #include "sched.h"
 #include "string.h"
 #include "syscall.h"
+#include "trap.h"
 #include "vdso_page.h"
 
 extern const unsigned char porttest_elf[], porttest_elf_end[];
@@ -53,11 +54,11 @@ void program_start(void) {
     console_rx_init();                                    /* the shell reads the serial line */
     vdso_init();
     metric_page_init();
-    vdso_time_init(port_rate());
+    vdso_time_init(timer_rate());
     sched_init();
     arch_irq_off();                                       /* nothing starts before all is ready */
     sched_start_reaper();
-    if (port_option("porttest")) {                        /* smoke-aarch64: the arms S1 to S12 */
+    if (port_option("porttest")) {                        /* the gate's arms S1 to S12 */
         if (!port_run("porttest", porttest_elf, (uint64_t)(porttest_elf_end - porttest_elf), 0, 0))
             port_stop("the test program does not load");
     } else {

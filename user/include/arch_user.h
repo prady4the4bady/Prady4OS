@@ -1,5 +1,5 @@
 /* user/include/arch_user.h: the few instructions that user/porttest.c needs (DDR-1260 P4, 6.4).
- * x86-64 has these checks in its own gates; RISC-V comes with P6. */
+ * x86-64 has these checks in its own gates. */
 #ifndef PRADYOS_ARCH_USER_H
 #define PRADYOS_ARCH_USER_H
 
@@ -175,6 +175,153 @@ __asm__(
 "    add     sp, sp, #64\n"
 "    cmp     x5, #0\n"
 "    cset    x0, eq\n"
+"    ret\n");
+
+#elif defined(__riscv)
+
+static inline long sys6(long n, long a, long b, long c, long d, long e, long f) {
+    register long a7 __asm__("a7") = n;
+    register long a0 __asm__("a0") = a;
+    register long a1 __asm__("a1") = b;
+    register long a2 __asm__("a2") = c;
+    register long a3 __asm__("a3") = d;
+    register long a4 __asm__("a4") = e;
+    register long a5 __asm__("a5") = f;
+    __asm__ volatile("ecall" : "+r"(a0) : "r"(a7), "r"(a1), "r"(a2), "r"(a3), "r"(a4), "r"(a5) : "memory");
+    return a0;
+}
+
+static inline unsigned long counter(void) {
+    unsigned long v;
+    __asm__ volatile("fence; rdtime %0" : "=r"(v));
+    return v;
+}
+/* No instruction tells it; this is the counter of QEMU's `virt` machine, and arm S9 compares it
+ * with the kernel's clock. */
+static inline unsigned long counter_rate(void) { return 10000000; }
+static inline unsigned long thread_pointer(void) {
+    unsigned long v;
+    __asm__ volatile("mv %0, tp" : "=r"(v));
+    return v;
+}
+static inline void privileged(void) {                     /* may only run in the kernel */
+    unsigned long v;
+    __asm__ volatile("csrr %0, satp" : "=r"(v));
+}
+#define KERNEL_TEXT 0x80200000ul                          /* kernel/arch/riscv64/kernel.ld */
+
+long regs_call(long n, long *result);                     /* these three: see above */
+long regs_wait(volatile int *flag);
+long fp_hold(unsigned long seed, unsigned long until);
+
+/* Every register but zero, sp, tp, and the two the checks need themselves. */
+#define ALL_REGS "1,3,5,6,7,8,9,11,12,13,14,15,16,18,19,20,21,22,23,24,25,26,27,28,29,30,31"
+#define FP_REGS "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31"
+__asm__(
+"    .macro keep\n"
+"    addi    sp, sp, -144\n"
+"    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11\n"
+"    sd      s\\n, 8*\\n(sp)\n"
+"    .endr\n"
+"    sd      ra, 96(sp)\n"
+"    sd      gp, 104(sp)\n"
+"    sd      a1, 112(sp)\n"
+"    .endm\n"
+"    .macro give\n"
+"    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11\n"
+"    ld      s\\n, 8*\\n(sp)\n"
+"    .endr\n"
+"    ld      ra, 96(sp)\n"
+"    ld      gp, 104(sp)\n"
+"    addi    sp, sp, 144\n"
+"    ret\n"
+"    .endm\n"
+"    .text\n"
+"    .globl  _start\n"
+"_start:\n"
+"    li      s0, 0\n"
+"    li      ra, 0\n"
+"    mv      a0, sp\n"                                   /* the arguments */
+"    j       program\n"
+"    .globl  regs_call\n"
+"regs_call:\n"
+"    keep\n"
+"    mv      a7, a0\n"
+"    sd      a7, 128(sp)\n"
+"    .irp n, " ALL_REGS "\n"
+"    li      x\\n, 0x5100 + \\n\n"
+"    .endr\n"
+"    ecall\n"
+"    sd      a0, 120(sp)\n"
+"    .irp n, " ALL_REGS "\n"
+"    li      a0, 0x5100 + \\n\n"
+"    bne     x\\n, a0, 1f\n"
+"    .endr\n"
+"    ld      a0, 128(sp)\n"                              /* and the number of the call */
+"    bne     a7, a0, 1f\n"
+"    ld      a1, 112(sp)\n"
+"    ld      a2, 120(sp)\n"
+"    sd      a2, 0(a1)\n"
+"    li      a0, 1\n"
+"    give\n"
+"1:  li      a0, 0\n"
+"    give\n"
+"    .globl  regs_wait\n"
+"regs_wait:\n"
+"    keep\n"
+"    sd      a0, 120(sp)\n"
+"    .irp n, " ALL_REGS "\n"
+"    li      x\\n, 0x6200 + \\n\n"
+"    .endr\n"
+"    li      a7, 1\n"
+"    sw      a7, 12(a0)\n"                               /* flag[3]: now the signal may come */
+"2:  lw      a7, 0(a0)\n"
+"    beqz    a7, 2b\n"
+"    ld      a7, 120(sp)\n"
+"    bne     a0, a7, 1f\n"
+"    .irp n, " ALL_REGS "\n"
+"    li      a7, 0x6200 + \\n\n"
+"    bne     x\\n, a7, 1f\n"
+"    .endr\n"
+"    li      a0, 1\n"
+"    give\n"
+"1:  li      a0, 0\n"
+"    give\n"
+"    .globl  fp_hold\n"
+"fp_hold:\n"
+"    addi    sp, sp, -96\n"                               /* fs0 to fs11 are the caller's */
+"    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11\n"
+"    fsd     fs\\n, 8*\\n(sp)\n"
+"    .endr\n"
+"    frcsr   a7\n"
+"    .irp n, " FP_REGS "\n"
+"    addi    a2, a0, \\n\n"
+"    fmv.d.x f\\n, a2\n"
+"    .endr\n"
+"    srli    a3, a0, 22\n"                                /* the rounding mode, from the seed */
+"    andi    a3, a3, 3\n"
+"    slli    a3, a3, 5\n"
+"    andi    a4, a0, 0x1F\n"                              /* the exceptions seen so far */
+"    or      a3, a3, a4\n"
+"    fscsr   a3\n"
+"3:  rdtime  a2\n"
+"    bltu    a2, a1, 3b\n"
+"    li      a5, 0\n"
+"    .irp n, " FP_REGS "\n"
+"    addi    a2, a0, \\n\n"
+"    fmv.x.d a6, f\\n\n"
+"    xor     a6, a6, a2\n"
+"    or      a5, a5, a6\n"
+"    .endr\n"
+"    frcsr   a6\n"
+"    xor     a6, a6, a3\n"
+"    or      a5, a5, a6\n"
+"    fscsr   a7\n"
+"    .irp n, 0,1,2,3,4,5,6,7,8,9,10,11\n"
+"    fld     fs\\n, 8*\\n(sp)\n"
+"    .endr\n"
+"    addi    sp, sp, 96\n"
+"    seqz    a0, a5\n"
 "    ret\n");
 
 #else

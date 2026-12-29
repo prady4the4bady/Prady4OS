@@ -1,31 +1,33 @@
-/* riscv64 link script (ADR-034). OpenSBI occupies 0x80000000 and jumps to the
- * payload at 0x80200000 in S-mode. */
+/* riscv64 link script (ADR-034). OpenSBI is at 0x80000000 and jumps to 0x80200000 in S-mode. */
 ENTRY(_start)
 
 SECTIONS
 {
     . = 0x80200000;
 
+    /* Whole pages: the tables in mmu.c give each part its own rights. */
     .text : {
-        KEEP(*(.text.boot))     /* _start first — it is the entry */
+        __text_start = .;
+        __kimg_lo = .;
+        KEEP(*(.text.boot))     /* _start must be first — it is the entry */
+        KEEP(*(.text.vectors))
         *(.text .text.*)
+        . = ALIGN(4096);
+        __text_end = .;
     }
 
-    .rodata : ALIGN(8)  { *(.rodata .rodata.*) }
-    .data   : ALIGN(8)  { *(.data .data.*) }
-    .sdata  : ALIGN(8)  { *(.sdata .sdata.*) }
+    .rodata : ALIGN(4096)  { *(.rodata .rodata.* .srodata .srodata.*) . = ALIGN(4096); __rodata_end = .; }
+    .data   : ALIGN(4096)  { *(.data .data.* .sdata .sdata.*) . = ALIGN(16); __data_end = .; }
 
-    /* Boot stack inside .bss (NOBITS) so it costs no file space; boot.S zeroes
-     * the whole region including it. */
+    /* The boot stack is in .bss, so it takes no room in the file; boot.S zeroes it. It becomes the
+     * idle thread's stack, so it has the size every kernel stack has (STACK_SIZE in sched.c). */
     .bss : ALIGN(16) {
         __bss_start = .;
-        *(.sbss .sbss.*)
-        *(.bss .bss.*)
+        *(.sbss .sbss.* .bss .bss.*)
         *(COMMON)
         . = ALIGN(16);
-        __stack_bottom = .;
-        . += 0x10000;           /* 64 KiB boot stack */
-        . = ALIGN(16);
+        kernel_stack = .;
+        . += 16384;
         __stack_top = .;
         __bss_end = .;
     }

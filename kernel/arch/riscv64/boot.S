@@ -27,6 +27,9 @@ _start:
     j       .Lbss
 .Lbss_done:
 
+    csrw    sscratch, zero
+    li      tp, 0                        /* no current thread yet */
+    mv      a0, a1                       /* the device tree */
     call    arch_main
 
 .Lpark:

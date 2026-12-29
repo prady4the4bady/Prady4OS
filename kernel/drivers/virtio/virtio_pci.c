@@ -13,6 +13,8 @@
 
 #define PCI_CAP_ID_VNDR 0x09
 
+/* Device registers: each is read and written in one access of its own size, a 64-bit one in one or
+ * two (virtio 1.x, 4.1.3.1). Without the alignment RISC-V would get single bytes. */
 struct virtio_pci_common_cfg {
     uint32_t device_feature_select;
     uint32_t device_feature;
@@ -30,7 +32,7 @@ struct virtio_pci_common_cfg {
     uint64_t queue_desc;
     uint64_t queue_driver;
     uint64_t queue_device;
-} __attribute__((packed));
+} __attribute__((packed, aligned(4)));
 
 #define BAR_VBASE 0xFFFFD00000000000ull    /* base of the per-BAR mapping windows  */
 #define BAR_MAP_SZ 0x4000u                 /* 16 KiB per BAR (covers virtio caps)  */

@@ -1,6 +1,5 @@
 /* kernel/arch/riscv64/arch_mem.h: the memory pmm.c hands out (DDR-1260 P3). QEMU's `virt` machine
- * has its memory from 2 GiB on; the firmware and the kernel are in the first 16 MiB of it.
- * Compiled by ci-portable-check; first used by a kernel in P6. */
+ * has its memory from 2 GiB on; the firmware and the kernel are in the first 16 MiB of it. */
 #pragma once
 
 #define RV_RAM       0x80000000ull
