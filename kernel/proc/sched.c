@@ -2058,7 +2058,7 @@ struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
          * already inside an agent lineage, is one generation deeper. */
         t->agent_depth = (parent->is_agent || parent->agent_depth > 0)
                        ? parent->agent_depth + 1 : 0;
-        fpu_copy(t, parent);                  /* 5d: inherit FPU */
+        memcpy(t->fpu_state, parent->fpu_state, sizeof t->fpu_state);  /* FP4 */
         /* 5e: full-register fork. Resume the child with the parent's complete
          * register frame (callee-saved snapshot from syscall entry) and RAX=0,
          * via signal_sigreturn — so non-inlined code keeps a valid RBP/RBX/R12-15.
