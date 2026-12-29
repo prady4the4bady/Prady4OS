@@ -635,7 +635,7 @@ enum { BAD_DEPTH = 1, BAD_BLOCK, BAD_READ, BAD_FLAGS, BAD_COUNT, BAD_ORDER, BAD_
 static int rd_node(struct sfs_ctx *c, uint64_t blk, struct sfs_node *n,
                    uint64_t lo, uint64_t last, unsigned depth) {
     int why = 0;
-    if (depth >= SFS_MAX_DEPTH)
+    if (depth >= 16)
         why = BAD_DEPTH;
     else if (blk == 0 || blk >= c->total_blocks)
         why = BAD_BLOCK;
