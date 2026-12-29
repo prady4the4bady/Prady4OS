@@ -6,7 +6,7 @@
 #define FPU_OPS_H
 
 static inline void fpu_op_fxsave(void *area) {
-    __asm__ volatile("fxsave64 (%0)" :: "r"(area) : "memory");
+    __asm__ volatile("fxsave (%0)" :: "r"(area) : "memory");
 }
 static inline void fpu_op_fxrstor(const void *area) {
     __asm__ volatile("fxrstor64 (%0)" :: "r"(area) : "memory");
