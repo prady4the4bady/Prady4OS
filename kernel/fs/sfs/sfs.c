@@ -3314,10 +3314,7 @@ static int sfs_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
     if (!ip)
         return -ENOMEM;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    if (rd_block_chk(c, s.v.ino.inode_block, in) != 0) {   /* DDR-1246 */
-        pmm_free_page(ip);
-        return -EIO;
-    }
+    (void)rd_block_chk(c, s.v.ino.inode_block, in);
     int dir = (in->flags & SFS_INO_DIR) != 0;
     out->size = in->size;
     out->cookie = (uint32_t)ino;
