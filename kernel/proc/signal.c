@@ -186,7 +186,7 @@ static long sys_sigreturn(long a1, long a2, long a3, long a4, long a5, long a6) 
         return -EINVAL;                         /* not in a handler */
     t->sig_active = 0;
     t->sig_mask = t->sig_saved_mask & ~SIG_UNMASKABLE;
-    sched_fpu_load(t->sig_fpu);
+    /* FP7 */
     signal_sigreturn(&t->sig_saved);            /* restores the snapshot; never returns */
     return 0;                                   /* unreachable */
 }
