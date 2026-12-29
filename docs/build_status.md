@@ -9842,3 +9842,14 @@ QEMU (TCG) only, not verified on real hardware.
 - `smoke-sfs-btree` has ten more lines, `[sfs] badnode N1` to `N10`. Mutants ND1
   to ND8 are red locally, each on the arm that DDR-1246 names.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1178 A4.11: `smoke-shm` arm FH no longer waits for an answer that is gone
+
+- In its last round the writer thread overwrote its answer with "finished" at once. If
+  the main thread did not look in between, it waited until the gate's time was over.
+- Seen twice in the memory-checking build, the second time with the machine's memory
+  kept: `go=32 ack=-1 bplaced=16 bfail=0`, the main thread alone.
+- **Fix (test only, `user/shmtest.c`):** the writer waits until its last answer was read.
+  The main thread looks away for 30 ms in that round, so the old order fails every time.
+- Mutant SF1 (the old order): not run yet.
+- The kernel's code is unchanged. QEMU (TCG) only, not verified on real hardware.
