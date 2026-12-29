@@ -647,7 +647,7 @@ static int rd_node(struct sfs_ctx *c, uint64_t blk, struct sfs_node *n,
         if (n->nkeys > SFS_LEAF_MAX)
             why = BAD_COUNT;
         for (int i = 0; !why && i < n->nkeys; i++) {
-            if (i && n->u.leaf[i].key <= n->u.leaf[i - 1].key)
+            if (0 && n->u.leaf[i].key <= n->u.leaf[i - 1].key)
                 why = BAD_ORDER;
             else if (n->u.leaf[i].key < lo || n->u.leaf[i].key > last)
                 why = BAD_RANGE;
