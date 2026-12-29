@@ -69,7 +69,19 @@ The first refusal on a mount prints `[sfs] bad node blk=<n> why=<c> .`; later on
 - `sfs_xext_free` stops at `SFS_MAX_XEXT`.
 - `sfs_open` and `inode_block_of_root` look at the device's answer when they read an inode's
   block. Before, a failed read gave a size and extents left over in the page, and a write could
-  put them back on the disk. Not gated.
+  put them back on the disk.
+
+Added after the review of PR #266:
+
+- `sfs_open_ident` looks at that answer too. Every open takes this way first, so the check in
+  `sfs_open` alone changed nothing for a program.
+- `sfs_read` and `sfs_truncate` return -EIO when the inode cannot be read, as `sfs_write` does.
+  They returned -1, which is also -EPERM.
+- `sfs_space_ok` has three answers: 1, 0 for "no space", or the error. A damaged tree was reported
+  as a full disk (-ENOSPC).
+- `mkfs.sfs` refuses two entries with one key: the same name twice in a directory, or two names
+  with the same hash. It wrote both before; the kernel took the first one, and since this change
+  it would refuse the whole node.
 
 No change on the disk, no new call.
 
@@ -90,6 +102,7 @@ space count. N7 and N8 use files and directories through the usual calls.
 | N6 | leaf with two records exchanged | the same |
 | N7 | the node read fails (the disk says no) while a directory with a file is removed, and while a directory is renamed onto it | both refused, the file is still there |
 | N9 | eight right inner nodes above the good root, one level too many | refused |
+| N10 | the block of a file's inode cannot be read | open by name, open by number, read and truncate give -EIO |
 | N8 | nothing: the good node again | create, lookup and list work, and the disk mounts again |
 
 Line per arm: `[sfs] badnode N<i> ok=1 .`; a failing arm prints `ok=0` with what it got.
@@ -108,6 +121,8 @@ kernel before it can print. 15 records overrun the page by 256 bytes.
 | ND6 | the order is not checked | N6 |
 | ND7 | a failed walk counts as empty | N7 |
 | ND8 | the depth is not checked | N9 |
+| ND9 | open by number does not look at the read | N10 |
+| ND10 | a damaged tree counts as "no space" | N1 (and N2 to N6, N9) |
 
 ## 5. Limits
 
