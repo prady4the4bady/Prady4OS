@@ -154,12 +154,76 @@ TCP, neighbour discovery). 100,000 of them showed seven places, all of this one 
 
 No page was given to a program with bytes in it that nobody had written.
 
-## 4. Part 2: `SAN=ub` (outline)
+## 4. Part 2: `SAN=ub`
 
-Clang's checks in the trap form: an invalid instruction whose operand says what went wrong. The
-handler for it exists (kCFI uses the same trap); it prints the kind and the place, and stops. The
-first report ends the boot. That is enough for a gate that wants none. Includes alignment, the
-defect that part 6 of DDR-1260 found on RISC-V. Details before its code.
+### 4.1 Two forms
+
+Clang offers each check as a call or as an invalid instruction (`ud1`) whose operand is the kind. A call
+returns and the boot goes on, so one boot shows every place. A trap ends the boot. Measured on
+`178d66a9`, the kernel's own files with `-Os`:
+
+| Form | Bytes | Fits |
+|---|---|---|
+| all traps | 791,242 | yes |
+| all calls | 1,414,797 | no |
+| null and object size as traps, the rest as calls | 1,358,203 | no |
+| null, object size and alignment as traps, the rest as calls | 933,643 | yes |
+
+19,592 of the 24,724 calls are null, alignment and object size, one or more for each use of a pointer.
+So these three are traps. Division by zero and "this line is never reached" are traps too, because
+after them there is nothing to go on with. Calls: overflow of signed add, subtract, multiply, negate
+and divide, shifts, array indexes, pointer arithmetic, and a truth value that is neither 0 nor 1.
+
+Left out: `function` (kCFI has that check in the shipped kernel) and unsigned wrap (not undefined, and
+used on purpose).
+
+### 4.2 A report
+
+- **A call** puts the kind and the caller's address into a table of 64 places, each place once, without
+  a lock. The heartbeat prints new entries as `[san] BUG kind=<k> ip=<link-time address> .`. It is not
+  printed at once, because the place may be inside the console's own lock.
+- **A trap** goes to the handler that kCFI uses. It prints the same line before the panic. `-Os` lets
+  several checks of one function share a trap, so the address names the function, not the line.
+- `[san] BUG` is in `GLOBAL_FORBIDDEN` since part 1.
+
+The handlers' own file is compiled without the checks.
+
+### 4.3 Gate `smoke-san-ub`
+
+The same boot as `smoke-san-addr`: four processors and the same test programs. Before it, the self-test
+does each thing once, on purpose:
+
+| Arm | What | Form |
+|---|---|---|
+| B1 to B4 | the largest number plus 1, the smallest minus 1, the largest times 2, minus the smallest | call |
+| B5 | a shift by 32 of a 32-bit value | call |
+| B6 | index 4 of an array of 4 | call |
+| B7 | a pointer plus so much that it wraps | call |
+| B8 | a truth value of 2 | call |
+| B9 | the same with values that are allowed | nothing |
+| T1 | a load through a null pointer (page 0 is mapped in this kernel, so nothing else notices) | trap |
+| T2 | a load of 4 bytes at an odd address | trap |
+| T3 | a load behind the end of a variable whose size is known | trap |
+| T4 | division by zero: the check, not the processor's own fault | trap |
+| T5 | a line that is never reached | trap |
+
+Each arm wants its own kind and exactly one report. Then the default kernel must come back with its
+hash.
+
+Arm B10: the self-test records one more place, marked as wanted, and the heartbeat prints it as
+`[san] B10 printed later .`. Without it a kernel that records and never prints would be green.
+
+Mutants: SU1 to SU8, one kind of call does not record (B1 to B8); SU9, the same place is recorded each
+time (B1 runs its line twice and wants one report); SU10, built without the checks (all arms); SU11,
+the heartbeat does not print (B10); SU12, an overflow planted in the timer (`[san] BUG`); SU13, the trap
+handler does not know the instruction (T1).
+
+### 4.4 Limits
+
+- The first trap ends the boot, so several defects of those kinds come out one boot after the other.
+- A test kernel with `-Os`; the shipped one has `-O0`. The compiler may use a defect in one and not in
+  the other.
+- What no test program does is not checked.
 
 ## 5. Part 3: `SAN=race` (outline)
 
