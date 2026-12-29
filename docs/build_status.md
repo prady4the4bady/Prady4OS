@@ -9826,3 +9826,19 @@ QEMU (TCG) only, not verified on real hardware.
   a measurement. `pm_measure` now tries until its 30 s are over. What it accepts and the
   limits in pages are the same.
 - Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
+
+## 2026-12-26 — DDR-1246: SFS checks a tree node before it uses it
+
+- SFS used the count, the block numbers and the order in a tree node as they
+  came from the disk, and in two places did not look whether the read had
+  worked. A damaged or hostile disk could make the kernel write outside a page
+  (up to 17 MB) or follow a loop.
+- A listing that failed counted as "this directory is empty", so removing a
+  directory, or renaming onto it, could delete one with files in it.
+- Every node now goes through `rd_node`. A bad one gives `-EIO` and one line on
+  the console, `[sfs] bad node blk=<n> why=<c> .`
+- An inode that cannot be read gives `-EIO` in open, read and truncate; a damaged
+  tree is no longer reported as a full disk. `mkfs.sfs` refuses the same name twice.
+- `smoke-sfs-btree` has ten more lines, `[sfs] badnode N1` to `N10`. Mutants ND1
+  to ND8 are red locally, each on the arm that DDR-1246 names.
+- QEMU (TCG) only, not verified on real hardware.
