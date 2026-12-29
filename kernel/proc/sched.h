@@ -174,6 +174,9 @@ struct tcb {
     struct agent_acct acct;
     struct agent_family *fam;   /* 0 = none; only this thread follows it           */
     uint32_t   fam_id;          /* the agent's number, for walks over the ring     */
+#if SAN_FUZZ
+    uint32_t   cov, cov_prev, cov_irq;  /* DDR-1264: measured for slot cov - 1; the last block; in an interrupt */
+#endif
     void      *rb_log;          /* DDR-1171: rollback log page, NULL = not a rollback task */
     uint32_t   rb_n;            /* DDR-1171: entries used in rb_log                */
     uint32_t   rb_pending;      /* DDR-1171: rejected; replay in sched_exit        */
@@ -522,9 +525,7 @@ void        sched_zanchor_probe(uint32_t rounds, struct za_result *out);
 void        sched_tick(void);                                   /* from the timer IRQ      */
 void        yield(void);                                        /* cooperative switch      */
 void        sched_ap_enter(void);                               /* cap-2b: AP joins the scheduler (never returns) */
-#ifndef __x86_64__
-__attribute__((noreturn)) void sched_idle_first(void);          /* DDR-1260 P5: the first CPU, on the ports */
-#endif
+__attribute__((noreturn)) void sched_idle_first(void);          /* DDR-1260 P5, DDR-1261: the first CPU */
 extern volatile int g_user_on_ap;                               /* cap-4: an AP ran a ring-3 thread (proof flag) */
 void        sched_block(void);                                  /* block current; switch away */
 /* DDR-SMP-3c-locks-4: sleep on a condition verified under `lk`. Sets the caller

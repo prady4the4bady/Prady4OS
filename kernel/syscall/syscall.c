@@ -318,6 +318,9 @@ void syscall_init(void) {
     sys_vm_register();                    /* SYS_VM: guests (DDR-1249) */
     sys_shell_register();                 /* SYS_SHELL: an agent's shell in a sandbox (DDR-1254) */
     tune_register();                      /* SYS_TUNE: an agent's proposed tuning (DDR-1254) */
+#if SAN_FUZZ
+    { extern void fuzz_register(void); fuzz_register(); }   /* DDR-1264: SYS_FUZZ, test kernel only */
+#endif
 
     syscall_init_ap();                    /* the BSP's MSRs — same helper as the APs */
 }

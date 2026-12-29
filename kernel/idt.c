@@ -778,7 +778,23 @@ static void tl_bytes(struct trap_line *t, const unsigned char *p, unsigned n) {
     }
 }
 
+#if SAN_FUZZ                                   /* DDR-1264: an interrupt's blocks belong to no program */
+#define PRADYOS_KERNEL_FUZZ 1
+#include "san/fuzz.h"
+static void isr_body(struct regs *r);
 void isr_dispatch(struct regs *r) {
+    if (r->vector < 32) {
+        isr_body(r);
+        return;
+    }
+    uint32_t was = cov_irq_in();
+    isr_body(r);
+    cov_irq_out(was);
+}
+static void isr_body(struct regs *r) {
+#else
+void isr_dispatch(struct regs *r) {
+#endif
     /* DDR-981: NMI (vector 2) as the AP-freeze probe. Only a CPU the BSP armed
      * consumes it; an unsolicited NMI still falls through to the panic path
      * below, so this cannot mask a real machine NMI.

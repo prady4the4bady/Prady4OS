@@ -575,6 +575,12 @@ static struct tcb *user_boot_from_sfs_rooted(cap_t cap, int smnt, const char *fn
         kputs("\r\n");
         return 0;
     }
+#if SAN_FUZZ
+    /* DDR-1264 3.4: no other program. Each that waits by yielding would hold back every new process of the fuzzer
+     * for up to a tick. Without init the reaper takes the orphans. */
+    if (probe_enabled("fuzzexec"))
+        return 0;
+#endif
     struct vfs_file rf;
     /* 256 KiB read buffer (order-6) from the PMM pool, matching the EXEC_MAX
      * user-ELF budget (PROC-D / ADR-023). Big buffers come from the PMM pool,
@@ -3716,6 +3722,15 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                     if (ct)
                         sched_unblock(ct);
                 }
+#if SAN_FUZZ
+                for (int i = 0; i < 4 && probe_enabled("fuzzexec"); i++) {   /* DDR-1264: one for each slot */
+                    char fblob[4] = { 'F', 0, (char)('0' + i), 0 };
+                    struct exec_args ea = { fblob, sizeof fblob, 2, 0 };
+                    struct tcb *fx = probe_spawn_args("fuzzexec", "FUZZEXEC", &ea);
+                    if (fx)
+                        sched_unblock(fx);
+                }
+#endif
                 if (probe_enabled("fpustate")) {     /* DDR-1250 */
                     struct tcb *fs = probe_spawn("fpustate", "FPUSTATE");
                     if (fs)
@@ -4451,6 +4466,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 struct tcb *dm = 0;
                 {
                     uint64_t dlen = (uint64_t)((uintptr_t)aether_daemon_elf_end - (uintptr_t)aether_daemon_elf);
+#if SAN_FUZZ
+                    if (!probe_enabled("fuzzexec"))
+#endif
                     if (elf_load((void *)(uintptr_t)aether_daemon_elf, dlen,
                                  "AETHERD", &dm) == ELF_OK && dm) {
                         dm->is_sovereign = 1;         /* authority before first run */
@@ -5048,8 +5066,7 @@ static void sched_demo(void) {
     __asm__ volatile("sti");
     kputs("NEXUS: scheduler + IPC + ring-3 + virtio-blk + VFS live\r\n");
 
-    for (;;)                               /* this context is now the idle thread */
-        __asm__ volatile("hlt");
+    sched_idle_first();                    /* this context is now the idle thread (DDR-1261) */
 }
 
 /* Phase 5b slice 2: exercise the validated user-pointer copy path (ADR-022).

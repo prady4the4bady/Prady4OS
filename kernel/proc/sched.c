@@ -1863,8 +1863,7 @@ void sched_ap_enter(void) {
     }
 }
 
-#ifndef __x86_64__
-/* DDR-1260 P5: the first CPU's idle thread. A device interrupt that makes a thread ready is followed by
+/* DDR-1260 P5, DDR-1261: the first CPU's idle thread. A device interrupt that makes a thread ready is followed by
  * schedule(), not by the rest of the idle thread's time slice. Off, look, sleep: as sched_ap_enter does. */
 __attribute__((noreturn)) void sched_idle_first(void) {
     for (;;) {
@@ -1876,7 +1875,6 @@ __attribute__((noreturn)) void sched_idle_first(void) {
             arch_sleep();
     }
 }
-#endif
 
 /* Core creator. `initial_state` is READY for kernel threads (fully runnable at
  * insert — no post-init) and BLOCKED for user threads (the caller sets
@@ -2053,6 +2051,9 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->dispatches = 0;
     memset(&t->acct, 0, sizeof t->acct);           /* DDR-1170; NON-NEGOTIABLE 10 */
     t->fam = 0; t->fam_id = 0;                     /* DDR-1258 */
+#if SAN_FUZZ
+    t->cov = t->cov_prev = t->cov_irq = 0;         /* DDR-1264 */
+#endif
     t->rb_log = 0; t->rb_n = 0; t->rb_pending = 0;  /* DDR-1171; NON-NEGOTIABLE 10 */
     memcpy(t->fpu_state, fpu_init_template, sizeof t->fpu_state);  /* 5d: clean FPU */
 
@@ -4650,7 +4651,16 @@ static void reaper_thread(void *arg) {
             mm_detach(vmm);                    /* last ref destroys the page tables */
         }
         sched_reap_deferred();                 /* DDR-1200 D5: one grace period, then free */
+#if SAN_FUZZ
+        /* DDR-1264 3.4: asleep for a tick. A thread that waits by yielding holds back every new process. */
+        static spinlock_t nl;
+        int never = 0;
+        uint64_t fl = spin_lock_irqsave(&nl);
+        sched_block_timeout(&nl, &never, 1);
+        spin_unlock_irqrestore(&nl, fl);
+#else
         yield();
+#endif
     }
 }
 

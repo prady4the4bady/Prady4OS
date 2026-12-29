@@ -322,6 +322,8 @@ USER_AFILE_SRC  := user/agentfile.c       # DDR-1258 P2: an agent and files that
 USER_AFILE_ELF  := build/agentfile.elf
 USER_CPUT_SRC   := user/cputest.c        # DDR-1260 P1: SIDT on every processor
 USER_CPUT_ELF   := build/cputest.elf
+USER_FUZZX_SRC  := user/fuzzexec.c       # DDR-1264: runs the fuzzer's programs; in the pack only with SAN=fuzz
+USER_FUZZX_ELF  := build/fuzzexec.elf
 USER_ALIAR_SRC  := user/agentliar.c       # DDR-1258 P3: a program in the place of the agents
 USER_ALIAR_ELF  := build/agentliar.elf
 USER_RWATCH_SRC := user/rolewatch.c       # DDR-1256: what the domain agents did
@@ -354,7 +356,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) \
   audiotest=$(USER_AUDIO_ELF) displaytest=$(USER_DISP_ELF) suspendtest=$(USER_SUS_ELF) \
   batterytest=$(USER_BAT_ELF) touchtest=$(USER_TCH_ELF) keyhelptest=$(USER_KEYH_ELF) \
-  cputest=$(USER_CPUT_ELF) agentliar=$(USER_ALIAR_ELF) agentfile=$(USER_AFILE_ELF) agentfam=$(USER_AFAM_ELF) rolewatch=$(USER_RWATCH_ELF) agenttune=$(USER_ATUNE_ELF) agentshell=$(USER_ASHELL_ELF) agenttype=$(USER_ATYPE_ELF) agentui=$(USER_AUI_ELF) agentroot=$(USER_AROOT_ELF) guesttest=$(USER_GUEST_ELF) accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) \
+  $(if $(filter fuzz,$(SAN)),fuzzexec=$(USER_FUZZX_ELF)) cputest=$(USER_CPUT_ELF) agentliar=$(USER_ALIAR_ELF) agentfile=$(USER_AFILE_ELF) agentfam=$(USER_AFAM_ELF) rolewatch=$(USER_RWATCH_ELF) agenttune=$(USER_ATUNE_ELF) agentshell=$(USER_ASHELL_ELF) agenttype=$(USER_ATYPE_ELF) agentui=$(USER_AUI_ELF) agentroot=$(USER_AROOT_ELF) guesttest=$(USER_GUEST_ELF) accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) \
   actiondeltest=$(USER_ADEL_ELF) actionexptest=$(USER_AEXP_ELF) \
   actionhypotest=$(USER_AHYP_ELF) actionipctest=$(USER_AIPC_ELF) \
   actionquerytest=$(USER_AQRY_ELF) actionreadtest=$(USER_AREAD_ELF) \
@@ -406,7 +408,7 @@ USER_PIE_CFLAGS := --target=x86_64-elf -ffreestanding -fPIE -fno-asynchronous-un
   -nostdinc -nostdlib -Wall -Wextra -Werror \
   -Iuser/include -Ibuild/musl/include -I$(MUSL_DIR)/arch/x86_64 -I$(MUSL_DIR)/arch/generic -I$(MUSL_DIR)/include
 KERNEL_CS   := kernel/main.c kernel/console.c kernel/idt.c kernel/irq.c \
-               kernel/san/san.c kernel/san/san_test.c kernel/san/ub.c kernel/san/ub_test.c kernel/san/race.c kernel/san/race_test.c kernel/mm/kreloc.c kernel/mm/pmm.c kernel/mm/numa.c kernel/mm/kheap.c kernel/mm/vmm.c kernel/mm/vmm_cow.c kernel/mm/mm.c kernel/mm/tlb.c kernel/mm/uaccess.c kernel/mm/swap.c kernel/cap.c kernel/cred.c kernel/mac.c kernel/harden.c \
+               kernel/san/san.c kernel/san/san_test.c kernel/san/ub.c kernel/san/ub_test.c kernel/san/race.c kernel/san/race_test.c kernel/san/cov.c kernel/san/fuzz_bug.c kernel/mm/kreloc.c kernel/mm/pmm.c kernel/mm/numa.c kernel/mm/kheap.c kernel/mm/vmm.c kernel/mm/vmm_cow.c kernel/mm/mm.c kernel/mm/tlb.c kernel/mm/uaccess.c kernel/mm/swap.c kernel/cap.c kernel/cred.c kernel/mac.c kernel/harden.c \
                kernel/proc/sched.c kernel/proc/tss.c kernel/proc/fd.c kernel/proc/pipe.c kernel/proc/epoll.c kernel/proc/signal.c kernel/proc/kmutex.c kernel/proc/futex.c kernel/proc/rcu.c kernel/proc/lockdep.c kernel/proc/rgroup.c kernel/ipc/ipc.c kernel/ipc/shm.c \
                kernel/ipc/bcast.c kernel/syscall/syscall.c kernel/syscall/sys_io.c kernel/syscall/sys_file.c kernel/syscall/sys_cred.c kernel/syscall/sys_proc.c kernel/syscall/sys_mmap.c kernel/syscall/sys_exec.c kernel/syscall/sys_fork.c kernel/syscall/sys_thread.c kernel/syscall/sys_wait.c kernel/syscall/sys_io_uring.c kernel/acpi/acpi.c kernel/acpi/aml.c kernel/acpi/acpi_os.c kernel/acpi/ec.c kernel/acpi/battery.c \
                kernel/drivers/pcie/pcie.c kernel/drivers/virtio/virtio_ring.c \
@@ -432,7 +434,7 @@ KERNEL_BIN  := build/kernel.bin
 KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/syscall_entry.o build/usermode.o build/main.o \
                build/console.o build/idt.o build/irq.o build/kreloc.o build/pmm.o build/numa.o build/kheap.o \
-               build/san.o build/san_test.o build/ub.o build/ub_test.o build/race.o build/race_test.o build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/cred.o build/mac.o build/harden.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/rgroup.o build/ipc.o build/shm.o \
+               build/san.o build/san_test.o build/ub.o build/ub_test.o build/race.o build/race_test.o build/cov.o build/fuzz_bug.o build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/cred.o build/mac.o build/harden.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/rgroup.o build/ipc.o build/shm.o \
                build/bcast.o build/syscall.o build/sys_io.o build/sys_file.o build/sys_cred.o build/sys_proc.o build/sys_mmap.o build/sys_exec.o build/sys_fork.o build/sys_thread.o build/sys_wait.o build/sys_io_uring.o build/acpi.o build/aml.o build/acpi_os.o build/ec.o build/battery.o build/pcie.o \
                build/virtio_ring.o build/virtio.o build/virtio_pci.o build/blk.o \
                build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/hda.o build/hda_codec.o build/sys_audio.o build/sys_vm.o build/sys_shell.o build/vm.o build/svm.o build/vmx.o build/svm_enter.o build/vmx_enter.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
@@ -518,6 +520,13 @@ ifeq ($(SAN),addr)
 SAN_FLAGS := --target=x86_64-linux-gnu -fsanitize=kernel-address \
              -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-stack=0 -mllvm -asan-globals=0
 KCFLAGS += -DSAN_ADDR=1 -Os $(SAN_FLAGS)
+else ifeq ($(SAN),fuzz)
+# DDR-1264 (C9.2): SAN=addr and a call at the start of every block, for the fuzzer. Left out are start code
+# with its self-tests, the ciphers, and the parsers that are fuzzed on the host: with them the kernel does not fit.
+SAN_FLAGS := --target=x86_64-linux-gnu -fsanitize=kernel-address \
+             -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-stack=0 -mllvm -asan-globals=0
+KCFLAGS += -DSAN_ADDR=1 -DSAN_FUZZ=1 -Os $(SAN_FLAGS) -fsanitize-coverage=trace-pc
+NOCOV := -fno-sanitize-coverage=trace-pc
 else ifeq ($(SAN),ub)
 # Undefined behaviour (kernel/san/ub.c): a call where the boot can go on, a trap where it cannot.
 SAN_FLAGS := -fsanitize=undefined -fno-sanitize=function,vptr -fsanitize-minimal-runtime \
@@ -530,7 +539,7 @@ SAN_FLAGS := -Xclang -fsanitize=thread -mllvm -tsan-distinguish-volatile=1 -mllv
 # The calls take addresses: relative ones, or the KASLR table is too small.
 KCFLAGS += -DSAN_RACE=1 -Os $(SAN_FLAGS) -fpie -fdirect-access-external-data -include $(CURDIR)/kernel/san/local.h
 else ifneq ($(SAN),)
-$(error SAN is "$(SAN)"; it must be empty, addr, ub or race)
+$(error SAN is "$(SAN)"; it must be empty, addr, fuzz, ub or race)
 endif
 # DDR-1183 A2: a 1 MiB BSS pad that puts __bss_end past 0x600000, so the second
 # PT page of the kernel window is used. Off in every shipped kernel and in every
@@ -970,6 +979,8 @@ $(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_AFILE_ELF) build/agentfile.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_CPUT_SRC) -o build/cputest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_CPUT_ELF) build/cputest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_FUZZX_SRC) -o build/fuzzexec.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_FUZZX_ELF) build/fuzzexec.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_ALIAR_SRC) -o build/agentliar.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_ALIAR_ELF) build/agentliar.o build/sha256_user.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_RWATCH_SRC) -o build/rolewatch.o
@@ -1112,7 +1123,7 @@ $(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SFSROOT_ELF) build/sfsroottest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BIGWRITE_SRC) -o build/bigwritetest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_BIGWRITE_ELF) build/bigwritetest.o
-	@for e in $(USER_CPUT_ELF) $(USER_ALIAR_ELF) $(USER_AFAM_ELF) $(USER_RWATCH_ELF) $(USER_ATUNE_ELF) $(USER_ASHELL_ELF) $(USER_BOX_ELF) $(USER_PIPE_ELF) $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_PRINTD_ELF) $(USER_VMM_ELF) $(USER_AGENT_ELF) $(USER_QUEUE_ELF) $(USER_AROOT_ELF) $(USER_AUI_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_SSPT_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
+	@for e in $(USER_FUZZX_ELF) $(USER_CPUT_ELF) $(USER_ALIAR_ELF) $(USER_AFAM_ELF) $(USER_RWATCH_ELF) $(USER_ATUNE_ELF) $(USER_ASHELL_ELF) $(USER_BOX_ELF) $(USER_PIPE_ELF) $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_PRINTD_ELF) $(USER_VMM_ELF) $(USER_AGENT_ELF) $(USER_QUEUE_ELF) $(USER_AROOT_ELF) $(USER_AUI_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_SSPT_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
 	@# DDR-1215 P1: the pack and the kernel's pins come from the same ELFs, here,
 	@# so they cannot drift. The PX/PX2 packs are the gate's deliberately broken
 	@# copies (one flipped byte; one table length a sector long). All three are
@@ -1137,7 +1148,7 @@ $(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/usermode.asm      -o build/usermode.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/ap_boot.asm       -o build/ap_boot.o
 	$(NASM) $(NASM_WERROR) -f elf64 arch/x86_64/cpu_ctx.asm       -o build/cpu_ctx.o
-	$(CC) $(KCFLAGS) $(KREL) -c kernel/main.c  -o build/main.o
+	$(CC) $(KCFLAGS) $(NOCOV) $(KREL) -c kernel/main.c  -o build/main.o
 	$(CC) $(KCFLAGS) -c kernel/console.c       -o build/console.o
 	$(CC) $(KCFLAGS) -c kernel/idt.c           -o build/idt.o
 	$(CC) $(KCFLAGS) -c kernel/irq.c           -o build/irq.o
@@ -1180,25 +1191,25 @@ $(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1
 	$(CC) $(KCFLAGS) -c kernel/syscall/sys_thread.c -o build/sys_thread.o
 	$(CC) $(KCFLAGS) -c kernel/syscall/sys_wait.c -o build/sys_wait.o
 	$(CC) $(KCFLAGS) -c kernel/syscall/sys_io_uring.c -o build/sys_io_uring.o
-	$(CC) $(KCFLAGS) -c kernel/acpi/acpi.c       -o build/acpi.o
-	$(CC) $(KCFLAGS) -Os -fno-jump-tables -c kernel/acpi/aml.c -o build/aml.o
-	$(CC) $(KCFLAGS) -c kernel/acpi/acpi_os.c -o build/acpi_os.o
-	$(CC) $(KCFLAGS) -c kernel/acpi/ec.c -o build/ec.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/acpi/acpi.c       -o build/acpi.o
+	$(CC) $(KCFLAGS) $(NOCOV) -Os -fno-jump-tables -c kernel/acpi/aml.c -o build/aml.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/acpi/acpi_os.c -o build/acpi_os.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/acpi/ec.c -o build/ec.o
 	$(CC) $(KCFLAGS) -c kernel/acpi/battery.c -o build/battery.o
 	$(CC) $(KCFLAGS) -c kernel/apic/lapic.c      -o build/lapic.o
 	$(CC) $(KCFLAGS) -c kernel/apic/ioapic.c     -o build/ioapic.o
-	$(CC) $(KCFLAGS) -c kernel/drivers/ahci/ahci.c -o build/ahci.o
-	$(CC) $(KCFLAGS) -c kernel/drivers/net/e1000e.c -o build/e1000e.o
-	$(CC) $(KCFLAGS) -c kernel/mm/numa.c -o build/numa.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/drivers/ahci/ahci.c -o build/ahci.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/drivers/net/e1000e.c -o build/e1000e.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/mm/numa.c -o build/numa.o
 	$(CC) $(KCFLAGS) -c kernel/fs/pdrive/pdrive.c -o build/pdrive.o
 	$(CC) $(KCFLAGS) -c kernel/arch/x86_64/pstate.c -o build/pstate.o
-	$(CC) $(KCFLAGS) -c kernel/apic/smp.c        -o build/smp.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/apic/smp.c        -o build/smp.o
 	$(CC) $(KCFLAGS) -c kernel/apic/percpu.c     -o build/percpu.o
 	$(CC) $(KCFLAGS) -c kernel/power/power.c     -o build/power.o
-	$(CC) $(KCFLAGS) -c kernel/power/power_disk_test.c -o build/power_disk_test.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/power/power_disk_test.c -o build/power_disk_test.o
 	$(CC) $(KCFLAGS) -c kernel/lock_stat.c       -o build/lock_stat.o
-	$(CC) $(KCFLAGS) -Ikernel/crypto -c kernel/crypto/keccak.c -o build/keccak.o
-	$(CC) $(KCFLAGS) -c kernel/drivers/pcie/pcie.c           -o build/pcie.o
+	$(CC) $(KCFLAGS) $(NOCOV) -Ikernel/crypto -c kernel/crypto/keccak.c -o build/keccak.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/drivers/pcie/pcie.c           -o build/pcie.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/virtio/virtio_ring.c  -o build/virtio_ring.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/virtio/virtio.c       -o build/virtio.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/virtio/virtio_pci.c   -o build/virtio_pci.o
@@ -1207,7 +1218,7 @@ $(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1
 	$(CC) $(KCFLAGS) -c kernel/drivers/blk/ramdisk.c         -o build/ramdisk.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/blk/blk_part.c        -o build/blk_part.o
 	$(CC) $(KCFLAGS) -c kernel/kimg.c                       -o build/kimg.o
-	$(CC) $(KCFLAGS) -c kernel/install/install.c             -o build/install.o   # DDR-1143
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/install/install.c             -o build/install.o   # DDR-1143
 	$(CC) $(KCFLAGS) -c kernel/drivers/net/virtio_net.c     -o build/virtio_net.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/net/netbuf.c         -o build/netbuf.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/gpu/virtio_gpu.c     -o build/virtio_gpu.o
@@ -1222,29 +1233,29 @@ $(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1
 	$(CC) $(KCFLAGS) -c kernel/virt/svm.c                 -o build/svm.o
 	$(CC) $(KCFLAGS) -c kernel/virt/vmx.c                 -o build/vmx.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/xhci.c           -o build/xhci.o
-	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_desc.c       -o build/usb_desc.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/drivers/usb/usb_desc.c       -o build/usb_desc.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_kbd.c        -o build/usb_kbd.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_mouse.c      -o build/usb_mouse.o
-	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_hub.c        -o build/usb_hub.o
-	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_scsi.c       -o build/usb_scsi.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/drivers/usb/usb_hub.c        -o build/usb_hub.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/drivers/usb/usb_scsi.c       -o build/usb_scsi.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_disk.c       -o build/usb_disk.o
-	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_disk_test.c  -o build/usb_disk_test.o
-	$(CC) $(KCFLAGS) -c kernel/drivers/usb/usb_vol.c        -o build/usb_vol.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/drivers/usb/usb_disk_test.c  -o build/usb_disk_test.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/drivers/usb/usb_vol.c        -o build/usb_vol.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/ps2kbd.c       -o build/ps2kbd.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/pointer.c      -o build/pointer.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/touch.c        -o build/touch.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/keyhelp.c      -o build/keyhelp.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/input/virtio_input.c -o build/virtio_input.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/rtc/rtc.c            -o build/rtc.o
-	$(CC) $(KCFLAGS) -c kernel/drivers/fwcfg/fwcfg.c        -o build/fwcfg.o
-	$(CC) $(KCFLAGS) -c kernel/probe/probepack.c            -o build/probepack.o
-	$(CC) $(KCFLAGS) -c kernel/crypto/sha256.c              -o build/sha256.o
-	$(CC) $(KCFLAGS) -c kernel/crypto/sha512.c              -o build/sha512.o
-	$(CC) $(KCFLAGS) -c kernel/crypto/fe25519.c             -o build/fe25519.o
-	$(CC) $(KCFLAGS) -c kernel/crypto/x25519.c              -o build/x25519.o
-	$(CC) $(KCFLAGS) -c kernel/crypto/hkdf.c                -o build/hkdf.o
-	$(CC) $(KCFLAGS) -c kernel/crypto/aead.c                -o build/aead.o
-	$(CC) $(KCFLAGS) -c kernel/crypto/ed25519.c             -o build/ed25519.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/drivers/fwcfg/fwcfg.c        -o build/fwcfg.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/probe/probepack.c            -o build/probepack.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/crypto/sha256.c              -o build/sha256.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/crypto/sha512.c              -o build/sha512.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/crypto/fe25519.c             -o build/fe25519.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/crypto/x25519.c              -o build/x25519.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/crypto/hkdf.c                -o build/hkdf.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/crypto/aead.c                -o build/aead.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/crypto/ed25519.c             -o build/ed25519.o
 	$(CC) $(KCFLAGS) -c kernel/crypto/acc.c                 -o build/acc.o
 	$(CC) $(KCFLAGS) -c kernel/syscall/sys_acc.c            -o build/sys_acc.o
 	$(CC) $(KCFLAGS) -Ikernel/aether -c kernel/aether/ags.c -o build/ags.o
@@ -1260,9 +1271,9 @@ $(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1
 	$(CC) $(KCFLAGS) -Ikernel/aether -Ikernel/crypto -c kernel/syscall/sys_audit.c -o build/sys_audit.o
 	$(CC) $(KCFLAGS) -Ikernel/drivers/blk -c kernel/syscall/sys_disk.c -o build/sys_disk.o
 	$(CC) $(KCFLAGS) -Ikernel/aether -Ikernel/crypto -c kernel/syscall/sys_ledger.c -o build/sys_ledger.o
-	$(CC) $(KCFLAGS) -Ikernel/crypto -c kernel/crypto/mldsa.c -o build/mldsa.o
+	$(CC) $(KCFLAGS) $(NOCOV) -Ikernel/crypto -c kernel/crypto/mldsa.c -o build/mldsa.o
 	$(CC) $(KCFLAGS) -c kernel/drivers/rng/virtio_rng.c     -o build/virtio_rng.o
-	$(CC) $(KCFLAGS) -c kernel/crypto/aslr.c               -o build/aslr.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/crypto/aslr.c               -o build/aslr.o
 	$(CC) $(KCFLAGS) -c kernel/fs/vfs/vfs.c                  -o build/vfs.o
 	$(CC) $(KCFLAGS) -c kernel/fs/vfs/textcache.c            -o build/textcache.o
 	$(CC) $(KCFLAGS) -c kernel/fs/fat32/fat32.c             -o build/fat32.o
@@ -1271,12 +1282,14 @@ $(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1
 	$(CC) $(KCFLAGS) -c kernel/fs/ext4/ext4.c              -o build/ext4.o
 	$(CC) $(KCFLAGS) -c kernel/exec/elf.c                  -o build/elf.o
 	$(CC) $(KCFLAGS) -c kernel/string.c        -o build/string.o
-	$(CC) $(KCFLAGS) -c kernel/san/san.c       -o build/san.o
-	$(CC) $(KCFLAGS) -c kernel/san/san_test.c  -o build/san_test.o
-	$(CC) $(KCFLAGS) -c kernel/san/ub.c        -o build/ub.o
-	$(CC) $(KCFLAGS) -c kernel/san/ub_test.c   -o build/ub_test.o
-	$(CC) $(KCFLAGS) -c kernel/san/race.c      -o build/race.o
-	$(CC) $(KCFLAGS) -c kernel/san/race_test.c -o build/race_test.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/san/san.c       -o build/san.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/san/san_test.c  -o build/san_test.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/san/ub.c        -o build/ub.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/san/ub_test.c   -o build/ub_test.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/san/race.c      -o build/race.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/san/race_test.c -o build/race_test.o
+	$(CC) $(KCFLAGS) $(NOCOV) -c kernel/san/cov.c      -o build/cov.o
+	$(CC) $(KCFLAGS) -c kernel/san/fuzz_bug.c  -o build/fuzz_bug.o
 	$(CC) $(KCFLAGS) -c kernel/arch/x86_64/cpu_mitigations.c -o build/cpu_mitigations.o
 	$(CC) $(KCFLAGS) -c kernel/vdso/vdso_page.c -o build/vdso_page.o
 	$(CC) $(KCFLAGS) -c kernel/aether/metric_page.c -o build/metric_page.o
