@@ -9835,5 +9835,6 @@ QEMU (TCG) only, not verified on real hardware.
 - Measured on one processor (QEMU, TCG): 300 reads from a disk that answers 1000 times a second
   took 5,918 ms and take 199 ms; 50 sleeps of 1 ms took 1,003 ms and take 53 ms.
 - New gate `smoke-idlewake` (arms W1 disk, W2 timer); the runner knows `QEMU_FAT_IOPS`.
-- Mutants IW1 and IW2: not run yet.
+- Mutants IW1 (the old loop: 50 short sleeps take 1006 ms) and IW2 (the disk is not slowed: 300 reads
+  take 23 ms) are red locally.
 - QEMU (TCG) only, not verified on real hardware.
