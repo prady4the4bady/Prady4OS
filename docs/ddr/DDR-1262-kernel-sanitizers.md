@@ -154,6 +154,21 @@ TCP, neighbour discovery). 100,000 of them showed seven places, all of this one 
 
 No page was given to a program with bytes in it that nobody had written.
 
+### 3.8 One test program threw away the data of another
+
+`smoke-san-addr` was red once: `RGROUPTEST FAIL: read 0`. A program had written 64 KiB to a file, synced it without
+an error and then read "end of file" from it. A boot with prints in the page cache showed how. The gate runs its test
+programs at the same time. The operation `DISCARD` of `SYS_PCACHE_PROBE`, with which a test makes sure that it reads
+from the disk, dropped the unwritten data of every file on the mount. The file system test used it between the group
+test's write and its `fsync`, so 60 of the 64 KiB were gone and the size went back to 4096.
+
+`DISCARD` now writes the other files back first and loses only what the named file has not written. Every caller names
+the file it looks at, so no test loses an arm. If a write-back fails, the operation returns the error and drops
+nothing. Only a sovereign program can call it and only test programs do: the shipped system was not affected.
+
+This is **not gated** by an arm of its own: it needs two programs inside one write-back window. It was found because
+the gate runs them together, and it would make that gate red again by chance.
+
 ## 4. Part 2: `SAN=ub`
 
 ### 4.1 Two forms
