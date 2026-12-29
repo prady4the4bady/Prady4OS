@@ -61,16 +61,24 @@ top of the largest region before the page allocator starts.
 | page freed (the last owner) | cleared | – |
 | heap object allocated | set for the size asked for, not for the class | cleared |
 | heap object freed | cleared; the object waits in a queue of 512 before it can be used again | – |
-| page given to a program, page table page, kernel stack, FPU area | – | set: programs, the processor and assembly write there unseen |
-| disk read, received packet, virtio ring | checked | set: a device writes there |
+| page table page, kernel stack, FPU area | – | set: the processor and assembly write there unseen |
+| page mapped into a program | checked | **checked**, then set: a program must not get an older owner's bytes |
+| disk read, buffer a virtio device or the e1000e filled | – | set, as far as the device says it wrote |
 | `memcpy`, `memmove` | both sides checked | copied with the bytes |
 | `memset`, `copyin` | checked | set |
-| `copyout`, disk write, sent packet | checked | **checked**: unwritten bytes must not leave the kernel |
+| `copyout`, disk write, buffer handed to a virtio device or the e1000e | checked | **checked**: unwritten bytes must not leave the kernel |
 
 Copying unwritten bytes is not an error. A structure with a gap between two fields is copied all the
 time. Using them, or letting them out, is.
 
 The heap adds 16 bytes to every request in this build, so that there is always a gap.
+
+The file systems call a driver's `read` and `write` themselves, not `blk_read`. So the list of disks
+puts its own two functions in front of every driver when it registers.
+
+lwIP is compiled with the checks too: it is the code that reads what strangers send. Its addresses are
+found relative to the code, as `kernel/main.c`'s are (DDR-1244 3.1), because the KASLR table has no
+room for the calls. The size of that table does not change.
 
 ### 3.3 What is not checked in an access
 
@@ -81,14 +89,17 @@ The heap adds 16 bytes to every request in this build, so that there is always a
 
 ### 3.4 A report
 
-One line, `[san] BUG kind=<k> write=<0|1> size=<n> addr=<a> ip=<i> .`, with `ip` as in `kernel.elf`.
+One line, `[san] BUG kind=<k> write=<0|1> size=<n> addr=<a> ip=<i> by=<caller> .`, with `ip` and `by`
+as in `kernel.elf`.
 Kinds: `gap` (heap, outside the object), `freed`, `page` (a page nobody owns), `unwritten`, `leak` (unwritten bytes
 leave the kernel). The kernel goes on. One line per place, at most 64.
 
 ### 3.5 Gate `smoke-san-addr`
 
 Builds `SAN=addr`, boots with four processors and as many test programs as fit, restores the default
-kernel and compares its hash, as `smoke-rcu` does. Forbidden: `[san] BUG`. Wanted: the ends of the
+kernel and compares its hash, as `smoke-rcu` does. `[san] BUG` is on the list of lines that no gate may
+see (80 now), so every other gate can be run on the checking kernel too: `make SAN=addr smoke-vfs`.
+`build/san.flag` holds which kind was built last, so asking for the other kind builds it. Wanted: the ends of the
 test programs, and the lines of a self-test that makes each mistake on purpose and takes the report
 back:
 
@@ -103,6 +114,7 @@ back:
 | S7 | `memcpy` that reads past an object |
 | S8 | `memcpy` of an object with an unwritten field is no error; using the copy's field is |
 | S9 | `copyout` of unwritten bytes |
+| S12 | mapping a page into a program that nobody wrote |
 | S10 | nothing wrong: a thousand objects of all sizes allocated, filled, read and freed; no report |
 
 Each arm wants exactly one report of the right kind at the right address. The mutants are the checks
@@ -117,6 +129,30 @@ at least a million, so that a kernel built without the calls cannot pass.
 - **Global variables** are not covered: it does not fit. Part 2 sees an index past an array.
 - A bug is found only where the boot goes.
 - A pointer that is wrong by enough to land in another live object is not noticed.
+- No arm makes a disk write, a virtio buffer or the e1000e send unwritten bytes on purpose. They call the
+  same function as `copyout` (S9).
+- The test programs of the gate run at the same time. Three of them compare the free memory of the whole
+  machine before and after (`PRADYOS_THREAD_C2`, `PRADYOS_SHM_C`, `PRADYOS_VFS_I6`); together they see each
+  other's pages and say `ok=0`. The gate does not ask for these lines. Their own gates do.
+- `actiondag`, `exp` and `ipc` are not in the gate: they fill the agents' queue for each other.
+- A network buffer that is used again counts as written from its last use.
+
+### 3.7 What the first boots found
+
+| Found | Where | Consequence | Repair |
+|---|---|---|---|
+| Six bytes that were never written, in a question for routers | lwIP, `nd6_send_rs`, on the loopback interface, which has no hardware address | none: the packet stays in the machine | the port does not ask on that interface |
+| Fields of a header read before the check that the packet is long enough | lwIP: `ip4_input`, `ip6_input`, `etharp_input` | none: the check right after drops the packet. But what is read is what an older packet left there | the port puts eight zero bytes behind every received frame |
+| Tree nodes read from a block behind the end of the disk | SOVEREIGN FS on a full volume; seen with the disks in the wrong order, by hand | the volume is lost | DDR-1263, on its own branch |
+| The check of the KASLR table always fails in an optimized kernel | `kreloc_selfcheck`: the table is zero in the source, the build writes it in later, and Clang uses the zero | none today: the shipped kernel is not optimized | the compiler is told that it does not know |
+
+The first came with every boot, the second with one boot in four (the kernel's own test with random
+packets). To find all of that kind at once, a kernel for the laboratory sent itself packets with
+correct lengths and checksums and random contents (ARP, IPv4, IPv6 with extension headers, ICMP, UDP,
+TCP, neighbour discovery). 100,000 of them showed seven places, all of this one kind; after the repair
+1,000,000 showed none. No access outside an object or to freed memory was found in lwIP.
+
+No page was given to a program with bytes in it that nobody had written.
 
 ## 4. Part 2: `SAN=ub` (outline)
 
