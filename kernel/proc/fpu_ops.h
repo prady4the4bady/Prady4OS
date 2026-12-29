@@ -14,7 +14,7 @@ static inline void fpu_op_fxrstor(const void *area) {
 /* EDX:EAX is the requested-feature bitmap; -1 means "everything XCR0 enables".
  * XSAVE writes XSTATE_BV so XRSTOR knows what is present. */
 static inline void fpu_op_xsave(void *area) {
-    __asm__ volatile("xsave64 (%0)" :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu) : "memory");
+    __asm__ volatile("xsave (%0)" :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu) : "memory");
 }
 static inline void fpu_op_xrstor(const void *area) {
     __asm__ volatile("xrstor64 (%0)" :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu) : "memory");
