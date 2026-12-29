@@ -134,10 +134,67 @@ are found by the long runs of part 4. What they find gets a repair, a program in
 
 ## 4. Part 2: parsers on the host
 
-The kernel's own source files, compiled for the host with address and undefined-behaviour checks and coverage,
-the engine's loop around them, and bytes instead of calls. Some hundred times as fast as in the machine. A small
-layer stands in for the block device, the heap and the locks. Checksums that a file system or a packet needs are
-put right after a change, or nothing gets past them. The start is a set of valid small images.
+The kernel's own source files, compiled unchanged for the build host by gcc with address and undefined-behaviour
+checks, coverage and reports of every comparison. No emulator: thousands of inputs a second instead of tens.
+
+### 4.1 Targets
+
+| Target | Kernel files | Input | What is run |
+|---|---|---|---|
+| `sfs`, `ext4`, `fat32` | the driver | a small valid volume with some bytes changed | mount, list, open, read, then changes (create, write, rename, link, truncate, remove, free space), unmount, mount again |
+| `pdrive` | the driver | bytes | the same calls, as far as it has them |
+| `part` | `blk_part.c`, `usb_vol.c` | the first sectors of a disk | the partition table |
+| `elf` | `elf.c` | a program file with some bytes changed | `elf_build_image`, with an interpreter and without |
+| `usb` | `usb_desc.c`, `usb_hub.c`, `usb_scsi.c` | the device's answers | every parser of an answer |
+| `aml` | `aml.c` | byte code | load, then run every method |
+
+### 4.2 Stand-ins
+
+`tools/fuzz/host/` holds a disk in memory, page and heap allocators, and empty locks. Memory comes filled with
+0xA5, because the kernel's allocators do not clear it either. Each page and each heap block is an allocation of its
+own, so one byte too far is seen. The disk refuses an access outside itself, as the real drivers do.
+
+An input may also name one allocation and one disk access that fail.
+
+### 4.3 Input and changes
+
+An input is a list of changed places on the base image, the calls to make, and the two failures. A disk image is far
+too large to change blindly, so the engine changes only sectors that the driver has read with this input.
+
+**Checksums and fixed values.** Each comparison reports its two sides. When they differ and one side stands in a
+sector that was read (either byte order, or as two halves in one inode), the engine may put the other side there.
+That repairs a checksum after a change and finds a magic number, for every format, without knowing it. A checksum
+that the driver compares byte by byte would need code of its own; none of the targets does that.
+
+### 4.4 What counts as a finding
+
+- a report by the address or undefined-behaviour checks;
+- more than 100,000 disk accesses, or a second of processor time, for one input;
+- memory that is still allocated after unmount;
+- after unmount, a volume that mounted before and no longer does, if no access failed and nothing was reported.
+
+A finding is repeated in a fresh process, shortened (changed places and calls that are not needed go), and written
+down with the report.
+
+### 4.5 Gate `smoke-fuzz-host`
+
+| Arm | What |
+|---|---|
+| Y1 | the engine finds a write past a buffer behind a fixed value and a checksum, in a small parser made for this |
+| Y2 | it finds an endless loop there |
+| Y3 | it finds memory that is not given back there |
+| Y4 | each finding is repeated in a fresh process and shortened to the changes that are needed |
+| Y5 | the kept inputs of every target run without a finding, and reach at least as many places as written there |
+
+Mutants: FH1, no replacing of compared values (Y1); FH2, no limit for the time (Y2); FH3, allocations are not
+counted (Y3); FH4, a finding is not shortened (Y4); FH5, the kept inputs are not run for one target (Y5); FH6, the
+stand-in page allocator gives twice the size (Y1).
+
+### 4.6 Limits
+
+- The stand-ins are not the kernel: no second processor, no interrupts, no address translation. A wrong use of a
+  lock is not seen here.
+- x86-64 only.
 
 ## 5. Part 3: network
 
