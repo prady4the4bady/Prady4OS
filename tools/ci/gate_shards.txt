@@ -320,3 +320,4 @@
 5	smoke-pipe-race	60	strict
 5	smoke-agent-invent	90	strict
 7	smoke-san-addr	420	strict
+9	smoke-fuzz	420	strict

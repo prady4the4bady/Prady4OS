@@ -10,15 +10,22 @@
 static uint32_t g_open[FUZZ_SLOTS];        /* the process that opened the door */
 
 long fuzz_mistake(long op, long slot, long v) {
+    volatile uint8_t key[6];               /* volatile: the compiler makes one comparison of the six otherwise */
     switch (op) {
     case FUZZ_DOOR:                        /* Z1: one comparison after the other */
-        if ((v & 0xff) != 0x5a)
+        for (int i = 0; i < 6; i++)
+            key[i] = (uint8_t)(v >> 4 * i & 15);
+        if (key[0] != 0xa)
             return -EINVAL;
-        if ((v >> 8 & 0xff) != 0xc3)
+        if (key[1] != 0x5)
             return -EINVAL;
-        if ((v >> 16 & 0xff) != 0x17)
+        if (key[2] != 0x3)
             return -EINVAL;
-        if ((v >> 24 & 0xff) != 0x9e)
+        if (key[3] != 0xc)
+            return -EINVAL;
+        if (key[4] != 0x7)
+            return -EINVAL;
+        if (key[5] != 0x1)
             return -EINVAL;
         g_open[slot] = current_thread->tid;
         return 0;

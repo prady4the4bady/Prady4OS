@@ -554,7 +554,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-san-addr smoke-san-ub smoke-san-race smoke-cpu-family smoke-agent-hostile smoke-agent-word smoke-agent-files smoke-agent-family smoke-qsim smoke-agent-skill smoke-agent-control smoke-agent-design smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-fuzz fuzz smoke-san-addr smoke-san-ub smoke-san-race smoke-cpu-family smoke-agent-hostile smoke-agent-word smoke-agent-files smoke-agent-family smoke-qsim smoke-agent-skill smoke-agent-control smoke-agent-design smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -6874,6 +6874,38 @@ smoke-san-ub: $(IMG) fat-image sfs-image
 smoke-san-race: export SAN_WANT := $(value SAN_RACE_WANT)$(SAN_NL)$(value SAN_DONE_WANT)
 smoke-san-race: $(IMG) fat-image sfs-image
 	$(call san_gate,race)
+
+# DDR-1264 (C9.2): the fuzzer. Z1 to Z4: it finds four mistakes made on purpose, one of them behind a door that
+# only coverage opens. Z5: the kept programs find nothing and reach what they did. Z6: every call is described.
+# The long search is `make fuzz SECONDS=<n>`; it is no gate.
+FUZZ_ENGINE := build/fuzz_engine
+$(FUZZ_ENGINE): $(wildcard tools/fuzz/*.c) tools/fuzz/engine.h kernel/san/fuzz.h
+	@mkdir -p build
+	cc -std=gnu11 -O2 -g -Wall -Wextra -Werror -pthread -o $@ $(filter %.c,$^)
+smoke-fuzz: $(IMG) fat-image sfs-image $(FUZZ_ENGINE)
+	@mkdir -p build/gatelogs build/fuzz
+	@sha256sum $(KERNEL_BIN) | cut -d' ' -f1 > build/gatelogs/fuzz.default.sha
+	bash tools/fuzz/forbidden.sh > build/fuzz/bad.txt
+	@echo "[fuzz] building the kernel that tells what was reached (SAN=fuzz)"
+	$(MAKE) image SAN=fuzz
+	$(FUZZ_ENGINE) gate -s 1 > build/gatelogs/fuzz.log 2>&1 ; \
+	  rc=$$? ; \
+	  cat build/gatelogs/fuzz.log ; \
+	  for z in 1 2 3 4 5 6; do \
+	    grep -q "^\[fuzz\] Z$$z ok=1 " build/gatelogs/fuzz.log || { echo "[fuzz] FAIL: Z$$z"; rc=1; } ; \
+	  done ; \
+	  echo "[fuzz] building the default kernel again" ; \
+	  $(MAKE) image || rc=1 ; \
+	  h=$$(sha256sum $(KERNEL_BIN) | cut -d' ' -f1) ; \
+	  [ "$$h" = "$$(cat build/gatelogs/fuzz.default.sha)" ] || \
+	    { echo "[fuzz] FAIL: the default kernel did not come back with its hash"; rc=1; } ; \
+	  exit $$rc
+	@echo "[fuzz] PASS: Z1 Z2 Z3 Z4 Z5 Z6"
+fuzz: $(FUZZ_ENGINE)
+	$(MAKE) image fat-image sfs-image ext4-image SAN=fuzz
+	@mkdir -p build/fuzz
+	bash tools/fuzz/forbidden.sh > build/fuzz/bad.txt
+	$(FUZZ_ENGINE) run -e $(or $(SECONDS),3600) tools/fuzz/kept.txt
 
 # DDR-1188 (C1.5): scheduler classes. P1 arms: A (CLOCK_MONOTONIC never goes
 # back, on each of two pinned CPUs and across them; syscall/vDSO agreement;

@@ -12,6 +12,8 @@
 #define FUZZ_EDGES 32768u
 #define FUZZ_VA    0x8E10000000ull         /* where a program finds its data; the page after it is not there */
 #define SYS_FUZZ   191
+#define FUZZ_STORE 1000                    /* no calls: the program itself copies (at, off, from, bytes) */
+#define FUZZ_LOAD  1001                    /* and reads (at, off, bytes) */
 
 enum { FA_VALUE, FA_RESULT, FA_DATA, FA_WORD };  /* v | result of call `from`, else v | FUZZ_VA + v | the word at data[v] */
 struct fuzz_arg  { uint32_t kind, from; uint64_t v; };

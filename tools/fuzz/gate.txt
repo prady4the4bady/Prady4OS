@@ -1,0 +1,15 @@
+# tools/fuzz/gate.txt -- the calls for the gate (DDR-1264 3.6): mistakes on purpose, behind a door with six
+# comparisons, among calls that have nothing to do with them. No files here: each one costs dozens of disk
+# commands. `!n`: not used for new programs.
+
+getpid() -> pid
+yield()
+clock()
+close(fd)
+getcwd(&out 64, len)
+pipe(&{4:>fd, 4:>fd})
+dup2(fd, 3..6) -> fd
+fuzz$door(32, slot, 0..0xffffff)
+fuzz$after_free(33, slot, 0)
+fuzz$stuck(34, slot, 0) !n
+fuzz$keep(35, slot, 0) !n

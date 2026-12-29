@@ -71,11 +71,8 @@ static int area(void) {
 }
 
 static long get(struct fuzz_slot *s, long to) {
-    for (int i = 0; __atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != FS_READY; i++) {
-        if (i == 3)
-            return -EAGAIN;                   /* the executor sleeps a little and asks again */
-        yield();
-    }
+    if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != FS_READY)
+        return -EAGAIN;                       /* the executor sleeps a little and asks again */
     memset(&s->res, 0, sizeof s->res);
     __atomic_store_n(&s->state, FS_RUNNING, __ATOMIC_RELEASE);
     long n = copyout((void __user *)(uintptr_t)to, &s->prog, sizeof s->prog);

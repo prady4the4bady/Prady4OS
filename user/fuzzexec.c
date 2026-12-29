@@ -6,8 +6,8 @@
 #include <stdint.h>
 #include "../kernel/san/fuzz.h"
 
-enum { SYS_YIELD = 3, SYS_EXIT = 4, SYS_WRITE = 6, SYS_MMAP = 12, SYS_FORK = 15, SYS_WAIT4 = 16, SYS_KILL = 23,
-       SYS_UNLINK = 68, SYS_MEMINFO = 74, SYS_NANOSLEEP = 121, SYS_SETRESUID = 140, SYS_SETRESGID = 141,
+enum { SYS_EXIT = 4, SYS_WRITE = 6, SYS_OPEN = 7, SYS_MMAP = 12, SYS_FORK = 15, SYS_WAIT4 = 16, SYS_KILL = 23,
+       SYS_UNLINK = 68, SYS_MEMINFO = 74, SYS_RENAME = 95, SYS_NANOSLEEP = 121, SYS_LINK = 132, SYS_MKDIR = 136, SYS_SETRESUID = 140, SYS_SETRESGID = 141,
        SYS_UNSHARE = 147 };
 #define WNOHANG 1
 #define EAGAIN_ (-11)
@@ -25,15 +25,20 @@ static long sys(long n, long a, long b, long c, long d, long e, long f) {
 
 static uint64_t now_ms(void) { return *(volatile uint64_t *)0x00007FFFFFF00000ull / 1000000u; }
 
-static uint64_t free_pages(void) {
-    struct { uint64_t total, free, used; uint32_t page_size, pad; } m = { 0, 0, 0, 0, 0 };
-    S3(SYS_MEMINFO, &m, 0, 0);
-    return m.free;
-}
 
 static __attribute__((noreturn)) void quit(int c) {
     for (;;)
         S3(SYS_EXIT, c, 0, 0);
+}
+
+static long own_memory(int store, volatile uint8_t *at, const long *a) {
+    long sum = 0;
+    for (long i = 0; i < a[store ? 3 : 2] && i < (long)FUZZ_DATA; i++) {
+        if (store)
+            at[i] = ((const volatile uint8_t *)a[2])[i];
+        sum += at[i];
+    }
+    return sum;
 }
 
 /* The calls. Only what the program does to its own memory may end this early. */
@@ -59,7 +64,10 @@ static __attribute__((noreturn)) void child(long slot, const struct fuzz_prog *p
             else if (g->kind == FA_WORD && g->v <= FUZZ_DATA - 4)
                 a[k] = *(volatile int32_t *)(data + g->v);
         }
-        ret[i] = sys(p->c[i].nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+        if (p->c[i].nr == FUZZ_STORE || p->c[i].nr == FUZZ_LOAD)
+            ret[i] = own_memory(p->c[i].nr == FUZZ_STORE, (volatile uint8_t *)(a[0] + a[1]), a);
+        else
+            ret[i] = sys(p->c[i].nr, a[0], a[1], a[2], a[3], a[4], a[5]);
         sys(SYS_FUZZ, FUZZ_RET, slot, i, ret[i], 0, 0);
     }
     quit(0);
@@ -70,19 +78,35 @@ static void nap(long ms) {
     S3(SYS_NANOSLEEP, ts, 0, 0);
 }
 
+/* What an ended process had comes back a little later: ask until the number stays. */
+static uint64_t free_pages(void) {
+    struct { uint64_t total, free, used; uint32_t page_size, pad; } m = { 0, 0, 0, 0, 0 };
+    uint64_t was = 0;
+    for (int same = 0, i = 0; same < 3 && i < 100; i++) {
+        nap(20);
+        S3(SYS_MEMINFO, &m, 0, 0);
+        same = m.free == was ? same + 1 : 0;
+        was = m.free;
+    }
+    return was;
+}
+
 /* Waits for pid until `end`. 1: it is gone. */
 static int gone(long pid, int *st, uint64_t end) {
-    for (int i = 0;; i++) {
-        long r = S3(SYS_WAIT4, pid, st, WNOHANG);
-        if (r != EAGAIN_)
-            return 1;
+    while (S3(SYS_WAIT4, pid, st, WNOHANG) == EAGAIN_) {
         if (now_ms() > end)
             return 0;
-        if (i < 4)
-            S3(SYS_YIELD, 0, 0, 0);
-        else
-            nap(1);
+        nap(1);
     }
+    return 1;
+}
+
+/* Does the program have a call that can leave a file behind? */
+static int makes_files(const struct fuzz_prog *p) {
+    for (uint32_t i = 0; i < p->ncalls && i < FUZZ_CALLS; i++)
+        if (p->c[i].nr == SYS_OPEN || p->c[i].nr == SYS_RENAME || p->c[i].nr == SYS_LINK || p->c[i].nr == SYS_MKDIR)
+            return 1;
+    return 0;
 }
 
 static __attribute__((noreturn)) void keeper(long slot, const struct fuzz_prog *p, volatile struct fuzz_result *res) {
@@ -118,31 +142,28 @@ __attribute__((noreturn, force_align_arg_pointer, used)) void xmain(long *sp) {
         quit(1);
     }
     for (;;) {
-        char f[4] = "/F0";
         long g;
         while ((g = S3(SYS_FUZZ, FUZZ_GET, slot, p)) == EAGAIN_)
             nap(1);
         if (g < 0)
             quit(3);
-        for (f[2] = '0'; f[2] < '6'; f[2]++)
-            S3(SYS_UNLINK, f, 0, 0);
         res->status = 0;
         res->stuck = res->slow = 0;
-        if (p->times > 1)
-            nap(50);
-        res->pages[0] = free_pages();
+        res->pages[0] = p->times > 1 ? free_pages() : 0;
         for (uint32_t i = 0; i < p->times && !res->stuck; i++) {
             int st = 0;
             long pid = S3(SYS_FORK, 0, 0, 0);
             if (pid == 0)
                 keeper(slot, p, res);
             if (pid > 0)
-                while (S3(SYS_WAIT4, pid, &st, 0) == EAGAIN_)
-                    S3(SYS_YIELD, 0, 0, 0);
+                S3(SYS_WAIT4, pid, &st, 0);
         }
-        if (p->times > 1)
-            nap(50);
-        res->pages[1] = free_pages();
+        if (makes_files(p)) {
+            static const char left[][7] = { "/D0/F0", "/D0/D1", "/D0", "/D1", "/F0", "/F1", "/F2", "/F9" };
+            for (unsigned i = 0; i < sizeof left / sizeof *left; i++)
+                S3(SYS_UNLINK, left[i], 0, 0);
+        }
+        res->pages[1] = p->times > 1 ? free_pages() : 0;
         if (S3(SYS_FUZZ, FUZZ_PUT, slot, res) < 0)
             quit(4);
     }
