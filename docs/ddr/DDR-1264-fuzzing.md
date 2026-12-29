@@ -75,36 +75,52 @@ Left out: power off, restart, sleep, install (they end the machine or its disks 
   such thread holds back a new process for up to a tick. Measured with one processor, a program with one call run
   64 times: 73 ms each with the desktop and the demos, 11 ms with nothing else, an idle executor that sleeps, a
   reaper that sleeps (this kernel only) and the idle loop of DDR-1261. Orphans go to the reaper.
-- Each program runs in a child in a process namespace of its own, killed after one second and with everything it
+- Each program runs in a child in a process namespace of its own, killed after 300 ms and with everything it
   started. Three kinds of child: root, user 1000, an agent. A fourth, with the sovereign's right, comes from its
   own list and is only for calls that nobody else may make.
 - A program that reached something new is run three times more. What it reaches each time is kept; the program is
-  then shortened call by call as long as it still does.
-- Changes: insert a call, remove one, change an argument, join two programs, change bytes of the data.
+  then shortened call by call as long as it still does. The next 50 programs are changes of this one.
+- Changes: insert a call, remove one, change an argument, join two programs, change bytes of the data, repeat one
+  call up to fifteen times with a change each. The operation number that makes a line of `calls.txt` one variant of
+  a call is never changed, or a harmless line turns into another one.
+- Two pseudo calls, `store` and `load`, let a program write and read its own memory between two calls: a mapped
+  page that nobody touches tests nothing.
 
 ### 3.5 What counts as a finding
 
 - a panic, a line that no gate may see (`GLOBAL_FORBIDDEN`, with `[san] BUG`), a processor that stops;
 - a child that is still there ten seconds after it was killed;
-- memory: a program run 64 times that leaves the machine with fewer free pages each time.
+- memory: a program that leaves the machine with fewer free pages every time. It runs alone on the machine: 32
+  times that do not count (they fill caches), 32 times that must lose at least one page, and 128 times that must
+  lose at least 64. One ended process whose memory is not back yet is about 30 pages, so fewer runs gave false
+  findings. A program that runs until its 300 ms are over is not checked: 192 runs of it would take a minute.
 
-The engine then starts a fresh machine, runs the last programs of all executors, then each alone, then shortens.
+The engine then starts a fresh machine and runs the last eight programs of each executor, each alone and the newest
+first, then all together, then shortens.
 The result is a text program, or, if it does not come again, the four programs and the log.
 
 ### 3.6 Gate `smoke-fuzz`
 
 | Arm | What |
 |---|---|
-| Z1 | a door behind four comparisons, one after the other, is found by its coverage within a fixed number of programs |
+| Z1 | a door behind six comparisons, one after the other, is found by its coverage within 20000 programs |
 | Z2 | a use after free behind it is found, repeated on a fresh machine and shortened to the calls that are needed |
 | Z3 | a child that cannot be killed is reported |
-| Z4 | a call that keeps a page each time is reported |
+| Z4 | a call that keeps a page each time is reported, and `getpid` is not |
 | Z5 | the programs kept in the repository run without a finding and reach at least as many blocks as written there |
 | Z6 | every system call is described or left out with a reason |
 
 Mutants: FZ1, new coverage does not keep a program (Z1); FZ2, coverage is not recorded (Z1, Z5); FZ3, a crash is
 not repeated (Z2); FZ4, it is not shortened (Z2); FZ5, no limit for a killed child (Z3); FZ6, free pages are not
-compared (Z4); FZ7, a kept program is changed so that it stops early (Z5); FZ8, a call without a description (Z6).
+compared (Z4); FZ7, the kept programs stop after their first call (Z5); FZ8, a call without a description (Z6).
+
+The search in the gate uses `tools/fuzz/gate.txt`, a few calls without files, and always the same first number for
+its random choices. Four executors still meet in a different order each time. With seven different first numbers the
+door opened after 3036 to 6716 programs.
+
+Each of the six comparisons is of four bits. A door with four comparisons of eight bits stayed shut in all
+three runs of 8000 programs. Before that it could not be opened by coverage at all: the compiler had made one
+comparison of the four. The value is now read through `volatile`.
 
 The gate does not look for new defects: random programs in a gate would make an unrelated change red. New ones
 are found by the long runs of part 4. What they find gets a repair, a program in the repository, and a gate arm.
@@ -133,3 +149,9 @@ headers) becomes a source of the engine: the program's calls include "this packe
 Until 24 hours in a row bring no new block, on each of the targets. Written down: hours, programs, blocks reached
 of those in the kernel and per file, every finding with its repair, and the largest files that stay unreached,
 with the reason.
+
+## 7. What it has found
+
+| | Found by | Defect | Repair |
+|---|---|---|---|
+| 1 | first search over all calls, after 1658 programs | one long write to the console stops the processor | DDR-1265, gate `smoke-conwrite` |

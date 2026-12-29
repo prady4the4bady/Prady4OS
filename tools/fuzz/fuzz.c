@@ -163,11 +163,14 @@ static int keeps_pages(int slot, const struct prog *p, struct result *r) {
     return yes;
 }
 
-/* p reached want[]: is that so every time, and which calls does it need for it? 1: kept. */
+/* p reached want[]: is that so every time, and which calls does it need for it? 1: kept, 2: kept, but it
+ * runs until its time is over. */
 static int keep(int slot, struct prog *p, u64 *want, int n, struct result *r) {
+    int slow = 0;
     for (int i = 0; i < 3 && n; i++) {
         if (!run(slot, p, r))
             return 0;
+        slow |= r->r.slow != 0;
         n = reached(r, want, n, 1);
     }
     if (!n)
@@ -180,7 +183,7 @@ static int keep(int slot, struct prog *p, u64 *want, int n, struct result *r) {
         if (reached(r, want, n, 0) == n)
             *p = q;
     }
-    if (g_count_pages && keeps_pages(slot, p, r)) {
+    if (g_count_pages && !slow && keeps_pages(slot, p, r)) {
         found(F_PAGES, g_type[F_PAGES], p);
         return 0;
     }
@@ -191,7 +194,7 @@ static int keep(int slot, struct prog *p, u64 *want, int n, struct result *r) {
         fflush(g_keepfile);
     }
     pthread_mutex_unlock(&g_lk);
-    return 1;
+    return 1 + slow;
 }
 
 static void next(struct prog *p) {
@@ -219,7 +222,7 @@ static void next(struct prog *p) {
 }
 
 static void *worker(void *arg) {
-    int slot = (int)(intptr_t)arg, n, warm = 0;
+    int slot = (int)(intptr_t)arg, n, warm = 0, how;
     struct prog p, fresh;
     struct result *r = xalloc(0, sizeof *r);
     u64 *want = xalloc(0, sizeof r->edge);
@@ -232,9 +235,9 @@ static void *worker(void *arg) {
         } else {
             next(&p);
         }
-        if (run(slot, &p, r) && (n = news(r, want)) && keep(slot, &p, want, n, r)) {
+        if (run(slot, &p, r) && (n = news(r, want)) && (how = keep(slot, &p, want, n, r))) {
             fresh = p;
-            warm = 50;                                     /* what is right behind it? */
+            warm = how == 1 ? 50 : 5;                      /* what is right behind it? */
         }
     }
     free(want);

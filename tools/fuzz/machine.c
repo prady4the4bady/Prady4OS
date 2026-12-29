@@ -5,6 +5,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -75,6 +76,7 @@ static void qemu(void) {
 #undef A
     av[n] = 0;
     prctl(PR_SET_PDEATHSIG, SIGKILL);
+    prctl(PR_SET_PDEATHSIG, SIGKILL);                      /* it ends with this program, however that ends */
     execvp(exe, (char *const *)av);
     perror(exe);
     _exit(127);
@@ -123,6 +125,7 @@ int machine_start(void) {
                     fprintf(stderr, "the machine's fuzz.h is another one\n");
                     exit(2);
                 }
+                unlink(g_ramname);                         /* QEMU has it open; nothing stays behind */
                 return 0;
             }
     }
