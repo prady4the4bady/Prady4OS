@@ -9825,7 +9825,8 @@ QEMU (TCG) only, not verified on real hardware.
   starts or ends. In CI run 52310535768 all six tries met one, and the arm was red without
   a measurement. `pm_measure` now tries until its 30 s are over. What it accepts and the
   limits in pages are the same.
-- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
+- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): both red in CI
+  (runs 52327749970 and 52330742273).
 
 ## 2026-12-26 — DDR-1246: SFS checks a tree node before it uses it
 
@@ -9851,7 +9852,7 @@ QEMU (TCG) only, not verified on real hardware.
   kept: `go=32 ack=-1 bplaced=16 bfail=0`, the main thread alone.
 - **Fix (test only, `user/shmtest.c`):** the writer waits until its last answer was read.
   The main thread looks away for 30 ms in that round, so the old order fails every time.
-- Mutant SF1 (the old order): not run yet.
+- Mutant SF1 (the old order): red locally, `fh_y=15`.
 - The kernel's code is unchanged. QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-29 — DDR-1199 §2.2: `surfdestroytest` no longer takes another program's window for a failure
@@ -9861,5 +9862,6 @@ QEMU (TCG) only, not verified on real hardware.
   close and its next create. The kernel gave out the lowest free slot, as it should.
 - **Fix (test only):** 40 tries, at least 32 must get the same slot back. Another program's
   change can spoil one try only.
-- Mutant SD1 (every fourth window takes the highest free slot): not run yet.
+- Mutant SD1 (every fourth window takes the highest free slot): red locally,
+  `reuse same=20 of=40`.
 - OPEN-1 is not touched by this. QEMU (TCG) only, not verified on real hardware.
