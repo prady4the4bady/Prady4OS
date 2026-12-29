@@ -11061,3 +11061,10 @@ QEMU (TCG) only, not verified on real hardware.
   AD8, green once, is red in both boots again.
 - Not there yet on RISC-V: network, more than one processor, display. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2026-12-29 — DDR-1260 P7: Apple Silicon is not supported
+
+- Written down, no code: PRADYOS does not run on Apple Silicon and was never tried there. DDR-1260
+  section 9 lists which parts of the ARM port are tied to QEMU's `virt` machine and what Asahi
+  Linux's documentation says about Apple's machines instead, with the questions it leaves open.
+- With that every part of C8.1 is built or written down. **Not verified on real hardware.**

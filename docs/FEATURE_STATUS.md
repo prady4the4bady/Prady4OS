@@ -205,7 +205,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 
 ## Deferred (operator list; do not pull forward)
 
-Apple Silicon, Rust rewrites, cloud
+Apple Silicon (not supported; what is missing: DDR-1260 section 9), Rust rewrites, cloud
 bridge activation, CMake/Makefile hybrid, SFS on-disk free tree, NVMe completion
 IRQ. (KASLR left this list when the operator put it in scope as C1.7; it is gated
 since #170, DDR-1179.)

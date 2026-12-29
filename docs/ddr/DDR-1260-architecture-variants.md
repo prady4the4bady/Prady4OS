@@ -373,9 +373,32 @@ more: **R7**, the kernel reads a program's page without having opened it, and th
 
 One processor. No network, display or sound on the ports. No KASLR, kernel at the address where it was linked. No instruction beyond RV64GC.
 
-## 9. Limits
+## 9. P7: Apple Silicon
+
+PRADYOS does not run on Apple Silicon, and nothing here says how far it is from that beyond the list below. There is no such machine in reach and CI has none.
+Our gates know QEMU's `virt` machine only. No code is added: code that nobody can boot would be a claim without evidence.
+
+What the ARM port shows is that the shared kernel runs on an ARM processor. These parts of it are tied to the `virt` machine:
+
+| Here (`virt`, Cortex-A72) | On Apple's machines, as the Asahi Linux project documents them |
+|---|---|
+| QEMU loads the kernel and gives it a device tree | iBoot starts it after an owner has allowed that on the machine; it gets Apple's own device tree, which is not the usual format [1]. The project's loader m1n1 takes an arm64 `Image` and a device tree as payloads [2]. Our kernel is an ELF file. |
+| interrupts through a GICv2 | an interrupt controller of Apple's own, AIC [3] |
+| the timer is one of the controller's interrupts | the timer does not go through AIC, it arrives as FIQ [3]. Our kernel has no handler for FIQ. |
+| PL011 serial port | another address (M1: `0x35200000` [4]); the pages do not say which kind |
+| disks: virtio over PCI | NVMe behind a coprocessor with firmware of its own, ANS [1] |
+| one processor; power through PSCI | other processors are started by registers of Apple's own [5]. Whether PSCI exists, the pages do not say. |
+
+Not answered by the pages I read: the exception level a kernel starts in, whether 4 KiB pages can be used throughout (our page tables have no other size), what the
+IOMMUs need, and the register interfaces of the disk. A port starts with these questions and with a machine.
+
+[1] https://asahilinux.org/docs/platform/introduction/ · [2] https://asahilinux.org/docs/sw/m1n1-user-guide/ · [3] https://asahilinux.org/docs/hw/soc/aic/ ·
+[4] https://asahilinux.org/docs/hw/soc/memmap/ · [5] https://asahilinux.org/docs/hw/cpu/smp/ (all read on 2026-12-29)
+
+## 10. Limits
 
 QEMU (TCG) only, not verified on real hardware. TCG emulates instructions, not the timing, the errata or the speculative behaviour of a family.
 
 - aarch64: QEMU's `virt` machine with a Cortex-A72 only; one processor; no KASLR; its kernel does not run in the higher half.
 - riscv64: QEMU's `virt` machine with its `rv64` processor and OpenSBI only; one processor; no KASLR; its kernel does not run in the higher half.
+- Apple Silicon: not supported and not tested (section 9).
