@@ -1706,7 +1706,7 @@ void sched_ap_enter(void) {
     /* What sched_init did on the first CPU (DDR-1250 D1). Not in smp_ap_entry:
      * this CPU came up before sched_init had looked. */
     if (g_xsave_on)
-        xsave_enable(g_xcr0);
+        xsave_enable(g_xcr0 & 3);       /* FP2 */
 
     struct tcb *idle = (struct tcb *)kmalloc(sizeof(struct tcb));  /* heap, not BSS */
     if (!idle)
