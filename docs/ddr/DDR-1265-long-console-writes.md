@@ -1,6 +1,6 @@
 # DDR-1265: a long write to the console gives up the processor
 
-Status: design, before code. Ref: DDR-981 (`yield` opens an interrupt window), DDR-1090 (SIGKILL is honoured in `yield`), DDR-1174 (`EINTR`), DDR-1264 (the fuzzer that found it).
+Status: built. Local results in section 3; the CI results are in the pull request. Ref: DDR-981 (`yield` opens an interrupt window), DDR-1090 (SIGKILL is honoured in `yield`), DDR-1174 (`EINTR`), DDR-1264 (the fuzzer that found it).
 
 ## 1. The defect
 
@@ -51,6 +51,8 @@ Expected on the old code: the parent does not run before the child has written e
 | CO1 | no `yield` | W1 (and W2, W3, which need it) |
 | CO2 | a waiting signal does not end the write | W3 |
 | CO3 | a write ended by a signal returns `-EINTR`, not what it has written | W3 |
+
+**Local results.** Green in 19 s. CO1 is the old behaviour and shows what was expected of it: `back=1`, `back=1 status=7`, `short=0 runs=0`. The gate stops at another line first: the kernel's own disk test, which was running beside it, missed the deadline for its workers (`[smp] blk integrity FAIL workers-late`), because nothing else ran on that processor. CO2 and CO3 are red on W3 only (`short=0 runs=1`).
 
 ## 4. Limits
 
