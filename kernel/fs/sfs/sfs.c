@@ -637,7 +637,7 @@ static int rd_node(struct sfs_ctx *c, uint64_t blk, struct sfs_node *n,
     int why = 0;
     if (depth >= SFS_MAX_DEPTH)
         why = BAD_DEPTH;
-    else if (blk == 0 || blk >= c->total_blocks)
+    else if (blk == 0)
         why = BAD_BLOCK;
     else if (rd_block_chk(c, blk, n) != 0)
         why = BAD_READ;
