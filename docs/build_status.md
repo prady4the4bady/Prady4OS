@@ -9853,3 +9853,13 @@ QEMU (TCG) only, not verified on real hardware.
   The main thread looks away for 30 ms in that round, so the old order fails every time.
 - Mutant SF1 (the old order): not run yet.
 - The kernel's code is unchanged. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1199 §2.2: `surfdestroytest` no longer takes another program's window for a failure
+
+- `SURFDESTROY FAIL: reuse slot not reused` had turned three CI runs red by chance and was
+  unexplained. A fourth sighting shows it: `surfacetest` made a window between this test's
+  close and its next create. The kernel gave out the lowest free slot, as it should.
+- **Fix (test only):** 40 tries, at least 32 must get the same slot back. Another program's
+  change can spoil one try only.
+- Mutant SD1 (every fourth window takes the highest free slot): not run yet.
+- OPEN-1 is not touched by this. QEMU (TCG) only, not verified on real hardware.
