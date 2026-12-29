@@ -106,7 +106,9 @@ Before the repair is written the arms run on the old code, and each has to be re
 
 Mutants: EF1 `alloc_run` without the comparison (E1), EF2 `wr_block` without keeping the disk's error
 (E4), EF3 create does not go back (E6), EF4 `sfs_op_fail` without
-the root (E5), EF5 `sfs_op_fail` without clearing `err` (E5, the retry), EF6 `sfs_walk` goes on after an error (E7).
+the root (E4 and E5), EF5 `sfs_op_fail` without clearing `err` (E4, E5 and E6: the first error stops everything
+after it), EF6 `sfs_walk` goes on after an error (E7). All six are red locally on these arms; EF1 is red on E2 and
+E3 as well, EF2 on E5 and E6.
 The refusal of `mkfs.sfs` is tried by hand; no gate covers it.
 
 The look at `err` in `sfs_commit` has no mutant: `bt_insert` refuses before it, so it is a second line only.

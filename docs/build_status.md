@@ -9855,6 +9855,6 @@ QEMU (TCG) only, not verified on real hardware.
   "no such file" by create and by open, and `mkfs.sfs` refuses files that need more than
   `--blocks`.
 - `smoke-sfs-btree` has seven more lines, `[sfs] full E1` to `E7`. On the old code all seven
-  are red. Mutants EF1 to EF6: not run yet.
+  are red. Mutants EF1 to EF6 are red locally, each on the arm that DDR-1263 names.
 - On a full disk nothing can be deleted either: that needs the free-space tree (C2.3 P2).
 - QEMU (TCG) only, not verified on real hardware.
