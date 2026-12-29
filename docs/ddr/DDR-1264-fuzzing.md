@@ -39,13 +39,18 @@ crashed can still be read, and the last program of each processor stands in the 
 
 `SAN=addr` with `-fsanitize-coverage=trace-pc` added: a call at the start of every basic block. Measured: 138 KB
 more code, about 20 KB too much for the 1,900,544 B. Left without coverage are therefore the files that no
-program reaches: start code, self-tests, and ciphers, whose path does not depend on what they are given.
+program reaches: start code (`smp`, `numa`, `pcie`, `fwcfg`, `probepack`, `install`), self-tests, ACPI (`aml`,
+`acpi`, `acpi_os`, `ec`), drivers whose device the fuzzer's machine does not have (`ahci`, `e1000e`, `usb_*`), and
+ciphers, whose path does not depend on what they are given. The parsers among them belong to part 2.
 
 - The call does something only if the running thread is being measured and it is not in an interrupt. It writes
   the pair (this block, the one before) into the thread's list if the pair is new in this program; a bitmap of
   32 KiB per executor knows that.
-- `SYS_FUZZ` (191) exists only in this kernel: `MAP` gives an executor its area, `ON` and `OFF` start and stop
-  the measuring, `BUG` is for the gate (3.6). In every other kernel the number gives -ENOSYS.
+- `SYS_FUZZ` (191) exists only in this kernel. `GET` copies the next program out of the shared area and `PUT`
+  the result in, so no process of the fuzzer has that area in its memory, where a program could write to it.
+  `ON` starts the measuring of the calling thread and gives it the authority that the program asks for, `RET`
+  notes what a call returned, `OFF` ends it. `DOOR`, `AFTER_FREE`, `STUCK` and `KEEP` are mistakes on purpose for
+  the gate (3.6). In every other kernel the number gives -ENOSYS.
 - Never shipped, like the other three.
 
 ### 3.3 A program
@@ -63,7 +68,13 @@ Left out: power off, restart, sleep, install (they end the machine or its disks 
 
 ### 3.4 Running it
 
-- Four executors on four processors, so programs also meet each other.
+- Four executors, so programs also meet each other. One processor for each QEMU and several QEMUs side by side
+  give the most programs a second; four processors in one QEMU are used for a part of the long runs, because only
+  there two calls really run at the same time.
+- No other program is started, not even init. Init, the shell and the idle executors wait by yielding, and each
+  such thread holds back a new process for up to a tick. Measured with one processor, a program with one call run
+  64 times: 73 ms each with the desktop and the demos, 11 ms with nothing else, an idle executor that sleeps, a
+  reaper that sleeps (this kernel only) and the idle loop of DDR-1261. Orphans go to the reaper.
 - Each program runs in a child in a process namespace of its own, killed after one second and with everything it
   started. Three kinds of child: root, user 1000, an agent. A fourth, with the sovereign's right, comes from its
   own list and is only for calls that nobody else may make.
