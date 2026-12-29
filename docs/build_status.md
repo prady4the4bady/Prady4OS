@@ -10945,7 +10945,7 @@ QEMU (TCG) only, not verified on real hardware.
 - The keys `out/`, `hint/`, `claim/` and `err/` of a slot can be written only by its agent.
 - Gate `smoke-agent-word` (B1 to B9), green locally in 34 s: a lying program stands in for
   the agents. Its first boot was red on B6: the daemon could not reach the agents' volume.
-  Mutants LI1 to LI12: not run yet.
+  Mutants LI1 to LI12: all red locally, each on its arm.
 - `smoke-agent-design` and `smoke-agent-skill` want other lines now, because the daemon
   writes the files: `same=` and `kept=` of the agent are gone, the daemon's
   `PRADYOS_ROLE_KEPT` and `PRADYOS_ROLE_UNPROVEN` say the same.
@@ -10963,5 +10963,6 @@ QEMU (TCG) only, not verified on real hardware.
   newline and tab now, so it can no longer clear or paint over the operator's screen.
   `SYS_SETNAME` stores `?` for everything else, for everybody. `ls` escapes such names.
 - New gate `smoke-agent-hostile` (N1 to N4); `smoke-agent-word` has the arms B10 to B13.
-  Both green locally on the first boot, in 20 s and 29 s. Mutants HM1 to HM12: not run yet.
+  Both green locally on the first boot, in 20 s and 29 s. Mutants HM1 to HM12: all red
+  locally, each on its arm.
 - `kernel.bin` 1,855,160 B. QEMU (TCG) only, not verified on real hardware.
