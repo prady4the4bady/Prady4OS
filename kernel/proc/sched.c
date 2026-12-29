@@ -2137,7 +2137,7 @@ uint32_t sched_create_user_thread(struct tcb *parent, uint64_t entry, uint64_t s
     t->sched_cap  = parent->sched_cap;   /* DDR-1188 A4 S3: one table per process */
     t->agent_depth = parent->agent_depth;
     int sig = signal_fork_copy(t, parent);   /* §3.6: dispositions copied (P4 shares them) */
-    fpu_copy(t, parent);
+    memcpy(t->fpu_state, parent->fpu_state, sizeof t->fpu_state);  /* FP5 */
     if (sig != 0 || fd_clone(parent, t) != 0) {  /* §3.6: fd table copied (P4 shares it) */
         sched_destroy(t);
         return 0;
