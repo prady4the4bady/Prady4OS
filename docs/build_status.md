@@ -9837,7 +9837,8 @@ QEMU (TCG) only, not verified on real hardware.
   directory, or renaming onto it, could delete one with files in it.
 - Every node now goes through `rd_node`. A bad one gives `-EIO` and one line on
   the console, `[sfs] bad node blk=<n> why=<c> .`
-- `smoke-sfs-btree` has nine more lines, `[sfs] badnode N1` to `N9`. Mutants ND1
-  to ND8 are red locally, each on the arm that DDR-1246 names; not yet run in CI.
-- Not gated: a failed read of an inode's own block, now also `-EIO`.
+- An inode that cannot be read gives `-EIO` in open, read and truncate; a damaged
+  tree is no longer reported as a full disk. `mkfs.sfs` refuses the same name twice.
+- `smoke-sfs-btree` has ten more lines, `[sfs] badnode N1` to `N10`. Mutants ND1
+  to ND8 are red locally, each on the arm that DDR-1246 names.
 - QEMU (TCG) only, not verified on real hardware.

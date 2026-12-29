@@ -1262,7 +1262,7 @@ static int sfs_read(void *ctx, const struct vfs_file *f, uint64_t off, void *buf
     uint64_t ip = pmm_alloc_page();
     if (!ip) return -1;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    if (!inode_block_of_root(c, root, f->cookie, in)) { pmm_free_page(ip); return -1; }
+    if (!inode_block_of_root(c, root, f->cookie, in)) { pmm_free_page(ip); return -EIO; }
     uint64_t fsize = in->size;
     int ecount = in->extent_count > 4 ? 4 : in->extent_count;
 
@@ -1385,11 +1385,12 @@ static int write_extent(struct sfs_ctx *c, const uint8_t *data, uint32_t len,
  * metadata fit below total_blocks? A write makes two B+ tree inserts; each copies at most
  * two nodes per level of the current depth d and may add a root (2d + 1);
  * then the inode block and one level of growth. Free-list runs are not
- * counted, so the answer is conservative. A tree too deep to walk is "no". */
+ * counted, so the answer is conservative. 1 yes, 0 no, or why the tree could
+ * not be walked (DDR-1246: a damaged tree is not a full disk). */
 static int sfs_space_ok(struct sfs_ctx *c, uint64_t data, uint64_t writes) {
     uint64_t np = pmm_alloc_page();
     if (!np)
-        return 0;
+        return -ENOMEM;
     struct sfs_node *n = (struct sfs_node *)(uintptr_t)np;
     uint64_t blk = c->root_btree, d = 1, lo = 0, last = ~0ull;
     int bad;
@@ -1400,7 +1401,7 @@ static int sfs_space_ok(struct sfs_ctx *c, uint64_t data, uint64_t writes) {
     }
     pmm_free_page(np);
     if (bad)
-        return 0;
+        return bad;
     uint64_t need = data + writes * (2 * (2 * d + 1) + 1 + 2);
     return c->total_blocks > c->next_free && c->total_blocks - c->next_free >= need;
 }
@@ -1459,9 +1460,10 @@ static int sfs_write(void *ctx, struct vfs_file *f, uint64_t off, const void *bu
     }
     /* DDR-1217 §2.10 B: nothing is allocated unless the data's raw blocks and
      * the worst case of this write's metadata fit below total_blocks. */
-    if (!sfs_space_ok(c, ((uint64_t)len + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE, 1)) {
+    int room = sfs_space_ok(c, ((uint64_t)len + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE, 1);
+    if (room <= 0) {
         pmm_free_page(ip);
-        return -ENOSPC;
+        return room ? room : -ENOSPC;
     }
 
     struct sfs_extent_ref ext;
@@ -1533,8 +1535,9 @@ static long sfs_defer_reserve(void *ctx, const struct vfs_file *f, uint64_t base
     else {
         uint64_t w = (uint64_t)nwrites + 1;      /* §2.10 I: each segment rounds up */
         uint64_t bytes = new_end > base ? new_end - base : 0;
-        if (!sfs_space_ok(c, (bytes + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE + w, w))
-            rc = -ENOSPC;
+        int room = sfs_space_ok(c, (bytes + SFS_BLOCK_SIZE - 1) / SFS_BLOCK_SIZE + w, w);
+        if (room <= 0)
+            rc = room ? room : -ENOSPC;
     }
     pmm_free_page(ip);
     return rc;
@@ -1570,7 +1573,7 @@ static int sfs_truncate(void *ctx, struct vfs_file *f, uint64_t len) {
     if (!ip) return -1;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
     uint64_t oiblk = inode_block_of(c, f->cookie, in);
-    if (!oiblk) { pmm_free_page(ip); return -1; }
+    if (!oiblk) { pmm_free_page(ip); return -EIO; }
 
     uint64_t oldsz = in->size;
     if (len == oldsz) { pmm_free_page(ip); return 0; }   /* exact no-op */
@@ -3311,7 +3314,10 @@ static int sfs_open_ident(void *ctx, uint64_t ident, struct vfs_file *out) {
     if (!ip)
         return -ENOMEM;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    rd_block(c, s.v.ino.inode_block, in);
+    if (rd_block_chk(c, s.v.ino.inode_block, in) != 0) {   /* DDR-1246 */
+        pmm_free_page(ip);
+        return -EIO;
+    }
     int dir = (in->flags & SFS_INO_DIR) != 0;
     out->size = in->size;
     out->cookie = (uint32_t)ino;
@@ -3440,7 +3446,7 @@ static __attribute__((minsize)) void bn_try(struct sfs_ctx *c, int arm, uint64_t
         if (i == 0)      r = bt_search(c, 5, &s);
         else if (i == 1) r = bt_insert(c, &s);
         else if (i == 2) r = sfs_dir_walk(c, SFS_ROOT_INODE, 9999, &cnt, name);
-        else             r = sfs_space_ok(c, 0, 0) ? 0 : -EIO;
+        else             r = sfs_space_ok(c, 0, 0);
         c->root_btree = blk;                    /* an insert that went through */
         c->next_free = next;
         got |= (uint64_t)((r == -EIO ? 0x80 : 0) | c->bad_why) << (8 * i);
@@ -3537,6 +3543,26 @@ __attribute__((minsize)) void sfs_selftest_badnode(struct blk_device *bd) {
         bn_line(7, set && sfs_open(c, "D/X", &f) == 0, (uint64_t)(uint8_t)-u << 8 | (uint8_t)-m);
     } else {
         bn_line(7, 0, 0xFFFF);
+    }
+
+    /* N10: the block of D/X's inode cannot be read. */
+    set = sfs_open(c, "D/X", &f) == 0 && bt_search(c, SFS_KEY_INODE | f.cookie, &s) == 0;
+    if (set) {
+        g_bn_lba = s.v.ino.inode_block * SFS_SECTORS_PER_BLOCK;
+        g_bn_read = bd->read;
+        bd->read = bn_read;
+        struct vfs_file g = f;
+        int r[4] = { sfs_open(c, "D/X", &g), sfs_open_ident(c, f.cookie, &g),
+                     sfs_read(c, &f, 0, n, 1), sfs_truncate(c, &f, 1) };
+        bd->read = g_bn_read;
+        uint64_t got = 0;
+        for (int i = 0; i < 4; i++) {
+            set = set && r[i] == -EIO;
+            got = got << 8 | (uint8_t)-r[i];
+        }
+        bn_line(10, set, got);
+    } else {
+        bn_line(10, 0, 0xFFFF);
     }
 
     /* N8: the good tree still works, now and after a new mount. */
