@@ -69,5 +69,6 @@ int  machine_run(int slot, const struct prog *p, int times, int ms, struct resul
 int  machine_bad(char *what, int size);                    /* 1: the log has a line that no machine may print */
 void machine_log(FILE *to, int lines);
 extern volatile int g_halt;
+extern int g_patience;                                     /* ms without an answer, then it is dead */
 
 #endif

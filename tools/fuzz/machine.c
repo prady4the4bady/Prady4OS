@@ -130,6 +130,8 @@ int machine_start(void) {
     return -1;
 }
 
+int g_patience = 30000;
+
 int machine_run(int slot, const struct prog *p, int times, int ms, struct result *res) {
     struct fuzz_slot *s = &g_area->s[slot];
     struct fuzz_prog f;
@@ -146,7 +148,7 @@ int machine_run(int slot, const struct prog *p, int times, int ms, struct result
     s->nedges = s->lost = 0;
     s->seq = (s->seq + 1) & 0xffffff;
     __atomic_store_n(&s->state, FS_READY, __ATOMIC_RELEASE);
-    u64 end = now_ms() + 30000 + (u64)times * (u64)ms;
+    u64 end = now_ms() + (u64)g_patience + (u64)times * (u64)ms;
     for (u32 i = 0; __atomic_load_n(&s->state, __ATOMIC_ACQUIRE) != FS_DONE; i++) {
         usleep(200);
         if (i % 64 == 63 && (gone() || now_ms() > end))

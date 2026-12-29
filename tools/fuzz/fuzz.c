@@ -4,7 +4,8 @@
  *   fuzz check <syscall.h> <calls.txt>            is every call described?
  *   fuzz gate  <options>                          the arms of smoke-fuzz
  *   fuzz run   <options> <seconds> [programs.txt]  search; keeps go to <work>/kept-<pid>.txt
- *   fuzz play  <options> <programs.txt>           run what is in the file, print what happened */
+ *   fuzz play  <options> <programs.txt>           run what is in the file, print what happened
+ *   fuzz thin  <options> <n> <programs.txt>       at most n of them that reach the most, to standard output */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <pthread.h>
@@ -68,6 +69,12 @@ static int add_block(u32 b) {
     g_block[h] = b;
     g_nblocks++;
     return 1;
+}
+static int has_block(u32 b) {
+    u32 h = b * 0x9E3779B1u >> 14;
+    while (g_block[h] && g_block[h] != b)
+        h = (h + 1) & 0x3ffff;
+    return g_block[h] == b;
 }
 static int add_pair(u64 e) {
     u32 h = (u32)(e * 0x9E3779B97F4A7C15ull >> 42);
@@ -335,6 +342,7 @@ static int repeat(struct finding *f, struct result *r) {
     g_dirty = 1;
     if (f->known)
         return same(&f->p, f, r) ? 2 : 0;
+    g_patience = 8000;                                     /* 32 programs, and shorten() has more */
     for (int back = 1; back <= HIST; back++)
         for (int s = 0; s < (int)FUZZ_SLOTS; s++) {
             if (g_nhist[s] < back)
@@ -355,12 +363,16 @@ static int repeat(struct finding *f, struct result *r) {
     return machine_bad(what, sizeof what) && !strcmp(what, f->what);
 }
 static void shorten(struct finding *f, struct result *r) {
+    struct prog whole = f->p;
     for (int i = f->p.n - 1; i >= 0 && f->p.n > 1; i--) {
         struct prog q = f->p;
         prog_cut(&q, i);
         if (same(&q, f, r))
             f->p = q;
     }
+    g_patience = 30000;
+    if (f->type == F_DEAD && !same(&f->p, f, r))           /* only slow, not dead */
+        f->p = whole;
 }
 
 static void name_of(char *to, size_t size, const char *what) {
@@ -390,6 +402,7 @@ static void chase(struct finding *f) {
     int how = repeat(f, r);
     if (how == 2)
         shorten(f, r);
+    g_patience = 30000;
     fprintf(out, "\n# %s\n", how == 2 ? "this program does it, on a fresh machine:"
                              : how ? "only when all of these run together:" : "it did not come again; the last programs were:");
     if (how == 2) {
@@ -491,6 +504,66 @@ static int cmd_play(const char *file) {
     }
     printf("[fuzz] %d programs, %d findings, %u pairs, %u blocks\n", n, bad, g_npairs, g_nblocks);
     return bad != 0;
+}
+
+/* Blocks that a program reaches in both of two rounds; then the one with the most new ones, again and again. */
+static int cmd_thin(int most, const char *file) {
+    struct prog **list = 0;
+    int n = 0, taken = 0;
+    char what[200];
+    struct result *r = xalloc(0, sizeof *r);
+    load(file, &list, &n);
+    u32 **have = xalloc(0, sizeof *have * (size_t)(n + 1));
+    int *nhave = xalloc(0, sizeof *nhave * (size_t)(n + 1));
+    for (int round = 0; round < 2; round++)
+        for (int i = 0; i < n; i++) {
+            if (!round) {
+                have[i] = xalloc(0, sizeof **have * FUZZ_EDGES);
+                nhave[i] = -1;
+            }
+            if (judge(list[i], what, sizeof what, r) || r->r.slow || !nhave[i]) {
+                nhave[i] = 0;                              /* a finding, or it waits for its end: not in a gate */
+                continue;
+            }
+            qsort(r->edge, r->n, sizeof *r->edge, by_value);
+            int m = 0, k = 0, got = 0;
+            for (u32 e = 0; e < r->n; e++) {
+                u32 b = (u32)(r->edge[e] >> 32);
+                if (e && b == (u32)(r->edge[e - 1] >> 32))
+                    continue;
+                if (!round) {
+                    have[i][m++] = b;
+                    continue;
+                }
+                while (k < nhave[i] && have[i][k] < b)
+                    k++;
+                if (k < nhave[i] && have[i][k] == b)
+                    have[i][got++] = b;
+            }
+            nhave[i] = round ? got : m;
+        }
+    g_nblocks = 0;
+    memset(g_block, 0, sizeof *g_block << 18);
+    for (; taken < most; taken++) {
+        int best = -1, top = 0;
+        for (int i = 0; i < n; i++) {
+            int fresh = 0;
+            for (int k = 0; k < nhave[i]; k++)
+                fresh += !has_block(have[i][k]);
+            if (fresh > top) {
+                top = fresh;
+                best = i;
+            }
+        }
+        if (best < 0)
+            break;
+        for (int k = 0; k < nhave[best]; k++)
+            add_block(have[best][k]);
+        prog_print(stdout, list[best]);
+        fprintf(stderr, "%d: %d new, %u blocks\n", taken + 1, top, g_nblocks);
+    }
+    printf("# %d of %d programs, both rounds: %u blocks\n", taken, n, g_nblocks);
+    return 0;
 }
 
 static int arm(const char *name, int ok, const char *what) {
@@ -642,8 +715,11 @@ int main(int argc, char **argv) {
     } else if (!strcmp(cmd, "play") && optind < argc) {
         desc_load(calls, numbers);
         rc = cmd_play(argv[optind]);
+    } else if (!strcmp(cmd, "thin") && optind + 1 < argc) {
+        desc_load(calls, numbers);
+        rc = cmd_thin(atoi(argv[optind]), argv[optind + 1]);
     } else {
-        fprintf(stderr, "fuzz check|gate|run|play, see the top of tools/fuzz/fuzz.c\n");
+        fprintf(stderr, "fuzz check|gate|run|play|thin, see the top of tools/fuzz/fuzz.c\n");
     }
     machine_stop();
     return rc;
