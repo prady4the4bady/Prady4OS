@@ -11098,3 +11098,19 @@ QEMU (TCG) only, not verified on real hardware.
 - Not covered: addresses used through a pointer to `volatile`, device registers for example.
 - Mutants SU1 to SU13: not run yet.
 - Default `kernel.bin` 1,855,160 B; `SAN=ub` 1,851,616 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1262 part 3: a kernel that looks for races between processors
+
+- `make SAN=race` builds a test kernel in which about one memory access in 3,000 waits a moment and looks
+  whether another processor or an interrupt changed the value meanwhile. It is never shipped.
+- Gate `smoke-san-race` (shard 8): four processors, the test programs of part 1, and eleven races or
+  non-races made on purpose (R1 to R11). The default kernel has to come back with its hash.
+- **Found and repaired in the shipped scheduler:** the clock interrupt read one shared value twice, so that
+  fair placement of threads could be switched off for a while by another processor's clock; fairness counters
+  that could lose an addition; reads of a thread's state that the compiler was free to repeat.
+- `smoke-san-addr` was red once on part 2's commit: `rgrouptest` read end-of-file from a file it had just
+  written and synced. The same gate was green before and after. Not explained. The test now prints position
+  and size when that happens.
+- Not covered: wrong order of memory operations; a race whose sides never meet in a boot.
+- Mutants SR1 to SR10: not run yet.
+- Default `kernel.bin` 1,855,160 B; `SAN=race` 1,829,408 B. QEMU (TCG) only, not verified on real hardware.

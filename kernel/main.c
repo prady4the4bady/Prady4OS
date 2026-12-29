@@ -669,7 +669,7 @@ static void crosswake_proof(void) {
     if (!g_cw_thread)
         return;
     uint64_t dl = g_ticks + 100;
-    while (g_cw_thread->state != THREAD_BLOCKED && g_ticks < dl)
+    while (th_state(g_cw_thread) != THREAD_BLOCKED && g_ticks < dl)
         yield();                                 /* let it run + block */
     /* Target a genuine AP (not the BSP): only APs run the mailbox-draining idle
      * loop, so a job posted to the BSP's slot would never run. This proof thread
@@ -682,7 +682,7 @@ static void crosswake_proof(void) {
     }
     smp_run_on(ap, crosswake_job);
     dl = g_ticks + 100;                          /* let the wake land + run */
-    while (g_cw_thread->state == THREAD_BLOCKED && g_ticks < dl)
+    while (th_state(g_cw_thread) == THREAD_BLOCKED && g_ticks < dl)
         yield();
 }
 
@@ -968,7 +968,7 @@ static void smpresched_proof(void) {
     uint64_t before = g_resched_ipis;
     g_rp_thread = sched_create(resched_probe, 0, "resched");
     dl = g_ticks + 50;
-    while (g_rp_thread && g_rp_thread->state != THREAD_BLOCKED && g_ticks < dl)
+    while (g_rp_thread && th_state(g_rp_thread) != THREAD_BLOCKED && g_ticks < dl)
         yield();
 
     /* DDR-1004: ESTABLISH the precondition instead of assuming the settle loop
@@ -5042,6 +5042,9 @@ static void sched_demo(void) {
             sched_unblock(fst);
         }
     }
+#if SAN_RACE
+    { extern void race_start_test(void); race_start_test(); }
+#endif
     __asm__ volatile("sti");
     kputs("NEXUS: scheduler + IPC + ring-3 + virtio-blk + VFS live\r\n");
 
@@ -5830,6 +5833,10 @@ __attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
 #if SAN_UB
     extern void ub_selftest(void);
     ub_selftest();
+#endif
+#if SAN_RACE
+    extern void race_on(void);
+    race_on();
 #endif
 
     /* DDR-804: read the boot-time probe list before anything can consult it.

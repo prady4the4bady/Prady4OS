@@ -382,6 +382,9 @@ static void timer_tick(struct regs *r) {
         vdso_time_update();            /* DDR-1188 K7: TSC clock rebase */
     }
     sched_tick();
+#if SAN_RACE
+    { extern void race_tick(void); race_tick(); }
+#endif
     /* DDR-1167 §4: BSP-only by construction (timer_tick runs on the BSP), the
      * same CPU IRQ1 is routed to -- that is what keeps ps2kbd_feed unlocked
      * and single-writer. Move either off the BSP and a lock is owed here.
@@ -405,6 +408,9 @@ static void timer_tick(struct regs *r) {
 #endif
 #if SAN_UB
         { extern void ub_beat(void); ub_beat(); }
+#endif
+#if SAN_RACE
+        { extern void race_beat(void); race_beat(); }
 #endif
         kputs("[hb] t="); kputdec(now);
         { extern uint64_t g_thre_drops, g_rx_drops;

@@ -357,7 +357,7 @@ static void slot_wake_one(struct vblk *v) {
      * thread has since departed — count it and DO NOT wake it, so a stale pop
      * is observed rather than written through. With the §3 unlink in place this
      * branch is never taken. */
-    if (w->state == THREAD_BLOCKED)
+    if (th_state(w) == THREAD_BLOCKED)
         sched_unblock(w);
     else
         __atomic_add_fetch(&g_vblk_wake_notblocked, 1, __ATOMIC_RELAXED);

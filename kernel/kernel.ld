@@ -63,5 +63,5 @@ SECTIONS
         __bss_end = .;
     }
 
-    /DISCARD/ : { *(.comment) *(.note.*) *(.eh_frame) *(.eh_frame_hdr) }
+    /DISCARD/ : { *(.init_array .init_array.*) *(.comment) *(.note.*) *(.eh_frame) *(.eh_frame_hdr) }
 }

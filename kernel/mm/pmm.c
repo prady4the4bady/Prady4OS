@@ -6,6 +6,7 @@
  * Buddy lookup on free is currently a linear scan of the order's free list —
  * correct and simple; a per-block state bitmap is the obvious later speedup.
  */
+#include "shared.h"
 #include "arch_ops.h"
 #include "pmm.h"
 #include "kreloc.h"            /* DDR-1179 A4.4: kaslr_unslide for printed code addresses */
@@ -260,7 +261,7 @@ int pmm_free_pages(uint64_t addr, unsigned order) {
 
 uint64_t pmm_alloc_page(void)        { return pmm_alloc_pages(0); }
 int      pmm_free_page(uint64_t a)   { return pmm_free_pages(a, 0); }
-uint64_t pmm_free_page_count(void)   { return free_pages; }
+uint64_t pmm_free_page_count(void)   { return SH_GET(free_pages); }   /* may be old when it is used */
 uint64_t pmm_total_page_count(void)  { return total_pages; }  /* DDR-752 */
 
 void pmm_incref(uint64_t phys) {

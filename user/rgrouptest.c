@@ -152,8 +152,18 @@ static void whole(long nr, long fd, char *buf, long len) {
         fail("seek ", fd);
     for (long at = 0; at < len; ) {
         long r = nsi(nr, fd, (long)buf + at, len - at);
-        if (r <= 0)
+        if (r <= 0) {                      /* say where, and how long the file is now */
+            long st[18];
+            struct line l;
+            l.n = 0;
+            if (nsi(SYS_FSTAT, fd, (long)st, 0) != 0)
+                st[6] = -1;
+            add(&l, "RGROUPTEST at=", at);
+            add(&l, " size=", st[6]);
+            add(&l, " off=", nsi(SYS_LSEEK, fd, 0, 1));
+            put(&l);
             fail(nr == SYS_WRITE ? "write " : "read ", r);
+        }
         at += r;
     }
 }

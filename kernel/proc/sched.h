@@ -372,6 +372,12 @@ struct tcb {
     cap_t      tune_cap;
 };
 
+/* A thread's state. It changes with atomics, mostly under the scheduler lock but not always,
+ * so every read is one too (DDR-1262 part 3). */
+static inline uint32_t th_state(const struct tcb *t) {
+    return __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+}
+
 /* DDR-1188 Amendment 4 (C1.5 P3). */
 #define SCHED_OTHER   0u
 #define SCHED_FIFO    1u

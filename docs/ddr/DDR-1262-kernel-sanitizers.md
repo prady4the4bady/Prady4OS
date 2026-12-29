@@ -311,7 +311,7 @@ R7 to R10 also want that the partner did its part during the wait (R7: that it w
 
 Mutants: SR1, normal accesses do not look into the table (R1's second place); SR2, a wait does not compare
 the value (R1); SR3, `memcpy` looks at its first bytes only (R4); SR4, `volatile` accesses do not look (R5);
-SR5, a report without a changed value counts (R9); SR6, the comparison of two addresses is by eight bytes
+SR5, a report without a changed value counts (R9); SR6, the value is compared with the bytes beside it
 (R10); SR7, no wait starts by itself (R11); SR8, built without the calls (R1); SR9, a race planted in the
 timer (`[san] BUG`); SR10, no lock in R7 (R7).
 
@@ -323,3 +323,30 @@ timer (`[san] BUG`); SR10, no lock in R7 (R7).
   to eight aligned bytes is one instruction here.
 - Wrong order of memory operations is not found, only access at the same time.
 - The files of the sanitizer itself are not checked.
+
+### 5.6 What the first boots found
+
+The first boot reported twenty pairs of places, nearly all in the scheduler. Ordinary kernels tolerate most of
+them; one was a defect:
+
+- **`sched_tick` read `g_vr_last_tick` twice.** Every processor's tick runs that code. If another processor
+  stored a newer value between the two reads, the difference became about 2^64, and with it the average that
+  decides how far behind a thread may be placed. Fair placement was then off until the average had decayed.
+  The value is now exchanged in one step and the difference used only if it is positive. This is read from the
+  code; the bad average itself was not observed in a boot.
+- **The fairness counters** (`dbg_vruntime`, the floor, the tick average) were changed by several processors
+  with plain additions and could lose one. They are atomic now, the floor can only rise, and a processor's
+  clock interrupt can no longer charge the same time twice (`sched_charge_elapsed` turns interrupts off between
+  reading the start time and setting it).
+- **A thread's state** is read without a lock in 44 places where an old value is fine or is checked again under
+  the lock. They go through `th_state()` now, an atomic read with acquire order.
+- **The time slice** is set by `yield()` with interrupts on, and counted down by the tick of the same
+  processor. Harmless; both are marked as meant now.
+- Counters for statistics (steals, placements, free pages) and hints about another processor's queue: atomic
+  reads and additions without order, `kernel/include/shared.h`.
+
+One mistake in the test itself was found on the way: R10's partner overwrote its own "done" word.
+
+The relocations of the kernel with the calls take 9,710 bytes and the reserved table has 8,192. This test
+kernel alone is therefore compiled position-relative with hidden symbols (`kernel/san/local.h`); the shipped
+kernel is not.

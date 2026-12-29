@@ -124,6 +124,7 @@ extern void signal_sigreturn(struct regs *saved);  /* usermode.asm — full-fram
 /* current_thread now lives in the percpu area, read via %gs (DDR-SMP-3b,
  * sched.h macro). NULL until sched_init (safe: sched_tick checks). */
 #include "spinlock.h"
+#include "shared.h"
 static spinlock_t g_sched_lock = SPINLOCK_INIT;   /* DDR-SMP-3c-locks-1 */
 /* cap-2b: one idle per CPU. The BSP idle is static (small, like the pre-cap-2b
  * single idle); AP idles are kmalloc'd in sched_ap_enter — a full struct tcb
@@ -253,7 +254,7 @@ static void psi_tick(struct percpu *pc) {
     if (!__atomic_test_and_set(&q->lock.v, __ATOMIC_ACQUIRE)) {
 #endif
         for (struct tcb *c = q->head; c; c = c->rq_next)
-            if (c->state == THREAD_READY && !c->is_idle && !c->psi_yld) {
+            if (th_state(c) == THREAD_READY && !c->is_idle && !c->psi_yld) {
                 st = 1;                    /* arm K: runnable here, not running */
                 break;                     /* (a yielder offered the CPU: not a stall) */
             }
@@ -520,7 +521,7 @@ static struct tcb *rt_candidate(struct rq *q) {
     struct tcb *best = 0, *dl = 0;
     uint32_t bp = 0;
     for (struct tcb *c = q->head; c; c = c->rq_next) {
-        if (c->state != THREAD_READY)
+        if (th_state(c) != THREAD_READY)
             continue;
         if (c->sched_policy == SCHED_DEADLINE) {
             if (!dl_eligible(c))
@@ -543,18 +544,21 @@ static void sched_place(struct tcb *t) {
      * serial output at that point perturbs exactly the timing under test. The
      * instrumented build passed 5/5 purely because of it — a Heisenbug, not a
      * fix. Counters only. */
-    uint64_t lag = g_vr_per_tick;
-    g_place_calls++;
+    uint64_t lag = SH_GET(g_vr_per_tick);
+    SH_ADD(g_place_calls, 1);
     if (!lag) {
-        g_place_zero++;
+        SH_ADD(g_place_zero, 1);
         return;
     }
-    if (t->dbg_vruntime + lag < g_dbg_floor) {
-        t->dbg_vruntime = g_dbg_floor - lag;
-        g_place_lift++;
-    } else if (t->sched_woke && t->dbg_vruntime > g_dbg_floor) {
-        t->dbg_vruntime = g_dbg_floor;
-        g_place_credit++;
+    /* DDR-1262: a woken thread may still be charging its last slice on its old CPU. If it does
+     * so just now, its value has moved and is left alone. */
+    uint64_t vr = SH_GET(t->dbg_vruntime), floor = SH_GET(g_dbg_floor);
+    if (vr + lag < floor) {
+        __atomic_compare_exchange_n(&t->dbg_vruntime, &vr, floor - lag, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        SH_ADD(g_place_lift, 1);
+    } else if (t->sched_woke && vr > floor) {
+        __atomic_compare_exchange_n(&t->dbg_vruntime, &vr, floor, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        SH_ADD(g_place_credit, 1);
     }
     t->sched_woke = 0;
 }
@@ -743,8 +747,16 @@ uint64_t sched_charged(int cpu) {
 }
 
 static void sched_charge_elapsed(struct tcb *t) {
-    if (!t || !t->vt_in)
+    if (!t)
         return;
+    /* DDR-1262: not interrupted between reading vt_in and setting it, or the clock's own charge
+     * counts the same time a second time. */
+    uint64_t fl;
+    arch_irq_save(fl);
+    if (!t->vt_in) {
+        arch_irq_restore(fl);
+        return;
+    }
     uint64_t now = sched_rdtsc();
     /* DDR-989 §9: ONE read of vt_in, into a local. The bug this fixes was two.
      *
@@ -800,12 +812,15 @@ static void sched_charge_elapsed(struct tcb *t) {
         g_vrjump_chargcp = pc ? pc->cpu_idx : 0xFFFFFFFFu;
     }
     t->vt_in = now;
+    arch_irq_restore(fl);
     if (g_sched_probe && t->pin_cpu >= 0)
         __atomic_fetch_add(&g_charged[t->pin_cpu], d, __ATOMIC_RELAXED);
     uint32_t w = t->weight ? t->weight : 1024u;
-    t->dbg_vruntime += ((d >> 10) * 1024u) / w;
-    if (t->dbg_vruntime > g_dbg_floor)
-        g_dbg_floor = t->dbg_vruntime;
+    uint64_t vr = __atomic_add_fetch(&t->dbg_vruntime, ((d >> 10) * 1024u) / w, __ATOMIC_RELAXED);
+    /* The floor only rises, whoever else raises it now. */
+    uint64_t floor = SH_GET(g_dbg_floor);
+    while (vr > floor &&
+           !__atomic_compare_exchange_n(&g_dbg_floor, &floor, vr, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) { }
 }
 
 static void sched_dbg_charge(struct tcb *t, uint64_t ticks) {
@@ -819,16 +834,20 @@ static void sched_dbg_charge(struct tcb *t, uint64_t ticks) {
  * not unlink, and its answer is discarded. */
 static struct tcb *fair_candidate(struct rq *q, uint32_t *depth_out) {
     struct tcb *best = 0;
+    uint64_t best_vr = 0;
     uint32_t depth = 0;
     int rt_on = __atomic_load_n(&g_rt_threads, __ATOMIC_ACQUIRE) != 0;
     for (struct tcb *c = q->head; c; c = c->rq_next) {
-        if (c->state != THREAD_READY)
+        if (th_state(c) != THREAD_READY)
             continue;
         if (rt_on && sched_eff_prio(c))
             continue;                    /* DDR-1188 A4 S1: RT is picked ahead */
         depth++;
-        if (!best || c->dbg_vruntime < best->dbg_vruntime)
+        uint64_t vr = SH_GET(c->dbg_vruntime);
+        if (!best || vr < best_vr) {
             best = c;
+            best_vr = vr;
+        }
     }
     if (depth_out)
         *depth_out = depth;
@@ -871,7 +890,7 @@ void sched_vr_sample(uint32_t *cur_pid, uint64_t *cur_vr, uint32_t *cur_pk,
     *cur_vr  = *head_vr = 0;
     if (current_thread) {
         *cur_pid = current_thread->pid;
-        *cur_vr  = current_thread->dbg_vruntime;
+        *cur_vr  = SH_GET(current_thread->dbg_vruntime);
         *cur_pk  = current_thread->dbg_picks;
     }
     /* First READY entry on any queue: the thread the fair picker would take and
@@ -894,9 +913,9 @@ void sched_vr_sample(uint32_t *cur_pid, uint64_t *cur_vr, uint32_t *cur_pk,
     for (uint32_t c = 0; c < PERCPU_MAX; c++) {
         struct tcb *e = g_rq[c].head;
         for (uint32_t n = 0; e && n < 4096u; n++) {
-            if (e->state == THREAD_READY && e != current_thread) {
+            if (th_state(e) == THREAD_READY && e != current_thread) {
                 *head_pid = e->pid;
-                *head_vr  = e->dbg_vruntime;
+                *head_vr  = SH_GET(e->dbg_vruntime);
                 *head_pk  = e->dbg_picks;
                 return;
             }
@@ -976,7 +995,7 @@ static struct tcb *rq_unlink(struct rq *q, struct tcb *want) {
     if (q->tail == c) q->tail = prev;
     c->rq_next = 0;
     __atomic_store_n(&c->rq_on, 0, __ATOMIC_RELEASE);
-    return (c->state == THREAD_READY) ? c : 0;
+    return (th_state(c) == THREAD_READY) ? c : 0;
 }
 
 static void sched_trace_note(struct tcb *chosen, struct tcb *fair,
@@ -994,9 +1013,9 @@ static void sched_trace_note(struct tcb *chosen, struct tcb *fair,
         e->cpu      = cpu;
         e->fifo_tid = chosen->tid;
         e->fair_tid = fair ? fair->tid : 0;
-        e->fifo_vr  = chosen->dbg_vruntime;
-        e->fair_vr  = fair ? fair->dbg_vruntime : 0;
-        e->floor    = g_dbg_floor;
+        e->fifo_vr  = SH_GET(chosen->dbg_vruntime);
+        e->fair_vr  = fair ? SH_GET(fair->dbg_vruntime) : 0;
+        e->floor    = SH_GET(g_dbg_floor);
         e->depth    = depth;
     }
 }
@@ -1086,7 +1105,7 @@ static struct tcb *rq_take(struct rq *q) {
         /* DDR-736: RELEASE so the next rq_push claimant (possibly another CPU
          * not holding THIS queue's lock) observes the unlink before its claim. */
         __atomic_store_n(&t->rq_on, 0, __ATOMIC_RELEASE);
-        if (t->state == THREAD_READY)
+        if (th_state(t) == THREAD_READY)
             return t;
         /* DDR-941 (DDR-936 follow-up): this entry has just been UNLINKED and its
          * rq_on cleared, and it is not READY — so it is dropped and nothing
@@ -1094,7 +1113,7 @@ static struct tcb *rq_take(struct rq *q) {
          * neither ubcas nor ubrq, which is exactly the hole left when those two
          * read zero on a failing run. Count it and record the state seen. */
         __atomic_add_fetch(&g_rq_miss, 1, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_rq_miss_state, t->state, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_rq_miss_state, th_state(t), __ATOMIC_RELAXED);
     }
     return 0;
 }
@@ -1297,7 +1316,7 @@ static int rq_has_ready(void) {
     if (__atomic_load_n(&g_sched_only, __ATOMIC_ACQUIRE))
         return 0;                      /* DDR-1243: nothing an idle CPU may take */
     for (int c = 0; c < PERCPU_MAX; c++) {
-        if (!g_rq[c].head || (iso && c != self))
+        if (!SH_GET(g_rq[c].head) || (iso && c != self))
             continue;                  /* DDR-1188 A7 T6: an isolated CPU takes nothing */
         uint64_t fl;
         arch_irq_save(fl);
@@ -1336,7 +1355,7 @@ static uint64_t g_steal_local, g_steal_remote;
 
 static struct tcb *steal_pass(int self, uint32_t want_node, int same) {
     for (int c = 0; c < PERCPU_MAX; c++) {
-        if (c == self || !g_rq[c].head)
+        if (c == self || !SH_GET(g_rq[c].head))    /* a hint: looked at again under the lock */
             continue;
         struct percpu *pc = percpu_get((unsigned)c);
         if (!pc || !pc->present)
@@ -1364,8 +1383,8 @@ static struct tcb *steal_pass(int self, uint32_t want_node, int same) {
             continue;
         }
         if (t) {
-            if (same) g_steal_local++;
-            else      g_steal_remote++;
+            if (same) SH_ADD(g_steal_local, 1);
+            else      SH_ADD(g_steal_remote, 1);
             return t;
         }
     }
@@ -1384,8 +1403,8 @@ static struct tcb *rq_steal(int self) {
 }
 
 void sched_steal_counts(uint64_t *local, uint64_t *remote) {
-    if (local)  *local  = g_steal_local;
-    if (remote) *remote = g_steal_remote;
+    if (local)  *local  = SH_GET(g_steal_local);
+    if (remote) *remote = SH_GET(g_steal_remote);
 }
 static uint32_t next_tid = 1;
 static uint32_t g_init_pid = 0;   /* 5d: PID 1; orphans reparent here, exit panics */
@@ -1895,8 +1914,8 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->dbg_yields      = 0;
     t->sched_woke      = 0;
     t->vt_cpu          = 0;          /* DDR-989 §8.4 / §NON-NEGOTIABLE 10 */
-    t->dbg_vruntime    = g_dbg_floor;
-    t->dbg_v_at_create = g_dbg_floor;
+    t->dbg_vruntime    = SH_GET(g_dbg_floor);
+    t->dbg_v_at_create = t->dbg_vruntime;
     t->dbg_v_at_wake   = 0;
     t->dbg_ub_saw_idle = 0;          /* DDR-1064 / §NON-NEGOTIABLE 10 */
     t->dbg_ub_kicked   = 0;          /* DDR-1064 / §NON-NEGOTIABLE 10 */
@@ -2714,7 +2733,7 @@ struct tcb *sched_wait_child(struct tcb *self, int pid, int nohang, int *err) {
                  * are both published before the last thread's cleanup, so they
                  * cannot be the test; `exited` is stored last, under this lock,
                  * after the status (group_set, R6) and every cleanup step. */
-                if (t->state == THREAD_ZOMBIE &&
+                if (th_state(t) == THREAD_ZOMBIE &&
                     (!t->mm || __atomic_load_n(&t->mm->exited, __ATOMIC_ACQUIRE))) {
                     found = t;
                     break;
@@ -2770,7 +2789,7 @@ int sched_snapshot(int index, struct procinfo *out) {
                 struct tcb *pp = t->parent_pid ? find_any_pid_locked(t->parent_pid) : 0;
                 out->ppid = pp ? ns_num(current_thread, pp) : 0;
             }
-            out->state = t->state;
+            out->state = th_state(t);
             out->flags = t->is_user ? 1u : 0u;
             int k = 0;
             if (t->name)
@@ -2798,7 +2817,7 @@ void sched_destroy(struct tcb *t) {
 }
 
 static int runnable(const struct tcb *t) {
-    return t->state == THREAD_READY || t->state == THREAD_RUNNING;
+    return th_state(t) == THREAD_READY || th_state(t) == THREAD_RUNNING;
 }
 
 /* rq-1: the old ring-walk pickable() is gone — the rq pop/steal paths filter
@@ -2886,7 +2905,7 @@ static void schedule_locked(uint64_t fl) {
      * is kept waiting in our hands (the collector or the probe may be next).
      * No lock is held here: schedule() entered with local_irq_save() only. */
     if (prev == __atomic_load_n(&g_za_victim, __ATOMIC_ACQUIRE) &&
-        prev->state == THREAD_ZOMBIE)
+        th_state(prev) == THREAD_ZOMBIE)
         za_hold(cpu);
 #endif
 #if RCU_TORTURE
@@ -2902,7 +2921,7 @@ static void schedule_locked(uint64_t fl) {
      * lock's handoff release, by which time context_switch has saved prev->rsp
      * (the exit-stack-race argument, applied to preemption). */
     struct tcb *only = __atomic_load_n(&g_sched_only, __ATOMIC_ACQUIRE);
-    if (only && prev == only && prev->state == THREAD_RUNNING) {
+    if (only && prev == only && th_state(prev) == THREAD_RUNNING) {
         local_irq_restore(fl);         /* DDR-1243: nobody to share the CPU with */
         return;
     }
@@ -2936,7 +2955,7 @@ static void schedule_locked(uint64_t fl) {
      * lane 15: calls == bails in every heartbeat window). */
 #if !OPEN2_FORCE_DD   /* DDR-1151: the mutant restores the pre-fix self-wait */
     if (next == prev) {
-        if (prev->state == THREAD_READY) {
+        if (th_state(prev) == THREAD_READY) {
             __atomic_store_n(&prev->state, THREAD_RUNNING, __ATOMIC_RELEASE);
             local_irq_restore(fl);
             return;
@@ -2966,10 +2985,10 @@ static void schedule_locked(uint64_t fl) {
      * actually created a SECOND token, so another CPU has room to pop it and
      * wait beside the first token's holder. Pre-fix code, wider window. */
     {
-        int dd_entered_ready = (prev->state == THREAD_READY);
-        if (prev->state == THREAD_RUNNING)
+        int dd_entered_ready = (th_state(prev) == THREAD_READY);
+        if (th_state(prev) == THREAD_RUNNING)
             __atomic_store_n(&prev->state, THREAD_READY, __ATOMIC_RELEASE);
-        if (prev->state == THREAD_READY && !prev->is_idle) {
+        if (th_state(prev) == THREAD_READY && !prev->is_idle) {
             int was_on = __atomic_load_n(&prev->rq_on, __ATOMIC_ACQUIRE);
             prev->psi_yld = yld ? 1u : 0u;
             rq_push(cpu, prev);
@@ -2981,7 +3000,7 @@ static void schedule_locked(uint64_t fl) {
         }
     }
 #else
-    if (prev->state == THREAD_RUNNING) {
+    if (th_state(prev) == THREAD_RUNNING) {
         __atomic_store_n(&prev->state, THREAD_READY, __ATOMIC_RELEASE);
         if (!prev->is_idle) {
             prev->psi_yld = yld ? 1u : 0u;   /* DDR-1188 A6 P1: queued by its own yield? */
@@ -3632,7 +3651,7 @@ static int rt_tick(int cpu, struct tcb *cur) {
     uint64_t dl_first = ~0ull;
     spin_lock(&q->lock);
     for (struct tcb *c = q->head; c; c = c->rq_next) {
-        if (c->state != THREAD_READY)
+        if (th_state(c) != THREAD_READY)
             continue;
         if (c->sched_policy == SCHED_DEADLINE) {
             if (!dl_eligible(c))
@@ -3704,10 +3723,13 @@ void sched_tick(void) {
     /* DDR-735: sampled CPU time (this CPU owns it) */
     sched_dbg_charge(current_thread, 1);
     {
-        uint64_t d = (g_dbg_floor > g_vr_last_tick) ? (g_dbg_floor - g_vr_last_tick) : 0;
-        g_vr_last_tick = g_dbg_floor;
-        if (d)
-            g_vr_per_tick = g_vr_per_tick ? ((g_vr_per_tick * 3 + d) / 4) : d;
+        /* DDR-1262: every CPU's tick comes through here. Read twice, `last` could be another CPU's
+         * newer value the second time, and the difference about 2^64. */
+        uint64_t floor = SH_GET(g_dbg_floor);
+        uint64_t last  = __atomic_exchange_n(&g_vr_last_tick, floor, __ATOMIC_RELAXED);
+        uint64_t per   = SH_GET(g_vr_per_tick);
+        if (floor > last)
+            SH_SET(g_vr_per_tick, per ? (per * 3 + (floor - last)) / 4 : floor - last);
     }
     /* DDR-1188 A4 S2/S4/S5: with an RT thread anywhere, decide RT preemption
      * here. An RT current thread never takes the quantum rule below. */
@@ -3723,10 +3745,11 @@ void sched_tick(void) {
             return;
         }
     }
-    if (current_thread->quantum > 0)
-        current_thread->quantum--;
-    if (current_thread->quantum == 0) {
-        current_thread->quantum = SLICE;
+    uint32_t left = SH_GET(current_thread->quantum);   /* yield() sets it with interrupts on */
+    if (left > 0)
+        SH_SET(current_thread->quantum, --left);
+    if (left == 0) {
+        SH_SET(current_thread->quantum, SLICE);
         /* DDR-887: this CPU may be inside switch_wait_offcpu_sched(), which
          * re-enables interrupts so THIS tick can happen. Take the tick (g_ticks,
          * vDSO clock, lwIP, blk watchdog have all advanced above) but do NOT
@@ -3877,7 +3900,7 @@ void yield(void) {
         sched_exit(-1);                     /* never returns */
 
     current_thread->dbg_yields++;
-    current_thread->quantum = SLICE;
+    SH_SET(current_thread->quantum, SLICE);
 
     /* DDR-981 — the B#3 / OPEN-2 fix. Every yield() caller is a spin-until-
      * condition loop, and every condition it spins on is set by another thread
@@ -4030,7 +4053,7 @@ int sched_unblock(struct tcb *t) {
     /* DDR-895: wake-time snapshot. This is the field that separates H1 from H2 —
      * a thread that wakes far below the floor leapfrogs everything regardless of
      * how much it has already run. */
-    t->dbg_v_at_wake = g_dbg_floor;
+    t->dbg_v_at_wake = SH_GET(g_dbg_floor);
     t->sched_woke = 1;
     uint32_t expected = THREAD_BLOCKED;
     if (__atomic_compare_exchange_n(&t->state, &expected, THREAD_READY,
@@ -4134,7 +4157,7 @@ static struct tcb *find_any_pid_locked(uint32_t pid) {
 static struct tcb *box_next(struct tcb *t, uint32_t owner) {
     while ((t = t->next) != current_thread)
         if (t->is_user && t->cred && t->cred->box == owner &&
-            t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+            th_state(t) != THREAD_ZOMBIE && th_state(t) != THREAD_DONE)
             return t;
     return 0;
 }
@@ -4204,7 +4227,7 @@ static void sched_exit_common(int status, int group) {
         }
         struct tcb *t = self->next;
         while (t != self) {
-            if (t->mm == mm && t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+            if (t->mm == mm && th_state(t) != THREAD_ZOMBIE && th_state(t) != THREAD_DONE)
                 sig_raise(t, SIGKILL, (int32_t)self->pid, SI_KERNEL, 0);
             t = t->next;
         }
@@ -4274,7 +4297,7 @@ static void sched_exit_common(int status, int group) {
         ns->ended = 1;
         for (struct tcb *t = current_thread->next; t != current_thread; t = t->next)
             if (t->is_user && t->cred && t->cred->ns == ns &&        /* X6: 0 && */
-                t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+                th_state(t) != THREAD_ZOMBIE && th_state(t) != THREAD_DONE)
                 sig_raise(t, SIGKILL, 0, SI_KERNEL, 0);
     }
     /* DDR-1254 5.5: an agent's sandbox ends with it. What a process in there
@@ -4339,7 +4362,7 @@ struct tcb *sched_find_pid(uint32_t pid) {
         return 0;
     struct tcb *t = current_thread;
     do {
-        if (t->pid == pid && t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+        if (t->pid == pid && th_state(t) != THREAD_ZOMBIE && th_state(t) != THREAD_DONE)
             return t;
         t = t->next;
     } while (t != current_thread);
@@ -4389,7 +4412,7 @@ int sched_grant_pid(uint32_t num, uint32_t rights) {
          * #138). A thread created later copies it from its creator. */
         struct tcb *u = t;
         do {
-            if (u->caps == t->caps && u->state != THREAD_ZOMBIE && u->state != THREAD_DONE)
+            if (u->caps == t->caps && th_state(u) != THREAD_ZOMBIE && th_state(u) != THREAD_DONE)
                 u->sched_cap = t->sched_cap;
             u = u->next;
         } while (u != t);
@@ -4410,7 +4433,7 @@ int sched_resume_pid(uint32_t num, uint32_t *gpid) {
          * path takes no g_sched_lock, so there is no cycle. */
         t->checkpointed = 0;
         *gpid = t->pid;
-        if (t->state == THREAD_BLOCKED)
+        if (th_state(t) == THREAD_BLOCKED)
             sched_unblock(t);
         rc = 0;
     }
@@ -4432,7 +4455,7 @@ static struct tcb *find_user_pid_locked(uint32_t pid) {
     struct tcb *t = current_thread;
     do {
         if (t->is_user && t->pid == pid &&
-            t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+            th_state(t) != THREAD_ZOMBIE && th_state(t) != THREAD_DONE)
             return t;
         t = t->next;
     } while (t != current_thread);
@@ -4450,7 +4473,7 @@ static struct tcb *find_num_locked(uint32_t num, int user) {
     struct tcb *t = current_thread;
     do {
         if ((t->is_user || !user) && ns_num(current_thread, t) == num &&   /* X1: t->pid */
-            t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+            th_state(t) != THREAD_ZOMBIE && th_state(t) != THREAD_DONE)
             return t;
         t = t->next;
     } while (t != current_thread);
@@ -4466,7 +4489,7 @@ static struct tcb *find_user_group_live_locked(uint32_t tgid) {
     struct tcb *t = current_thread;
     do {
         if (t->is_user && t->tgid == tgid &&
-            t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+            th_state(t) != THREAD_ZOMBIE && th_state(t) != THREAD_DONE)
             return t;
         t = t->next;
     } while (t != current_thread);
@@ -4501,7 +4524,7 @@ static void kill_family_locked(uint32_t id, const struct tcb *skip) {
     struct tcb *t = current_thread;
     do {
         if (t != skip && t->is_user && t->fam_id == id &&
-            t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+            th_state(t) != THREAD_ZOMBIE && th_state(t) != THREAD_DONE)
             sig_raise(t, SIGKILL, 0, SI_KERNEL, 0);
         t = t->next;
     } while (t != current_thread);
@@ -4530,7 +4553,7 @@ static int signal_num(uint32_t pid, int sig, int family) {
     struct tcb *t = find_num_locked(pid, 1);            /* DDR-1225: the caller's number */
     if (!t && family && pid && !me.ns)
         for (struct tcb *u = current_thread->next; u != current_thread && !t; u = u->next)
-            if (u->is_user && u->fam_id == pid && u->state != THREAD_ZOMBIE && u->state != THREAD_DONE)
+            if (u->is_user && u->fam_id == pid && th_state(u) != THREAD_ZOMBIE && th_state(u) != THREAD_DONE)
                 t = u;
     int rc = -ESRCH, mac = 0, cap = 0;
     if (t && sched_agent_limits(current_thread) && !family_target(t)) {     /* FM7: 0 && */
@@ -4582,7 +4605,7 @@ static int pid_alive(uint32_t pid) {
     do {
         /* DDR-1181 §4.7 R12: parent_pid is a tgid, and the parent lives while
          * ANY of its threads does (its leader may have ended first). */
-        if (t->tgid == pid && t->state != THREAD_ZOMBIE && t->state != THREAD_DONE)
+        if (t->tgid == pid && th_state(t) != THREAD_ZOMBIE && th_state(t) != THREAD_DONE)
             return 1;
         t = t->next;
     } while (t != current_thread);
@@ -4609,7 +4632,7 @@ static void reaper_thread(void *arg) {
             struct tcb *victim = 0;
             struct tcb *t = current_thread->next;
             while (t != current_thread) {
-                if (t->state == THREAD_ZOMBIE && !t->reap_claimed && !pid_alive(t->parent_pid)) {
+                if (th_state(t) == THREAD_ZOMBIE && !t->reap_claimed && !pid_alive(t->parent_pid)) {
                     victim = t;
                     break;
                 }
@@ -4781,7 +4804,7 @@ void sched_trace_dump(void) {
     kputs(" first_div_tick=");
     kputdec(g_trace_first_div_tick);
     kputs(" floor=");
-    kputdec(g_dbg_floor);
+    kputdec(SH_GET(g_dbg_floor));
     kputs("\n");
 
     unsigned shown = 0;
@@ -4808,7 +4831,7 @@ void sched_trace_dump(void) {
         if (c && n < 24) {
             kputs("[schedacct] tid=");  kputdec(c->tid);
             kputs(" ");                 kputs(c->name ? c->name : "?");
-            kputs(" vr=");              kputdec(c->dbg_vruntime);
+            kputs(" vr=");              kputdec(SH_GET(c->dbg_vruntime));
             kputs(" create=");          kputdec(c->dbg_v_at_create);
             kputs(" wake=");            kputdec(c->dbg_v_at_wake);
             kputs(" picks=");           kputdec(c->dbg_picks);
