@@ -5823,6 +5823,10 @@ __attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
     cow_selftest();                      /* IMP-D: copy-on-write fork isolation */
     sharedpte_selftest();                /* DDR-1065: ptnode_in_use across a COW fork */
     memset_selftest();                   /* DDR-1076: fast_memset, both dispatch paths */
+#if SAN_ADDR
+    extern void san_selftest(void);
+    san_selftest();                      /* DDR-1262: each mistake once, on purpose */
+#endif
 
     /* DDR-804: read the boot-time probe list before anything can consult it.
      * Two port reads, no wait, no allocation; fails closed when absent. */

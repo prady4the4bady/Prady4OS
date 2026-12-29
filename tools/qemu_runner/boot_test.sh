@@ -549,6 +549,7 @@ GLOBAL_FORBIDDEN="$(printf '%s\n' \
     '[schedcheck]' \
     '[vmm] FAIL: user leaf under a kernel-shared top-level entry' \
     '[probe] REFUSED' \
+    '[san] BUG' \
     '[percpu] gs FAIL' '[percpu] current FAIL')"
 [ -n "${SKIP_GLOBAL_FORBIDDEN:-}" ] && GLOBAL_FORBIDDEN=""
 

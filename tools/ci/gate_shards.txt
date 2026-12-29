@@ -317,3 +317,4 @@
 1	smoke-agent-heal	120	strict
 5	smoke-pipe-race	60	strict
 5	smoke-agent-invent	90	strict
+7	smoke-san-addr	420	strict

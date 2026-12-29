@@ -11069,3 +11069,20 @@ QEMU (TCG) only, not verified on real hardware.
   section 9 lists which parts of the ARM port are tied to QEMU's `virt` machine and what Asahi
   Linux's documentation says about Apple's machines instead, with the questions it leaves open.
 - With that every part of C8.1 is built or written down. **Not verified on real hardware.**
+
+## 2026-12-29 — DDR-1262 part 1: a kernel that checks its own memory accesses
+
+- `make SAN=addr` builds a test kernel in which every load and store, also those of lwIP, is checked: is it
+  inside a live object, and was what is read ever written? Bytes that leave the kernel (to a program, a disk,
+  the network) are checked too. It is never shipped.
+- Gate `smoke-san-addr` (shard 7): four processors, 31 test programs side by side, and twelve mistakes or
+  non-mistakes made on purpose (S1 to S12). Green locally in 291 s. The default kernel came back with the
+  same hash.
+- `[san] BUG` is on the list of lines that no gate may see: 80 now.
+- **Found and repaired, all harmless as far as known:** six unwritten bytes in a packet on the loopback
+  interface; lwIP reads header fields before it checks the length; the self-check of the KASLR table would
+  always fail in an optimized kernel. 1,000,000 structured random packets then showed nothing more.
+- **Found, not repaired here:** SOVEREIGN FS hands out blocks behind the end of a full disk (DDR-1263).
+- Not covered: variables on the stack, global variables.
+- Mutants SA1 to SA13: not run yet.
+- Default `kernel.bin` 1,855,160 B; `SAN=addr` 1,782,016 B. QEMU (TCG) only, not verified on real hardware.

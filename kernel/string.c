@@ -18,6 +18,7 @@
  * whose bytes any gate verifies. smoke-bench's 0xA7 arm is what covers it. */
 void *fast_memset(void *dst, int c, size_t n);
 
+#if !SAN_ADDR                  /* DDR-1262: the checking build has its own in san.c */
 void *memset(void *dst, int c, size_t n) {
     return fast_memset(dst, c, n);
 }
@@ -63,6 +64,8 @@ int memcmp(const void *a, const void *b, size_t n) {
     }
     return 0;
 }
+
+#endif
 
 size_t strlen(const char *s) {
     size_t n = 0;

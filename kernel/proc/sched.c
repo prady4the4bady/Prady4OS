@@ -1,4 +1,5 @@
 /* kernel/sched.c — preemptive round-robin kernel scheduler (Phase 2c/2e). */
+#include "san.h"
 #include "arch_ops.h"
 #include "sched.h"
 #include "../aether/tune.h"
@@ -67,9 +68,11 @@ static inline void fpu_save(void *area) {
         __asm__ volatile("xsave (%0)"
                          :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu)
                          : "memory");
+        san_written(area, PAGE_SIZE);
         return;
     }
     __asm__ volatile("fxsave (%0)" :: "r"(area) : "memory");
+    san_written(area, 512);
 }
 
 static inline void fpu_restore(const void *area) {
@@ -1867,6 +1870,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
         return 0;
     struct tcb *t = (struct tcb *)kmalloc(sizeof(struct tcb));
     uint64_t base = t ? (uint64_t)(uintptr_t)kmalloc(STACK_SIZE) : 0;
+    san_written((void *)(uintptr_t)base, base ? STACK_SIZE : 0);   /* pushes are not seen */
     if (!base) {
         kfree(t);
         rg_mem_give(&g, RG_THREAD_PAGES);

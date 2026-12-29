@@ -18,6 +18,13 @@
 #include "string.h"
 #include "console.h"
 #include "kreloc.h"            /* DDR-1179 A4.9: kaslr_unslide for printed call sites */
+#include "san.h"
+#if SAN_ADDR
+void *fast_memset(void *d, int c, size_t n);
+#define memset fast_memset     /* DDR-1262: this file fills memory that belongs to nobody */
+#define SAN_WAIT 512u          /* freed objects that are not used again yet */
+#endif
+SAN_FILE_EXEMPT
 
 #define KHEAP_DEBUG 1
 #define SLAB_MAGIC  0x534C4142u          /* 'SLAB' */
@@ -106,6 +113,9 @@ static struct slab *cache_grow(struct kmem_cache *c) {
     s->free_count = 0;
     s->magic = SLAB_MAGIC;
     c->slabs = s;
+
+    san_written(s, SLAB_HDR);
+    san_take(page + SLAB_HDR, PAGE_SIZE - SLAB_HDR);
 
     uint8_t *base = (uint8_t *)s + SLAB_HDR;
     for (uint32_t i = 0; i < c->objs_per_slab; i++) {
@@ -240,14 +250,62 @@ static spinlock_t g_heap_lock = SPINLOCK_INIT;
 spinlock_t *kheap_lockdep_lock(void) { return &g_heap_lock; }
 #endif
 
+#if SAN_ADDR
+static void *cache_get(struct kmem_cache *c, size_t size) {
+    void *p = cache_alloc(c);
+    if (p)
+        san_give((uint64_t)(uintptr_t)p, size);
+    return p;
+}
+
+/* DDR-1262: a freed object waits behind 511 others before it can be handed out again, so a
+ * use after free meets memory that is still free. */
+static struct { struct kmem_cache *c; void *p; uint64_t site; } g_wait[SAN_WAIT];
+static unsigned g_wait_at;
+static uint64_t g_waiting;
+
+static void cache_put(struct kmem_cache *c, void *p, uint64_t site) {
+    if (!san_may((uint64_t)(uintptr_t)p))
+        heap_panic("kfree: double free (still waiting)");
+    san_take((uint64_t)(uintptr_t)p, c->obj_size);
+    struct kmem_cache *c0 = g_wait[g_wait_at].c;
+    void *p0 = g_wait[g_wait_at].p;
+    uint64_t site0 = g_wait[g_wait_at].site;
+    g_wait[g_wait_at].c = c;
+    g_wait[g_wait_at].p = p;
+    g_wait[g_wait_at].site = site;
+    g_wait_at = (g_wait_at + 1) % SAN_WAIT;
+    if (c0) cache_free(c0, p0, site0);
+    else    g_waiting++;
+}
+
+int kheap_where(uint64_t a) {
+    struct slab *s = (struct slab *)(uintptr_t)(a & ~(uint64_t)(PAGE_SIZE - 1));
+    if (s->magic != SLAB_MAGIC || !san_may((uint64_t)(uintptr_t)s))
+        return 0;
+    uint64_t off = a - (uint64_t)(uintptr_t)s;
+    if (off < SLAB_HDR)
+        return 2;
+    uint64_t obj = a - (off - SLAB_HDR) % s->cache->obj_size;
+    return san_may(obj) ? 2 : 1;
+}
+#else
+#define cache_get(c, n)    cache_alloc(c)
+#define cache_put(c, p, s) cache_free(c, p, s)
+#endif
+
 static void *kmalloc_locked(size_t size) {
     if (size == 0)
         return 0;
-
+#if SAN_ADDR
+    if (size <= MAX_SLAB_OBJ - SAN_GAP)
+        return cache_get(class_for(size + SAN_GAP), size);
+#else
     if (size <= MAX_SLAB_OBJ) {
         struct kmem_cache *c = class_for(size);
-        return c ? cache_alloc(c) : 0;
+        return c ? cache_get(c, size) : 0;
     }
+#endif
 
     /* Large: whole pages from the PMM, recorded for kfree. */
     unsigned order = order_for_bytes(size);
@@ -259,6 +317,7 @@ static void *kmalloc_locked(size_t size) {
             large[i].addr = addr;
             large[i].order = order;
             large_in_use++;
+            san_take(addr + size, ((uint64_t)PAGE_SIZE << order) - size);
             return (void *)(uintptr_t)addr;
         }
     }
@@ -311,7 +370,7 @@ static void kfree_locked(void *ptr, uint64_t site) {
     if (s->magic != SLAB_MAGIC)
         heap_panic("kfree: pointer not from kheap");
 #endif
-    cache_free(s->cache, ptr, site);
+    cache_put(s->cache, ptr, site);
 }
 
 void kfree(void *ptr) {
@@ -325,13 +384,13 @@ void kfree(void *ptr) {
 /* Dedicated pools: same heap lock (they share the slab machinery). */
 static void *pool_alloc(struct kmem_cache *c) {
     uint64_t fl = spin_lock_irqsave(&g_heap_lock);
-    void *p = cache_alloc(c);
+    void *p = cache_get(c, c->obj_size);
     spin_unlock_irqrestore(&g_heap_lock, fl);
     return p;
 }
 static void pool_free(struct kmem_cache *c, void *p, uint64_t site) {
     uint64_t fl = spin_lock_irqsave(&g_heap_lock);
-    cache_free(c, p, site);
+    cache_put(c, p, site);
     spin_unlock_irqrestore(&g_heap_lock, fl);
 }
 void *pcb_alloc(void)    { return pool_alloc(&cache_pcb); }
@@ -346,6 +405,7 @@ void *ptnode_alloc(void) {
     if (!page)
         return 0;
     memset((void *)(uintptr_t)page, 0, PAGE_SIZE);
+    san_written((void *)(uintptr_t)page, PAGE_SIZE);
     uint64_t fl = spin_lock_irqsave(&g_heap_lock);
     ptnode_in_use++;
     spin_unlock_irqrestore(&g_heap_lock, fl);
@@ -406,6 +466,10 @@ uint64_t kheap_outstanding(void) {
                    + cache_pcb.in_use + cache_cap.in_use + cache_ipc.in_use;
     for (unsigned i = 0; i < NUM_CLASSES; i++)
         total += class_cache[i].in_use;
+#if SAN_ADDR
+    total -= g_waiting;
+#endif
     spin_unlock_irqrestore(&g_heap_lock, fl);
     return total;
 }
+SAN_FILE_END

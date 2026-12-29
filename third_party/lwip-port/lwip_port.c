@@ -332,13 +332,18 @@ static void pradyos_netif_rx_isr(const uint8_t *frame, uint32_t len) {
 static void pradyos_netif_rx(const uint8_t *frame, uint32_t len) {
     if (len < 14 || len > 1514)
         return;                                  /* not a plausible Ethernet frame */
-    struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)len, PBUF_POOL);
+    /* DDR-1262 3.7: lwIP looks at the first fields of a header before it checks that the frame is
+     * long enough to have one. Eight zero bytes stand behind the frame, not an older one's. */
+    static const uint8_t zero[8];
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)(len + sizeof zero), PBUF_POOL);
     if (!p)
         return;                                  /* out of pbufs: drop */
-    if (pbuf_take(p, frame, (u16_t)len) != ERR_OK) {
+    if (pbuf_take(p, frame, (u16_t)len) != ERR_OK ||
+        pbuf_take_at(p, zero, sizeof zero, (u16_t)len) != ERR_OK) {
         pbuf_free(p);
         return;
     }
+    pbuf_realloc(p, (u16_t)len);
     if (g_netif.input(p, &g_netif) != ERR_OK)    /* = netif_input -> ethernet_input */
         pbuf_free(p);
 }
@@ -1098,6 +1103,11 @@ void net_init(void) {
     uint64_t fl;
     fl = spin_lock_irqsave(&g_net_lock);            /* DDR-987 */
     lwip_init();                                 /* also creates the 127.0.0.1 loopif */
+    /* DDR-1262 3.7: nobody routes on the loopback interface, and lwIP's question for one carries the
+     * hardware address this interface does not have: six bytes of heap that were never written. */
+    struct netif *loopif = netif_find("lo0");
+    if (loopif)
+        loopif->rs_count = 0;
     /* DDR-1141: no static address and NO fallback. A wrong address that looks
      * configured is worse than an unconfigured interface that says so. */
     netif_add(&g_netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4, NULL,

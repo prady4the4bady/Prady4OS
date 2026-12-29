@@ -5,6 +5,7 @@
  * Intermediate tables are allocated as zeroed pages via ptnode_alloc and freed
  * via ptnode_free, keeping the heap's leak accounting consistent.
  */
+#include "san.h"
 #include "arch_pte.h"
 #include "arch_ops.h"
 #include "vmm.h"
@@ -343,6 +344,12 @@ static int map_core(uint64_t pml4_phys, uint64_t virt, uint64_t phys, uint64_t f
     if (!pt) return -1;
 
     uint64_t nx = g_nx_ok ? (flags & VMM_NX) : 0;   /* drop NX if unsupported */
+#if SAN_ADDR
+    if (user) {
+        san_read_out((void *)(uintptr_t)(phys & PTE_ADDR), PAGE_SIZE);
+        san_written((void *)(uintptr_t)(phys & PTE_ADDR), PAGE_SIZE);   /* the program writes there unseen */
+    }
+#endif
     PTE_PUT(&table_at(pt)[idx(virt, 1)], (phys & PTE_ADDR) | (flags & (0xFFF | PTE_SW_SHMEM | PTE_SW_EVERW | PTE_SW_LOCKED |
                                    PTE_SW_NOWRITE)) | nx | PTE_PRESENT);
     invlpg(virt);

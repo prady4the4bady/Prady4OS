@@ -406,7 +406,7 @@ USER_PIE_CFLAGS := --target=x86_64-elf -ffreestanding -fPIE -fno-asynchronous-un
   -nostdinc -nostdlib -Wall -Wextra -Werror \
   -Iuser/include -Ibuild/musl/include -I$(MUSL_DIR)/arch/x86_64 -I$(MUSL_DIR)/arch/generic -I$(MUSL_DIR)/include
 KERNEL_CS   := kernel/main.c kernel/console.c kernel/idt.c kernel/irq.c \
-               kernel/mm/kreloc.c kernel/mm/pmm.c kernel/mm/numa.c kernel/mm/kheap.c kernel/mm/vmm.c kernel/mm/vmm_cow.c kernel/mm/mm.c kernel/mm/tlb.c kernel/mm/uaccess.c kernel/mm/swap.c kernel/cap.c kernel/cred.c kernel/mac.c kernel/harden.c \
+               kernel/san/san.c kernel/san/san_test.c kernel/mm/kreloc.c kernel/mm/pmm.c kernel/mm/numa.c kernel/mm/kheap.c kernel/mm/vmm.c kernel/mm/vmm_cow.c kernel/mm/mm.c kernel/mm/tlb.c kernel/mm/uaccess.c kernel/mm/swap.c kernel/cap.c kernel/cred.c kernel/mac.c kernel/harden.c \
                kernel/proc/sched.c kernel/proc/tss.c kernel/proc/fd.c kernel/proc/pipe.c kernel/proc/epoll.c kernel/proc/signal.c kernel/proc/kmutex.c kernel/proc/futex.c kernel/proc/rcu.c kernel/proc/lockdep.c kernel/proc/rgroup.c kernel/ipc/ipc.c kernel/ipc/shm.c \
                kernel/ipc/bcast.c kernel/syscall/syscall.c kernel/syscall/sys_io.c kernel/syscall/sys_file.c kernel/syscall/sys_cred.c kernel/syscall/sys_proc.c kernel/syscall/sys_mmap.c kernel/syscall/sys_exec.c kernel/syscall/sys_fork.c kernel/syscall/sys_thread.c kernel/syscall/sys_wait.c kernel/syscall/sys_io_uring.c kernel/acpi/acpi.c kernel/acpi/aml.c kernel/acpi/acpi_os.c kernel/acpi/ec.c kernel/acpi/battery.c \
                kernel/drivers/pcie/pcie.c kernel/drivers/virtio/virtio_ring.c \
@@ -432,7 +432,7 @@ KERNEL_BIN  := build/kernel.bin
 KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
                build/syscall_entry.o build/usermode.o build/main.o \
                build/console.o build/idt.o build/irq.o build/kreloc.o build/pmm.o build/numa.o build/kheap.o \
-               build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/cred.o build/mac.o build/harden.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/rgroup.o build/ipc.o build/shm.o \
+               build/san.o build/san_test.o build/vmm.o build/vmm_cow.o build/mm.o build/tlb.o build/tlb_probe.o build/uaccess.o build/swap.o build/cap.o build/cred.o build/mac.o build/harden.o build/sched.o build/tss.o build/fd.o build/pipe.o build/epoll.o build/signal.o build/kmutex.o build/futex.o build/rcu.o build/lockdep.o build/rgroup.o build/ipc.o build/shm.o \
                build/bcast.o build/syscall.o build/sys_io.o build/sys_file.o build/sys_cred.o build/sys_proc.o build/sys_mmap.o build/sys_exec.o build/sys_fork.o build/sys_thread.o build/sys_wait.o build/sys_io_uring.o build/acpi.o build/aml.o build/acpi_os.o build/ec.o build/battery.o build/pcie.o \
                build/virtio_ring.o build/virtio.o build/virtio_pci.o build/blk.o \
                build/virtio_blk.o build/ramdisk.o build/blk_part.o build/kimg.o build/virtio_net.o build/e1000e.o build/netbuf.o build/virtio_gpu.o build/display.o build/nvme.o build/xhci.o build/usb_desc.o build/usb_kbd.o build/usb_mouse.o build/usb_hub.o build/usb_scsi.o build/usb_disk.o build/usb_disk_test.o build/usb_vol.o build/hda.o build/hda_codec.o build/sys_audio.o build/sys_vm.o build/sys_shell.o build/vm.o build/svm.o build/vmx.o build/svm_enter.o build/vmx_enter.o build/ahci.o build/rtc.o build/fwcfg.o build/probepack.o build/sha256.o build/sha512.o build/fe25519.o build/x25519.o build/hkdf.o build/aead.o build/ed25519.o build/acc.o build/sys_acc.o build/ags.o build/sys_ags.o build/vault.o build/sys_vault.o build/agentmem.o build/sys_agentmem.o build/sys_checkpoint.o build/sys_rewrite.o build/experiment.o build/sys_experiment.o build/sys_audit.o build/sys_disk.o build/install.o build/install_blobs.o build/sys_ledger.o build/mldsa.o build/virtio_rng.o build/aslr.o build/vfs.o build/textcache.o build/fat32.o build/sfs.o build/pdrive.o build/pstate.o build/lz4.o \
@@ -444,7 +444,7 @@ KERNEL_OBJS := build/boot.o build/cpu.o build/isr.o build/context.o \
 KINCLUDES   := -Ikernel -Ikernel/mm -Ikernel/proc -Ikernel/ipc -Ikernel/syscall \
                -Ikernel/acpi -Ikernel/drivers/pcie -Ikernel/drivers/virtio -Ikernel/drivers/rtc -Ikernel/drivers/fwcfg -Ikernel/probe -Ibuild/gen -Ikernel/crypto -Ikernel/drivers/rng \
                -Ikernel/drivers/blk -Ikernel/drivers/net -Ikernel/drivers/gpu -Ikernel/drivers/nvme -Ikernel/drivers/usb -Ikernel/drivers/ahci -Ikernel/drivers/audio -Ikernel/drivers/input -Ikernel/fs/vfs -Ikernel/fs/fat32 -Ikernel/fs/sfs -Ikernel/fs/pdrive \
-               -Ikernel/fs/ext4 -Ikernel/exec -Ikernel/include -Ikernel/arch/x86_64 -Ikernel/vdso -Ikernel/aether -Ikernel/apic -Ikernel/power
+               -Ikernel/fs/ext4 -Ikernel/exec -Ikernel/include -Ikernel/san -Ikernel/arch/x86_64 -Ikernel/vdso -Ikernel/aether -Ikernel/apic -Ikernel/power
 # DDR-1244 section 3.1: code that finds data relative to itself needs no entry in the
 # KASLR relocation table, whose size is fixed. For the file with the most entries.
 KREL        := -fpie -fdirect-access-external-data
@@ -509,6 +509,18 @@ KCFLAGS += -DRCU_TORTURE=$(RCU_TORTURE) -DRCU_T_SWAPS=$(RCU_T_SWAPS)
 # `make smoke-lockdep` sets it.
 LOCKDEP ?= 0
 KCFLAGS += -DLOCKDEP=$(LOCKDEP)
+# DDR-1262 (C9.1): a kernel that checks itself, for tests only. SAN=addr puts a call before every
+# load and store (kernel/san/san.c). Empty: the kernel that is shipped, unchanged by a byte.
+# -Os because the calls do not fit otherwise; the Linux triple because Clang offers the
+# instrumentation for no bare-metal one (same ABI flags follow, so the code is the same kind).
+SAN ?=
+ifeq ($(SAN),addr)
+SAN_FLAGS := --target=x86_64-linux-gnu -fsanitize=kernel-address \
+             -mllvm -asan-instrumentation-with-call-threshold=0 -mllvm -asan-stack=0 -mllvm -asan-globals=0
+KCFLAGS += -DSAN_ADDR=1 -Os $(SAN_FLAGS)
+else ifneq ($(SAN),)
+$(error SAN is "$(SAN)"; it must be empty or addr)
+endif
 # DDR-1183 A2: a 1 MiB BSS pad that puts __bss_end past 0x600000, so the second
 # PT page of the kernel window is used. Off in every shipped kernel and in every
 # shard; only `make smoke-ptspan` sets it. BSS only: kernel.bin is unchanged.
@@ -522,7 +534,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-cpu-family smoke-agent-hostile smoke-agent-word smoke-agent-files smoke-agent-family smoke-qsim smoke-agent-skill smoke-agent-control smoke-agent-design smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-san-addr smoke-cpu-family smoke-agent-hostile smoke-agent-word smoke-agent-files smoke-agent-family smoke-qsim smoke-agent-skill smoke-agent-control smoke-agent-design smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -675,9 +687,9 @@ $(P3B_ELFS) &: $(MUSL_SO) user/libtest.c user/libtrel.c user/dynmain.c user/dynt
 # Archive only — linked into the kernel once the netif/net layer lands (NET-B 2+).
 LWIP_DIR  := third_party/lwip
 LWIP_PORT := third_party/lwip-port
-LWIP_LIB  := build/lwip/liblwip.a
+LWIP_LIB  := build/lwip$(SAN)/liblwip.a
 $(LWIP_LIB): tools/build_lwip.sh $(LWIP_PORT)/lwipopts.h $(LWIP_PORT)/arch/cc.h $(LWIP_PORT)/arch/sys_arch.h $(LWIP_DIR)/src/core/init.c
-	bash tools/build_lwip.sh
+	LWIP_OUT=lwip$(SAN) LWIP_FLAGS='$(if $(SAN),$(SAN_FLAGS) $(KREL) -fno-omit-frame-pointer -include $(CURDIR)/kernel/san/local.h)' bash tools/build_lwip.sh
 lwip: $(LWIP_LIB)
 
 # Build the NEXUS kernel: 64-bit entry stub (NASM) + C main, linked flat at
@@ -725,7 +737,13 @@ KERNEL_HS := $(wildcard kernel/*.h) $(wildcard kernel/*/*.h) $(wildcard kernel/*
 # to be fixed one entry at a time. A wildcard cannot go stale.
 KERNEL_ALL_CS := $(wildcard kernel/*.c) $(wildcard kernel/*/*.c) $(wildcard kernel/*/*/*.c)
 
-$(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(KERNEL_ASMS) $(KERNEL_CS) $(KERNEL_ALL_CS) $(KERNEL_HS) $(KERNEL_LD) $(USER_ALL_SRCS) $(USER_C_LD) $(MUSL_LIB) $(MUSL_CRT) $(LWIP_LIB) $(wildcard third_party/lwip-port/*.[ch]) $(USER_LD)
+# DDR-1262: which kind of kernel is in build/. Changed only when SAN changes, so that asking for the
+# other kind always builds it.
+.PHONY: san-flag
+build/san.flag: san-flag
+	@mkdir -p build; echo 'SAN=$(SAN)' | cmp -s - $@ || echo 'SAN=$(SAN)' > $@
+
+$(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_BIN) $(UEFI_EFI) $(KERNEL_ASMS) $(KERNEL_CS) $(KERNEL_ALL_CS) $(KERNEL_HS) $(KERNEL_LD) $(USER_ALL_SRCS) $(USER_C_LD) $(MUSL_LIB) $(MUSL_CRT) $(LWIP_LIB) $(wildcard third_party/lwip-port/*.[ch]) $(USER_LD)
 	@mkdir -p build
 	# Phase 5a: build the freestanding ring-3 programs and link each as its own
 	# static ELF at 0x8000000000 (W^X: one R+X segment). user_image.asm then
@@ -1242,6 +1260,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(CC) $(KCFLAGS) -c kernel/fs/ext4/ext4.c              -o build/ext4.o
 	$(CC) $(KCFLAGS) -c kernel/exec/elf.c                  -o build/elf.o
 	$(CC) $(KCFLAGS) -c kernel/string.c        -o build/string.o
+	$(CC) $(KCFLAGS) -c kernel/san/san.c       -o build/san.o
+	$(CC) $(KCFLAGS) -c kernel/san/san_test.c  -o build/san_test.o
 	$(CC) $(KCFLAGS) -c kernel/arch/x86_64/cpu_mitigations.c -o build/cpu_mitigations.o
 	$(CC) $(KCFLAGS) -c kernel/vdso/vdso_page.c -o build/vdso_page.o
 	$(CC) $(KCFLAGS) -c kernel/aether/metric_page.c -o build/metric_page.o
@@ -6722,6 +6742,62 @@ smoke-cowpages: $(IMG) fat-image sfs-image
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@grep -a '\[cow\]' build/gatelogs/cowpages.log || true
 	@echo "[cowpages] PASS: R S T C W V P Q X G"
+
+# DDR-1262 (C9.1) part 1: the kernel that checks every load and store (SAN=addr), four processors and
+# as many test programs as leave each other alone. S1 to S9 make each mistake once, on purpose. Any
+# other report is `[san] BUG`, which GLOBAL_FORBIDDEN has, so the boot runs its full time. Afterwards
+# the default kernel is built again and must be the same one, as in smoke-rcu.
+SAN_PROBES := agentmem,ags,ckpt,cowpages,dac,dynlink,fpustate,ftruncate,hostname,killblock,lockbox,mac,memlimit,mountns,mprotect,net6,netns,pcache,pidns,piperace,poll,queue,rgroup,scfilter,shm,sigpipe,sigsem,swap,thread,userns,vfs
+define SAN_ADDR_WANT
+[san] S1 load behind an object ok=1 kind=gap .
+[san] S2 store behind an object ok=1 kind=gap .
+[san] S3 load from a freed object ok=1 kind=freed .
+[san] S4 load from a freed page ok=1 kind=page .
+[san] S5 use of a field that was never set ok=1 kind=unwritten .
+[san] S6 use of an unwritten byte in a page ok=1 kind=unwritten .
+[san] S7 copy past an object ok=1 kind=gap .
+[san] S8 copying it is no error ok=1 kind=none .
+[san] S8 using the copy is ok=1 kind=unwritten .
+[san] S9 giving it to a program ok=1 kind=leak .
+[san] S10 nothing wrong ok=1 kind=none .
+[san] S11 more than a million accesses checked .
+[san] S12 giving an unwritten page to a program ok=1 kind=leak .
+PRADYOS_NET_FUZZ_OK
+PRADYOS_COW_DONE .
+PRADYOS_DAC_DONE .
+PRADYOS_DYN_DONE n=4
+PRADYOS_ML_DONE .
+PRADYOS_MNT_DONE .
+PRADYOS_NETNS_DONE .
+PRADYOS_NS_DONE .
+PRADYOS_PC_DONE
+PRADYOS_RG_DONE .
+PRADYOS_SCF_DONE .
+PRADYOS_SHM_DONE
+PRADYOS_SIGSEM_DONE
+PRADYOS_SWAP_MAIN_DONE
+PRADYOS_THREAD_DONE
+PRADYOS_USERNS_DONE .
+PRADYOS_VFS_DONE .
+endef
+smoke-san-addr: export SAN_WANT := $(value SAN_ADDR_WANT)
+smoke-san-addr: $(IMG) fat-image sfs-image
+	@mkdir -p build/gatelogs
+	@sha256sum $(KERNEL_BIN) | cut -d' ' -f1 > build/gatelogs/san.default.sha
+	@echo "[san] building the kernel that checks itself (SAN=addr)"
+	$(MAKE) image SAN=addr
+	SERIAL_LOG=$(CURDIR)/build/gatelogs/san-addr.log KEEP_SERIAL=1 TIMEOUT_S=240 QEMU_SMP=4 \
+	QEMU_PROBES=$(SAN_PROBES) EXTRA_SENTINEL="$$SAN_WANT" \
+	FORBIDDEN_SENTINEL="[san] FAIL" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG) ; \
+	  rc=$$? ; \
+	  grep -a '^\[san\]' build/gatelogs/san-addr.log || true ; \
+	  echo "[san] building the default kernel again" ; \
+	  $(MAKE) image || rc=1 ; \
+	  h=$$(sha256sum $(KERNEL_BIN) | cut -d' ' -f1) ; \
+	  [ "$$h" = "$$(cat build/gatelogs/san.default.sha)" ] || \
+	    { echo "[san] FAIL: the default kernel did not come back with its hash"; rc=1; } ; \
+	  exit $$rc
 
 # DDR-1188 (C1.5): scheduler classes. P1 arms: A (CLOCK_MONOTONIC never goes
 # back, on each of two pinned CPUs and across them; syscall/vDSO agreement;

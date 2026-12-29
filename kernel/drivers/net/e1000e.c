@@ -35,6 +35,7 @@
  *    length before DD is set reads whatever the ring held previously, which is
  *    usually a plausible-looking length from an earlier packet.
  */
+#include "san.h"
 #include "arch_ops.h"
 #include "e1000e.h"
 #include "power.h"
@@ -137,6 +138,7 @@ void e1000e_set_rx(void (*cb)(const uint8_t *, uint32_t)) { g_rx_cb = cb; }
 int e1000e_tx(const void *frame, uint32_t len) {
     if (!g_up || len == 0 || len > RXBUF)
         return -1;
+    san_read_out(frame, len);
 
     struct tx_desc *d = &g_tx[g_tx_cur];
     /* Wait for the NIC to hand this descriptor back. Bounded: a wedged NIC must
@@ -167,6 +169,7 @@ void e1000e_poll(void) {
     /* STATUS.DD is the only valid "this is mine" test — see note (3). */
     while (g_rx[g_rx_cur].status & RXD_STA_DD) {
         struct rx_desc *d = &g_rx[g_rx_cur];
+        san_written((void *)(uintptr_t)d->addr, d->length < RXBUF ? d->length : RXBUF);
         if ((d->status & RXD_STA_EOP) && d->length && g_rx_cb)
             g_rx_cb((const uint8_t *)(uintptr_t)d->addr, d->length);
 

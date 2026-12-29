@@ -6,6 +6,7 @@
  * CPL 0. During a syscall the active CR3 is the caller's process AS, so we read
  * it directly with `mov %cr3`.
  */
+#include "san.h"
 #include "arch_ops.h"
 #include "uaccess.h"
 #include "vmm.h"
@@ -78,6 +79,7 @@ ssize_t copyin_pinned(void *kdst, const void __user *usrc, size_t n) {
         return -EFAULT;
     uaccess_begin();                    /* DDR-1041 */
     long rc = uaccess_copy(kdst, (const void *)usrc, n);   /* DDR-1181 §3.7 */
+    san_written(kdst, n);
     uaccess_end();
     return rc ? rc : (ssize_t)n;
 }
@@ -123,6 +125,7 @@ ssize_t copyin(void *kdst, const void __user *usrc, size_t n) {
                                          * after validation, so a bad pointer is
                                          * still rejected with AC clear. */
     long rc = uaccess_copy(kdst, (const void *)usrc, n);   /* DDR-1181 §3.7 */
+    san_written(kdst, n);
     uaccess_end();
     uaccess_unpin();
     return rc ? rc : (ssize_t)n;
@@ -136,6 +139,7 @@ ssize_t copyin(void *kdst, const void __user *usrc, size_t n) {
 ssize_t copyout(void __user *udst, const void *ksrc, size_t n) {
     if (n == 0)
         return 0;
+    san_read_out(ksrc, n);
     COPY_SPIN_CHECK();
     long rc = -EFAULT;
     for (int i = 0; i < COPYOUT_TRIES && rc; i++) {

@@ -400,6 +400,9 @@ static void timer_tick(struct regs *r) {
                                        * bounded as the timer). Evidence only:
                                        * no gate asserts on it. */
         uint64_t hbfl = console_line_lock();      /* DDR-963 §5 */
+#if SAN_ADDR
+        { extern void san_beat(void); san_beat(); }
+#endif
         kputs("[hb] t="); kputdec(now);
         { extern uint64_t g_thre_drops, g_rx_drops;
           kputs(" thre_drops="); kputdec(g_thre_drops);

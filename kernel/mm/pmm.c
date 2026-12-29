@@ -14,6 +14,8 @@
 #include "console.h"
 
 #include "arch_mem.h"   /* PMM_MIN_PHYS, PMM_MAX_PHYS, PMM_IDX */
+#include "san.h"
+SAN_FILE_EXEMPT
 
 #ifdef KASAN
 /* Fill every freed frame with a recognizable pattern so a use-after-free read
@@ -126,6 +128,7 @@ static void pmm_finish_alloc(uint64_t addr, unsigned order) {
         }
     }
     rc_set(addr, order, 1);             /* fresh allocation: one owner */
+    san_give(addr, block_size(order));
 }
 
 /* Try ONE node. Caller holds the lock. 0 = nothing available on this node. */
@@ -225,6 +228,7 @@ int pmm_free_pages(uint64_t addr, unsigned order) {
         }
     }
     rc_set(addr, order, 0);             /* actually freeing now: clear refcount(s) */
+    san_take(addr, block_size(order));
 #ifdef KASAN
     {
         uint64_t *p = (uint64_t *)(uintptr_t)addr;
@@ -284,6 +288,7 @@ static void add_region(uint64_t s, uint64_t e) {
                 break;
             order--;
         }
+        san_take(s, block_size(order));
         list_push(0, order, s);   /* pre-SRAT; numa_rebucket re-files */
         free_pages += (1ull << order);
         s += block_size(order);
@@ -296,6 +301,19 @@ void pmm_init(const struct boot_info *bi) {
             free_list[n][i] = 0;
     free_pages = 0;
 
+#if SAN_ADDR
+    /* DDR-1262: the bits come from the end of the highest region, before anybody has a page. */
+    uint64_t san_top = 0, san_base = 0;
+    for (uint32_t i = 0; i < bi->e820_count; i++) {
+        uint64_t s = bi->e820[i].base, e = s + bi->e820[i].len;
+        if (e > PMM_MAX_PHYS) e = PMM_MAX_PHYS;
+        if (bi->e820[i].type == 1 && s < e && e > san_top) {
+            san_top = e;
+            san_base = s < PMM_MIN_PHYS ? PMM_MIN_PHYS : s;
+        }
+    }
+    san_top = san_start(san_base, san_top);
+#endif
     for (uint32_t i = 0; i < bi->e820_count; i++) {
         if (bi->e820[i].type != 1)          /* type 1 = usable RAM */
             continue;
@@ -303,6 +321,9 @@ void pmm_init(const struct boot_info *bi) {
         uint64_t e = bi->e820[i].base + bi->e820[i].len;
         if (s < PMM_MIN_PHYS) s = PMM_MIN_PHYS;
         if (e > PMM_MAX_PHYS) e = PMM_MAX_PHYS;
+#if SAN_ADDR
+        if (e > san_top) e = san_top;
+#endif
         if (s < e)
             add_region(s, e);
     }
@@ -444,3 +465,4 @@ void pmm_kasan_uaf_selftest(void) {
     kputs("PRADYOS_KASAN_UAF_SKIP (KASAN=0)\r\n");
 }
 #endif
+SAN_FILE_END

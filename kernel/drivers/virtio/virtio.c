@@ -1,4 +1,5 @@
 /* kernel/drivers/virtio/virtio.c — virtqueue management. */
+#include "san.h"
 #include "virtio.h"
 #include "pmm.h"
 #include "string.h"
@@ -46,6 +47,10 @@ int virtq_add(struct virtq *vq, const struct virtq_buf *bufs, int n) {
     uint16_t cur = head;
     for (int i = 0; i < n; i++) {
         uint16_t nxt = vq->desc[cur].next;
+#if SAN_ADDR
+        if (!bufs[i].write)
+            san_read_out((const void *)(uintptr_t)bufs[i].phys, bufs[i].len);
+#endif
         vq->desc[cur].addr = bufs[i].phys;
         vq->desc[cur].len  = bufs[i].len;
         vq->desc[cur].flags = bufs[i].write ? VIRTQ_DESC_F_WRITE : 0;
@@ -75,6 +80,18 @@ int virtq_pop_used(struct virtq *vq, uint32_t *len_out) {
     uint16_t head = (uint16_t)e->id;
     if (len_out)
         *len_out = e->len;
+#if SAN_ADDR
+    uint32_t left = e->len;               /* what the device wrote, over the chain's buffers in order */
+    for (uint16_t d = head; d < vq->size && left; d = vq->desc[d].next) {
+        if (vq->desc[d].flags & VIRTQ_DESC_F_WRITE) {
+            uint32_t n = vq->desc[d].len < left ? vq->desc[d].len : left;
+            san_written((void *)(uintptr_t)vq->desc[d].addr, n);
+            left -= n;
+        }
+        if (!(vq->desc[d].flags & VIRTQ_DESC_F_NEXT))
+            break;
+    }
+#endif
     vq->last_used++;
     return head;
 }

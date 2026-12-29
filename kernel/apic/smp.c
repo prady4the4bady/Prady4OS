@@ -7,6 +7,7 @@
  * at a time (shared mailbox), announce under a spinlock, mark themselves
  * online, and park (cli/hlt) — no scheduler, no IRQs (ADR-016 stays valid).
  */
+#include "san.h"
 #include "smp.h"
 #include "lapic.h"
 #include "percpu.h"
@@ -474,6 +475,7 @@ void smp_start_aps(void) {
         if (id == bsp)
             continue;
         uint64_t stack = pmm_alloc_pages(2);          /* 16 KiB AP stack */
+        san_written((void *)(uintptr_t)stack, 4 * PAGE_SIZE);
         if (!stack) {
             kputs("[smp] no AP stack\r\n");
             break;

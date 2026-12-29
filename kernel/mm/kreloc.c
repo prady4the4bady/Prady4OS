@@ -21,6 +21,7 @@ uint64_t kaslr_unslide(uint64_t va) {
 
 int kreloc_selfcheck(void) {
     const unsigned char *p = kreloc_table;
+    __asm__("" : "+r"(p));   /* DDR-1262: the source says zero, the build writes the table in later */
     uint64_t lo = (uint64_t)(uintptr_t)__kimg_lo, hi = (uint64_t)(uintptr_t)__bss_end;
     if (p[0] != 'K' || p[1] != 'R' || p[2] != 'L' || p[3] != '1') {
         kputs("[kaslr] table FAIL magic\r\n");
