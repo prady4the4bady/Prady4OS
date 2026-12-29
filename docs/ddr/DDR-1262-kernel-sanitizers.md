@@ -244,9 +244,82 @@ and SATA. Two places, both repaired:
 
 No overflow, shift, index or pointer arithmetic was reported anywhere.
 
-## 5. Part 3: `SAN=race` (outline)
+## 5. Part 3: `SAN=race`
 
-Clang calls `__tsan_read8(address)` and so on. As in Linux's KCSAN: now and then an access sets a
-watchpoint, waits, and looks whether another processor touched the same bytes or the value changed.
-Needs all atomic operations as functions too. Races that are meant have to be written as atomics.
-Details before its code.
+### 5.1 The idea
+
+A data race: two processors, or a processor and an interrupt on it, use the same bytes at the same time, one
+of them writes, and the source does not say that this is meant. The method is that of Linux's KCSAN. Clang
+puts a call before every load and store (`-fsanitize=thread`; its runtime is not used). One call in some
+thousands writes the address into a small table, reads the value, waits some ten microseconds and reads it
+again. Every other call looks into the table first.
+
+- **The value changed during the wait:** somebody wrote although this access did not expect it. That is
+  reported, with both places if the other one is a normal access that saw the entry, and with one place if it
+  is not (an atomic operation, assembler, a device, the processor's page walk).
+- **The value did not change:** nothing is reported, even if another access met the entry. Writing the value
+  that is there already does no harm in the machine code, and there would be many of them.
+
+What the source marks as meant is not watched: operations of `__atomic_*` are left alone by the compiler
+(`-tsan-instrument-atomics=0`), and an access through `volatile` does not start a wait but looks into the
+table (`-tsan-distinguish-volatile=1`). So a normal read is reported if an atomic or volatile write changes
+its value.
+
+Nothing has to be told about locks: a race that a lock prevents cannot happen during the wait.
+
+### 5.2 Details
+
+- The table has 64 entries of one word: write or read, length, address. An address chooses its place by its
+  page, and three neighbours are tried. An access longer than 16 bytes (`memcpy`, `memset`) looks through all.
+- A place that starts a wait is chosen by counting down from a random number. The counters are chosen by the
+  stack's address and not by the processor, because the first instructions of a processor run before it knows
+  its number.
+- Interrupts stay as they are. A wait with interrupts on also finds races with this processor's own ones.
+- Reports go into the table of part 2, each pair of places once, and the heartbeat prints them:
+  `[san] BUG kind=race ip=<place> with=<place or 0> .`
+
+### 5.3 What a report means for the gate
+
+The waits are random, so a boot can find a race that the boot before it missed. A red gate is then not noise:
+it names a real race. To keep that from hitting an unrelated change, the kernel runs for hours with random
+places on several machines before the gate comes in, until nothing new appears, and the time is recorded here.
+
+A race that is found is repaired in one of two ways: with the lock that was missing, or, where reading a value
+that may be old is right, as an atomic operation without ordering, with a comment that says why it is right.
+No list of exceptions.
+
+### 5.4 Gate `smoke-san-race`
+
+The same boot as the other two. The self-test runs in a thread after the scheduler has started, with a partner
+on another processor. It makes the wait certain and long for one address (`race_force`).
+
+| Arm | What | Wanted |
+|---|---|---|
+| R1 | a read while the partner writes | a report with both places |
+| R2 | a write while the partner writes something else | a report with both places |
+| R3 | a read while the partner changes it with an atomic operation | a report with one place |
+| R4 | a read while the partner copies over it with `memcpy` | a report with both places |
+| R5 | a read while the partner writes through `volatile` | a report with both places |
+| R6 | a read while the timer interrupt of this processor writes | a report with both places |
+| R7 | R1 with both under one spinlock | nothing |
+| R8 | R1 with both atomic | nothing |
+| R9 | the partner writes the value that is there | nothing |
+| R10 | the partner writes the four bytes next to it | nothing |
+| R11 | enough waits happened by themselves in this boot | the number is above a limit |
+
+R7 to R10 also want that the partner did its part during the wait (R7: that it waited for the lock).
+
+Mutants: SR1, normal accesses do not look into the table (R1's second place); SR2, a wait does not compare
+the value (R1); SR3, `memcpy` looks at its first bytes only (R4); SR4, `volatile` accesses do not look (R5);
+SR5, a report without a changed value counts (R9); SR6, the comparison of two addresses is by eight bytes
+(R10); SR7, no wait starts by itself (R11); SR8, built without the calls (R1); SR9, a race planted in the
+timer (`[san] BUG`); SR10, no lock in R7 (R7).
+
+### 5.5 Limits
+
+- A race is found only if both sides run within the same microseconds in some boot. "Nothing found" is not
+  "no races".
+- A normal write that an atomic read meets is not reported: the reader does not change the value. A write of up
+  to eight aligned bytes is one instruction here.
+- Wrong order of memory operations is not found, only access at the same time.
+- The files of the sanitizer itself are not checked.
