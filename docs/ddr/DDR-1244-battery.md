@@ -91,6 +91,9 @@ the kernel at a second address. For P2's kernel: 6,778 of 8,192 bytes with `LOCK
 6,467 without. The rest of the kernel could follow: in a trial with all of its files,
 504 of 5,411 entries of the common kind were left.
 
+(Jan 2: IPv6 with lwIP's checks on needs this too, so it is now done there, by DDR-1239
+section 12a. The numbers above are those of the time.)
+
 ## 4. The embedded controller (`kernel/acpi/ec.c`)
 
 Found as the device `PNP0C09`; `_CRS` gives its two ports. A read is: wait until
