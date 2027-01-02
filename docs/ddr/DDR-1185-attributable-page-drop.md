@@ -91,3 +91,24 @@ Every mutant is red on the arm it was designed for, and each red is distinguisha
 **The rejection is real traffic, not noise in the meter.** In every run whose private loop ran on a correctly measured tree (correct and P-M4, before and after the tid probe), that loop's first trial was rejected for `rej_procs`: a process outside the probe started or exited during it. The second trial was clean and measured 0. Under the old single pair, that trial would have been the result. Which process it was is **not verified**.
 
 Mutants were not built locally (there is no QEMU in the container); each was compiled by CI, and every one of these reds is a gate verdict, not a build failure (no compiler errors in the job logs).
+
+## Amendment 1 (2026-12-28): the time decides, not a count of six
+
+**Failing artefact.** Run [52310535768](https://github.com/prady4the4bady/Prady4OS/actions/runs/52310535768) (a mutant of DDR-1246 that changes only
+SFS), shard 2, `smoke-thread`: `[thread] C drop=0 trials=6 rej_pre=0 rej_post=2 rej_procs=4 conclusive=0`, so `PRADYOS_THREAD_C2 net_leak_ok=0`.
+Nothing leaked and nothing was measured: each of the six trials met a process that started or ended, or memory that moved.
+
+**Mechanism.** §3 has two limits, six trials and 30 s. The six trials were used up before 15 s of uptime (the line `[hb] t=1500` comes after arm C),
+so the time was never the limit. In the 49 kept logs where the
+arm got a result it needed 2 trials (8 logs), 3 (30), 4 (9) or 5 (2): the count has been close to its end for a while.
+
+**Change.** `PM_TRIALS` goes. `pm_measure` tries until a trial is clean or `PM_BUDGET_TICKS` (30 s, as before) is over; `pm_quiet` checks the time before
+each trial. What makes a trial clean does not change, nor do the limits of 32 and 128 pages. So this is no loosening: a leak shows in every clean trial,
+and a boot that is never quiet is still red.
+
+| Mutant | Change | Expected red |
+|---|---|---|
+| MT1 | only one trial | `smoke-thread` C2: `trials=1 rej_procs=1 conclusive=0` (the first trial has met another process in every kept log) |
+| MT2 | the reaper keeps an ended thread's kernel stack | `smoke-thread` C2: `conclusive=1`, `drop` above 32 |
+
+**Not gated:** that a seventh trial helps. A boot cannot be made to spoil exactly six.
