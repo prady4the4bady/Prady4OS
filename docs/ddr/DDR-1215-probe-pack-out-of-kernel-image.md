@@ -564,21 +564,21 @@ attaches the pack with its own `-fw_cfg` line.
 
 ## Amendment 6 (before code): batch 5, the timing and memory tests
 
-**Why now.** The agents' window input (DDR-1254 P3) leaves the `LOCKDEP=1`
-kernel 8,536 B under the size gate: 1,892,008 B, local build of
-`c71-ui-input` `61bc678e`. The sandboxed shell and the policy hooks that come
-next need more than that.
+**Why now, before batches 3 and 4.** The updates of lwIP and musl (DDR-1272,
+DDR-1273) add up to 24 KB. Two branches that come later have only 14,312 B
+(NVMe by interrupt) and 8,536 B (the agents' window input) left under the size
+gate with `LOCKDEP=1`. Batches 3 and 4 move other programs and come later, with
+their own amendments 4 and 5.
 
-**What moves** (stripped ELF sizes; 129,080 B in all): `threadtest` 51,088,
+**What moves** (stripped ELF sizes; 129,848 B in all): `threadtest` 51,856,
 `memtest` 34,680, `schedtest` 24,984, `swaptest` 13,656, `schedagt` 4,672.
 Every launch site is already behind `probe_enabled`, so no default boot and no
 installed system starts any of them, before or after.
 
-**A6.1 Why they stayed, and why they can go.** A4 and A5.2 kept them because
-they measure time or free memory. Neither is touched: the loader reads and
-checks a program before the program's thread can run, and gives its pages back
-before that too (A4.5). `schedtest` stays blocked until `schedagt` is loaded
-and marked as an agent, as before.
+**A6.1 Why they can go.** They measure time or free memory. Neither is
+touched: the loader reads and checks a program before the program's thread can
+run, and gives its pages back before that too. `schedtest` stays blocked until
+`schedagt` is loaded and marked as an agent, as before.
 
 **A6.2 Rules kept at each site.** Authority flags and the scheduler grant are
 set on the blocked thread, before `sched_unblock`. `swaptest` is loaded once
@@ -586,10 +586,42 @@ per role, with its `argv`, through `probe_spawn_args` (A3.2).
 
 **A6.3 Failure lines.** All `FAILED` lines stay. `LOADFAIL` adds the code.
 
-**A6.4 Gates and mutants.** As A4.4: no new gate, no new mutant.
-`smoke-probepack` counts the pack exactly: 90 becomes 95. The programs are run
+**A6.4 Gates and mutants.** No new gate, no new mutant.
+`smoke-probepack` counts the pack exactly: 26 becomes 31. The programs are run
 by `smoke-thread`, `smoke-schedclass`, `smoke-swapent`, `smoke-mempressure` and
 the flag gates that select the same probes; their sentinels are missing if a
 program does not start.
 
 **A6.5 Not covered.** As A3.5. QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 7 (before code): batch 6, the last programs only a gate starts
+
+**Why now, before batches 3 and 4.** The kernel with the address checks
+(DDR-1262) and the repairs merged up to #270 has 8,520 B left under the size gate
+with `LOCKDEP=1` (local build, Jan 2), and batch 5 is already in it. The updates of
+lwIP and musl (DDR-1272, DDR-1273) still add up to 24 KB.
+
+**What moves** (stripped ELF sizes; 38,400 B in all): `invarianttest` 7,128,
+`nethammer` 7,000, `agentmemtest` 6,448, `vaulttest` 6,416, `benchtest` 5,864,
+`spawndepthtest` 5,544. Every launch site is already behind `probe_enabled`, so
+no default boot and no installed system starts any of them, before or after.
+
+**A7.1 Rules kept at each site.** Authority flags are set on the blocked thread,
+before `sched_unblock`. `agentmemtest`, `vaulttest` and `nethammer` are loaded
+once per instance, as before: each instance keeps its own flags and its own
+success line.
+
+**A7.2 Failure lines.** All `FAILED` lines stay. `LOADFAIL` adds the code.
+
+**A7.3 Gates and mutants.** No new gate, no new mutant.
+`smoke-probepack` counts the pack exactly: 31 becomes 37. The programs are run
+by `smoke-agentmem`, `smoke-invariants`, `smoke-nethammer`, `smoke-vault`,
+`smoke-spawndepth` and `smoke-bench`; their sentinels are missing if a program
+does not start.
+
+**A7.4 What stays.** The programs that every boot starts, and `bigwritetest`,
+`rootmounttest` and `sfsroottest`, which start when their disk is there. Moving
+them would change the default boot of an image without the pack; that is a later
+batch.
+
+**A7.5 Not covered.** As A3.5. QEMU (TCG) only, not verified on real hardware.

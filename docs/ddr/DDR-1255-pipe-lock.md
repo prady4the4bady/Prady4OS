@@ -10,6 +10,8 @@ Nothing in `pipe.c`, nor in its callers, keeps two processors apart. It could no
 
 **1. A reader can take a byte that is not there yet.** `pipe_write` does `ring[p->head++ & MASK] = s[i++]`. In the kernel we build, the new `head` is written first and the byte after it (`pipe_write` in `build/kernel.elf`: the store to `head`, three instructions later the store of the byte). A reader on another processor that sees the new `head` reads what lay in that place 4096 bytes ago.
 
+`pipe_read` has the same defect the other way round: it writes the new `tail` first and reads the byte after it. When the pipe is full, a writer on another processor can put a new byte there in between, and the old one is lost.
+
 **2. Two writers lose bytes.** Both take the same `head`, both write to the same place. One of them can also set `head` back to an older value. If the reader has already passed it, the pipe looks full and not empty at once, and gives out up to 4 GiB of old bytes. Two writers are normal: every program a shell starts writes to the same pipe as the shell.
 
 **3. The counts of open ends get lost.** `fork`, `dup2`, `close` and exit change them with plain `++` and `--`. Two programs that do so at the same moment lose one change. If the count stays too high, a reader waits for ever for the end of the input. If it gets too low, the pipe is freed while somebody still has it: a use after free, and then a second free. [Guessing] This may be what DDR-790 saw and could not explain. It is not claimed here.
@@ -39,13 +41,15 @@ New gate `smoke-pipe-race`, four processors. `user/pipetest.c` forks, and each p
 
 | Mutant | Change | Red on |
 |---|---|---|
-| PL1 | a writer takes no lock, but stores the byte before `head` | W |
+| PL1 | a writer takes no lock, but stores the byte before `head` | D and W |
 | PL2 | a reader takes no lock | D |
 | PL3 | the counts are changed without the lock | C |
 | PL4 | a write that did nothing returns | W |
 | PL5 | a read that did nothing returns | R |
 
-The unchanged code is run too, as PL0, to reproduce the defects. PL4 and PL5 depend on two processors meeting in a short gap. They happen many times in a run, but not a fixed number.
+**What the unchanged code (PL0) did:** `D bad=1`, then `W a=2180391 b=2014112`: the reader got about 4 MB out of a pipe into which 2 MB had been written. R and C printed nothing. With PL1: `D bad=15`, `W a=2537642 b=1656670`. My first table expected PL1 on W only. D is red because the reader moves `tail` before it has read the byte (section 1), so a writer without the lock can still overwrite it.
+
+PL4 and PL5 depend on two processors meeting in a short gap. They happen many times in a run, but not a fixed number.
 
 ## 4. Limits and stop list
 

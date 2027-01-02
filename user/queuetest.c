@@ -7,7 +7,8 @@
  *         time stamp counter, so waiting costs no system call: an agent has 60
  *         of them a second.
  *   F     submit without asking until the queue is full, ask for the first
- *         action, end. What it leaves behind fills the queue.
+ *         action, fill the place that this gave back, end. What it leaves
+ *         behind fills the queue.
  *   C     submit and ask once more, after F has ended.
  *
  * NO WRITABLE GLOBALS (DDR-826).
@@ -83,6 +84,7 @@ void qmain(long *sp) {
         ul_s(&u, "F");
         put(&u, " r=", r);
         put(&u, " first=", answer(first));
+        while (submit() > 0) { }        /* or C would get that place */
         put(&u, " . n=", n);
         end(&u);
     }
