@@ -508,7 +508,7 @@ static NOINLINE int region_rw(struct aml_node *n, uint64_t at, unsigned w, uint6
         return -EINVAL;
     OBJ r = keep(n->obj);
     TRY(region_known(n));
-    if (at > r->r.len || w > r->r.len - at || r->r.base + at + w < at)
+    if (at > r->r.len || w > r->r.len - at || r->r.base > ~0ull - at - w)
         return -ERANGE;
     unsigned bus, dev, fn;
     if (!wr)
@@ -535,8 +535,17 @@ static int field_int(struct aml_node *n, uint64_t v) {
     return field_rw(f, b, 1);
 }
 
-/* One access of w bytes at the byte offset at. */
+/* One more operation. */
+static int step(void) {
+    return ++g_ops > g_ops_max || (!(g_ops % 256) && aml_os_ns() > g_until) ? -ETIMEDOUT : 0;
+}
+
+/* One access of w bytes at the byte offset at. An index field may have another one
+ * as its data, so each access is an operation, and a slow device counts too. */
 static int unit(struct aml_obj *f, uint64_t at, unsigned w, uint64_t *v, int wr) {
+    TRY(step());
+    if (aml_os_ns() > g_until)
+        return -ETIMEDOUT;
     if (!f->c) {
         if (f->f.bank)
             TRY(field_int(f->f.bank, f->f.bankval));
@@ -694,8 +703,7 @@ static int load(struct aml_obj *r, struct aml_obj **out) {
 }
 
 static NOINLINE int store_node(struct aml_node *n, struct aml_obj *v) {
-    struct aml_obj *old = n->obj;
-    OBJ x = 0;
+    OBJ old = keep(n->obj), x = 0;
     int type = old ? old->type : AML_NONE;
     if (type == AML_FIELD || type == AML_BFIELD) {
         OBJ f = keep(old);
@@ -703,6 +711,8 @@ static NOINLINE int store_node(struct aml_node *n, struct aml_obj *v) {
     }
     if (type == AML_INT || type == AML_STR || type == AML_BUF) {
         TRY(conv(v, type, &x));
+        if (n->obj != old)                          /* a method that conv called stored here */
+            return -EINVAL;
         if (type == AML_BUF && old->s.len) {        /* it keeps its size */
             uint32_t k = x->s.len < old->s.len ? x->s.len : old->s.len;
             memcpy(old->s.p, x->s.p, k);
@@ -719,7 +729,7 @@ static NOINLINE int store_node(struct aml_node *n, struct aml_obj *v) {
         return -EINVAL;
     }
     n->obj = keep(x);
-    aml_drop(old);
+    aml_drop(old);                                  /* the name's own count; OBJ drops the other */
     return 0;
 }
 
@@ -1630,10 +1640,7 @@ static int term(struct cx *c, struct aml_obj **out) {
     uint8_t b;
     unsigned op;
     uint64_t v;
-    if (++g_ops > g_ops_max)
-        return -ETIMEDOUT;
-    if (!(g_ops % 256) && aml_os_ns() > g_until)
-        return -ETIMEDOUT;
+    TRY(step());
     if (aml_os_stack() < STACK_MIN)
         return -E2BIG;
     if (c->p >= c->end)
