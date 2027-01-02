@@ -375,19 +375,30 @@ static uint64_t e4_bmap(struct ext4_ctx *c, uint32_t ino, const uint8_t *inode, 
     return e4_bmap_x(c, ino, inode, lblk, 0);
 }
 
+/* DDR-1268: how many blocks a directory claims; -EIO when the disk has fewer.
+ * The length is the volume's word, and every loop over a directory ends here. */
+static int e4_dir_nblocks(struct ext4_ctx *c, const uint8_t *in, uint64_t *nb) {
+    uint64_t size = rd32(in, 4) | ((uint64_t)rd32(in, 108) << 32);
+    *nb = size / c->block_size + (size % c->block_size != 0);
+    if (*nb <= c->bd->capacity_sectors / c->spb)
+        return 0;
+    c->lkerr = 1;
+    return -EIO;
+}
+
 /* Find `name` (len) in directory dino (dir_inode); returns its inode number
  * or 0 (A12: with c->vbad set after a checksum mismatch). */
 static uint32_t e4_dir_lookup(struct ext4_ctx *c, uint32_t dino, const uint8_t *dir_inode,
                               const char *name, int len) {
-    uint64_t dsize = rd32(dir_inode, 4) | ((uint64_t)rd32(dir_inode, 108) << 32);
-    uint64_t nblocks = (dsize + c->block_size - 1) / c->block_size;
+    uint64_t nblocks;
+    if (e4_dir_nblocks(c, dir_inode, &nblocks) != 0)
+        return 0;
     uint8_t *bb = (uint8_t *)(uintptr_t)c->blkbuf;
     for (uint64_t lb = 0; lb < nblocks; lb++) {
         uint64_t pb = e4_bmap(c, dino, dir_inode, (uint32_t)lb);
-        if (!pb) {
-            if (c->vbad || c->lkerr)
-                return 0;                          /* A12; §18.13 fix 1 */
-            continue;
+        if (!pb) {                                 /* A12; §18.13 fix 1 */
+            c->lkerr = 1;                          /* DDR-1268: a hole is damage */
+            return 0;
         }
         if (e4_read_block(c, pb, bb) != 0) {   /* §15.8: never scan a stale block */
             c->lkerr = 1;
@@ -1827,9 +1838,11 @@ static int e4_dir_scan(struct ext4_ctx *c, uint32_t dino, const uint8_t *din, ui
                        int mode, const char *name, uint32_t n, uint64_t *pb, int *off,
                        int *prev) {
     uint32_t bs = c->block_size;
-    uint64_t nb = (e4_isize(din) + bs - 1) / bs;
+    uint64_t nb;
     c->vbad = 0;
     c->lkerr = 0;                         /* DDR-1218 §19.7 */
+    if (e4_dir_nblocks(c, din, &nb) != 0)
+        return -EIO;
     for (uint64_t lb = 0; lb < nb; lb++) {
         int un = 0;
         uint64_t p = e4_bmap_x(c, dino, din, (uint32_t)lb, &un);
@@ -2037,7 +2050,9 @@ static int e4_dirs_add(struct ext4_ctx *c, uint32_t ino, int delta) {
  * s is scratch. */
 static int e4_dir_empty(struct ext4_ctx *c, uint32_t dino, const uint8_t *in, uint8_t *s) {
     uint32_t bs = c->block_size;
-    uint64_t nb = (e4_isize(in) + bs - 1) / bs;
+    uint64_t nb;
+    if (e4_dir_nblocks(c, in, &nb) != 0)
+        return -EIO;
     for (uint64_t lb = 0; lb < nb; lb++) {
         int un = 0;
         uint64_t p = e4_bmap_x(c, dino, in, (uint32_t)lb, &un);
@@ -2896,8 +2911,11 @@ static int ext4_readdir(void *ctx, const char *path, int index, char *name, uint
         return (c->vbad || (!ino && c->lkerr)) ? -EIO : -1;   /* §19.9 item 2 */
     }
 
-    uint64_t dsize = rd32(inode, 4) | ((uint64_t)rd32(inode, 108) << 32);
-    uint64_t nblocks = (dsize + c->block_size - 1) / c->block_size;
+    uint64_t nblocks;
+    if (e4_dir_nblocks(c, inode, &nblocks) != 0) {
+        pmm_free_page(inp);
+        return -EIO;
+    }
     uint64_t bbp = pmm_alloc_page();
     if (!bbp) { pmm_free_page(inp); return -1; }
     uint8_t *bb = (uint8_t *)(uintptr_t)bbp;
@@ -2905,10 +2923,7 @@ static int ext4_readdir(void *ctx, const char *path, int index, char *name, uint
     c->lkerr = 0;
     for (uint64_t lb = 0; lb < nblocks && rc != 0; lb++) {
         uint64_t pb = e4_bmap(c, ino, inode, (uint32_t)lb);
-        if (!pb) {
-            if (c->vbad || c->lkerr) { rc = -EIO; break; }   /* §19.6 */
-            continue;
-        }
+        if (!pb) { rc = -EIO; break; }             /* §19.6; DDR-1268: a hole is damage */
         if (e4_read_block(c, pb, bb) != 0) {
             rc = -EIO;                             /* §19.6: never list a stale block */
             break;
@@ -2955,12 +2970,15 @@ static int ext4_mount(struct blk_device *bd, void **ctx) {
     if (bd->read(bd, 0, blk0, 8) != 0) { pmm_free_page(sp); return -1; }
     uint8_t *sb = blk0 + 1024;
     if (rd16(sb, 0x38) != EXT4_MAGIC) { pmm_free_page(sp); return -1; }
+    uint32_t log_bs = rd32(sb, 0x18), ds = rd16(sb, 0xFE);
+    if (log_bs > 2) { pmm_free_page(sp); return -1; }   /* DDR-1268: before the shift */
+    if ((rd32(sb, 0x60) & EXT4_INCOMPAT_64BIT) &&       /* DDR-1268: Linux' rule */
+        (ds < 64 || ds > 1024 || (ds & (ds - 1)))) { pmm_free_page(sp); return -1; }
 
     struct ext4_ctx *c = (struct ext4_ctx *)kmalloc(sizeof(struct ext4_ctx));
     if (!c) { pmm_free_page(sp); return -1; }
     memset(c, 0, sizeof *c);           /* kmalloc does not zero (DDR-1218: c->j) */
     c->bd = bd;
-    uint32_t log_bs = rd32(sb, 0x18);
     c->block_size = 1024u << log_bs;
     c->spb = c->block_size / 512u;
     c->inodes_per_group = rd32(sb, 0x28);
@@ -2968,8 +2986,7 @@ static int ext4_mount(struct blk_device *bd, void **ctx) {
     if (c->inode_size == 0) c->inode_size = 128;
     uint32_t feat_incompat = rd32(sb, 0x60);
     c->is64 = (feat_incompat & EXT4_INCOMPAT_64BIT) ? 1 : 0;
-    c->desc_size = c->is64 ? rd16(sb, 0xFE) : 32;
-    if (c->desc_size == 0) c->desc_size = 32;
+    c->desc_size = c->is64 ? ds : 32;
     c->gd_block = (c->block_size == 1024) ? 2 : 1;
     /* A12 §19.1: every metadata_csum volume with crc32c is verified on read,
      * read-only or writable; the seed is s_checksum_seed when the volume
@@ -3084,6 +3101,87 @@ static int ext4_write(void *ctx, struct vfs_file *f, uint64_t off, const void *b
     if (off > ~0ull - len)
         return -EFBIG;
     return e4_grow_write(c, f, off, (const uint8_t *)buf, len, off + len);
+}
+
+/* ---- DDR-1268 self-test ---------------------------------------------------- */
+
+/* A device over the real one that changes bytes on the way: the disk stays good. */
+struct e4h {
+    struct blk_device bd, *real;
+    uint64_t at[2];
+    uint32_t v[2], n[2], reads;
+};
+static int e4h_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t cnt) {
+    struct e4h *h = (struct e4h *)bd->drv;
+    int r = h->real->read(h->real, lba, buf, cnt);
+    h->reads++;
+    for (int k = 0; k < 2; k++)
+        for (uint32_t i = 0; i < h->n[k]; i++) {
+            uint64_t o = h->at[k] + i - lba * 512u;
+            if (o < (uint64_t)cnt * 512u)
+                ((uint8_t *)buf)[o] = (uint8_t)(h->v[k] >> (8 * i));
+        }
+    return r;
+}
+static void e4h_set(struct e4h *h, int k, uint64_t at, uint32_t v, uint32_t n) {
+    h->at[k] = at; h->v[k] = v; h->n[k] = n;
+}
+static int e4h_mounts(struct e4h *h) {
+    void *ctx;
+    int r = ext4_mount(&h->bd, &ctx);
+    if (r == 0)
+        ext4_umount(ctx);
+    return r;
+}
+static void e4h_d(kline *k, const char *s, int v) {
+    kline_s(k, s);
+    if (v < 0) { kline_c(k, '-'); v = -v; }
+    kline_d(k, (uint64_t)v);
+}
+
+__attribute__((minsize)) void ext4_selftest_hostile(struct blk_device *bd) {
+    static const uint16_t bad[4] = { 0, 32, 72, 2048 };
+    struct e4h h;
+    struct vfs_file f;
+    void *ctx;
+    char name[256];
+    uint64_t blk;
+    uint32_t off;
+    memset(&h, 0, sizeof h);
+    h.real = bd;
+    h.bd.name = bd->name;
+    h.bd.capacity_sectors = bd->capacity_sectors;
+    h.bd.read = e4h_read;                          /* no write: always read-only */
+    h.bd.drv = &h;
+    if (ext4_mount(&h.bd, &ctx) != 0 ||
+        e4_inode_loc((struct ext4_ctx *)ctx, EXT4_ROOT_INO, &blk, &off) != 0) {
+        kputs("[ext4] hostile FAIL setup\r\n");
+        return;
+    }
+    uint64_t root = blk * 4096u + off;             /* the gate's volume has 4 KiB blocks */
+    kline k; kline_init(&k);
+    e4h_d(&k, "[ext4] hostile X0 list=", ext4_readdir(ctx, "/", 9999, name, 0));
+    e4h_d(&k, " open=", ext4_open(ctx, "/nothere", &f));
+    e4h_set(&h, 0, 1024 + 0x18, 34, 4);
+    e4h_d(&k, " .\r\n[ext4] hostile X1 r=", e4h_mounts(&h));
+    kline_s(&k, " .\r\n[ext4] hostile X2 r=");
+    for (int i = 0; i < 4; i++) {
+        e4h_set(&h, 0, 1024 + 0xFE, bad[i], 2);
+        e4h_d(&k, i ? "," : "", e4h_mounts(&h));
+    }
+    e4h_set(&h, 0, root + 4, 8 * 4096u, 4);        /* eight blocks, one of them there */
+    e4h_d(&k, " .\r\n[ext4] hostile X3 list=", ext4_readdir(ctx, "/", 9999, name, 0));
+    e4h_d(&k, " .\r\n[ext4] hostile X4 open=", ext4_open(ctx, "/nothere", &f));
+    uint32_t twice = (uint32_t)(bd->capacity_sectors / 4);
+    e4h_set(&h, 0, root + 4, twice * 4096u, 4);
+    e4h_set(&h, 1, root + 0x28 + 12 + 4, twice, 2);     /* its extent maps them all */
+    h.reads = 0;
+    e4h_d(&k, " .\r\n[ext4] hostile X5 list=", ext4_readdir(ctx, "/", 9999, name, 0));
+    e4h_d(&k, " few=", h.reads <= 4);
+    e4h_d(&k, " . reads=", (int)h.reads);
+    kline_s(&k, "\r\n");
+    kline_emit(&k);
+    ext4_umount(ctx);
 }
 
 static const struct vfs_fs_ops ext4_ops = {

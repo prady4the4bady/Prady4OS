@@ -35,8 +35,8 @@ struct mm;
                                  * -EFAULT absent; -EPERM unless probe "dynlink" */
 #define SWAP_PROBE_HOLD     15  /* DDR-1230: hold each other address space for a
                                  * tick, as reclaim does; (held << 32) | page
-                                 * tables replaced meanwhile; -EPERM unless
-                                 * probe "argv" */
+                                 * tables replaced meanwhile; va 1: only
+                                 * exec_overlaps(); -EPERM unless probe "argv" */
 
 /* Swap in every swapped-out page of [va, va+len). 0, or a negative errno; on
  * a failure the calling thread has been sent SIGKILL (A1.10 point 4). */
@@ -47,6 +47,8 @@ int  swap_in_locked(struct mm *mm, uint64_t va);
  * arena; 0 or the walk's error (-EIO, -ENOMEM), with no SIGKILL. */
 int  swap_fault_in_locked(struct mm *mm, uint64_t lo, uint64_t hi);
 /* A5.2: present user leaves of [lo, hi) carrying every bit of `bit`. */
+/* DDR-1267: pages the swap disk can hold; 0 without one (the RAM store adds none). */
+uint64_t swap_disk_pages(void);
 uint64_t swap_leaf_count_locked(struct mm *mm, uint64_t lo, uint64_t hi, uint64_t bit);
 /* A5.3: set (on=1) or clear `bit` on the leaves of [lo, hi); setting needs
  * every leaf present (-ENOMEM, nothing changed, otherwise). */

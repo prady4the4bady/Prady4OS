@@ -87,3 +87,51 @@ change, and inventing a private namespace inside pdrive would duplicate what
 mounts already express.
 
 **Group 7 item 40 complete.**
+
+## Amendment 1 (2027-01-02): the limit counts the memory that is really taken
+
+Found by the file-system target of the host fuzzer (DDR-1264 part 2) in under a minute: two calls
+after creating two files, and the drive held more than 1 MiB.
+
+**A1.1 Defects.**
+
+1. A file's memory comes from the page allocator in powers of two: 129 KiB take 256 KiB. `pd_write`
+   charged the bytes that were asked for. Seven files of 129 KiB were accepted: 1.75 MiB.
+2. `pd_unlink` gave back the full capacity, more than was charged, and stopped at zero. After that
+   the files that are still there are not counted, so writing and unlinking in turn raises what the
+   drive can hold step by step. Only the 32 files times 1 MiB limit it.
+3. `pd_defer_reserve` also counted bytes. It has to promise what the later write will charge. If it
+   does not, a buffered append that `write` accepted is refused at write-back.
+4. A write past the end of a file did not clear the gap. The memory there can still hold an older,
+   longer version of the same file. The VFS fills gaps of up to 64 KiB itself (DDR-1190 A3.22), so
+   this needs a longer one.
+
+Section 3 promises that the limit holds. Today only the kernel's self-test mounts the drive. No
+program can reach it yet, so none of this could be used against a running system.
+
+**A1.2 Repair.** `pd_pages(len)` gives the bytes the allocator takes for `len`. The charge is
+`pd_pages(end) - cap`, the refund is `cap`, and the reservation is the difference between
+`pd_pages(new_end)` and what the file already has or has been promised. `pd_write` clears the gap
+between the end and the offset. It compares the offset with the limit before it adds the length.
+
+What follows from it: a file of 513 KiB fills the drive, because it takes 1 MiB of memory. While a
+file grows, the old and the new memory exist side by side for the length of the copy, at most
+512 KiB more than the limit. That is not counted.
+
+**A1.3 Gate.** `[pdrive] limit` in `smoke-fs`, one line:
+
+| Field | Test | Right | Before |
+|---|---|---|---|
+| `held` | files of 129 KiB until one is refused | 4 | 7 |
+| `again` | unlink one, three more tries | 1 | 2 |
+| `late` | 12 KiB are free; append to 8,000 bytes up to 9,000 | 0: refused at once, `fsync` is right | 1 |
+| `hole` | 129 KiB, emptied, one byte at 100 KiB, read at 50,000 | 0 | 165 |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| PD1 | charge the bytes asked for | `held`: 7, `again`: 2, `late`: 1 |
+| PD2 | give back the size instead of the capacity | `held`: 3. What earlier tests of the same boot removed stays charged, so one file fewer fits. `again` stays 1 |
+| PD3 | reserve bytes | `late` |
+| PD4 | do not clear the gap | `hole` |
+
+The comparison of the offset is not gated: the VFS does not pass on such an offset.

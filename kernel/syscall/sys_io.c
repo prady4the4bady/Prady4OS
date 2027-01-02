@@ -13,6 +13,7 @@
 #include "fd.h"
 #include "vfs.h"
 #include "pipe.h"
+#include "vdso_page.h"           /* ktime_mono_ns */
 #include "irq.h"                /* DDR-994: g_ticks for the yield-stall window */
 #include "signal.h"              /* DDR-805: SIGPIPE on a readerless pipe write */
 #include "console.h"
@@ -80,6 +81,9 @@ static long vfs_fd_write_locked(struct fd_entry *e, uint64_t uptr, long count) {
     return total;
 }
 
+/* DDR-1265: so long may a write to the console go on before others get their turn. */
+#define CON_TURN_NS 10000000ull
+
 /* Write `count` (> 0) bytes from the user buffer at `uptr` to fd `e`, via the
  * validated copyin path (never a raw user dereference). Returns bytes written
  * (possibly short for a full pipe), or a negative errno when nothing was written.
@@ -97,7 +101,17 @@ static long fd_write_user(struct fd_entry *e, uint64_t uptr, long count) {
     if (e->kind == FD_CONSOLE) {
         char kbuf[256];
         long total = 0, remaining = count;
+        uint64_t since = ktime_mono_ns();
         while (remaining > 0) {
+            /* DDR-1265: a system call runs with interrupts off, so without this one
+             * write stops the processor for as long as the port needs. yield() opens
+             * them, and ends a killed process. */
+            if (ktime_mono_ns() - since >= CON_TURN_NS) {
+                yield();
+                if (total > 0 && signal_interruptible(current_thread))
+                    return total;
+                since = ktime_mono_ns();
+            }
             size_t chunk = (remaining > (long)sizeof kbuf) ? sizeof kbuf : (size_t)remaining;
             if (copyin(kbuf, (const void __user *)(uintptr_t)uptr, chunk) < 0)
                 return total > 0 ? total : -EFAULT;   /* partial write or EFAULT */
