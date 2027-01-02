@@ -17,50 +17,20 @@ hello_elf:
 hello_elf_end:
 
 ; W^X negative-regression program (writes to its own text -> #PF -> clean kill).
-global wx_elf
-global wx_elf_end
-wx_elf:
-    incbin "build/wxviol.elf"
-wx_elf_end:
 
 ; Phase 5b syscall test program (grows per slice; exercises read/write/open/...).
-global systest_elf
-global systest_elf_end
-systest_elf:
-    incbin "build/systest.elf"
-systest_elf_end:
 
 ; Phase 5b slice 7 execve target: the kernel writes this to the FAT32 root as
 ; /EXECTEST.ELF; systest then SYS_EXECVE's it (replaces its own image).
-global exectest_elf
-global exectest_elf_end
-exectest_elf:
-    incbin "build/exectest.elf"
-exectest_elf_end:
 
 ; PROC-D step 1: SYS_SET_TLS + SYS_WRITEV probe. Sets FS base to a stack scratch
 ; slot, round-trips a value through %fs:0, then gathers two iovecs to fd 1.
-global tlstest_elf
-global tlstest_elf_end
-tlstest_elf:
-    incbin "build/tlstest.elf"
-tlstest_elf_end:
 
 ; PROC-D step 3: the first ring-3 C program, statically linked against the musl
 ; subset. Written to SFS and loaded back; prints "PRADYOS_MUSL_OK ..." via printf.
-global cmusl_elf
-global cmusl_elf_end
-cmusl_elf:
-    incbin "build/cmusl.elf"
-cmusl_elf_end:
 
 ; 5d: FPU-context-switch regression. Two instances run concurrently; each checks
 ; its XMM0 survives a yield to the other. Proves per-thread FXSAVE (ADR-023 §D8).
-global fputest_elf
-global fputest_elf_end
-fputest_elf:
-    incbin "build/fputest.elf"
-fputest_elf_end:
 
 ; 5d: pradyos-init (PID 1), a musl C program. Reaps children; forks one that
 ; exits 42. Prints "PRADYOS_INIT_OK ..." then "init: reaped PID=N exit=42".
@@ -102,11 +72,6 @@ agent_base_elf:
 agent_base_elf_end:
 
 ; L7 (DDR-703): ring-3 keyboard input reader. Polls SYS_INPUT_POLL.
-global inputtest_elf
-global inputtest_elf_end
-inputtest_elf:
-    incbin "build/inputtest.elf"
-inputtest_elf_end:
 
 ; L7 (DDR-704): in-house sovereign-desktop compositor. Renders over the FB +
 ; reacts to the keyboard; spawned with CAP_SOVEREIGN so it can flip the mode.
@@ -117,46 +82,16 @@ compositor_elf:
 compositor_elf_end:
 
 ; L7 (DDR-706): per-client surface test window. Creates+commits a surface.
-global surfacetest_elf
-global surfacetest_elf_end
-surfacetest_elf:
-    incbin "build/surfacetest.elf"
-surfacetest_elf_end:
 
 ; L7 (DDR-729): surface lifecycle/destroy test — churn, reuse, exit-reclamation.
-global surfdestroytest_elf
-global surfdestroytest_elf_end
-surfdestroytest_elf:
-    incbin "build/surfdestroytest.elf"
-surfdestroytest_elf_end:
 
 ; L7 (DDR-730): per-agent live-metrics probe.
-global agentmetricstest_elf
-global agentmetricstest_elf_end
-agentmetricstest_elf:
-    incbin "build/agentmetricstest.elf"
-agentmetricstest_elf_end:
 
 ; L6/7 (DDR-731): CAP_NET socket-authority probe.
-global capnettest_elf
-global capnettest_elf_end
-capnettest_elf:
-    incbin "build/capnettest.elf"
-capnettest_elf_end:
 
 ; fs (DDR-739): per-process root-mount probe.
-global rootmounttest_elf
-global rootmounttest_elf_end
-rootmounttest_elf:
-    incbin "build/rootmounttest.elf"
-rootmounttest_elf_end:
 
 ; fs (DDR-744): ring-3 file-lifecycle probe (O_CREAT open + SYS_UNLINK on SFS).
-global fsrmtest_elf
-global fsrmtest_elf_end
-fsrmtest_elf:
-    incbin "build/fsrmtest.elf"
-fsrmtest_elf_end:
 
 ; DDR-990: two-CPU connect/close hammer — the positive proof of the DDR-987 fix
 ; that the gate suite cannot supply at a ~1/20 base rate.
@@ -164,11 +99,6 @@ fsrmtest_elf_end:
 ; DDR-870: perf benchmark probe (Group 8 items 44/45)
 
 ; DDR-801 (R3): per-destination egress audit probe.
-global egressaudittest_elf
-global egressaudittest_elf_end
-egressaudittest_elf:
-    incbin "build/egressaudittest.elf"
-egressaudittest_elf_end:
 
 
 
@@ -176,90 +106,25 @@ egressaudittest_elf_end:
 
 ; DDR-1141: SYS_DNS_RESOLVE probe, three phases (L / A / sovereign P)
 
-global sovegresstest_elf
-global sovegresstest_elf_end
-sovegresstest_elf:
-    incbin "build/sovegresstest.elf"
-sovegresstest_elf_end:
 
 ; DDR-796 (BUG-1): SYS_CLOCK monotonicity probe under SMP.
-global rtcmonotest_elf
-global rtcmonotest_elf_end
-rtcmonotest_elf:
-    incbin "build/rtcmonotest.elf"
-rtcmonotest_elf_end:
 
 ; F#68/DDR-795: sealed metric-region probe (reads the root, then proves a
 ; ring-3 write to it faults).
-global metrictest_elf
-global metrictest_elf_end
-metrictest_elf:
-    incbin "build/metrictest.elf"
-metrictest_elf_end:
 
 ; sys (DDR-748): SYS_SYSINFO CPU/system introspection probe.
-global sysinfotest_elf
-global sysinfotest_elf_end
-sysinfotest_elf:
-    incbin "build/sysinfotest.elf"
-sysinfotest_elf_end:
 
 ; sys (DDR-749): SYS_TIME wall-clock probe.
-global timetest_elf
-global timetest_elf_end
-timetest_elf:
-    incbin "build/timetest.elf"
-timetest_elf_end:
 
 ; sys (DDR-750): SYS_DMESG kernel-log read-back probe.
-global dmesgtest_elf
-global dmesgtest_elf_end
-dmesgtest_elf:
-    incbin "build/dmesgtest.elf"
-dmesgtest_elf_end:
 
 ; proc (DDR-755): SYS_KILL fork/kill/reap probe.
-global killtest_elf
-global killtest_elf_end
-killtest_elf:
-    incbin "build/killtest.elf"
-killtest_elf_end:
 
 ; proc (DDR-756): SYS_SETNAME self-rename probe.
-global setnametest_elf
-global setnametest_elf_end
-setnametest_elf:
-    incbin "build/setnametest.elf"
-setnametest_elf_end:
 
 ; sec (DDR-758): hostile-syscall fuzz probe.
-global syscallfuzz_elf
-global syscallfuzz_elf_end
-syscallfuzz_elf:
-    incbin "build/syscallfuzz.elf"
-syscallfuzz_elf_end:
 
 ; fs (DDR-760): persistent SFS-root probe.
-global sfsroottest_elf
-global sfsroottest_elf_end
-sfsroottest_elf:
-    incbin "build/sfsroottest.elf"
-sfsroottest_elf_end:
 
 ; fs (DDR-764): ring-3 large-write probe.
-global bigwritetest_elf
-global bigwritetest_elf_end
-bigwritetest_elf:
-    incbin "build/bigwritetest.elf"
-bigwritetest_elf_end:
 
-global domcaptest_elf
-global domcaptest_elf_end
-domcaptest_elf:
-    incbin "build/domcaptest.elf"
-domcaptest_elf_end:
-global ledgertest_elf
-global ledgertest_elf_end
-ledgertest_elf:
-    incbin "build/ledgertest.elf"
-ledgertest_elf_end:

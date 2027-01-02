@@ -57,6 +57,7 @@ timeout "$TIMEOUT_S" qemu-system-x86_64 -M q35 -m 512M \
     -device virtio-tablet-pci \
     -fw_cfg name=opt/org.pradyos/probes,string=gop \
     -fw_cfg name=opt/org.pradyos/testdisks,string=1 \
+    -fw_cfg name=opt/org.pradyos/probepack,file=build/probes.pack \
     -qmp "unix:$SOCK,server,nowait" \
     -rtc base=2026-01-01T00:30:00 -no-reboot -display none -monitor none -serial "file:$LOG" 2>"$OUT/gop.qemu.err" &
 qpid=$!

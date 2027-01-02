@@ -11593,3 +11593,13 @@ QEMU (TCG) only, not verified on real hardware.
   that input. The search without that input did not find the hole in up to 10 minutes.
 - The patched copy of lwIP that the kernel uses is now what is fuzzed.
 - FN4, run on the host: red on `Y5 net`. In CI: not run yet. A search of 100 minutes after all repairs: 1,104,780 inputs, 4,468 places, no finding.
+
+## 2027-01-02 — DDR-1215 A8: batch 7, the test programs of every boot leave the kernel
+
+- 27 programs moved into the probe pack (139 in all): everything `arch/x86_64/user_image.asm` still held except the
+  seven product programs and `hello`. `kernel.bin` 1,867,472 -> 1,634,000 B in the default build.
+- A machine without the pack (an installed system, the live ISO) starts none of them any more; operator answer 3 in
+  DDR-1215 section 10. CI and every local test hand the pack over (`TESTDISKS`, `boot_test.sh`, `flood_gate.sh`,
+  `gop_gate.sh`, `smoke-iso-userspace`); `smoke-ownerdisk`, `smoke-iso-x86` and the installer's test boot without it.
+- The pack's table may hold 168 programs (was 128).
+- Gates: see the DDR, A8.6. QEMU (TCG) only, not verified on real hardware.

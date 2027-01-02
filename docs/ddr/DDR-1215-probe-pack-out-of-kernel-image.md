@@ -660,7 +660,7 @@ the starts stays. The others use `probe_spawn` and `probe_spawn_args`; root and
 authority are set on the blocked thread, before `sched_unblock`, as before.
 `/EXECTEST.ELF` is written from the verified bytes.
 
-**A8.3 The pack's table.** 113 programs become 140. The kernel took at most 128
+**A8.3 The pack's table.** 112 programs become 139. The kernel took at most 128
 entries; the limit becomes 168, which is what one page holds
 (16 + 168 * 24 = 4,048 B), with a static assertion. `tools/probepack.py` refuses
 to build a larger pack.
@@ -668,8 +668,8 @@ to build a larger pack.
 **A8.4 The cost of a read.** The fw_cfg file is read from its start each time
 (A1.2), so a program far back in the pack costs more. 2,211 measured loads under
 TCG take 392 ms per MiB. The programs of every boot therefore stand first in the
-pack, the small ones before the large ones. Expected: about 1 s more for each
-emulated boot, to be measured.
+pack, the small ones before the large ones. Measured on one
+boot up to PRISM under TCG: 23 loads, 235 ms together, the longest 48 ms (`cmusl`).
 
 **A8.5 The tests keep their programs.** A test that starts QEMU itself gets the
 pack from the one place that already marks a test machine: the Makefile's
@@ -681,7 +681,7 @@ any test. Three tests stay without the pack on purpose and cover the shipped for
 and the installer's test.
 
 **A8.6 Gates and mutants.** No new gate. `smoke-probepack` counts the pack
-exactly: 113 becomes 140. Its arm PA (no pack) also requires the `skip` line of the
+exactly: 112 becomes 139. Its arm PA (no pack) also requires the `skip` line of the
 first and of the last program of a boot, and forbids `PRADYOS_MUSL_OK`, so that an
 embedded copy left behind is red. Mutant K5: `systest` is not fetched from the pack
 at its start site; arm PA is red on the missing `skip` line, and `smoke-sysio` on

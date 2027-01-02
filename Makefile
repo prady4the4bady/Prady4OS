@@ -52,7 +52,9 @@ USER_FPU_ELF := build/fputest.elf
 # ignored). crt1.o is produced as a side-effect of the same script run.
 # DDR-1224: marks every attached disk as a test fixture that boot may write.
 # Every direct QEMU run below that attaches disks passes it, as boot_test.sh does.
-TESTDISKS := -fw_cfg name=opt/org.pradyos/testdisks,string=1
+# DDR-1215 A8.5: and hands over the pack with the test programs of every boot.
+TESTPACK  := -fw_cfg name=opt/org.pradyos/probepack,file=build/probes.pack
+TESTDISKS := -fw_cfg name=opt/org.pradyos/testdisks,string=1 $(TESTPACK)
 
 MUSL_DIR  := third_party/musl
 MUSL_OVL  := third_party/musl-overlay
@@ -343,7 +345,18 @@ USER_MAC_ELF    := build/mactest.elf
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
 # NAME=ELF; NAME is the pin name main.c's probe_spawn() asks for.
 # Deferred (=): some of the names below are defined further down.
-PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
+# DDR-1215 A8: the programs of every boot stand first, the small ones before the
+# large ones: the fw_cfg file is read from its start for each program (A1.2).
+PROBEPACK_BOOT = wxviol=$(USER_WX_ELF) exectest=$(USER_EXEC_ELF) fputest=$(USER_FPU_ELF) \
+  tlstest=$(USER_TLS_ELF) metrictest=$(USER_METRIC_ELF) killtest=$(USER_KILL_ELF) \
+  capnettest=$(USER_CAPNET_ELF) agmetrictest=$(USER_AGENTMETRICS_ELF) sfsroottest=$(USER_SFSROOT_ELF) \
+  sovegresstest=$(USER_SOVEG_ELF) sysinfotest=$(USER_SYSINFO_ELF) dmesgtest=$(USER_DMESG_ELF) \
+  syscallfuzz=$(USER_FUZZ_ELF) rtcmonotest=$(USER_RTCMONO_ELF) egressaudittest=$(USER_EGAUD_ELF) \
+  rootmounttest=$(USER_ROOTMNT_ELF) fsrmtest=$(USER_FSRM_ELF) timetest=$(USER_TIME_ELF) \
+  surfdestroytest=$(USER_SURFDESTROY_ELF) setnametest=$(USER_SETNAME_ELF) systest=$(USER_SYS_ELF) \
+  bigwritetest=$(USER_BIGWRITE_ELF) cmusl=$(USER_CMUSL_ELF) inputtest=$(USER_INPUT_ELF) \
+  surfacetest=$(USER_SURF_ELF) domcaptest=$(USER_DOMCAP_ELF) ledgertest=$(USER_LEDGER_ELF)
+PROBEPACK_SPECS = $(PROBEPACK_BOOT) hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   sha512test=$(USER_SHA512_ELF) aeadtest=$(USER_AEAD_ELF) ed25519test=$(USER_ED25519_ELF) \
   sha256test=$(USER_SHA256_ELF) shaketest=$(USER_SHAKE_ELF) mldsatest=$(USER_MLDSA_ELF) \
   e4wtest1=$(USER_E4W1_ELF) e4wtest2=$(USER_E4W2_ELF) e4wtest3=$(USER_E4W3_ELF) \
@@ -2256,7 +2269,7 @@ smoke-iso-userspace: iso
 	  printf 'cat /ISOTEST.TXT\n'; sleep 0.8; \
 	  printf 'rm /ISOTEST.TXT\n'; sleep 0.8; \
 	  printf 'exit\n'; sleep 0.5 ) & \
-	timeout 180 qemu-system-x86_64 -machine q35 -cdrom $(ISO_IMG) -boot d \
+	timeout 180 qemu-system-x86_64 -machine q35 -cdrom $(ISO_IMG) -boot d $(TESTPACK) \
 	    -device $(GUI_GPU) \
 	    -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
 	    -no-reboot -display none -monitor none \
@@ -5225,7 +5238,6 @@ smoke-modkeys: $(IMG) fat-image sfs-image
 	    -drive if=none,format=raw,file=$(SFS_IMG),id=d2 -device virtio-blk-pci,drive=d2 \
 	    -monitor unix:/tmp/pmodkeys.sock,server,nowait \
 	    -fw_cfg name=opt/org.pradyos/probes,string=modkeys \
-	    -fw_cfg name=opt/org.pradyos/probepack,file=build/probes.pack \
 	    -serial file:build/modkeys.log -display none -no-reboot || true
 	@grep -qa "MODKEYS FAIL" build/modkeys.log && { echo "[modkeys] FAIL:"; grep -a "MODKEYS FAIL" build/modkeys.log; exit 1; } || true
 	@grep -qa PRADYOS_MODKEYS_OK build/modkeys.log || { echo "[modkeys] FAIL — probe never reported OK"; tail -25 build/modkeys.log; exit 1; }
@@ -5754,7 +5766,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=113\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=139\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"
@@ -5771,8 +5783,8 @@ smoke-probepack: $(IMG) fat-image sfs-image
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PA (no pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=none \
-	EXTRA_SENTINEL="$$(printf '[probe] pack absent\n[probe] skip hkdftest\n[probe] skip x25519test\nPRISM_READY')" \
-	FORBIDDEN_SENTINEL="$$(printf 'PRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK\n[probe] LOADFAIL\n[probe] pack ok')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack absent\n[probe] skip hkdftest\n[probe] skip x25519test\n[probe] skip wxviol\n[probe] skip systest\n[probe] skip fputest\nPRISM_READY')" \
+	FORBIDDEN_SENTINEL="$$(printf 'PRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK\nPRADYOS_MUSL_OK\n[probe] LOADFAIL\n[probe] pack ok')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] PASS: arms P, PX, PX2, PA"
 

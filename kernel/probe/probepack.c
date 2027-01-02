@@ -29,7 +29,8 @@ struct probe_pin {
 #define PACK_VERSION  1u
 #define PACK_HDR      16u
 #define PACK_ENT      24u
-#define PACK_MAX_ENT  128u          /* (4096 - 16) / 24 = 170; clamp lower */
+#define PACK_MAX_ENT  168u          /* DDR-1215 A8.3: header + table fill one page */
+_Static_assert(PACK_HDR + PACK_MAX_ENT * PACK_ENT <= 4096u, "pack table exceeds its page");
 #define PROBE_MAX_LEN (256u * 1024u) /* USER_ELF_MAX: no probe exceeds it */
 
 enum { PK_UNINIT = 0, PK_OK, PK_ABSENT, PK_BAD };

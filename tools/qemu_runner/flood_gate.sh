@@ -30,6 +30,7 @@ timeout "$TIMEOUT_S" qemu-system-x86_64 \
     -device virtio-blk-pci,drive=disk0,bootindex=0 \
     -netdev user,id=net0 -device virtio-net-pci,netdev=net0 \
     -fw_cfg name=opt/org.pradyos/testdisks,string=1 \
+    -fw_cfg name=opt/org.pradyos/probepack,file=build/probes.pack \
     -smp 4 -no-reboot -display none -monitor none \
     -serial "file:$SERIAL_LOG" &
 qemu_pid=$!

@@ -32,6 +32,7 @@ NAME_LEN = 16
 ENTRY = struct.Struct("<16sII")
 HEADER = struct.Struct("<8sII")
 ALIGN = 512
+MAX_ENTRIES = 168      # PACK_MAX_ENT in kernel/probe/probepack.c: header + table in one page
 
 
 def main():
@@ -56,6 +57,8 @@ def main():
             sys.exit(f"probepack: duplicate name {name!r}")
         with open(path, "rb") as f:
             items.append((name, f.read()))
+    if len(items) > MAX_ENTRIES:
+        sys.exit(f"probepack: {len(items)} programs, the kernel reads at most {MAX_ENTRIES}")
     for want in (a.flip, a.pad):
         if want and not any(n == want for n, _ in items):
             sys.exit(f"probepack: no probe named {want!r}")

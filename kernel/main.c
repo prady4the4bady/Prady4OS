@@ -381,18 +381,6 @@ static void bus_demo(void) {
  * prints from ring 3 and exits; `wxviol` is the W^X negative regression. */
 extern const unsigned char hello_elf[];
 extern const unsigned char hello_elf_end[];
-extern const unsigned char wx_elf[];
-extern const unsigned char wx_elf_end[];
-extern const unsigned char systest_elf[];
-extern const unsigned char systest_elf_end[];
-extern const unsigned char exectest_elf[];
-extern const unsigned char exectest_elf_end[];
-extern const unsigned char tlstest_elf[];        /* PROC-D: SET_TLS + WRITEV probe */
-extern const unsigned char tlstest_elf_end[];
-extern const unsigned char cmusl_elf[];          /* PROC-D: first musl C program */
-extern const unsigned char cmusl_elf_end[];
-extern const unsigned char fputest_elf[];        /* 5d: FPU context-switch test */
-extern const unsigned char fputest_elf_end[];
 extern const unsigned char init_elf[];           /* 5d: pradyos-init (PID 1) */
 extern const unsigned char init_elf_end[];
 extern const unsigned char prism_elf[];          /* 5e: PRISM shell */
@@ -402,22 +390,8 @@ extern const unsigned char aether_daemon_elf_end[];
 extern const unsigned char printd_elf[], printd_elf_end[];   /* DDR-1247 */
 extern const unsigned char agent_base_elf[];     /* L6: AETHER agent template */
 extern const unsigned char agent_base_elf_end[];
-extern const unsigned char inputtest_elf[];      /* L7: ring-3 keyboard reader */
-extern const unsigned char inputtest_elf_end[];
 extern const unsigned char compositor_elf[];     /* L7: sovereign-desktop compositor */
 extern const unsigned char compositor_elf_end[];
-extern const unsigned char surfacetest_elf[];    /* L7: per-client surface test window */
-extern const unsigned char surfacetest_elf_end[];
-extern const unsigned char surfdestroytest_elf[];    /* L7: surface lifecycle/destroy test (DDR-729) */
-extern const unsigned char surfdestroytest_elf_end[];
-extern const unsigned char agentmetricstest_elf[];   /* L7: per-agent live metrics probe (DDR-730) */
-extern const unsigned char agentmetricstest_elf_end[];
-extern const unsigned char capnettest_elf[];         /* L6/7: CAP_NET socket-authority probe (DDR-731) */
-extern const unsigned char capnettest_elf_end[];
-extern const unsigned char rootmounttest_elf[];      /* fs: per-process root-mount probe (DDR-739) */
-extern const unsigned char rootmounttest_elf_end[];
-extern const unsigned char fsrmtest_elf[];            /* fs: ring-3 file lifecycle probe (DDR-744) */
-extern const unsigned char fsrmtest_elf_end[];
 int ps2kbd_selftest(void);                           /* DDR-993 §3: paired-modifier kernel arm */
 
 /* DDR-994 §6 arm B: spins in the REAL mnt_lock against a held scratch mount,
@@ -429,12 +403,6 @@ static void yieldstall_waiter_thread(void *arg) {
     kputs("PRADYOS_YIELDSTALL_WAITER_DONE\r\n");
     sched_exit(0);
 }
-extern const unsigned char egressaudittest_elf[];     /* DDR-801: per-destination egress audit */
-extern const unsigned char egressaudittest_elf_end[];
-extern const unsigned char sovegresstest_elf[];       /* DDR-800: sovereign-egress audit */
-extern const unsigned char sovegresstest_elf_end[];
-extern const unsigned char domcaptest_elf[], domcaptest_elf_end[]; /* DDR-1149 */
-extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 */
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void uiread_grant(struct tcb *t);                     /* DDR-1254 */
 void uiinput_grant(struct tcb *t);
@@ -444,26 +412,6 @@ void shell_set_volume(int mnt);              /* DDR-1254 P4: sys_shell.c */
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
 void exec_grant(struct tcb *t);                       /* DDR-1034: sys_experiment.c */
-extern const unsigned char rtcmonotest_elf[];         /* DDR-796: SYS_CLOCK monotonicity */
-extern const unsigned char rtcmonotest_elf_end[];
-extern const unsigned char metrictest_elf[];          /* F#68/DDR-795: metric-region probe */
-extern const unsigned char metrictest_elf_end[];
-extern const unsigned char sysinfotest_elf[];         /* sys: SYS_SYSINFO probe (DDR-748) */
-extern const unsigned char sysinfotest_elf_end[];
-extern const unsigned char timetest_elf[];            /* sys: SYS_TIME probe (DDR-749) */
-extern const unsigned char timetest_elf_end[];
-extern const unsigned char dmesgtest_elf[];           /* sys: SYS_DMESG probe (DDR-750) */
-extern const unsigned char dmesgtest_elf_end[];
-extern const unsigned char killtest_elf[];            /* proc: SYS_KILL probe (DDR-755) */
-extern const unsigned char killtest_elf_end[];
-extern const unsigned char setnametest_elf[];         /* proc: SYS_SETNAME probe (DDR-756) */
-extern const unsigned char setnametest_elf_end[];
-extern const unsigned char syscallfuzz_elf[];         /* sec: syscall fuzz probe (DDR-758) */
-extern const unsigned char syscallfuzz_elf_end[];
-extern const unsigned char sfsroottest_elf[];         /* fs: persistent SFS-root probe (DDR-760) */
-extern const unsigned char sfsroottest_elf_end[];
-extern const unsigned char bigwritetest_elf[];        /* fs: ring-3 large-write probe (DDR-764) */
-extern const unsigned char bigwritetest_elf_end[];
 /* aether_set_spawn_hook and struct task_budget come from aether.h (DDR-1170). */
 void net_init(void);                             /* NET-B: lwip-port/pradyos_net.h */
 int  net_dhcp_lease(uint32_t *ip, uint32_t *server);  /* DDR-1141: lwip-port/pradyos_net.h */
@@ -631,6 +579,22 @@ static struct tcb *user_boot_from_sfs(cap_t cap, int smnt, const char *fname,
                                const unsigned char *elf, const unsigned char *elf_end,
                                int sovereign) {
     return user_boot_from_sfs_rooted(cap, smnt, fname, elf, elf_end, sovereign, -1);
+}
+
+/* DDR-1215 A8: a test program of every boot, from the probe pack. It still goes
+ * through SFS, as it did while it was part of the kernel. Without the pack the
+ * boot goes on and probe_get has printed its `skip` line. */
+static struct tcb *boot_probe(cap_t cap, int smnt, const char *fname,
+                              const char *pin, int sovereign) {
+    const void *img;
+    uint64_t len, pg;
+    unsigned order;
+    if (probe_get(pin, &img, &len, &pg, &order) != 0)
+        return 0;
+    struct tcb *t = user_boot_from_sfs(cap, smnt, fname, (const unsigned char *)img,
+                                       (const unsigned char *)img + len, sovereign);
+    probe_put(pg, order);
+    return t;
 }
 
 /* DDR-SMP-3c-alpha: the boot-time AP-dispatch proof — runs ON each AP. */
@@ -1345,13 +1309,18 @@ static long aether_spawn_agent_hook(const char *task, const struct task_budget *
  * SYS_EXECVE("/EXECTEST.ELF"). The FAT32 disk is rebuilt fresh for every gate
  * run, so the file never pre-exists. */
 static void fat_place_exec_image(cap_t cap, int mnt) {
-    uint64_t elen = (uint64_t)((uintptr_t)exectest_elf_end - (uintptr_t)exectest_elf);
+    const void *img;
+    uint64_t elen, pg;
+    unsigned order;
+    if (probe_get("exectest", &img, &elen, &pg, &order) != 0)   /* DDR-1215 A8 */
+        return;
     struct vfs_file ef;
     if (vfs_create(cap, mnt, "/EXECTEST.ELF", &ef) != 0 ||
-        vfs_write(cap, &ef, 0, exectest_elf, (uint32_t)elen) != (int)elen)
+        vfs_write(cap, &ef, 0, img, (uint32_t)elen) != (int)elen)
         kputs("[exec] FAT32 placement of /EXECTEST.ELF failed\r\n");
     else
         kputs("[exec] placed /EXECTEST.ELF for the execve test\r\n");
+    probe_put(pg, order);
 }
 
 /* Block device test: runs as a thread so virtio-blk I/O can block on its IRQ
@@ -2623,14 +2592,14 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 kputs("[lockbox] committed at boot\r\n");
                 user_boot_from_sfs(cap, smnt, "HELLO.ELF", hello_elf, hello_elf_end, 0);
                 kputs("[wx] spawning W^X violator (expect a clean user-kill)\r\n");
-                user_boot_from_sfs(cap, smnt, "WXVIOL.ELF", wx_elf, wx_elf_end, 0);
+                boot_probe(cap, smnt, "WXVIOL.ELF", "wxviol", 0);
                 /* Phase 5b: the syscall test program (read/write/open/... grows
                  * per slice). Runs in ring 3 and prints SYS* sentinels. */
-                user_boot_from_sfs(cap, smnt, "SYSTEST.ELF", systest_elf, systest_elf_end, 0);
+                boot_probe(cap, smnt, "SYSTEST.ELF", "systest", 0);
                 /* L7 (DDR-703): ring-3 keyboard reader. Polls SYS_INPUT_POLL;
                  * the smoke-input gate injects keys via QEMU sendkey. */
                 if (!probe_enabled("keyhelp"))          /* it would take the keys */
-                    user_boot_from_sfs(cap, smnt, "INPUTTST.ELF", inputtest_elf, inputtest_elf_end, 0);
+                    boot_probe(cap, smnt, "INPUTTST.ELF", "inputtest", 0);
                 /* L7 (DDR-704): the in-house compositor, spawned with CAP_SOVEREIGN
                  * so it may flip the mode via SYS_SET_MODE. With a GPU it renders
                  * the sovereign desktop and reacts to the keyboard; without one it
@@ -2649,50 +2618,47 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                                        1 /* CAP_SOVEREIGN before first run */);
                 /* L7 (DDR-706): a client window — creates + commits a surface that
                  * the compositor composites onto the desktop. Exercised by smoke-surface. */
-                user_boot_from_sfs(cap, smnt, "SURFTEST.ELF", surfacetest_elf, surfacetest_elf_end, 0);
+                boot_probe(cap, smnt, "SURFTEST.ELF", "surfacetest", 0);
                 /* L7 (DDR-729): surface lifecycle/destroy test — proves the table
                  * reclaims slots on close AND on process exit (a client that dies
                  * without SYS_SURFACE_CLOSE). Exercised by smoke-surfdestroy. */
-                user_boot_from_sfs(cap, smnt, "SURFDEST.ELF", surfdestroytest_elf, surfdestroytest_elf_end, 0);
+                boot_probe(cap, smnt, "SURFDEST.ELF", "surfdestroytest", 0);
                 /* L7 (DDR-730): per-agent live-metrics probe — polls SYS_AGENT_METRICS
                  * and asserts the daemon's KRYOS agent reports live. Exercised by
                  * smoke-agentmetrics. */
-                user_boot_from_sfs(cap, smnt, "AGMETRIC.ELF", agentmetricstest_elf, agentmetricstest_elf_end, 0);
+                boot_probe(cap, smnt, "AGMETRIC.ELF", "agmetrictest", 0);
                 /* L6/7 (DDR-731): CAP_NET probe — spawned CAP-less; asserts the
                  * socket NSI refuses it (-EPERM on connect, and on touching a
                  * slot it doesn't own). Exercised by smoke-capnet. */
-                user_boot_from_sfs(cap, smnt, "CAPNET.ELF", capnettest_elf, capnettest_elf_end, 0);
+                boot_probe(cap, smnt, "CAPNET.ELF", "capnettest", 0);
                 /* sys (DDR-748): SYS_SYSINFO introspection probe — default root,
                  * no special caps; prints CPU vendor/brand + PRADYOS_SYSINFO_OK.
                  * Gate smoke-sysinfo. */
-                user_boot_from_sfs(cap, smnt, "SYSINFO.ELF", sysinfotest_elf, sysinfotest_elf_end, 0);
+                boot_probe(cap, smnt, "SYSINFO.ELF", "sysinfotest", 0);
                 /* F#68/DDR-795: reads the sealed objective root, then stores to
                  * it. The store must fault — idt.c kills the process, so
                  * METRIC_WX_FAIL is never printed. */
-                user_boot_from_sfs(cap, smnt, "METRIC.ELF", metrictest_elf, metrictest_elf_end, 0);
+                boot_probe(cap, smnt, "METRIC.ELF", "metrictest", 0);
                 /* DDR-796 (BUG-1): asserts SYS_CLOCK never runs backwards. The
                  * CMOS index/data pair is chipset-global; unserialised, two CPUs
                  * read each other's register. */
-                user_boot_from_sfs(cap, smnt, "RTCMONO.ELF", rtcmonotest_elf, rtcmonotest_elf_end, 0);
+                boot_probe(cap, smnt, "RTCMONO.ELF", "rtcmonotest", 0);
                 /* DDR-800 (R1): spawned SOVEREIGN with is_net = 0 (the default
                  * from sched_create) — the exact shape the audit is about: no
                  * CAP_NET, destination off the allowlist, allowed anyway by the
                  * operator flag. It asserts the connect is still permitted AND
                  * that AR_SOVEREIGN_BYPASS recorded where it went. */
-                user_boot_from_sfs(cap, smnt, "SOVEGRESS.ELF",
-                                   sovegresstest_elf, sovegresstest_elf_end, 1);
+                boot_probe(cap, smnt, "SOVEGRESS.ELF", "sovegresstest", 1);
                 /* DDR-801 (R3): spawned with CAP_NET but NOT sovereign — so
                  * neither record it asserts can come from the DDR-800 bypass
                  * path. user_boot_from_sfs cannot grant is_net, so this uses the
                  * elf_load + set-flag-before-unblock pattern (cap-2a D3). */
                 {
-                    struct tcb *ea = 0;
-                    uint64_t ealen = (uint64_t)((uintptr_t)egressaudittest_elf_end - (uintptr_t)egressaudittest_elf);
-                    if (elf_load((void *)(uintptr_t)egressaudittest_elf, ealen,
-                                 "EGRESSAUD", &ea) == ELF_OK && ea) {
+                    struct tcb *ea = probe_spawn("egressaudittest", "EGRESSAUD");
+                    if (ea) {
                         ea->is_net = 1;          /* CAP_NET, no sovereign */
                         sched_unblock(ea);
-                        kputs("[user] ELF loaded (embedded); egress-audit probe spawned\r\n");
+                        kputs("[user] ELF loaded (pack); egress-audit probe spawned\r\n");
                     }
                 }
                 /* DDR-802 gate, opt-in via DDR-804. This probe switches PRIVACY
@@ -3332,33 +3298,31 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 }
                 /* sys (DDR-749): SYS_TIME wall-clock probe — default root, no caps;
                  * prints TIME YYYY-MM-DD HH:MM:SS + PRADYOS_TIME_OK. Gate smoke-time. */
-                user_boot_from_sfs(cap, smnt, "TIME.ELF", timetest_elf, timetest_elf_end, 0);
+                boot_probe(cap, smnt, "TIME.ELF", "timetest", 0);
                 /* sys (DDR-750): SYS_DMESG probe — writes a marker then reads the
                  * kernel log back and confirms it. Gate smoke-dmesg. */
-                user_boot_from_sfs(cap, smnt, "DMESG.ELF", dmesgtest_elf, dmesgtest_elf_end, 0);
+                boot_probe(cap, smnt, "DMESG.ELF", "dmesgtest", 0);
                 /* proc (DDR-755): fork/kill/reap probe — forks a child that spins
                  * forever, SIGKILLs it, reaps it -> PRADYOS_KILL_OK. Gate smoke-kill. */
-                user_boot_from_sfs(cap, smnt, "KILL.ELF", killtest_elf, killtest_elf_end, 0);
+                boot_probe(cap, smnt, "KILL.ELF", "killtest", 0);
                 /* proc (DDR-756): self-rename probe — SYS_SETNAME then verifies the
                  * new name via SYS_GETPROCS -> PRADYOS_SETNAME_OK. Gate smoke-setname. */
-                user_boot_from_sfs(cap, smnt, "SETNAME.ELF", setnametest_elf, setnametest_elf_end, 0);
+                boot_probe(cap, smnt, "SETNAME.ELF", "setnametest", 0);
                 /* sec (DDR-758): hostile-syscall fuzz — 3000 bad NSI numbers +
                  * wild pointers; kernel must survive -> PRADYOS_FUZZ_OK. Gate
                  * smoke-syscallfuzz. */
-                user_boot_from_sfs(cap, smnt, "FUZZ.ELF", syscallfuzz_elf, syscallfuzz_elf_end, 0);
+                boot_probe(cap, smnt, "FUZZ.ELF", "syscallfuzz", 0);
                 /* fs (DDR-739): per-process root-mount probe. Spawned from its
                  * embedded bytes (not via SFS — root_mnt is set BEFORE unblock,
                  * which user_boot_from_sfs doesn't allow) with root_mnt pointed at
                  * the ext4 mount, only when blk3 is present. It proves SYS_OPEN
                  * resolves against the selected root. Exercised by smoke-rootmount. */
                 if (ext4_mnt >= 0) {
-                    struct tcb *rmp = 0;
-                    uint64_t rlen = (uint64_t)((uintptr_t)rootmounttest_elf_end - (uintptr_t)rootmounttest_elf);
-                    if (elf_load((void *)(uintptr_t)rootmounttest_elf, rlen,
-                                 "ROOTMNT", &rmp) == ELF_OK && rmp) {
+                    struct tcb *rmp = probe_spawn("rootmounttest", "ROOTMNT");
+                    if (rmp) {
                         rmp->root_mnt = ext4_mnt;     /* select before unblock (cap-2a D3) */
                         sched_unblock(rmp);
-                        kputs("[user] ELF loaded (embedded); ext4-rooted probe spawned\r\n");
+                        kputs("[user] ELF loaded (pack); ext4-rooted probe spawned\r\n");
                     }
                 }
                 /* fs (DDR-744): ring-3 file-lifecycle probe (O_CREAT open +
@@ -3374,14 +3338,12 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * it is lost inside the ext4 block itself. */
                 kputs("[boot-stamp] C ext4-done t="); kputdec(g_ticks); kputs("\r\n");
                 {
-                    struct tcb *fp = 0;
-                    uint64_t flen = (uint64_t)((uintptr_t)fsrmtest_elf_end - (uintptr_t)fsrmtest_elf);
-                    if (elf_load((void *)(uintptr_t)fsrmtest_elf, flen,
-                                 "FSRMTEST", &fp) == ELF_OK && fp) {
+                    struct tcb *fp = probe_spawn("fsrmtest", "FSRMTEST");
+                    if (fp) {
                         fp->root_mnt = smnt;          /* SFS root before unblock  */
                         smnt_pid[0] = fp->pid;        /* DDR-967: wait on it below */
                         sched_unblock(fp);
-                        kputs("[user] ELF loaded (embedded); SFS-rooted fsrm probe spawned\r\n");
+                        kputs("[user] ELF loaded (pack); SFS-rooted fsrm probe spawned\r\n");
                     }
                 }
                 /* DDR-866 (item 20): ring-3 ftruncate probe — shrink, grow
@@ -3710,8 +3672,6 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * the arms would be vacuous. argv[1] carries the role. */
                 if (probe_enabled("domcap")) {
                     static const char *const roles[5] = { "GRANT", "NODOOR", "NOCAP", "DOORX", "CAPX" };
-                    uint64_t dclen = (uint64_t)((uintptr_t)domcaptest_elf_end -
-                                                (uintptr_t)domcaptest_elf);
                     for (int r = 0; r < 5; r++) {
                         char blob[24];
                         uint32_t n = 0;
@@ -3721,9 +3681,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         for (const char *q = roles[r]; *q; q++) blob[n++] = *q;
                         blob[n++] = 0;
                         struct exec_args ea = { blob, n, 2, 0 };
-                        struct tcb *dt = 0;
-                        if (elf_load_args((void *)(uintptr_t)domcaptest_elf, dclen,
-                                          "DOMCAP", &ea, &dt) != ELF_OK || !dt) {
+                        struct tcb *dt = probe_spawn_args("domcaptest", "DOMCAP", &ea);
+                        if (!dt) {
                             kputs("[user] DOMCAP probe FAILED to load\r\n");
                             continue;
                         }
@@ -3754,8 +3713,6 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * kernel, and cannot be inherited by accident. */
                 if (probe_enabled("ledger")) {
                     static const char *const lroles[2] = { "SOV", "PLAIN" };
-                    uint64_t lglen = (uint64_t)((uintptr_t)ledgertest_elf_end -
-                                                (uintptr_t)ledgertest_elf);
                     for (int r = 0; r < 2; r++) {
                         char blob[16];
                         uint32_t n = 0;
@@ -3764,9 +3721,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         for (const char *q = lroles[r]; *q; q++) blob[n++] = *q;
                         blob[n++] = 0;
                         struct exec_args ea = { blob, n, 2, 0 };
-                        struct tcb *lt = 0;
-                        if (elf_load_args((void *)(uintptr_t)ledgertest_elf, lglen,
-                                          "LEDGER", &ea, &lt) != ELF_OK || !lt) {
+                        struct tcb *lt = probe_spawn_args("ledgertest", "LEDGER", &ea);
+                        if (!lt) {
                             kputs("[user] LEDGER probe FAILED to load\r\n");
                             continue;
                         }
@@ -4548,16 +4504,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 }
                 /* PROC-D step 1: SET_TLS thread pointer + WRITEV gather-write.
                  * Prints "PRADYOS_TLS_OK WRITEV_OK" on success. */
-                user_boot_from_sfs(cap, smnt, "TLSTEST.ELF", tlstest_elf, tlstest_elf_end, 0);
+                boot_probe(cap, smnt, "TLSTEST.ELF", "tlstest", 0);
                 /* PROC-D step 3: the first ring-3 C program, statically linked
                  * against musl; its crt/__libc_start_main set up TLS + stdio and
                  * printf flushes via SYS_WRITEV. Prints "PRADYOS_MUSL_OK ...". */
-                user_boot_from_sfs(cap, smnt, "CMUSL.ELF", cmusl_elf, cmusl_elf_end, 0);
+                boot_probe(cap, smnt, "CMUSL.ELF", "cmusl", 0);
                 /* 5d: two concurrent FPU users sharing XMM0. Each survives only
                  * if the context switch saves/restores FPU state (ADR-023 §D8).
                  * Both print "PRADYOS_FPU_OK"; either prints FAIL on clobber. */
-                user_boot_from_sfs(cap, smnt, "FPUTST1.ELF", fputest_elf, fputest_elf_end, 0);
-                user_boot_from_sfs(cap, smnt, "FPUTST2.ELF", fputest_elf, fputest_elf_end, 0);
+                boot_probe(cap, smnt, "FPUTST1.ELF", "fputest", 0);
+                boot_probe(cap, smnt, "FPUTST2.ELF", "fputest", 0);
                 /* 5d: pradyos-init becomes PID 1 — orphans reparent to it and it
                  * reaps the tree forever. It forks a child that exits 42; init
                  * collects it and logs "init: reaped PID=N exit=42". */
@@ -4804,10 +4760,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                                 vfs_write(cap, &cf, 0, (void *)CFGTEXT,
                                           (uint32_t)(sizeof CFGTEXT - 1));
                         }
-                        struct tcb *sp = 0;
-                        uint64_t splen = (uint64_t)((uintptr_t)sfsroottest_elf_end - (uintptr_t)sfsroottest_elf);
-                        if (elf_load((void *)(uintptr_t)sfsroottest_elf, splen,
-                                     "SFSROOT", &sp) == ELF_OK && sp) {
+                        struct tcb *sp = probe_spawn("sfsroottest", "SFSROOT");
+                        if (sp) {
                             sp->root_mnt = root_smnt;   /* clean SFS root before unblock */
                             sched_unblock(sp);
                             kputs("[sfs] persistent root provisioned; SFS-rooted probe spawned\r\n");
@@ -5093,10 +5047,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                          * assumes no other writer; X1's 60 overflow inserts
                          * inside that window pushed it past its threshold. */
                         {
-                            struct tcb *bw = 0;
-                            uint64_t bwlen = (uint64_t)((uintptr_t)bigwritetest_elf_end - (uintptr_t)bigwritetest_elf);
-                            if (elf_load((void *)(uintptr_t)bigwritetest_elf, bwlen,
-                                         "BIGWRITE", &bw) == ELF_OK && bw) {
+                            struct tcb *bw = probe_spawn("bigwritetest", "BIGWRITE");
+                            if (bw) {
                                 bw->root_mnt = root_smnt;
                                 sched_unblock(bw);
                             }
