@@ -233,8 +233,10 @@ static int elf_dyn_rela(const uint8_t *img, uint64_t image_len,
     uint64_t off = elf_va_to_off(img, eh, rela, relasz);
     if (off == ~0ull)
         return ELF_E_DYN;
-    uint64_t n = relasz / sizeof(struct elf64_rela);
+    uint64_t n = relasz / sizeof(struct elf64_rela), since = ktime_mono_ns();
     for (uint64_t k = 0; k < n; k++) {
+        if (k % 16 == 0 && sched_breathe(&since))  /* DDR-1267 A2: each looks at every segment */
+            return ELF_E_NOMEM;
         struct elf64_rela r;
         memcpy(&r, img + off + k * sizeof r, sizeof r);
         uint32_t type = (uint32_t)r.r_info;
