@@ -191,6 +191,8 @@ USER_ARGV_ELF  := build/argvtest.elf
 USER_ARGP_SRC  := user/argpar.c          # DDR-1229: execve on several CPUs at once
 USER_ARGP_ELF  := build/argpar.elf
 USER_ARGPSO_ELF := build/argparso.elf
+USER_FPUST_SRC := user/fpustate.c        # DDR-1250: FPU state on every CPU and at every start
+USER_FPUST_ELF := build/fpustate.elf
 USER_DYN_SRC   := user/dyntest.c         # DDR-1189 A1 (C1.6 P1): user ASLR probe
 USER_DYN_ELF   := build/dyntest.elf
 # DDR-1189 A2 (C1.6 P2): a static PIE and the two images P2 must refuse. On
@@ -248,6 +250,12 @@ USER_DMNT_SRC   := user/dmnttest.c       # DDR-1223: one context per disk
 USER_DMNT_ELF   := build/dmnttest.elf
 USER_COWP_SRC   := user/cowpagetest.c    # DDR-1228: pages still shared after fork
 USER_COWP_ELF   := build/cowpagetest.elf
+USER_CONW_SRC   := user/conwritetest.c   # DDR-1265: a long write to the console
+USER_CONW_ELF   := build/conwritetest.elf
+USER_LONG_SRC   := user/longcall.c   # DDR-1267: long system calls give up the processor
+USER_LONG_ELF   := build/longcall.elf
+USER_KWAIT_SRC  := user/killwait.c   # DDR-1269: SIGKILL ends a thread that waits in the kernel
+USER_KWAIT_ELF  := build/killwait.elf
 USER_E4W5_ELF   := build/e4wtest5.elf    # DDR-1218 A12: boot 9's checksum faults
 # DDR-1215 P1: probes moved out of kernel.bin into build/probes.pack (fw_cfg).
 # NAME=ELF; NAME is the pin name main.c's probe_spawn() asks for.
@@ -262,7 +270,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   vfstest=$(USER_VFS_ELF) agstest=$(USER_AGS_ELF) privacynettest=$(USER_PRIVNET_ELF) \
   ftrunctest=$(USER_FTRUNC_ELF) auditchaintest=$(USER_ACH_ELF) \
   dnstest1=$(USER_DNS1_ELF) dnstest2=$(USER_DNS2_ELF) dnstest3=$(USER_DNS3_ELF) \
-  queuetest=$(USER_QUEUE_ELF)
+  fpustate=$(USER_FPUST_ELF) conwrite=$(USER_CONW_ELF) longcall=$(USER_LONG_ELF) killwait=$(USER_KWAIT_ELF) queuetest=$(USER_QUEUE_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -409,7 +417,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-queue-race smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-queue-race smoke-killwait smoke-longcall smoke-conwrite smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -741,6 +749,12 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_DMNT_ELF) build/dmnttest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_COWP_SRC) -o build/cowpagetest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_COWP_ELF) build/cowpagetest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_CONW_SRC) -o build/conwritetest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_CONW_ELF) build/conwritetest.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_LONG_SRC) -o build/longcall.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_LONG_ELF) build/longcall.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_KWAIT_SRC) -o build/killwait.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_KWAIT_ELF) build/killwait.o
 	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=5 -c $(USER_E4W_SRC) -o build/e4wtest5.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W5_ELF) build/e4wtest5.o
 	$(CC) $(USER_C_CFLAGS) -Ikernel/crypto -c $(USER_LOCKBOX_SRC) -o build/lockboxtest.o
@@ -818,6 +832,8 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_PC_ELF) build/pcachetest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_VFS_SRC) -o build/vfstest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_VFS_ELF) build/vfstest.o
+	$(CC) $(USER_C_CFLAGS) -mgeneral-regs-only -c $(USER_FPUST_SRC) -o build/fpustate.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_FPUST_ELF) build/fpustate.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_SLOW_SRC) -o build/slowtest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SLOW_ELF) build/slowtest.o
 	nasm -Werror -f elf64 $(USER_ARGT_SRC) -o build/argtest.o
@@ -875,7 +891,7 @@ $(KERNEL_BIN): tools/kreloc/kreloc.py tools/probepack.py $(STAGE1_BIN) $(STAGE2_
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SFSROOT_ELF) build/sfsroottest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BIGWRITE_SRC) -o build/bigwritetest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_BIGWRITE_ELF) build/bigwritetest.o
-	@for e in $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_QUEUE_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
+	@for e in $(USER_QUEUE_ELF) $(USER_KWAIT_ELF) $(USER_LONG_ELF) $(USER_CONW_ELF) $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
 	@# DDR-1215 P1: the pack and the kernel's pins come from the same ELFs, here,
 	@# so they cannot drift. The PX/PX2 packs are the gate's deliberately broken
 	@# copies (one flipped byte; one table length a sector long). All three are
@@ -1152,6 +1168,8 @@ fat-image: $(KERNEL_BIN) $(P3B_ELFS)
 	mcopy -i $(FAT_IMG) $(USER_ARGT_ELF) ::/ARGTEST.ELF
 	# DDR-1229: runs itself again and again through execve, on every CPU.
 	mcopy -i $(FAT_IMG) $(USER_ARGP_ELF) ::/ARGPAR.ELF
+	# DDR-1250: smoke-fpu-state's program starts itself once more through execve.
+	mcopy -i $(FAT_IMG) $(USER_FPUST_ELF) ::/FPUSTATE.ELF
 	# DDR-1189 A1: smoke-dynlink's probe execs its own image from here.
 	mcopy -i $(FAT_IMG) $(USER_DYN_ELF) ::/DYNTEST.ELF
 	# DDR-1189 A2: arm C's static PIE and the two images it must see refused.
@@ -1397,8 +1415,8 @@ smoke-fs-ext4: $(IMG) fat-image sfs-image ext4-image
 	cp $(EXT4_IMG) $(E4_LONG_IMG)
 	debugfs -w -R 'write build/note.txt $(E4_LONG_NAME)' $(E4_LONG_IMG) 2>/dev/null
 	python3 -I tools/ci/ext4_badrec.py $(E4_LONG_IMG) $$(debugfs -R 'blocks /' $(E4_LONG_IMG) 2>/dev/null)
-	TIMEOUT_S=120 QEMU_EXT4_IMG=$(E4_LONG_IMG) SERIAL_LOG=build/ext4long.log KEEP_SERIAL=1 \
-	EXTRA_SENTINEL="$$(printf '    $(E4_LONG_NAME)  0 bytes\next4 read works')" \
+	TIMEOUT_S=120 QEMU_PROBES=ext4h QEMU_EXT4_IMG=$(E4_LONG_IMG) SERIAL_LOG=build/ext4long.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '    $(E4_LONG_NAME)  0 bytes\next4 read works\n[ext4] hostile X0 list=-1 open=-1 .\n[ext4] hostile X1 r=-1 .\n[ext4] hostile X2 r=-1,-1,-1,-1 .\n[ext4] hostile X3 list=-5 .\n[ext4] hostile X4 open=-5 .\n[ext4] hostile X5 list=-5 few=1 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@if grep -a '^    EVIL' build/ext4long.log; then echo "[ext4] FAIL: the listing believes a damaged record"; exit 1; fi
 	@echo "[ext4] PASS: the long name is listed, the damaged record is not"
@@ -2336,6 +2354,19 @@ smoke-fpu: $(IMG) fat-image sfs-image
 	TIMEOUT_S=60 EXTRA_SENTINEL="PRADYOS_FPU_OK" FORBIDDEN_SENTINEL="PRADYOS_FPU_FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
+# DDR-1250: XSAVE on every CPU, the start state, fork, threads and execve. The
+# first boot is the only one in CI with XSAVE and more than one CPU.
+smoke-fpu-state: $(IMG) fat-image sfs-image
+	cc -O1 -Wall -Wextra -Werror -fPIE -pie -Ikernel/proc -o build/fpuptr tools/ci/fpuptr.c
+	build/fpuptr
+	TIMEOUT_S=120 QEMU_CPU=max QEMU_SMP=4 QEMU_PROBES=fpustate \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_FPUST_F1 mxcsr=8064 fcw=895 bad=0 ymm=1 .\nPRADYOS_FPUST_F2 cpus=4 ok=8 .\nPRADYOS_FPUST_F3 st=0 .\nPRADYOS_FPUST_F4 fork=8 thread=8 .\nPRADYOS_FPUST_F5 st=0 .\nPRADYOS_FPUST_F6 self=8 async=8 clean=1 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	TIMEOUT_S=120 QEMU_PROBES=fpustate \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_FPUST_F1 mxcsr=8064 fcw=895 bad=0 ymm=0 .\nPRADYOS_FPUST_F2 cpus=1 ok=8 .\nPRADYOS_FPUST_F3 st=0 .\nPRADYOS_FPUST_F4 fork=8 thread=8 .\nPRADYOS_FPUST_F5 st=0 .\nPRADYOS_FPUST_F6 self=8 async=8 clean=1 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[fpu-state] PASS: F1 F2 F3 F4 F5 F6 F7, with XSAVE on 4 CPUs and without on 1"
+
 # 5d pradyos-init (PID 1) gate: init prints its banner, forks a child that exits
 # 42, and reaps it via waitpid(-1, WNOHANG) — proving the reap path collects an
 # exited child (no leaked zombie). Greps the banner AND the reap line with the
@@ -3072,6 +3103,28 @@ smoke-net-tcp-lo: $(IMG) fat-image sfs-image
 	FORBIDDEN_SENTINEL=PRADYOS_NET_TCP_LO_FAIL \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
+# DDR-1269: a killed program ends although it waits in wait4, frozen, in sock_read or in
+# dns_resolve. Mutants KW1-KW7 in DDR-1269 sec. 3.
+smoke-killwait: $(IMG) fat-image sfs-image
+	TIMEOUT_S=90 QEMU_PROBES=killwait \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_KILLWAIT W ended=1 left=1 .\nPRADYOS_KILLWAIT G ended=1 code=7 .\nPRADYOS_KILLWAIT F still=1 ended=1 .\nPRADYOS_KILLWAIT R still=1 on=1 .\nPRADYOS_KILLWAIT S in=1 ended=1 .\nPRADYOS_KILLWAIT D in=1 ended=1 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+
+# DDR-1267: system calls whose length a program chooses give up the processor (L1-L5, L9),
+# a killed mmap stops (L7), an mmap that can never fit is refused at once (L8).
+# Mutants LC1-LC5, LC7-LC10 in DDR-1267 sec. 3.
+smoke-longcall: $(IMG) fat-image sfs-image
+	TIMEOUT_S=200 QEMU_MEM=512 QEMU_PROBES=longcall \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_LONG_L1 ok=1 \nPRADYOS_LONG_L2 ok=1 \nPRADYOS_LONG_L2W ok=1 \nPRADYOS_LONG_L3 ok=1 \nPRADYOS_LONG_L9 ok=1 \nPRADYOS_LONG_L4 ok=1 \nPRADYOS_LONG_L5 ok=1 \nPRADYOS_LONG_L10 ok=1 \nPRADYOS_LONG_L12 ok=1 \nPRADYOS_LONG_L7 back=0 more=0 kept=0 .\nPRADYOS_LONG_L8 r=-12 huge=-12 soon=1 .\nPRADYOS_LONG_L11 no=1 soon=1 .\nPRADYOS_LONG_DONE')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+
+# DDR-1265: a long write to the console gives up the processor (W1), can be killed (W2)
+# and is ended by a signal (W3). Mutants CO1-CO3 in DDR-1265 sec. 3.
+smoke-conwrite: $(IMG) fat-image sfs-image
+	TIMEOUT_S=150 QEMU_PROBES=conwrite \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_CONW_W1 back=0 .\nPRADYOS_CONW_W2 back=0 status=-1 .\nPRADYOS_CONW_W3 short=1 runs=1 status=7 .')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+
 # AETHER queue gate (ADR-026 §D2/§D3): the in-boot self-test submits an action,
 # sovereign mode auto-approves it, and an audit entry is written.
 # DDR-1253: the same queue used by agents on four processors at once (R), filled
@@ -3193,7 +3246,7 @@ smoke-trim: $(IMG) fat-image sfs-image $(MKFS_SFS)
 DMNT_D       := build/gatelogs/dmount
 DMNT_SFS_IMG := build/dmount_sfs.img
 DMNT_BLANK   := build/dmount_blank.img
-smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
+smoke-dmount: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	@echo "[dmount] one context per disk (DDR-1223)..."
 	@mkdir -p $(DMNT_D)
 	$(MKFS_SFS) $(DMNT_SFS_IMG) --blocks 4096
@@ -3206,11 +3259,16 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@: ---- DDR-1223 A1, B4: the scratch disk, last and with an SFS on it
 	$(MKFS_SFS) $(SFS_IMG) --blocks 4096
-	TIMEOUT_S=120 QEMU_FAT_IMG=$(DMNT_BLANK) QEMU_NO_EXT4=1 \
+	TIMEOUT_S=120 QEMU_NO_EXT4=1 \
 	EXTRA_SENTINEL="$$(printf '[fs] no /persist: blk=2 is the scratch disk .')" \
 	FORBIDDEN_SENTINEL="$$(printf '[fs] persist blk=')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[dmount] PASS: B0 B1 B2 B3 B4"
+	@: ---- DDR-1223 A2, B5: the same with a blank FAT disk: no root rather than that disk
+	$(MKFS_SFS) $(SFS_IMG) --blocks 4096
+	TIMEOUT_S=60 QEMU_FAT_IMG=$(DMNT_BLANK) QEMU_NO_EXT4=1 \
+	EXTRA_SENTINEL="$$(printf '[fs] no mountable filesystem found')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[dmount] PASS: B0 B1 B2 B3 B4 B5"
 
 # DDR-1224: boot must not touch disks it does not own. The ISO boots three times
 # with disks that are not test fixtures (no marker, or one that says 0); their sha256 must not change.
@@ -4632,7 +4690,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=26\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=30\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"
@@ -4712,8 +4770,8 @@ smoke-rng: $(IMG) fat-image sfs-image
 # "B+tree bug" was actually the 1 MiB per-thread write budget; see DDR-763).
 smoke-sfs-btree: $(IMG) fat-image sfs-image
 	TIMEOUT_S=90 \
-	EXTRA_SENTINEL="$$(printf '[sfs] btree churn OK')" \
-	FORBIDDEN_SENTINEL="btree churn FAIL" \
+	EXTRA_SENTINEL="$$(printf '[sfs] btree churn OK\n[sfs] badnode N1 ok=1 .\n[sfs] badnode N2 ok=1 .\n[sfs] badnode N3 ok=1 .\n[sfs] badnode N4 ok=1 .\n[sfs] badnode N5 ok=1 .\n[sfs] badnode N6 ok=1 .\n[sfs] badnode N7 ok=1 .\n[sfs] badnode N8 ok=1 .\n[sfs] badnode N9 ok=1 .\n[sfs] badnode N10 ok=1 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'btree churn FAIL\n[sfs] badnode FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-824 / OPEN-10 reproduction surface. Same probe, -smp 4.
@@ -5378,10 +5436,11 @@ smoke-vfs: $(IMG) fat-image sfs-image ext4-image
 #   TMO n=0 waited=  -- the timeout elapsed. Asserted as elapsed SECONDS rather
 #                       than as "returned 0", because a poll() that ignored its
 #                       timeout would also return 0 (DDR-1037 §5).
+#   DUP, DUPFREE     -- a copied epoll descriptor (DDR-1266; mutants EP1, EP2)
 smoke-poll: $(IMG) fat-image sfs-image
 	@rm -f build/poll.log
 	@SERIAL_LOG=build/poll.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=poll \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_POLL_EMPTY n=0\nPRADYOS_POLL_IN n=1 rev=1\nPRADYOS_POLL_NVAL n=1 rev=32\nPRADYOS_POLL_FILE n=1 rev=5\nPRADYOS_POLL_TMO n=0 waited=\nPRADYOS_POLL_OK')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_POLL_EMPTY n=0\nPRADYOS_POLL_IN n=1 rev=1\nPRADYOS_POLL_NVAL n=1 rev=32\nPRADYOS_POLL_FILE n=1 rev=5\nPRADYOS_POLL_TMO n=0 waited=\nPRADYOS_POLL_DUP n=1 after=1 .\nPRADYOS_POLL_DUPFREE kept=0 rounds=3000 .\nPRADYOS_POLL_OK')" \
 	FORBIDDEN_SENTINEL="POLLTEST FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@grep -aq "PRADYOS_POLL_TMO n=0 waited=0" build/poll.log && { \
@@ -5391,7 +5450,7 @@ smoke-poll: $(IMG) fat-image sfs-image
 smoke-execve-argv: $(IMG) fat-image sfs-image
 	@rm -f build/argv.log
 	@SERIAL_LOG=build/argv.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_SMP=4 QEMU_PROBES=argv \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_ARGV_PAR done=4 bad=0 .\nPRADYOS_ARGV_RC done=4 held=1 moved=0 busy=0 thr=-16 .\nPRADYOS_ARGV_ALIGN=ok\nPRADYOS_ARGC=3\nPRADYOS_ARGV=argtest\nPRADYOS_ARGV=alpha\nPRADYOS_ARGV=beta\nPRADYOS_ENVP=PRADYOSVAR=set\nPRADYOS_EXEC_FS reset=1\nPRADYOS_ARGV_OK')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_ARGV_PAR done=4 bad=0 .\nPRADYOS_ARGV_RC done=4 met=1 waited=1 moved=0 busy=0 thr=-16 .\nPRADYOS_ARGV_ALIGN=ok\nPRADYOS_ARGC=3\nPRADYOS_ARGV=argtest\nPRADYOS_ARGV=alpha\nPRADYOS_ARGV=beta\nPRADYOS_ENVP=PRADYOSVAR=set\nPRADYOS_EXEC_FS reset=1\nPRADYOS_ARGV_OK')" \
 	FORBIDDEN_SENTINEL="ARGVTEST FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[execve-argv] PASS — $$(grep -a PRADYOS_ARGC build/argv.log | head -1)"
