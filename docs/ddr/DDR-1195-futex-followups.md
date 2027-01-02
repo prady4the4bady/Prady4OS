@@ -118,19 +118,34 @@ wait was never made. In 90 older logs the tries needed are 1 (71 times), 2, 3, 5
    shows the edge late. Here 1 try in 9 to 1 in 60 hits. One busy moment of the host is enough.
 2. **The median of three windows is not safe.** A guest that gets no time loses ticks, so "100 ms" of ticks
    last longer, and the count per millisecond comes out too high: up to 8.0 million on a 2.1 GHz processor. A
-   correct sleep of 101 ms was then read as 47 ms, "too early". With more tries and the median, good code was
-   red in 18 of 50 runs of the arm.
+   correct sleep of 101 ms was then read as 47 ms, "too early".
+3. **One sleep proves little.** With more tries alone, mutant F2-9 (no extra tick) passed: its 50 ms sleep was
+   woken late and read 61 ms.
 
 **Change, in the test only.**
 
-- It tries for 8 s instead of 8 times. What counts as placed stays as it is, and no placed try stays red.
-- Cycles in a millisecond: the smallest of the three windows and the kernel's own rate (`mult` and `shift` of
-  the clock page). Lost ticks make them too high. One that is too
-  low (a window whose first edge was seen late) makes the arm miss a
-  defect in that run, but never makes good code red.
+- It tries for 8 s instead of 8 times. What counts as placed stays as it is, and no placed wait stays red.
+- Up to five placed waits, and the **shortest** counts. Any answer but `-ETIMEDOUT` stays and is red.
+- The sleep is counted in the kernel's 10 ms clock, less the part of the first tick that was over (9.0 to 9.9 ms
+  by the TSC). Clock and deadline count the same ticks, so a busy host can only make a wait longer. Good code
+  reads at least 60 ms, the code without the extra tick 50 to 51 ms.
+- Cycles in a millisecond, now only needed for the placement: the smallest of the three windows and the kernel's
+  own rate (`mult` and `shift` of the clock page), because lost ticks make them too high.
 
-The sentinel and the 55 ms stay. On the same busy processors good code was green in 73 of 75 runs of the arm. The
-other two read 53.7 and 53.2 ms. That is the limit of §1 and §6: a tick that comes late on a starved host makes
-a wait that is counted in ticks shorter. It is not hidden by a softer bound.
+The sentinel and the 55 ms stay.
 
-**Mutants**, built again on this change: F2-9 (no extra tick) and F2-7 (the timeout is ignored), both red on FC.
+**Measured** with the arm run 25 times in each boot, four virtual processors on two host processors, with 0, 1 and 2
+busy programs beside them (rows with 50: 1 and 2 only):
+
+| Version of the test | Good code green | F2-9 red |
+|---|---|---|
+| 8 tries, median of three windows | 0 of 1 (the red above, reproduced) | not run |
+| 8 s, median of three windows | 32 of 50 | not run |
+| 8 s, smallest of four values, one wait | 73 of 75 | passed in `smoke-thread` |
+| the same, middle of three waits | 50 of 50 | 27 of 75 |
+| **shortest of five, kernel's clock** | **75 of 75** | **75 of 75** |
+
+**Limit.** The arm now checks that the timeout is not early in the kernel's own time. A tick that the host delivers
+too early or too late is not its subject.
+
+**Mutants**, built on this change: F2-9 (no extra tick) and F2-7 (the timeout is ignored), both red on FC.
