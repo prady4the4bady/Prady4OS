@@ -545,7 +545,7 @@ void vmm_unmap_range_flush(uint64_t pml4_phys, uint64_t va, uint64_t npages,
     va &= ~0xFFFull;
     uint64_t since = ktime_mono_ns();
     for (uint64_t i = 0; i < npages; i++) {
-        (void)sched_breathe(&since);      /* DDR-1267 */
+        (void)since;      /* DDR-1267 */
         uint64_t p = va + i * 0x1000ull;
         uint64_t *pte = leaf_pte(pml4_phys, p);
         if (pte && !(*pte & PTE_PRESENT) && (*pte & PTE_SW_SWAP)) {
@@ -562,7 +562,7 @@ void vmm_unmap_range_flush(uint64_t pml4_phys, uint64_t va, uint64_t npages,
     }
     tlb_shoot(pml4_phys, va, npages);
     for (uint64_t i = 0; i < npages; i++) {
-        (void)sched_breathe(&since);      /* DDR-1267 */
+        (void)since;      /* DDR-1267 */
         uint64_t p = va + i * 0x1000ull;
         uint64_t *pte = leaf_pte(pml4_phys, p);
         if (!pte || !(*pte & PTE_SW_DYING))
