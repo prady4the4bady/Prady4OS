@@ -169,7 +169,7 @@ that the driver compares byte by byte would need code of its own; none of the ta
 ### 4.4 What counts as a finding
 
 - a report by the address or undefined-behaviour checks;
-- more than 100,000 disk accesses for one input;
+- more than 100,000 disk accesses for one call (until Jan 2, 2027 for one input: section 7);
 - one call that runs more blocks of code than the target's limit (100 million; `toy` 1, `aml` 2,000). Blocks are
   counted, not seconds: the same input gives the same answer on every machine and under every load. An input whose
   calls together run four times that many just ends. Twenty seconds of processor time stop a loop inside the C
@@ -348,3 +348,8 @@ at itself. The driver stops at 65,536 entries, the largest directory that FAT al
 costs in such a directory: 16.4 million blocks, about a tenth of a second. An input with many lookups added them up.
 The limit was one second for the whole input and depended on how busy the machine was. It is now for one call, in
 blocks. The longest call of all kept inputs: `ext4` 30.4 million, `aml` 21.7 million, `fat32` 16.4 million.
+
+**Not a defect: three reports of `fat32`.** Two named the time and came from the old clock, which counted seconds of the machine. The third (Jan 2, 2027,
+seed 5012) named the disk: the root directory's only cluster pointed at itself. The driver gives such a directory up after 4,096 sectors, as it gives up
+one of more than 65,536 entries, so each call ended; but the input had twelve calls, and the test added the accesses of all of them. It counts for each
+call now. Checked with a driver that was made to read one sector for ever: reported, as before.

@@ -26,11 +26,13 @@ int sched_breathe(uint64_t *since) { (void)since; return 0; }
 
 /* --- the disk ------------------------------------------------------------- */
 static u32 g_io, g_fail_io;
+static u32 g_call_io;                       /* in this one call */
 static int g_iofail;
 
 static int bad_access(struct blk_device *bd, u64 lba, u64 n) {
-    if (++g_io > 100000)
-        host_finding("more than 100000 accesses to the disk");
+    g_io++;
+    if (++g_call_io > 100000)
+        host_finding("one call: more than 100000 accesses to the disk");
     if (!n || lba >= bd->capacity_sectors || n > bd->capacity_sectors - lba)
         return -22;
     if (g_io == g_fail_io) {
@@ -295,7 +297,7 @@ void t_run(const struct input *in) {
         FS_INIT();
     memset(h, 0, sizeof h);
     g_bd.capacity_sectors = g_size / 512;
-    g_io = 0;
+    g_io = g_call_io = 0;
     g_fail_io = in->fail_io;
     g_iofail = g_txn = 0;
     if (F->mount(FS_MEMORY ? 0 : &g_bd, &c)) {
@@ -306,6 +308,7 @@ void t_run(const struct input *in) {
     for (u32 i = 0; i < in->nop; i++) {
         if (!host_call())
             break;
+        g_call_io = 0;
         call(c, in->op[i]);
         if (FS_MEMORY && stand_held() > FS_MEMORY)
             host_finding("more memory than it may take");
@@ -320,7 +323,7 @@ void t_run(const struct input *in) {
     stand_leaks();
     if (g_iofail || stand_failed())
         return;
-    g_io = g_fail_io = 0;
+    g_io = g_call_io = g_fail_io = 0;
     stand_reset(0);
     if (F->mount(&g_bd, &c))
         host_finding("the volume does not mount again");

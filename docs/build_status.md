@@ -11593,3 +11593,9 @@ QEMU (TCG) only, not verified on real hardware.
   that input. The search without that input did not find the hole in up to 10 minutes.
 - The patched copy of lwIP that the kernel uses is now what is fuzzed.
 - FN4, run on the host: red on `Y5 net`. In CI: not run yet. A search of 100 minutes after all repairs: 1,104,780 inputs, 4,468 places, no finding.
+
+## 2027-01-02 — DDR-1264 section 7: a report of the long search over FAT32 was the test's own rule
+
+The search over `fat32` reported "more than 100000 accesses to the disk". The root directory's only cluster pointed at itself; the driver gives that up
+after 4,096 sectors for each call, and the test added up twelve calls. It counts for each call now. The kernel is unchanged. Checked on the host: the
+input gives no finding, a driver that reads one sector for ever is still reported, `smoke-fuzz-host` Y1 to Y5 right.
