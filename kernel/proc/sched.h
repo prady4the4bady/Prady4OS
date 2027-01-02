@@ -346,6 +346,7 @@ struct tcb {
      * so no offset above it moves; initialised in sched_create_state. */
     struct ld_held ld;
 #endif
+    void      *sig_fpu;          /* DDR-1250 A1: a page for the registers a handler interrupts */
 };
 
 /* DDR-1188 Amendment 4 (C1.5 P3). */
@@ -429,6 +430,9 @@ void        sched_frozen_wait(void);            /* DDR-1269: DDR-837's freeze */
 void        sched_unclaim_child(struct tcb *child);
 
 void        sched_init(void);                                   /* boot ctx -> idle thread */
+void        sched_fpu_reset(void);   /* execve, a signal handler: the start state, now */
+void        sched_fpu_store(void *page);        /* the caller's registers, and back */
+void        sched_fpu_load(const void *page);
 struct tcb *sched_create(thread_fn entry, void *arg, const char *name);
 /* DDR-964: create a kernel thread BLOCKED, so the caller can finish setting
  * fields the entry point reads (notably ->arg) before any CPU can run it.
