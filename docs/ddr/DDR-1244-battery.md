@@ -91,6 +91,9 @@ the kernel at a second address. For P2's kernel: 6,778 of 8,192 bytes with `LOCK
 6,467 without. The rest of the kernel could follow: in a trial with all of its files,
 504 of 5,411 entries of the common kind were left.
 
+(Jan 2: IPv6 with lwIP's checks on needs this too, so it is now done there, by DDR-1239
+section 12a. The numbers above are those of the time.)
+
 ## 4. The embedded controller (`kernel/acpi/ec.c`)
 
 Found as the device `PNP0C09`; `_CRS` gives its two ports. A read is: wait until
@@ -190,6 +193,7 @@ after free; a leak) were each found within 3,000 versions.
 | BA12 | only the DSDT is loaded | B1 |
 | BA13 | an old answer is not read away | B4 |
 | BA14 | the commands for read and write are exchanged | B4 (trace) |
+| BA15 | `mk_bytes` does not look at the size before it adds 1 | host test |
 
 ## 8. Limits
 
@@ -251,3 +255,22 @@ symbol.
 | BB4 | an old answer does not ask for a new one | B12 |
 | BB5 | the filled part is computed from 90 instead of 100 | B11 |
 | BB6 | the colour does not depend on the value | B12 |
+
+## 10. A buffer whose size wraps round (found by the fuzzer of DDR-1264)
+
+`Buffer (Ones) { 1, 2, ... }` in a table of revision 2 has a size of 2^64 - 1. `mk_bytes` asks for
+one byte more than the size, for the zero behind a string. The sum wraps to 0, the limit on the size
+sees 0, and a block for nothing comes back. Then the bytes behind the size are copied into it: a
+table can write up to its own length over the kernel's heap.
+
+The host fuzzer found it after 2 minutes, by changing 8 bytes of the test table. The changes of the
+host test here had not met it: they set single bytes, and this takes the opcode `Ones` or eight of
+them.
+
+Change: `mk_bytes` refuses a size of `BYTES_MAX` or more before it adds anything. The table then ends
+where a buffer of 2 GiB ends it today: loading stops at that place with `-ENOMEM`, and the names
+before it stay.
+
+Gate: `smoke-battery`, host part: a table of revision 2 with this buffer ends with `load=-12`, and the
+sanitizers say nothing. On the code before the change they report a write of 9 bytes past the block.
+Mutant BA15.
