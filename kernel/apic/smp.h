@@ -45,11 +45,12 @@ int smp_run_on(uint32_t cpu_idx, void (*fn)(void));
 int smp_job_done(uint32_t cpu_idx);
 
 /* DDR-1243: the CPU that starts at SMP_TRAMP next calls entry(idx) on this stack,
- * in long mode with the kernel's page tables. smp_send_start: INIT and STARTUP to
- * one CPU; `up` counts the CPUs that run. */
+ * in long mode with the kernel's page tables. smp_send_init, then smp_send_startup:
+ * one CPU starts at `at`, a page below 1 MiB; `up` counts the CPUs that run. */
 #define SMP_TRAMP 0x8000u
 void smp_trampoline(uint32_t idx, void (*entry)(uint32_t), uint64_t stack_top);
-void smp_send_start(uint32_t apic_id, const volatile uint32_t *up);
+void smp_send_init(uint32_t apic_id);
+void smp_send_startup(uint32_t apic_id, uint32_t at, const volatile uint32_t *up);
 
 /* cap-2b: kick every online AP to reschedule (wake IPI), so it picks up
  * newly-created ready threads from the shared ring. */
