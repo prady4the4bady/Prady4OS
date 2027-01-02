@@ -438,7 +438,7 @@ int vmm_protect_range(uint64_t pml4_phys, uint64_t va, uint64_t len, uint64_t fl
      * protection change is worse than a rejected one: the caller has no way to
      * discover where it stopped, and POSIX callers do not expect to unwind it. */
     for (uint64_t p = start; p < end; p += 0x1000ull) {
-        (void)sched_breathe(&since);      /* DDR-1267 */
+        (void)since;      /* DDR-1267 */
         uint64_t *pte = leaf_pte(pml4_phys, p);
         if (!pte) return -1;
         uint64_t e = *pte;
@@ -478,7 +478,7 @@ int vmm_protect_range(uint64_t pml4_phys, uint64_t va, uint64_t len, uint64_t fl
      * permissions as before, so nothing the caller can see is half-applied. */
     if (flags & VMM_RW) {
         for (uint64_t p = start; p < end; p += 0x1000ull) {
-            (void)sched_breathe(&since);
+            (void)since;
             uint64_t *pte = leaf_pte(pml4_phys, p);
             uint64_t e = *pte;
             if (!(e & PTE_PRESENT))
@@ -511,7 +511,7 @@ int vmm_protect_range(uint64_t pml4_phys, uint64_t va, uint64_t len, uint64_t fl
     uint64_t nx = g_nx_ok ? (flags & VMM_NX) : 0;
     uint64_t everw = (flags & VMM_RW) ? PTE_SW_EVERW : 0;
     for (uint64_t p = start; p < end; p += 0x1000ull) {
-        (void)sched_breathe(&since);      /* DDR-1267 */
+        (void)since;      /* DDR-1267 */
         uint64_t *pte = leaf_pte(pml4_phys, p);
         uint64_t e = *pte;
         /* DDR-1190 A1.12 point 4: a swap entry keeps its slot and its marker
