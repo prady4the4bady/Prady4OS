@@ -206,6 +206,7 @@ If step 1 fails, everything stays as it was and the caller gets `-ENOMEM` or `-E
 | H8 | a rectangle of the old, larger desktop; op 3 again; op 3 not root | `-22`, `0` with no frame, `-1` |
 | H9 | four processes flush all the time during four switches | no call fails |
 | H10 | free memory before and after H9's four switches, the framebuffer's own size apart | fewer than 64 pages less (one framebuffer has 469 or more) |
+| H11 | a request slot is taken as a switch takes it; then a frame is shown (6.2) | the slot is as it was left |
 
 | Mutant | Change | Red on |
 |---|---|---|
@@ -219,10 +220,26 @@ If step 1 fails, everything stays as it was and the caller gets `-ENOMEM` or `-E
 | MN8 | the pointer goes below the edge | H6 |
 | MN9 | rectangles are checked against the largest size so far | H8 |
 | MN10 | the old host resources are removed before the switch | H9 |
+| MN11 | a slot that a switch has taken counts as free (the code before 6.2) | H11 |
 
 **Not gated:** that the driver switches a dark output off (QEMU does it by itself when it removes the old picture); more than two outputs; a desktop above 16 MiB; no memory for the new framebuffer; a device that refuses a new resource.
 
 **Limits:** the device's sizes only, no choice by the user; outputs only side by side. A tablet's whole surface stands for the whole desktop, also when its window is only one of the outputs.
+
+### 6.2 A frame could take the slot of a switch
+
+Found by reading, before this was in any release. A switch makes its host resources while frames go on. For each command it takes a request slot under the lock (`one_slot()`, mark -2), lets go of the lock, writes the request, and takes the lock again to send it. `slot_get()` held every slot with a negative mark for free, and -2 is negative. A frame that an interrupt started in between took the same slot:
+
+- it wrote its own command over the request that was being written, and sent it;
+- the switch then sent the slot a second time and replaced the slot's mark. The answer to the frame's command then belongs to no slot, so the frame never ends. At most one frame is at the device, so no later frame starts: each `SYS_FB_FLUSH` returns `-EIO` after 5 s, and the picture stays as it is until the next boot.
+
+The window is a few instructions long, so H9's four switches under load never met it.
+
+**Repair:** only the mark -1 means free. A request that did not fit into the queue leaves -1 as well (`virtq_add`), so nothing else changes.
+
+**H11** does not wait for the chance. Test op 93, for the probes of these gates only, takes a slot with the same function as the switch and fills it with a pattern; the program shows a frame; op 93 then says whether the slot still has its mark and its pattern, and gives it back. On the code before the repair the frame takes this slot every time, because it is the first one that seems free.
+
+**Not gated:** the stopped picture itself; the arm shows its cause.
 
 ## 7. P4: the desktop follows the outputs
 

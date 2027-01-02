@@ -9,6 +9,7 @@
 #include "acpi.h"
 #include "console.h"
 #include "errno.h"
+#include "fwcfg.h"
 #include "ioapic.h"
 #include "irq.h"
 #include "lapic.h"
@@ -25,6 +26,7 @@
 #define DRIVERS    16
 #define QUIET_TICKS 500                 /* for the devices and their threads to finish */
 #define DOWN_NS    5000000000ull        /* for the machine to go down */
+#define START_TRIES 50                  /* PW15: 1 */
 #define FW_START   0x10000u             /* where SeaBIOS starts the other CPUs */
 #define FW_HALT    0xFDEBF4FAull        /* cli; 1: hlt; jmp 1b */
 
@@ -36,6 +38,8 @@ static volatile int g_busy;
 struct cpu_ctx g_cpu_ctx[PERCPU_MAX];
 static volatile uint32_t g_park;            /* 1: the other CPUs stay in cpu_park */
 static volatile uint32_t g_parked, g_back;
+static volatile uint32_t g_came;            /* section 4.3: 0, or one of the two */
+enum { CAME = 1, TAKEN_BACK };
 static uint64_t g_wake_stack[128] __attribute__((aligned(16)));     /* one CPU at a time */
 
 void power_register(const struct power_driver *d) {
@@ -104,9 +108,9 @@ static int quiet(uint64_t end) {
     }
 }
 
-/* Until *n is `want`, for at most a second. */
-static int reaches(const volatile uint32_t *n, uint32_t want) {
-    uint64_t end = ktime_mono_ns() + 1000000000ull;
+/* Until *n is `want`, for at most `ms`. */
+static int reaches(const volatile uint32_t *n, uint32_t want, uint32_t ms) {
+    uint64_t end = ktime_mono_ns() + ms * 1000000ull;
     while (__atomic_load_n(n, __ATOMIC_ACQUIRE) != want)
         if (ktime_mono_ns() > end)
             return 0;
@@ -190,24 +194,76 @@ static int park_all(void) {
             else
                 ok = 0;
         }
-    if (ok && reaches(&g_parked, n))
+    if (ok && reaches(&g_parked, n, 1000))
         return (int)n;
     __atomic_store_n(&g_park, 0, __ATOMIC_RELEASE);
     return -1;
 }
 
+static int mark(uint32_t as) {
+    uint32_t none = 0;
+    return __atomic_compare_exchange_n(&g_came, &none, as, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+}
+
+static void other_wake(uint32_t idx) {
+    if (mark(CAME))
+        cpu_wake(idx);
+    for (;;)                                /* too late: another INIT comes */
+        __asm__ volatile("cli; hlt");
+}
+
+/* S14: the firmware's STARTUP comes between our INIT and ours, as in section 4.3.
+ * 1 when the CPU halted at FW_START. */
+static int lose_start(uint32_t apic_id) {
+    /* lock inc dword [cs:0x14]; cli; 1: hlt; jmp 1b */
+    static const uint8_t code[11] = { 0xF0, 0x66, 0x2E, 0xFF, 0x06, 0x14, 0x00, 0xFA, 0xF4, 0xEB, 0xFD };
+    volatile uint32_t *was = (volatile uint32_t *)(uintptr_t)(FW_START + 0x14);
+    *was = 0;
+    memcpy((void *)(uintptr_t)FW_START, code, sizeof code);
+    smp_send_startup(apic_id, FW_START, was);
+    int ok = reaches(was, 1, 10000);
+    *(volatile uint64_t *)(uintptr_t)FW_START = FW_HALT;
+    return ok;
+}
+
+/* How many tries it took; 0: it does not come. */
+static uint32_t start_other(uint32_t i, int lose, uint32_t *lost) {
+    uint32_t id = percpu_get(i)->apic_id;
+    for (uint32_t n = 1; n <= START_TRIES; n++) {
+        smp_send_init(id);
+        __atomic_store_n(&g_came, 0, __ATOMIC_RELEASE);
+        smp_trampoline(i, other_wake, (uint64_t)(uintptr_t)(g_wake_stack + 128));
+        if (lose && n == 1)
+            *lost += (uint32_t)lose_start(id);
+        smp_send_startup(id, SMP_TRAMP, &g_came);
+        if (reaches(&g_came, CAME, 200) || !mark(TAKEN_BACK))
+            return n;
+    }
+    return 0;
+}
+
 /* Interrupts are on: starting a CPU counts ticks. */
 static int unpark_all(int slept, uint32_t n) {
+    int lose = g_info.sleeps == 6 && probe_enabled("suspend");
+    uint32_t lost = 0, again = 0;
     __atomic_store_n(&g_park, 0, __ATOMIC_RELEASE);
     for (uint32_t i = 0; slept && i < PERCPU_MAX; i++)
         if (other_cpu(i)) {
             uint32_t want = g_back + 1;
-            smp_trampoline(i, cpu_wake, (uint64_t)(uintptr_t)(g_wake_stack + 128));
-            smp_send_start(percpu_get(i)->apic_id, &g_back);
-            if (!reaches(&g_back, want))
+            uint32_t tries = start_other(i, lose, &lost);
+            if (!tries || !reaches(&g_back, want, 10000))
                 return 0;                   /* its stack may still be in use */
+            again += tries > 1;
         }
-    return reaches(&g_back, n);
+    if (!reaches(&g_back, n, 1000))
+        return 0;
+    if (lose) {
+        kline k; kline_init(&k);
+        kline_s(&k, "PRADYOS_SUS_S14 lost="); kline_d(&k, lost);
+        kline_s(&k, " again="); kline_d(&k, again);
+        kline_s(&k, " .\r\n"); kline_emit(&k);
+    }
+    return 1;
 }
 
 /* ---- down and up -------------------------------------------------------------- */
