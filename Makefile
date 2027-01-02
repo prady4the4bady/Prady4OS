@@ -3125,9 +3125,7 @@ smoke-conwrite: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_CONW_W1 back=0 .\nPRADYOS_CONW_W2 back=0 soon=1 status=-1 .\nPRADYOS_CONW_W3 short=1 runs=1 status=7 .\nPRADYOS_CONW_W4 back=0 soon=1 status=-1 .\nPRADYOS_CONW_W5 whole=1 inside=0 runs=1 status=7 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
-# AETHER queue gate (ADR-026 §D2/§D3): the in-boot self-test submits an action,
-# sovereign mode auto-approves it, and an audit entry is written.
-# DDR-1253: the same queue used by agents on four processors at once (R), filled
+# DDR-1253: the agents' action queue used on four processors at once (R), filled
 # by an agent that does not ask for the answers (F), and used again after that
 # agent has ended (C). Arms and mutants QL1-QL3 in DDR-1253 sec. 3.
 smoke-queue-race: $(IMG) fat-image sfs-image
@@ -3135,6 +3133,8 @@ smoke-queue-race: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_QUEUE_R cpu=0 rounds=200 lost=0 .\nPRADYOS_QUEUE_R cpu=1 rounds=200 lost=0 .\nPRADYOS_QUEUE_R cpu=2 rounds=200 lost=0 .\nPRADYOS_QUEUE_R cpu=3 rounds=200 lost=0 .\nPRADYOS_QUEUE_F r=-11 first=2 .\nPRADYOS_QUEUE_C st=2 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
+# AETHER queue gate (ADR-026 §D2/§D3): the in-boot self-test submits an action,
+# sovereign mode auto-approves it, and an audit entry is written.
 smoke-aether-queue: $(IMG) fat-image sfs-image
 	TIMEOUT_S=120 EXTRA_SENTINEL=PRADYOS_AETHER_QUEUE_OK \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
