@@ -63,6 +63,41 @@ SURFDESTROY FAIL: reuse slot not reused
 - It is not `smoke-numa-steal`, but it is again a multi-CPU boot: `smoke-blk-integrity` runs with `QEMU_SMP=4` (`Makefile`, the gate's recipe). All three sightings were in gates where the surface clients can run in parallel, which fits the candidate above; it does not prove it.
 - The ids are still not printed (§4 item 1 is not done), so the mechanism stays a candidate. **Unexplained, not closed.**
 
+### 2.2 (Dec 29): a fourth sighting, and this log names the other program
+
+A local run of `smoke-san-ub` (four CPUs, a mutant of the undefined-behaviour check that does not touch surfaces) printed, in order:
+
+```text
+PRADYOS_COMPOSITOR_NODEV
+PRADYOS_SURFACE_CLIENT_OK a=0 b=1
+PRADYOS_SURFDESTROY_CHURN_OK
+PRADYOS_TITLE_OK
+SURFDESTROY FAIL: reuse slot not reused
+PRADYOS_RESIZE_OK id=2
+```
+
+- `surfacetest` creates its third window C directly after `PRADYOS_TITLE_OK`, and `id=2` is C's slot.
+- The boot has no compositor, so C is never closed (its owner closes it only after the compositor has shown it).
+- Slots 0 and 1 were in use. Had C been there before step 2's A, A would have been slot 3 and B slot 3 again, and the test would have
+  passed. Had it come after B, B would have been slot 2 again. So C took slot 2 between A's close and B's create.
+
+That is the candidate of section 2, now shown for this sighting. The three CI sightings print the same order (`CLIENT_OK`, then the failure
+close to `TITLE_OK`) but not C's slot in time, so for them it stays the likely cause.
+
+**Repair (test only, `user/surfdestroytest.c` step 2).** The kernel does what it promises, the lowest free slot; the test assumed that it was
+alone. It now makes 40 tries (create, close, create, close) and counts how often the slot came back.
+
+- A try can only fail through a change that another program made to the table within that try, so each such change spoils at most one try.
+- `surfacetest` makes one window and closes at most two after its first lines, and the compositor can close its third. That is four changes; a
+  terminal window that a gate opens adds two at most.
+- The test wants at least 32 of 40. A kernel that hands out any other slot, or does so in more than a fifth of the cases, still fails it.
+- The failure line says the count: `SURFDESTROY FAIL: reuse same=<n> of=40`.
+
+**Mutant SD1:** every fourth call of `sys_surface_create` takes the highest free slot. Expected: `reuse same=20 of=40` or close to it, red.
+
+`tools/ci/classify_failure.sh` lists `SURFDESTROY FAIL` under OPEN-1. That stays as it is: this record explains step 2's line only and closes
+nothing of OPEN-1.
+
 ## 3. `[iso-user] FAIL: surface lifecycle`: not seen again
 
 - **The original:** `2a49a73`, run [40230621123](https://github.com/prady4the4bady/Prady4OS/actions/runs/40230621123), shard 0 (DDR-1192 §1). It is before this search window.

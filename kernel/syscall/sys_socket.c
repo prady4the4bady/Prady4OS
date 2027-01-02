@@ -252,6 +252,8 @@ static long sys_sock_read(long a1, long a2, long a3, long a4, long a5, long a6) 
             return -EIO;
         if (g_ticks >= deadline)
             return 0;                              /* timeout, no data */
+        if (signal_kill_pending(current_thread) || signal_fatal_pending(current_thread))
+            return -EINTR;                         /* DDR-1269: it ends on the way out */
         /* Wait for an IRQ (PIT/RX) so the recv callback can fill the ring even if
          * this agent is the only runnable thread; re-check with IF masked. */
         __asm__ volatile("sti; hlt; cli");
@@ -353,6 +355,10 @@ static long sys_dns_resolve(long a1, long a2, long a3, long a4, long a5, long a6
             if (rc == 1) break;
             if (rc < 0) return -ENOENT;           /* NXDOMAIN, lwIP gave up, or superseded */
             if (g_ticks >= deadline) { pdns_abandon(gen); return -ETIMEDOUT; }
+            if (signal_kill_pending(current_thread) || signal_fatal_pending(current_thread)) {
+                pdns_abandon(gen);
+                return -EINTR;                    /* DDR-1269 */
+            }
             __asm__ volatile("sti; hlt; cli");    /* RX + timers run; sys_sock_read's wait */
         }
     }

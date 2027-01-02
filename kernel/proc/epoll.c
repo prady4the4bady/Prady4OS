@@ -48,9 +48,19 @@ struct epoll_item {
 struct epoll {
     struct epoll_item items[EPOLL_MAX];
     struct rgroup    *grp;                 /* charged for this; NULL = nobody */
+    uint32_t refs;                   /* descriptors that point here (DDR-1266) */
 };
 #define EPOLL_PAGES 1u
 _Static_assert(sizeof(struct epoll) <= 2048, "two sets fit in one page");
+
+void epoll_get(struct epoll *ep) { __atomic_add_fetch(&ep->refs, 1, __ATOMIC_RELAXED); }
+
+void epoll_put(struct epoll *ep) {
+    if (__atomic_sub_fetch(&ep->refs, 1, __ATOMIC_ACQ_REL) == 0) {
+        rg_mem_give(&ep->grp, EPOLL_PAGES);
+        kfree(ep);
+    }
+}
 
 static struct epoll *epoll_of(struct tcb *t, int epfd) {
     struct fd_entry *e = fd_get(t, epfd);
@@ -102,11 +112,6 @@ static uint32_t fd_ready(struct tcb *t, int fd, uint32_t events) {
     return fd_ready_mask(t, fd) & events;
 }
 
-void epoll_free(struct epoll *ep) {
-    rg_mem_give(&ep->grp, EPOLL_PAGES);
-    kfree(ep);
-}
-
 static long sys_epoll_create(long a_size, long a2, long a3, long a4, long a5, long a6) {
     (void)a5; (void)a6;
     (void)a_size; (void)a2; (void)a3; (void)a4;
@@ -123,6 +128,7 @@ static long sys_epoll_create(long a_size, long a2, long a3, long a4, long a5, lo
     }
     for (int i = 0; i < EPOLL_MAX; i++)
         ep->items[i].active = 0;
+    ep->refs = 1;
     struct fd_entry *e = &t->fdt.e[fd];
     e->kind = FD_EPOLL; e->epoll = ep; e->ofd = 0; e->pipe = 0;
     e->off = 0; e->mnt = -1; e->cap = 0; e->flags = 0;
