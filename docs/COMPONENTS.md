@@ -34,7 +34,7 @@ Sources: OSV and NVD, and each library's own list of changes. "Repaired" means t
 | CVE-2026-15340 | lwIP | not built | SMTP |
 | CVE-2026-91018, CVE-2020-22284 | lwIP | not built | 6LoWPAN |
 | CVE-2020-22283 | lwIP | repaired | older than the pin |
-| CVE-2014-4883 | lwIP | repaired | older than the pin; the random numbers behind it are still weak |
+| CVE-2014-4883 | lwIP | repaired | older than the pin; the numbers of questions come from a secret of each start, DDR-1275 |
 | CVE-2025-26519 | musl | repaired | `iconv` EUC-KR, DDR-1273 V1 |
 | CVE-2026-6042 | musl | repaired | `iconv` GB18030, DDR-1273 V4 |
 | CVE-2026-40200 | musl | repaired | `qsort` of very large arrays |
