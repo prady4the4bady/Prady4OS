@@ -30,6 +30,8 @@
 - Gate: `smoke-user` must cover the musl `printf` test.
 
 ### Version pin (do not float)
+- **Since DDR-1273 (2027-01-02): commit `35ae119d772ca38e23cb04d03c978b89aa8334f1`**,
+  upstream's main line after 1.2.6, because of known holes in 1.2.5. The first pin was:
 - **musl 1.2.5**, git tag `v1.2.5`,
   commit `0784374d561435f7c787a555aeab8ede699ed298`
   (`git.musl-libc.org/git/musl`). Pinned as a git submodule under
