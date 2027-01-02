@@ -213,14 +213,6 @@ static int wr_block(struct sfs_ctx *c, uint64_t blk, const void *buf) {
     return c->err;
 }
 
-/* DDR-762-v2: reclaim a CONTIGUOUS run [start,count) for reuse — ONLY when no
- * snapshot exists (a snapshot could reference it) and the list has room; else it
- * leaks (bounded) rather than risk a snapshot referencing reused blocks. No
- * coalescing (correctness doesn't need it; exact-size reuse is fragmentation-free). */
-/* DDR-1213 P2a: the run goes to pending_runs, never straight to free_runs.
- * Until a superblock naming a root without it is on disk, the published root
- * (or, in a transaction, the root an abort restores) may still use it, so
- * handing it to alloc_run now would let a later write overwrite live data. */
 /* DDR-1270: a run that may be reused lies behind the superblock and before next_free, and does not
  * contain the journal. The numbers come from the disk. Blocks 1 and 2, the first root and its
  * inode, move like any other. */
@@ -230,6 +222,14 @@ static int sfs_run_ok(const struct sfs_ctx *c, uint64_t start, uint32_t count) {
            (start > SFS_LOG_BLOCK || start + count <= SFS_LOG_BLOCK);
 }
 
+/* DDR-762-v2: reclaim a CONTIGUOUS run [start,count) for reuse — ONLY when no
+ * snapshot exists (a snapshot could reference it) and the list has room; else it
+ * leaks (bounded) rather than risk a snapshot referencing reused blocks. No
+ * coalescing (correctness doesn't need it; exact-size reuse is fragmentation-free). */
+/* DDR-1213 P2a: the run goes to pending_runs, never straight to free_runs.
+ * Until a superblock naming a root without it is on disk, the published root
+ * (or, in a transaction, the root an abort restores) may still use it, so
+ * handing it to alloc_run now would let a later write overwrite live data. */
 static void free_run(struct sfs_ctx *c, uint64_t start, uint32_t count) {
     if (!sfs_run_ok(c, start, count) || c->snapshot_count != 0)   /* VC6 */
         return;
