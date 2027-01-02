@@ -39,7 +39,7 @@ struct pd_file {
 
 struct pd_ctx {
     struct pd_file f[PDRIVE_MAX_FILES];
-    uint32_t       total_bytes;
+    uint32_t       total_bytes;        /* the capacities of all files together */
     uint32_t       resv_bytes;         /* DDR-1190 A3.17: promised to buffered appends */
 };
 
@@ -67,6 +67,17 @@ static struct pd_file *find(struct pd_ctx *c, const char *path) {
         if (c->f[i].used && name_eq(c->f[i].name, n))
             return &c->f[i];
     return 0;
+}
+
+/* A1: the memory a file of len bytes takes. The allocator gives 2^order pages. */
+static unsigned pd_order(uint64_t len) {
+    unsigned order = 0;
+    while ((4096ull << order) < len)
+        order++;
+    return order;
+}
+static uint32_t pd_pages(uint64_t len) {
+    return len ? 4096u << pd_order(len) : 0;
 }
 
 static int pd_mount(struct blk_device *bd, void **ctx) {
@@ -147,39 +158,35 @@ static int pd_write(void *ctx, struct vfs_file *vf, uint64_t off,
     if (!f->used)
         return -1;
 
-    uint64_t end = off + len;
-    if (end > PDRIVE_MAX_BYTES)
+    if (off > PDRIVE_MAX_BYTES || len > PDRIVE_MAX_BYTES - off)
         return -1;                         /* one file cannot exceed the volume */
+    uint64_t end = off + len;
 
     if (end > f->cap) {
         /* Growing: charge the DELTA against the volume budget before allocating,
          * so the cap is enforced on what the workspace will hold rather than on
-         * what it held a moment ago. */
-        uint32_t newcap = (uint32_t)end;
+         * what it held a moment ago. The charge is the memory taken, not the
+         * bytes asked for (A1): pd_unlink gives back the same number. */
+        uint32_t newcap = pd_pages(end);
         uint32_t delta  = newcap - f->cap;
         if (c->total_bytes + c->resv_bytes + delta > PDRIVE_MAX_BYTES)
             return -1;                     /* volume full (A3.17: reservations count) */
 
-        unsigned order = 0;
-        while ((4096u << order) < newcap && order < 9)
-            order++;
-        uint64_t page = pmm_alloc_pages(order);
+        uint64_t page = pmm_alloc_pages(pd_order(newcap));
         if (!page)
             return -1;
         uint8_t *nd = (uint8_t *)(uintptr_t)page;
-        memset(nd, 0, 4096u << order);
+        memset(nd, 0, newcap);
         if (f->data && f->size)
             memcpy(nd, f->data, f->size);
-        if (f->data) {
-            unsigned oldorder = 0;
-            while ((4096u << oldorder) < f->cap && oldorder < 9)
-                oldorder++;
-            pmm_free_pages((uint64_t)(uintptr_t)f->data, oldorder);
-        }
+        if (f->data)
+            pmm_free_pages((uint64_t)(uintptr_t)f->data, pd_order(f->cap));
         f->data = nd;
         c->total_bytes += delta;
-        f->cap = 4096u << order;
+        f->cap = newcap;
     }
+    if (off > f->size)                     /* A1: what an older, longer version left there */
+        memset(f->data + f->size, 0, (uint32_t)off - f->size);
     memcpy(f->data + off, buf, len);
     if (end > f->size)
         f->size = (uint32_t)end;
@@ -194,11 +201,8 @@ static int pd_unlink(void *ctx, const char *path, int name_only) {
     if (!f)
         return -1;
     if (f->data) {
-        unsigned order = 0;
-        while ((4096u << order) < f->cap && order < 9)
-            order++;
-        pmm_free_pages((uint64_t)(uintptr_t)f->data, order);
-        c->total_bytes -= (f->cap < c->total_bytes) ? f->cap : c->total_bytes;
+        pmm_free_pages((uint64_t)(uintptr_t)f->data, pd_order(f->cap));
+        c->total_bytes -= f->cap;
     }
     memset(f, 0, sizeof *f);
     return 0;
@@ -249,8 +253,7 @@ static uint64_t pdrive_ident(void *ctx, const struct vfs_file *f) {
 
 /* DDR-1190 A3.17: reserve the bytes a buffered append [base, new_end) adds
  * against the volume budget, so its write-back cannot find the volume full.
- * The reservation is the whole range: generous when the file's capacity
- * already covers part of it. A frame for growth can still be short at
+ * A frame for growth can still be short at
  * write-back; that error stays with the buffer and fsync returns it. */
 static long pd_defer_reserve(void *ctx, const struct vfs_file *vf, uint64_t dev_end,
                              uint64_t old_end, uint64_t new_end, uint32_t nwrites) {
@@ -259,13 +262,14 @@ static long pd_defer_reserve(void *ctx, const struct vfs_file *vf, uint64_t dev_
     if (vf->cookie >= PDRIVE_MAX_FILES || !c->f[vf->cookie].used ||
         new_end > PDRIVE_MAX_BYTES || new_end < old_end)
         return -1;
-    /* A3.19: only bytes past the file's capacity, which is what pd_write
-     * charges; the capacity cannot change while the buffer exists. */
-    uint64_t cap = c->f[vf->cookie].cap;
-    uint64_t from = old_end > cap ? old_end : cap;
-    if (new_end <= from)
+    /* A3.19: only what pd_write will charge, in whole blocks (DDR-890 A1);
+     * the capacity cannot change while the buffer exists. */
+    uint32_t cap = c->f[vf->cookie].cap, have = pd_pages(old_end), want = pd_pages(new_end);
+    if (have < cap)
+        have = cap;
+    if (want <= have)
         return 0;
-    uint64_t add = new_end - from;
+    uint64_t add = want - have;
     if ((uint64_t)c->total_bytes + c->resv_bytes + add > PDRIVE_MAX_BYTES)
         return -1;
     c->resv_bytes += (uint32_t)add;

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# tools/build_lwip.sh — build the lwIP 2.2.1 core into build/lwip/liblwip.a (NET-B).
+# tools/build_lwip.sh — build the lwIP core into build/lwip/liblwip.a (NET-B), at the commit
+# that the submodule names plus our patches (DDR-1272).
 #
 # lwIP is third-party: compiled with the kernel toolchain but -w (not -Werror),
 # per ADR-025 §D9. The PRADYOS port layer (third_party/lwip-port/) supplies
@@ -15,6 +16,7 @@ OBJ="$OUT/obj"
 
 rm -rf "$OUT"
 mkdir -p "$OBJ" "$OUT"
+bash "$ROOT/tools/lwip_src.sh" "$OUT"
 
 CC="clang --target=x86_64-elf"
 # Mirror KCFLAGS (freestanding kernel, no SSE/red-zone), but -w for third-party.
@@ -29,7 +31,7 @@ INC="-I$PORT -I$LWIP/src/include -I$ROOT/kernel"
 # Core + IPv4 + Ethernet netif. IPv6 and the non-ethernet netifs are excluded
 # (LWIP_IPV6=0). Disabled features (dhcp/autoip/igmp/dns/altcp) compile to stubs.
 SRCS=()
-for f in "$LWIP"/src/core/*.c "$LWIP"/src/core/ipv4/*.c "$LWIP"/src/netif/ethernet.c; do
+for f in "$OUT"/src/core/*.c "$OUT"/src/core/ipv4/*.c "$OUT"/src/netif/ethernet.c; do
   SRCS+=("$f")
 done
 

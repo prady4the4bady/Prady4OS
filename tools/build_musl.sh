@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # tools/build_musl.sh — build the PROC-D minimal musl subset (ADR-023).
 #
-# Hand-compiles the musl 1.2.5 sources needed for printf + malloc + the string
+# Hand-compiles the musl sources needed for printf + malloc + the string
 # subset against the PRADYOS NSI, producing build/musl/lib/libc.a and crt1.o. We
 # do NOT run musl's configure; instead we generate the two headers musl's build
 # would generate (bits/alltypes.h, bits/syscall.h) and put our NSI syscall-number
@@ -42,7 +42,7 @@ nocr "$MUSL/arch/x86_64/bits/syscall.h.in" | \
 cat "$OVL/syscall_overrides.h" >> "$GENI/bits/syscall.h"
 
 # version.h (some TUs include it)
-echo '#define VERSION "1.2.5"' > "$GENI/version.h"
+echo "#define VERSION \"$(nocr "$MUSL/VERSION")\"" > "$GENI/version.h"
 
 # --- toolchain ---------------------------------------------------------------
 CC="clang --target=x86_64-elf"
@@ -74,6 +74,7 @@ SRCS=(
   src/math/__signbitl.c
   src/math/__fpclassifyl.c
   src/math/frexpl.c
+  src/math/scalbn.c
   src/multibyte/wctomb.c
   src/multibyte/wcrtomb.c
   src/locale/__lctrans.c
