@@ -9935,6 +9935,22 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` 1,774,160 B, with `LOCKDEP=1` 1,794,640 B; no warnings.
   QEMU (TCG) only, not verified on real hardware.
 
+## 2027-01-02 — DDR-1278: a PC with more than 1 GiB of memory
+
+- The kernel stopped with a page fault at boot on every BIOS machine with more than 1 GiB: the
+  firmware's ACPI tables lie at the top of the memory, above what the kernel maps. No gate had
+  started a machine with more than 512 MB. Such tables are mapped now when they are read.
+- On UEFI machines the page tables that the kernel runs on were in the free lists. The first
+  program to get one of those pages would have written over them. They are left out now.
+- New gate `smoke-highmem` (2048 and 6144 MB), shard 4; `smoke-uefi` wants
+  `[pmm] boot tables n=7 free=0 .` as well. Mutants, run locally:
+  HI1 and HI2 end in the kernel panic in `smoke-highmem`, HI3 is red in `smoke-uefi`
+  (`boot tables`). With `LOCKDEP=1` the kernel has 1,802,832 B, 97,712 B left.
+- **Still open:** with UEFI and more than 1 GiB the loader itself stops (triple fault,
+  DDR-1279, a boot loader change, the operator merges it). The kernel still uses only the first
+  1 GiB of memory.
+- `kernel.bin` 1,778,256 B; no warnings. QEMU (TCG) only, not verified on real hardware.
+
 ## 2027-01-02 — DDR-1267: long system calls give up the processor
 
 - A system call runs with interrupts off. `mmap`, `munmap`, `mprotect`, `fork`, `execve` and `wait4` for a large child did so for as long as the program asked: 256 MB of `mmap` 1.2 s, a failing 1 GB 12.4 s (QEMU, one processor). Found by the system-call fuzzer (DDR-1264).
@@ -9948,7 +9964,7 @@ QEMU (TCG) only, not verified on real hardware.
 
 - A killed thread stayed in `wait4` until a child ended, in the freeze of a checkpointed process until somebody resumed it, in `sock_read` until the timeout the program chose, and in `dns_resolve` up to 5 s. An agent could put off the operator's kill switch that way. A program of several threads never ended when one of them was in `wait4`. Found by the system-call fuzzer (DDR-1264) and by reading every sleep in the kernel after that.
 - `sig_raise` now wakes the first two, and all four look for the signal. The freeze sleeps under the scheduler's lock, so a resume from another processor cannot be missed.
-- New gate `smoke-killwait` (W, G, F, R, S, D), new test program `user/killwait.c` in the probe pack (28 programs).
+- New gate `smoke-killwait` (W, G, F, R, S, D), new test program `user/killwait.c` in the probe pack (29 programs).
 - QEMU only, not verified on real hardware.
 
 ## 2027-01-02 — DDR-1268: ext4 and the numbers of a hostile volume
@@ -9956,6 +9972,13 @@ QEMU (TCG) only, not verified on real hardware.
 - Three numbers of an ext4 volume were used without a check: the block size (an undefined shift, and an impossible volume was mounted), the size of a group descriptor (a read up to 44 bytes behind a page) and the length of a directory (a loop that could keep the processor for years). Found by the host fuzzer (DDR-1264 part 2).
 - Mount now refuses the first two. A directory that claims more blocks than the disk has, or a block that is not there, gives `-EIO`.
 - `smoke-fs-ext4` has six more lines (`[ext4] hostile X0` to `X5`) from a self-test that changes bytes between the driver and the disk.
+- QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1277: changing a file's length on ext4
+
+- Growing, shortening or deleting a 32 MiB file on ext4 held the processor for 243 to 322 ms, and refusing a length larger than the disk took 1.1 to 3.2 s. Growing a file that has blocks behind its size wrote a list of extents that does not ascend; `e2fsck` reports it. Found by the long host search (DDR-1264 part 4) and by reading the code around it. On `dev/phase1` only sovereign processes reach `/ext4`.
+- The driver looks at the extents and no longer at every block, and gives way to others while it allocates and frees.
+- `smoke-longcall` has five more arms (L13 to L17) and its own ext4 disk of 256 MiB: 29, 32, 30 and 2 ms, and the growth is refused. Mutants FL1 to FL4: not run yet.
 - QEMU only, not verified on real hardware.
 
 ## 2026-12-26 — DDR-1253: the agents' action queue has a lock and gives entries back
