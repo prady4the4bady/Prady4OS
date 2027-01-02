@@ -9927,3 +9927,14 @@ QEMU (TCG) only, not verified on real hardware.
 - `smoke-dynlink` has five lines more, `PRADYOS_DYN_V1` to `V5`, and counts the library's
   pages from the file instead of a fixed 208; `smoke-user` asks for `PRADYOS_MUSL_P ok=1`.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1274: the scan for secrets runs, and what is borrowed is listed
+
+- `tools/ci/secret_scan.sh` was run by nothing. `tools/ci/supply.py` takes its place: more
+  shapes, key files by name, no file left out. `make smoke-supply` runs it in CI, and
+  `tools/ci/hygiene_check.sh` has it as its twelfth check, so before every commit.
+- No secret was found: not in the tree, and not in the 4,465 published commits, pull
+  requests included (searched once by hand, 2027-01-02).
+- `docs/COMPONENTS.md` lists what comes from others, with pins, licences and every published
+  hole of the three borrowed C sources. The gate compares it with the tree.
+- Host only, no emulator.

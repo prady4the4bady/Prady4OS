@@ -30,7 +30,7 @@ Looking up holes needs the network and changes from day to day, so no gate does 
 - **P4** a changed pin, an unlisted directory in `third_party/`, a changed copied file, an unlisted package list, an unlisted CI action and another build image are each reported, and a right list is not.
 - **P5** this repository has no secret, no key file, and its list is right.
 
-Mutants: SP1 one shape out of the list (P1), SP2 new files not read (P2), SP3 no look at names (P3), SP4 pins not compared (P4), SP5 checksums not compared (P4), SP6 actions not compared (P4), SP7 an unlisted library in this repository (P5).
+Mutants: SP1 one shape out of the list (P1), SP2 new files not read (P2), SP3 no look at names (P3), SP4 pins not compared (P4), SP5 checksums not compared (P4), SP6 actions not compared (P4), SP7 the copied font reader changed in this repository (P5).
 
 ## 4. Limits
 
