@@ -4,6 +4,7 @@
 # resize_check.py. The checker decides whether smoke-resizeall passes, and no
 # amount of running that gate could have revealed the arm-contamination defect —
 # it reported a real-looking failure about a compositor that behaved correctly.
+# DDR-1274 added the twelfth: smoke-supply, no secret in the tree, before the commit and not after the push.
 # DDR-1063 added a seventh: ci-docstate-check. It is the FIRST check here that
 # reads a claim in a DOCUMENT rather than in the tree -- the other six cover
 # shards, probe rodata, _start alignment, the resize checker and apt, and not one
@@ -30,7 +31,7 @@
 cd "$(dirname "$0")/../.." || exit 2
 mkdir -p build/gatelogs
 fail=0
-for t in ci-shard-check ci-probe-rodata-check ci-start-align-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check ci-docsize-check; do
+for t in ci-shard-check ci-probe-rodata-check ci-start-align-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check ci-docsize-check smoke-supply; do
     out="build/gatelogs/${t}.out"
     make "$t" > "$out" 2>&1
     rc=$?
@@ -42,5 +43,5 @@ for t in ci-shard-check ci-probe-rodata-check ci-start-align-check ci-resizechec
         tail -20 "$out"
     fi
 done
-[ "$fail" -eq 0 ] && echo "hygiene_check: ALL ELEVEN PASSED"
+[ "$fail" -eq 0 ] && echo "hygiene_check: ALL TWELVE PASSED"
 exit "$fail"
