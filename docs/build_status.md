@@ -9869,3 +9869,10 @@ QEMU (TCG) only, not verified on real hardware.
 - `sig_raise` now wakes the first two, and all four look for the signal. The freeze sleeps under the scheduler's lock, so a resume from another processor cannot be missed.
 - New gate `smoke-killwait` (W, G, F, R, S, D), new test program `user/killwait.c` in the probe pack (28 programs).
 - QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1268: ext4 and the numbers of a hostile volume
+
+- Three numbers of an ext4 volume were used without a check: the block size (an undefined shift, and an impossible volume was mounted), the size of a group descriptor (a read up to 44 bytes behind a page) and the length of a directory (a loop that could keep the processor for years). Found by the host fuzzer (DDR-1264 part 2).
+- Mount now refuses the first two. A directory that claims more blocks than the disk has, or a block that is not there, gives `-EIO`.
+- `smoke-fs-ext4` has six more lines (`[ext4] hostile X0` to `X5`) from a self-test that changes bytes between the driver and the disk.
+- QEMU only, not verified on real hardware.

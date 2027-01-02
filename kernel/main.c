@@ -4531,6 +4531,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
         } else {
             kputs("[ext4] open /EXT4.TXT failed\r\n");
         }
+        if (probe_enabled("ext4h"))
+            ext4_selftest_hostile(blk_get(3));   /* DDR-1268 */
     }
 }
 

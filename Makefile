@@ -1405,8 +1405,8 @@ smoke-fs-ext4: $(IMG) fat-image sfs-image ext4-image
 	cp $(EXT4_IMG) $(E4_LONG_IMG)
 	debugfs -w -R 'write build/note.txt $(E4_LONG_NAME)' $(E4_LONG_IMG) 2>/dev/null
 	python3 -I tools/ci/ext4_badrec.py $(E4_LONG_IMG) $$(debugfs -R 'blocks /' $(E4_LONG_IMG) 2>/dev/null)
-	TIMEOUT_S=120 QEMU_EXT4_IMG=$(E4_LONG_IMG) SERIAL_LOG=build/ext4long.log KEEP_SERIAL=1 \
-	EXTRA_SENTINEL="$$(printf '    $(E4_LONG_NAME)  0 bytes\next4 read works')" \
+	TIMEOUT_S=120 QEMU_PROBES=ext4h QEMU_EXT4_IMG=$(E4_LONG_IMG) SERIAL_LOG=build/ext4long.log KEEP_SERIAL=1 \
+	EXTRA_SENTINEL="$$(printf '    $(E4_LONG_NAME)  0 bytes\next4 read works\n[ext4] hostile X0 list=-1 open=-1 .\n[ext4] hostile X1 r=-1 .\n[ext4] hostile X2 r=-1,-1,-1,-1 .\n[ext4] hostile X3 list=-5 .\n[ext4] hostile X4 open=-5 .\n[ext4] hostile X5 list=-5 few=1 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@if grep -a '^    EVIL' build/ext4long.log; then echo "[ext4] FAIL: the listing believes a damaged record"; exit 1; fi
 	@echo "[ext4] PASS: the long name is listed, the damaged record is not"
