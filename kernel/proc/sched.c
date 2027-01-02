@@ -1865,6 +1865,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->exit_status = 0;            /* set by sched_exit, collected by wait4     */
     t->reap_claimed = 0;           /* DDR-1181 §4.6: no wait4 has claimed it    */
     t->in_wait4 = 0;               /* DDR-1181 §4.6: not sleeping in wait4      */
+    t->in_frozen = 0;              /* DDR-1269                                  */
     t->sig_pending = 0;            /* PROC-C: no pending signals                */
     for (int i = 0; i < 32; i++) {
         t->sig_handlers[i] = 0;
@@ -2511,6 +2512,10 @@ struct tcb *sched_wait_child(struct tcb *self, int pid, int nohang, int *err) {
             *err = -EAGAIN;
             break;
         }
+        if (signal_kill_pending(self) || signal_fatal_pending(self)) {
+            *err = -EINTR;             /* DDR-1269: it ends on the way out */
+            break;
+        }
         /* R10: BLOCKED is published under the lock the exit path wakes under,
          * so an exit on another CPU after this point cannot be missed. */
         self->in_wait4 = 1;
@@ -2519,6 +2524,31 @@ struct tcb *sched_wait_child(struct tcb *self, int pid, int nohang, int *err) {
     }
     irq_restore(fl);
     return 0;
+}
+
+/* DDR-1269. A thread in one of these two sleeps has to see a signal. Every
+ * sender holds g_sched_lock, under which both of them look and go to sleep, or
+ * raises a signal for itself and is awake. */
+void sched_signal_wake(struct tcb *t) {
+    if (t->in_wait4 || t->in_frozen)
+        sched_unblock(t);
+}
+
+/* DDR-837, DDR-1269: stay here while frozen. The flag is read under the lock
+ * sched_resume_pid clears it under, so a resume is never missed. SIGKILL ends
+ * the thread here; other signals wait for the resume. */
+void sched_frozen_wait(void) {
+    struct tcb *self = current_thread;
+    uint64_t fl = irq_save();
+    while (self->checkpointed && !signal_kill_pending(self)) {
+        self->in_frozen = 1;
+        sched_block_on(&g_sched_lock);
+        self->in_frozen = 0;
+    }
+    int dead = self->checkpointed != 0;
+    irq_restore(fl);
+    if (dead)
+        sched_exit(-1);                /* as yield() does; never returns */
 }
 
 void sched_unclaim_child(struct tcb *child) {

@@ -9862,3 +9862,10 @@ QEMU (TCG) only, not verified on real hardware.
 - New `sched_breathe()` in those loops: after 10 ms the others get their turn, and a killed `mmap` or `read` stops. An `mmap` larger than memory and swap is refused at once.
 - New gate `smoke-longcall` (L1 to L9), new test program `user/longcall.c` in the probe pack (27 programs).
 - QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1269: waits that SIGKILL does not end
+
+- A killed thread stayed in `wait4` until a child ended, in the freeze of a checkpointed process until somebody resumed it, in `sock_read` until the timeout the program chose, and in `dns_resolve` up to 5 s. An agent could put off the operator's kill switch that way. A program of several threads never ended when one of them was in `wait4`. Found by the system-call fuzzer (DDR-1264) and by reading every sleep in the kernel after that.
+- `sig_raise` now wakes the first two, and all four look for the signal. The freeze sleeps under the scheduler's lock, so a resume from another processor cannot be missed.
+- New gate `smoke-killwait` (W, G, F, R, S, D), new test program `user/killwait.c` in the probe pack (28 programs).
+- QEMU only, not verified on real hardware.

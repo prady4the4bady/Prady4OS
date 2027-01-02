@@ -3902,6 +3902,20 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
                     }
                 }
+                if (probe_enabled("killwait")) {     /* DDR-1269 */
+                    static const char sblob[] = "KILLWAIT\0S";
+                    static const char dblob[] = "KILLWAIT\0D";
+                    struct exec_args sa = { sblob, sizeof sblob, 2, 0 };
+                    struct exec_args da = { dblob, sizeof dblob, 2, 0 };
+                    struct tcb *kw[3] = { probe_spawn("killwait", "KILLWAIT"),
+                                          probe_spawn_args("killwait", "KILLWAITS", &sa),
+                                          probe_spawn_args("killwait", "KILLWAITD", &da) };
+                    for (int i = 0; i < 3; i++)
+                        if (kw[i]) {
+                            kw[i]->is_sovereign = 1;  /* authority BEFORE the first run */
+                            sched_unblock(kw[i]);
+                        }
+                }
                 if (probe_enabled("longcall")) {     /* DDR-1267 */
                     struct tcb *lc = probe_spawn("longcall", "LONGCALL");
                     if (lc)

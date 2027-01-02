@@ -1,6 +1,6 @@
 # DDR-1269: waits that SIGKILL does not end
 
-Status: design. Ref: DDR-837 (checkpoint and resume), DDR-1090 (SIGKILL in `yield`), DDR-1181 (threads, `wait4`), DDR-1206 (signals in a wait), DDR-1264 (the fuzzer).
+Status: built (branch `fix-kill-waits`). Ref: DDR-837 (checkpoint and resume), DDR-1090 (SIGKILL in `yield`), DDR-1181 (threads, `wait4`), DDR-1206 (signals in a wait), DDR-1264 (the fuzzer).
 
 ## 1. The defects
 
@@ -40,8 +40,8 @@ New gate `smoke-killwait`, `user/killwait.c`, one processor. "Ended" means withi
 | G | A child of two threads: one waits in `wait4` in the same way, the other calls `exit`. The child ends. |
 | F | A frozen child (its counter stands still) ends when it is killed. |
 | R | A frozen child runs on when it is resumed, and not before, although it was sent SIGCHLD meanwhile. |
-| S | The program itself reads from a connection on which nothing arrives, with a timeout of 60 s. Its child kills it; it ends. |
-| D | The same with `dns_resolve` and a name server that does not exist. |
+| S | The program itself reads, with a timeout of 60 s, from a connection to an address that nobody has. Its child kills it; it ends. |
+| D | The same with `dns_resolve` and a name server that nobody has (without the kill 5 s). |
 
 | Mutant | Change | Expected red on |
 |---|---|---|
