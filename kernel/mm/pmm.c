@@ -350,16 +350,22 @@ void pmm_init(const struct boot_info *bi) {
 #endif
 
 #if SAN_ADDR
-    /* DDR-1262: the bits come from the end of the highest region, before anybody has a page. */
+    /* DDR-1262: the bits come from the end of the largest region, before anybody has a page.
+     * (The highest one is a small rest under UEFI.) Memory above it stays unused. */
     uint64_t san_top = 0, san_base = 0;
     for (uint32_t i = 0; i < bi->e820_count; i++) {
         uint64_t s = bi->e820[i].base, e = s + bi->e820[i].len;
         if (e > PMM_MAX_PHYS) e = PMM_MAX_PHYS;
-        if (bi->e820[i].type == 1 && s < e && e > san_top) {
+        if (s < PMM_MIN_PHYS) s = PMM_MIN_PHYS;
+        if (bi->e820[i].type == 1 && s < e && e - s > san_top - san_base) {
             san_top = e;
-            san_base = s < PMM_MIN_PHYS ? PMM_MIN_PHYS : s;
+            san_base = s;
         }
     }
+    /* DDR-1278: nor may they cover the tables that CR3 points to. Under the lowest of them. */
+    for (uint32_t i = 0; i < g_nbt; i++)
+        if (g_bt[i] >= san_base && g_bt[i] < san_top)
+            san_top = g_bt[i];
     san_top = san_start(san_base, san_top);
 #endif
     for (uint32_t i = 0; i < bi->e820_count; i++) {

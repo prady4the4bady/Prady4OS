@@ -11520,3 +11520,10 @@ QEMU (TCG) only, not verified on real hardware.
 - 2026-12-29, §3.8: the gate was red once (`RGROUPTEST FAIL: read 0`) because the test operation `DISCARD` threw away
   the unwritten data of every file on the mount, not only of the file it was given. It now writes the other files
   back first. Only test programs can call it. Not gated by an arm of its own. Default `kernel.bin` 1,855,160 B.
+
+## 2027-01-02 — DDR-1262 Amendment 1: the address checks under UEFI
+
+- The checker took its memory from the highest region, which is too small under UEFI, and
+  stayed off. It takes it from the largest one now, below the live page tables (DDR-1278).
+  Seen by hand with 512 MB: S1 to S12 right, the boot finds nothing. Not gated.
+- QEMU (TCG) only, not verified on real hardware.
