@@ -133,6 +133,9 @@ static long sys_open(long upath, long flags, long mode, long a4, long a5, long a
 }
 
 static long sys_close(long fd, long a2, long a3, long a4, long a5, long a6) {
+    struct fd_entry *m = fd_get(current_thread, (int)fd);   /* EP3 */
+    if (m && m->kind == FD_EPOLL)
+        return -5;
     (void)a5; (void)a6;
     (void)a2; (void)a3; (void)a4;
     if (!fd_get(current_thread, (int)fd))
