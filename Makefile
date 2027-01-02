@@ -557,13 +557,13 @@ $(P3B_ELFS) &: $(MUSL_SO) user/libtest.c user/libtrel.c user/dynmain.c user/dynt
 	  n=$$(readelf -dW build/p3b/$$e.elf | grep -m1 NEEDED | sed 's/.*\[\(.*\)\]/\1/') ; \
 	  [ "$$n" = libc.so ] || { echo "p3b: $$e's first DT_NEEDED is '$$n', not libc.so (arm D/G would not catch a zero st_ino)"; rm -f $(P3B_ELFS); exit 1; } ; done
 
-# NET-B: build the lwIP 2.2.1 core (third-party, -w) into build/lwip/liblwip.a
+# NET-B: build the lwIP core (third-party, -w) into build/lwip/liblwip.a
 # from the pinned submodule + the PRADYOS port headers (third_party/lwip-port/).
 # Archive only — linked into the kernel once the netif/net layer lands (NET-B 2+).
 LWIP_DIR  := third_party/lwip
 LWIP_PORT := third_party/lwip-port
 LWIP_LIB  := build/lwip/liblwip.a
-$(LWIP_LIB): tools/build_lwip.sh $(LWIP_PORT)/lwipopts.h $(LWIP_PORT)/arch/cc.h $(LWIP_PORT)/arch/sys_arch.h $(LWIP_DIR)/src/core/init.c
+$(LWIP_LIB): tools/build_lwip.sh $(LWIP_PORT)/lwipopts.h $(LWIP_PORT)/arch/cc.h $(LWIP_PORT)/arch/sys_arch.h $(LWIP_DIR)/src/core/init.c $(wildcard $(LWIP_DIR)/src/core/*.c $(LWIP_DIR)/src/core/*/*.c $(LWIP_DIR)/src/include/*/*.h $(LWIP_DIR)/src/include/*/*/*.h) tools/lwip_src.sh $(wildcard $(LWIP_PORT)/patches/*.patch)
 	bash tools/build_lwip.sh
 lwip: $(LWIP_LIB)
 
@@ -3076,7 +3076,7 @@ smoke-net-lo: $(IMG) fat-image sfs-image
 # straight into the lwIP receive path. Passing = the kernel survives and prints
 # the sentinel; boot_test.sh already fails the run on any panic string.
 smoke-net-fuzz: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'PRADYOS_NET_FUZZ_OK\nPRADYOS_NET_L1 ok=1 \nPRADYOS_NET_L2 ok=1 \nPRADYOS_NET_L3 ok=1 \nPRADYOS_NET_L4 ok=1 ')" \
+	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'PRADYOS_NET_FUZZ_OK\nPRADYOS_NET_L1 ok=1 \nPRADYOS_NET_L2 ok=1 \nPRADYOS_NET_L3 ok=1 \nPRADYOS_NET_L4 ok=1 \nPRADYOS_NET_H1 ok=1 \nPRADYOS_NET_H2 ok=1 \nPRADYOS_NET_H3 ok=1 \nPRADYOS_NET_H4 ok=1 \nPRADYOS_NET_H5 ok=1 \nPRADYOS_NET_H6 ok=1 ')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-753 TCP loopback gate: the kernel opens a TCP client to the in-guest echo

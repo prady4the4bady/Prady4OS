@@ -9895,3 +9895,21 @@ QEMU (TCG) only, not verified on real hardware.
 - Still open from ADR-025 D6: a limit for ICMP answers and SYN cookies. Neither was ever
   there.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1272: holes in the network stack that are known by name
+
+- The first search through the published advisories for lwIP 2.2.1 found holes that reach
+  this kernel. Five were tried out on it first and all worked: a receive window that
+  jumps from 0 to 65,535 bytes (two ways), a connection opened with a wrong sequence
+  number, a name server's answer to another question believed, and a cut-off ARP message
+  read on into an older packet.
+- lwIP is now at upstream's `af676ca` (main line, no release has the repairs yet). The
+  name comparison is not repaired upstream, so there is a patch of our own; the submodule
+  is not changed, the patch is applied to a copy while building.
+- lwIP's assertions were all off: `LWIP_NOASSERT 0` turns them off, because lwIP only asks
+  whether the name is defined. They are on now and print file and line.
+- After this change run `git submodule update`; with the old submodule the kernel does not
+  compile and says so.
+- `smoke-net-fuzz` has six lines more, `PRADYOS_NET_H1` to `H6`. The old stack fails all
+  six.
+- QEMU (TCG) only, not verified on real hardware.
