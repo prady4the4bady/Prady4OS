@@ -10803,7 +10803,7 @@ QEMU (TCG) only, not verified on real hardware.
 ## 2026-12-26 — DDR-1242 P3: sizes, several outputs, plugging
 
 - **What:** one framebuffer covers up to four outputs that stand side by side, each at the size that the device reports. The device's message that an output was plugged in, resized or unplugged is read by interrupt. `SYS_DISPLAY` op 3 switches to the outputs as they are; op 2 says where each one stands. The framebuffer is made of counted pages, so a program that still maps an old one does no harm. The pointer goes from output to output.
-- **Repair (DDR-1242 6.2):** a frame that started while a switch was writing a request could take the same slot; the frame then never ended and the picture stood still until the next boot. Found by reading, before any release. Arm H11 takes a slot as the switch does and shows a frame meanwhile. Mutant MN11 is the code before the repair.
+- **Repair (DDR-1242 6.2):** a frame that started while a switch was writing a request could take the same slot; the frame then never ended and the picture stood still until the next boot. Found by reading, before any release. Arm H11 takes a slot as the switch does and shows a frame meanwhile. Mutant MN11, the code before the repair, is red on H11 locally.
 - **Gate:** `smoke-monitors` (shard 5), arms H1 to H11. Two VNC clients ask for other sizes; screenshots of both outputs are compared exactly.
 - **Mutants:** MN1 to MN10, each red locally: MN1 to MN4, MN7 to MN10 on the arm they are meant for, MN6 on H10 and H9, MN5 by a kernel panic at the first switch (DDR-1242, table of P3). MN2 was first red on H4 only, because the test picture repeated every 256 pixels; since `9593b0ab` it is red on H3.
 - **Size:** default `kernel.bin` 1686776 B, 0 warnings.
