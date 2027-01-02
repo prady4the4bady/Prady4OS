@@ -86,7 +86,9 @@ Limit: 50 ms. Each call is tried up to four times and the best try counts: a cal
 | LC5 | `mmap_huge` does not | L5 |
 | LC7 | `mmap` goes on although the caller was killed | L7 |
 | LC8 | no early refusal | L8 |
-| LC9 | `sched_breathe` opens no window for interrupts | L1 |
+| LC9 | `sched_breathe` opens no window for interrupts | none: it stayed green, see below |
 | LC10 | `free_subtree` does not give up the processor | L9 |
+
+**Not gated:** the window for interrupts in `sched_breathe`. LC9 passed the gate. The likely reason, read from the code and not measured: another thread is always ready here, the idle loop of the first processor at least, and it runs with interrupts on, so the switch to it lets the timer in. The `sti` counts only when the caller is the one ready thread. It stays, because `yield()` does the same for the same reason (DDR-981).
 
 **Not gated:** the reload of CR3. It matters only when a thread moves to another processor in the middle of such a call and a second thread of the same program had run there. A test for it would be a matter of luck. `execve` has no arm of its own: it frees the old memory with the function that L9 tests, and the program that could measure it is the one that is gone.
