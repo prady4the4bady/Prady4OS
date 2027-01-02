@@ -21,7 +21,8 @@
 #include "errno.h"     /* DDR-1216 P2: -EROFS */
 #include "console.h"   /* DDR-1218: [ext4] replay / crash lines */
 #include "rtc.h"       /* DDR-1218: inode timestamps */
-#include "sched.h"     /* DDR-1218: yield() in the crash hook */
+#include "sched.h"     /* DDR-1218: yield() in the crash hook; DDR-1277: sched_breathe */
+#include "vdso_page.h" /* ktime_mono_ns */
 #include "spinlock.h"  /* DDR-1218 A5: the writable-device set */
 
 #define EXT4_MAGIC          0xEF53u
@@ -1400,7 +1401,8 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
         nsize = osize;
     uint64_t onb = (osize + bs - 1) / bs, nnb = (nsize + bs - 1) / bs;
     uint64_t lp = 0;
-    if (!e4_feh(c, ino, in, &lp, &r))
+    const uint8_t *eh = e4_feh(c, ino, in, &lp, &r);
+    if (!eh)
         goto fail;
     r = -EFBIG;
     if (nnb > (uint64_t)e4_leaf_max(c) * 32768u)   /* A11: one leaf */
@@ -1411,9 +1413,11 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
         if (!e4_bmap_x(c, ino, in, (uint32_t)lb, &un) || un)
             goto fail;                             /* a hole or uninitialised */
     }
-    for (uint64_t lb = onb; lb < nnb; lb++)
-        if (e4_bmap_x(c, ino, in, (uint32_t)lb, 0))
+    for (uint32_t k = 0; k < rd16(eh, 2) && nnb > onb; k++) {  /* DDR-1277; FL4: drop this */
+        const uint8_t *x = eh + 12 + 12 * k;
+        if ((uint64_t)rd32(x, 0) + rd16(x, 4) > onb)
             goto fail;                             /* mapped past the size */
+    }
     if (osize % bs && nsize > osize) {             /* §18.12 fix 1a (W62: drop) */
         int un = 0;                                /* the old last block's tail is zeroed */
         if (!e4_bmap_x(c, ino, in, (uint32_t)(onb - 1), &un) || un)
@@ -1423,7 +1427,12 @@ static int e4_grow_write(struct ext4_ctx *c, struct vfs_file *f, uint64_t off,
     if (nnb - onb > e4_sb_free(c))
         goto fail;
     int64_t meta = 0;                              /* A11: leaf blocks */
+    uint64_t since = ktime_mono_ns();
     for (uint64_t lb = onb; lb < nnb; lb++) {      /* the plan, in the transaction */
+        if (sched_breathe(&since) && !len) {       /* DDR-1277: killed. Data is still written */
+            r = -EINTR;
+            goto fail;
+        }
         r = e4_ext_append(c, ino, in, (uint32_t)lb, &meta);
         if (r != 0)
             goto fail;
@@ -1492,6 +1501,7 @@ fail:
  * *freed counts them. In the running transaction. */
 static int e4_trim(struct ext4_ctx *c, uint8_t *eh, uint64_t nnb, int64_t *freed) {
     uint16_t n = rd16(eh, 2);
+    uint64_t since = ktime_mono_ns();
     while (n) {
         uint8_t *x = eh + 12 + 12 * (uint32_t)(n - 1);
         uint32_t xb = rd32(x, 0);
@@ -1501,6 +1511,7 @@ static int e4_trim(struct ext4_ctx *c, uint8_t *eh, uint64_t nnb, int64_t *freed
             break;
         uint32_t keep = xb >= nnb ? 0 : (uint32_t)(nnb - xb);
         for (uint32_t k = keep; k < xl; k++) {
+            (void)sched_breathe(&since);           /* DDR-1277: killed or not, this ends */
             int r = e4_free(c, xs + k);
             if (r != 0)
                 return r;
