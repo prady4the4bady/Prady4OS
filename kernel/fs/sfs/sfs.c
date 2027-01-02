@@ -213,14 +213,6 @@ static int wr_block(struct sfs_ctx *c, uint64_t blk, const void *buf) {
     return c->err;
 }
 
-/* DDR-762-v2: reclaim a CONTIGUOUS run [start,count) for reuse — ONLY when no
- * snapshot exists (a snapshot could reference it) and the list has room; else it
- * leaks (bounded) rather than risk a snapshot referencing reused blocks. No
- * coalescing (correctness doesn't need it; exact-size reuse is fragmentation-free). */
-/* DDR-1213 P2a: the run goes to pending_runs, never straight to free_runs.
- * Until a superblock naming a root without it is on disk, the published root
- * (or, in a transaction, the root an abort restores) may still use it, so
- * handing it to alloc_run now would let a later write overwrite live data. */
 /* DDR-1270: a run that may be reused lies behind the superblock and before next_free, and does not
  * contain the journal. The numbers come from the disk. Blocks 1 and 2, the first root and its
  * inode, move like any other. */
@@ -230,6 +222,14 @@ static int sfs_run_ok(const struct sfs_ctx *c, uint64_t start, uint32_t count) {
            (start > SFS_LOG_BLOCK || start + count <= SFS_LOG_BLOCK);
 }
 
+/* DDR-762-v2: reclaim a CONTIGUOUS run [start,count) for reuse — ONLY when no
+ * snapshot exists (a snapshot could reference it) and the list has room; else it
+ * leaks (bounded) rather than risk a snapshot referencing reused blocks. No
+ * coalescing (correctness doesn't need it; exact-size reuse is fragmentation-free). */
+/* DDR-1213 P2a: the run goes to pending_runs, never straight to free_runs.
+ * Until a superblock naming a root without it is on disk, the published root
+ * (or, in a transaction, the root an abort restores) may still use it, so
+ * handing it to alloc_run now would let a later write overwrite live data. */
 static void free_run(struct sfs_ctx *c, uint64_t start, uint32_t count) {
     if (!sfs_run_ok(c, start, count) || c->snapshot_count != 0)   /* VC6 */
         return;
@@ -2179,10 +2179,11 @@ static int sfs_attr(struct sfs_ctx *c, uint64_t ino, uint32_t *mode,
                     uint32_t *uid, uint32_t *gid) {
     uint64_t ip = pmm_alloc_page();
     if (!ip)
-        return -1;
+        return -ENOMEM;
     struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)ip;
-    int r = -1;
-    if (sfs_inode_chk(c, ino, in) > 0) {        /* P2.3: a failed read is -1 */
+    long b = sfs_inode_chk(c, ino, in);
+    int r = b < 0 ? (int)b : -ENOENT;           /* DDR-1222 A8: no record, or why */
+    if (b > 0) {
         if (in->mode & SFS_MODE_SET)                     /* V26: in->mode always */
             *mode = in->mode & 07777;
         else
@@ -2279,7 +2280,8 @@ static int sfs_mkdir(void *ctx, const char *path, uint32_t mode, uint32_t uid, u
 }
 
 /* DDR-1222 A1 items 1, 10: the attributes along path, read only. The root
- * of a volume older than inode blocks for it reads as 0755 0:0. */
+ * of a volume older than inode blocks for it reads as 0755 0:0. A8: a step
+ * that could not read is an error, never "allowed" or "absent". */
 static int sfs_pathattr(void *ctx, const char *path,
                         int (*cb)(void *arg, uint32_t mode, uint32_t uid, uint32_t gid, int last),
                         void *arg) {
@@ -2295,16 +2297,20 @@ static int sfs_pathattr(void *ctx, const char *path,
         const char *next = skip_slashes(p + len);
         int fin = (*next == 0);
         uint32_t m, u, g;
-        if (sfs_attr(c, cur, &m, &u, &g) != 0) {
-            if (cur != SFS_ROOT_INODE)
-                return -EIO;
+        int a = sfs_attr(c, cur, &m, &u, &g);
+        if (a == -ENOENT && cur == SFS_ROOT_INODE) {
             m = 0755; u = 0; g = 0;
+        } else if (a != 0) {                     /* A8: could not read; A20 */
+            return -EIO;
         }
         int r = cb(arg, m, u, g, fin);
         if (r)
             return r;
         uint64_t child;
-        if (sfs_do_lookup(c, cur, p, len, &child) != 0)
+        int l = sfs_do_lookup(c, cur, p, len, &child);
+        if (l == -EIO || l == -ENOMEM)
+            return l;                            /* A8: not "absent"; A21, A22 */
+        if (l != 0)
             return fin ? 0 : -ENOENT;
         if (fin) {
             if (sfs_attr(c, child, &m, &u, &g) != 0)
@@ -4082,6 +4088,69 @@ __attribute__((minsize)) void sfs_selftest_counts(struct blk_device *bd) {
         cn_line(arm, ok, over, g_cn_reads);
     }
     pmm_free_page(page);
+}
+
+/* DDR-1222 A8 self-test (destructive): the walk behind the access checks, with each of its reads
+ * refused once. A walk that could not read must say so: not a mode it did not see, not "allowed",
+ * not "no such file". */
+struct ac_seen { uint32_t n, root; int last; };
+static uint32_t g_ac_n, g_ac_at;
+static int ac_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t n) {
+    return ++g_ac_n == g_ac_at ? -EIO : g_cn_read(bd, lba, buf, n);
+}
+
+static int ac_cb(void *arg, uint32_t mode, uint32_t uid, uint32_t gid, int last) {
+    struct ac_seen *w = (struct ac_seen *)arg;
+    (void)uid; (void)gid;
+    if (!w->n++)
+        w->root = mode;
+    w->last = last;
+    return 0;
+}
+
+static void ac_line(int arm, int ok, uint64_t a, uint64_t b) {
+    kline k; kline_init(&k);
+    kline_s(&k, "[sfs] access A"); kline_d(&k, (uint64_t)arm);
+    kline_s(&k, " ok=");           kline_d(&k, (uint64_t)ok);
+    kline_s(&k, " a=");            kline_d(&k, a);
+    kline_s(&k, " b=");            kline_d(&k, b);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
+__attribute__((minsize)) void sfs_selftest_access(struct blk_device *bd) {
+    static const char *const nm[] = { "A", "D/X" };
+    struct sfs_ctx *c = fw_new(bd);
+    unsigned whole = 0, tried = 0, made = 0, let = 0, gone = 0;
+    if (c && sfs_put_attr(c, SFS_ROOT_INODE, 0, (uint16_t)(SFS_MODE_SET | 0700), 0, 0) == 0 &&
+        sfs_commit(c) == 0) {
+        g_cn_read = bd->read;
+        bd->read = ac_read;
+        for (unsigned i = 0; i < 2; i++) {
+            for (g_ac_at = 0; g_ac_at < 40; g_ac_at++) {
+                struct ac_seen w = { 0, 0, 0 };
+                g_ac_n = 0;
+                int r = sfs_pathattr(c, nm[i], ac_cb, &w);
+                if (g_ac_at == 0) {
+                    whole += r == 0 && w.n == 2 + i && w.root == 0700 && w.last == 2;
+                    continue;
+                }
+                if (g_ac_n < g_ac_at)
+                    break;                              /* it needs no more reads */
+                tried++;
+                made += w.n && w.root != 0700;
+                let  += r >= 0 && w.last != 2;
+                gone += r == -ENOENT;
+            }
+        }
+        bd->read = g_cn_read;
+    }
+    if (c)
+        sfs_umount(c);
+    ac_line(1, whole == 2, whole, tried);
+    ac_line(2, made == 0 && tried >= 10, made, tried);
+    ac_line(3, let == 0 && tried >= 10, let, tried);
+    ac_line(4, gone == 0 && tried >= 10, gone, tried);
 }
 
 static const struct vfs_fs_ops sfs_ops = {
