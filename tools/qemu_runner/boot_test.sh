@@ -201,7 +201,8 @@ if [ -n "${QEMU_FAT_RULES:-}" ]; then
     FAT_FILE="blkdebug:$QEMU_FAT_RULES:$FAT_IMG_PATH"
 fi
 if [ -f "$FAT_IMG_PATH" ]; then
-    FATDISK=(-drive if=none,format=raw,file="${FAT_FILE//,/,,}",id=disk1
+    # DDR-1261: QEMU_FAT_IOPS=<n> lets this disk answer n times a second at most.
+    FATDISK=(-drive if=none,format=raw,file="${FAT_FILE//,/,,}",id=disk1${QEMU_FAT_IOPS:+,throttling.iops-total=$QEMU_FAT_IOPS}
              -device virtio-blk-pci,drive=disk1)
 fi
 SFSDISK=()

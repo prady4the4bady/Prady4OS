@@ -569,6 +569,7 @@ void        sched_fpu_over_suspend(int back);   /* the caller's, saved and resto
 void        sched_slice_restart(void);          /* each CPU, after the TSC jumped */
 
 int         sched_unblock(struct tcb *t);   /* mark a blocked thread ready; 1 = it waits for this CPU (A11) */
+__attribute__((noreturn)) void sched_idle_first(void);   /* DDR-1261: the first processor */
 void        sched_oneshot_preempt(void);    /* DDR-1188 A11: from the timer vector */
 /* DDR-1254 P3: may the caller type into a window of this process? */
 int sched_may_steer(uint32_t tgid);
