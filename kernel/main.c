@@ -2029,8 +2029,6 @@ static void install_mark_print(cap_t cap, int mnt) {
     }
 }
 
-/* DDR-1214: compiled for size. Boot self-tests only; the LOCKDEP=1 build has
- * little .text before the next 4 KiB step of the size gate. */
 /* DDR-1261, probe `idlewake`: how long the first processor takes to run a thread that an interrupt
  * has made ready while nothing else runs. 300 reads from a disk that answers 1000 times a second at
  * most, then 50 sleeps of 1 ms. Called before anything else is ready. */
@@ -2090,6 +2088,8 @@ static __attribute__((minsize)) void idle_wake_probe(void) {
     kline_emit(&k);
 }
 
+/* DDR-1214: compiled for size. Boot self-tests only; the LOCKDEP=1 build has
+ * little .text before the next 4 KiB step of the size gate. */
 static __attribute__((minsize)) void fs_test_thread(void *arg) {
     cap_t cap = (cap_t)(uintptr_t)arg;
     char dn[VFS_NAME_MAX + 1];                 /* one name from a listing (DDR-1237) */
@@ -4137,20 +4137,22 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 }
                 if (probe_enabled("longcall")) {     /* DDR-1267 */
                     struct tcb *lc = probe_spawn("longcall", "LONGCALL");
-                    if (lc)
+                    if (lc) {
+                        lc->is_sovereign = 1;     /* DDR-1277: /ext4 routes; before the first run */
                         sched_unblock(lc);
+                    }
                 }
                 if (probe_enabled("conwrite")) {     /* DDR-1265 */
                     struct tcb *cw = probe_spawn("conwrite", "CONWRITE");
                     if (cw)
                         sched_unblock(cw);
                 }
-                /* DDR-1228: private pages still shared after fork. */
                 if (probe_enabled("piperace")) {     /* DDR-1255 */
                     struct tcb *pt = probe_spawn("pipetest", "PIPETEST");
                     if (pt)
                         sched_unblock(pt);
                 }
+                /* DDR-1228: private pages still shared after fork. */
                 if (probe_enabled("cowpages")) {
                     struct tcb *cp = probe_spawn("cowpages", "COWPAGES");
                     if (cp) {
@@ -4427,6 +4429,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
 
                 /* DDR-1270: damaged counters (destructive). */
                 sfs_selftest_counts(sbd);
+
+                /* DDR-1222 A8: access checks whose reads fail (destructive). */
+                sfs_selftest_access(sbd);
 
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
