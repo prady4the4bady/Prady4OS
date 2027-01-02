@@ -129,6 +129,8 @@ wait was never made. In 90 older logs the tries needed are 1 (71 times), 2, 3, 5
 - The sleep is counted in the kernel's 10 ms clock, less the part of the first tick that was over (9.0 to 9.9 ms
   by the TSC). Clock and deadline count the same ticks, so a busy host can only make a wait longer. Good code
   reads at least 60 ms, the code without the extra tick 50 to 51 ms.
+- The child must end by itself. If one of the later waits never comes back, `reap()` has to kill it (`ended=0`), and
+  FC is red even when the waits before it were right (review finding on #274).
 - Cycles in a millisecond, now only needed for the placement: the smallest of the three windows and the kernel's
   own rate (`mult` and `shift` of the clock page), because lost ticks make them too high.
 
@@ -148,4 +150,10 @@ busy programs beside them (rows with 50: 1 and 2 only):
 **Limit.** The arm now checks that the timeout is not early in the kernel's own time. A tick that the host delivers
 too early or too late is not its subject.
 
+One case can read a good wait one tick short (not seen, found by reading the code): `timer_tick` counts `g_ticks` up
+before it moves `wall_time_ns`. If the host stops the boot processor between the two, and another processor ends the
+wait in that moment, the waiter reads the clock one tick behind. That is a few instructions once in 10 ms, and FC
+would then be red, never falsely green. The order in the kernel stays as it is here; this change is test-only.
+
 **Mutants**, built on this change: F2-9 (no extra tick) and F2-7 (the timeout is ignored), both red on FC.
+F2-10 (the third 55 ms wait never times out) is red only through `ended=0`.
