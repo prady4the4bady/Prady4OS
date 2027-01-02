@@ -10,6 +10,7 @@
 #include "irq.h"      /* g_ticks */
 #include "errno.h"
 #include "pmm.h"      /* big tables come from the PMM pool, not BSS (low-mem cap) */
+#include "spinlock.h"
 
 /* The internal entry (kernel-private; SYS_READ_AUDIT never exposes this). */
 struct aether_action_entry {
@@ -23,7 +24,7 @@ struct aether_action_entry {
     uint32_t agent_pid;
     uint32_t action_type;
     uint32_t status;
-    uint32_t _pad;
+    uint32_t orphan;       /* DDR-1253: its owner has ended; nobody will poll it */
     uint64_t submit_tick;
     uint8_t  payload[AETHER_PAYLOAD_MAX];
 };
@@ -33,6 +34,9 @@ struct aether_action_entry {
  * risks overrunning the boot page tables (memory note: big tables come from the
  * PMM pool, not BSS). */
 static struct aether_action_entry *g_queue;
+/* DDR-1253: guards the table and g_next_action_id. The audit log's lock is taken
+ * inside it, never the other way round. */
+static spinlock_t g_queue_lock = SPINLOCK_INIT;
 static uint64_t g_next_action_id = 1;          /* monotonic; never reused this boot */
 static unsigned g_sovereign_mode = 1;          /* ADR-026 D2: default sovereign */
 static unsigned g_privacy_mode   = 0;          /* DDR-802: off unless the operator asks */
@@ -57,7 +61,8 @@ int aether_set_mode(unsigned mode) {
     return 0;
 }
 
-/* Lazily expire a PENDING entry whose 60 s TTL has elapsed. */
+/* Lazily expire a PENDING entry whose 60 s TTL has elapsed. Lock held, as in
+ * every static function below. */
 static void expire_if_due(struct aether_action_entry *e) {
     if (e->status == AE_PENDING &&
         (g_ticks - e->submit_tick) > AETHER_ACTION_TTL_TICKS) {
@@ -77,11 +82,13 @@ static struct aether_action_entry *entry_of(uint64_t action_id) {
     return 0;
 }
 
-long aether_submit(uint32_t agent_pid, uint32_t action_type,
-                   const uint8_t *payload, uint32_t len,
-                   uint64_t parent_action_id) {
-    if (!g_queue)
-        return -ENOMEM;
+static int terminal(const struct aether_action_entry *e) {
+    return e->status == AE_APPROVED || e->status == AE_REJECTED || e->status == AE_EXPIRED;
+}
+
+static long submit_locked(uint32_t agent_pid, uint32_t action_type,
+                          const uint8_t *payload, uint32_t len,
+                          uint64_t parent_action_id) {
     /* Fail at SUBMIT, not at approval: accepting an action whose parent does not
      * exist would queue something that can never be approved, and the agent
      * would learn that only much later, from a different call. */
@@ -95,6 +102,9 @@ long aether_submit(uint32_t agent_pid, uint32_t action_type,
         if (slot < 0 && g_queue[i].status == AE_FREE)
             slot = i;
     }
+    for (int i = 0; slot < 0 && i < AETHER_QUEUE_LEN; i++)
+        if (g_queue[i].orphan && terminal(&g_queue[i]))   /* DDR-1253; QL2: 0 */
+            slot = i;
     if (slot < 0)
         return -EAGAIN;                        /* queue full: no overwrite, no crash */
 
@@ -103,6 +113,7 @@ long aether_submit(uint32_t agent_pid, uint32_t action_type,
     e->parent_action_id = parent_action_id;
     e->agent_pid   = agent_pid;
     e->action_type = action_type;
+    e->orphan      = 0;
     e->submit_tick = g_ticks;
     memset(e->payload, 0, AETHER_PAYLOAD_MAX);
     if (payload && len)
@@ -135,11 +146,20 @@ long aether_submit(uint32_t agent_pid, uint32_t action_type,
     return (long)e->action_id;
 }
 
+long aether_submit(uint32_t agent_pid, uint32_t action_type,
+                   const uint8_t *payload, uint32_t len,
+                   uint64_t parent_action_id) {
+    if (!g_queue)
+        return -ENOMEM;
+    uint64_t fl = spin_lock_irqsave(&g_queue_lock);
+    long r = submit_locked(agent_pid, action_type, payload, len, parent_action_id);
+    spin_unlock_irqrestore(&g_queue_lock, fl);
+    return r;
+}
+
 /* Return the action's status to its owner. Terminal states are latched once then
  * the slot is freed, so an exited/looping agent cannot pin the ring. */
-long aether_poll(uint32_t agent_pid, uint64_t action_id) {
-    if (!g_queue)
-        return -ESRCH;
+static long poll_locked(uint32_t agent_pid, uint64_t action_id) {
     for (int i = 0; i < AETHER_QUEUE_LEN; i++) {
         struct aether_action_entry *e = &g_queue[i];
         if (e->status == AE_FREE || e->action_id != action_id)
@@ -148,28 +168,34 @@ long aether_poll(uint32_t agent_pid, uint64_t action_id) {
             return -ESRCH;                     /* not your action */
         expire_if_due(e);
         uint32_t st = e->status;
-        if (st == AE_APPROVED || st == AE_REJECTED || st == AE_EXPIRED) {
+        if (terminal(e))
             /* Caller has now seen the terminal verdict; release the slot. */
             e->status = AE_FREE;
-        }
         return (long)st;
     }
     return -ESRCH;
 }
 
-/* Operator decision (caller already proven to hold CAP_SOVEREIGN). */
-int aether_action_type_of(uint64_t action_id, uint32_t *type_out) {
-    struct aether_action_entry *e = entry_of(action_id);
-    if (!e)
-        return -1;
-    if (type_out)
-        *type_out = e->action_type;
-    return 0;
-}
-
-long aether_approve(uint64_t action_id, int approve) {
+long aether_poll(uint32_t agent_pid, uint64_t action_id) {
     if (!g_queue)
         return -ESRCH;
+    uint64_t fl = spin_lock_irqsave(&g_queue_lock);
+    long r = poll_locked(agent_pid, action_id);
+    spin_unlock_irqrestore(&g_queue_lock, fl);
+    return r;
+}
+
+int aether_action_type_of(uint64_t action_id, uint32_t *type_out) {
+    uint64_t fl = spin_lock_irqsave(&g_queue_lock);
+    struct aether_action_entry *e = entry_of(action_id);
+    if (e && type_out)
+        *type_out = e->action_type;
+    spin_unlock_irqrestore(&g_queue_lock, fl);
+    return e ? 0 : -1;
+}
+
+/* Operator decision (caller already proven to hold CAP_SOVEREIGN). */
+static long approve_locked(uint64_t action_id, int approve) {
     for (int i = 0; i < AETHER_QUEUE_LEN; i++) {
         struct aether_action_entry *e = &g_queue[i];
         if (e->status == AE_FREE || e->action_id != action_id)
@@ -194,19 +220,44 @@ long aether_approve(uint64_t action_id, int approve) {
     return -ESRCH;
 }
 
-/* DDR-1171: the pid that proposed an action, so a rejection can find it. */
-uint32_t aether_action_owner(uint64_t action_id) {
+long aether_approve(uint64_t action_id, int approve) {
     if (!g_queue)
-        return 0;
-    struct aether_action_entry *e = entry_of(action_id);
-    return e ? e->agent_pid : 0;
+        return -ESRCH;
+    uint64_t fl = spin_lock_irqsave(&g_queue_lock);
+    long r = approve_locked(action_id, approve);
+    spin_unlock_irqrestore(&g_queue_lock, fl);
+    return r;
 }
 
-/* Reclaim any slots an exited agent left behind (called from teardown). */
+/* DDR-1171: the pid that proposed an action, so a rejection can find it. */
+uint32_t aether_action_owner(uint64_t action_id) {
+    uint64_t fl = spin_lock_irqsave(&g_queue_lock);
+    struct aether_action_entry *e = entry_of(action_id);
+    uint32_t pid = e ? e->agent_pid : 0;
+    spin_unlock_irqrestore(&g_queue_lock, fl);
+    return pid;
+}
+
+/* Free everything an agent has in the table: it is about to be killed. */
 void aether_drop_pid(uint32_t pid) {
     if (!g_queue)
         return;
+    uint64_t fl = spin_lock_irqsave(&g_queue_lock);
     for (int i = 0; i < AETHER_QUEUE_LEN; i++)
         if (g_queue[i].status != AE_FREE && g_queue[i].agent_pid == pid)
             g_queue[i].status = AE_FREE;
+    spin_unlock_irqrestore(&g_queue_lock, fl);
+}
+
+/* DDR-1253: an agent has ended. What it proposed can still be approved or
+ * rejected, and a dependent action may name it, so the entries stay until a
+ * submit finds the table full. */
+void aether_owner_gone(uint32_t pid) {
+    if (!g_queue)
+        return;
+    uint64_t fl = spin_lock_irqsave(&g_queue_lock);
+    for (int i = 0; i < AETHER_QUEUE_LEN; i++)
+        if (g_queue[i].status != AE_FREE && g_queue[i].agent_pid == pid)
+            g_queue[i].orphan = 1;
+    spin_unlock_irqrestore(&g_queue_lock, fl);
 }
