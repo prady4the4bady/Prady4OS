@@ -9958,4 +9958,5 @@ QEMU (TCG) only, not verified on real hardware.
   counted in the kernel's own ticks. The wanted line and the 55 ms stay.
 - Arm run 75 times with and without load: good kernel green 75 times (60 ms), mutant F2-9
   red 75 times (50 ms).
+- A wait that never returns after a good one is red too (`ended=0`; review finding on #274).
 - QEMU (TCG) only, not verified on real hardware.

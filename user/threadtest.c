@@ -1042,11 +1042,11 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }
     }
-    reap(cp, 12000);
-    say("[thread] C ms_x100=%d tsc_per_ms=%d placed=%d tries=%d\n",
-        (long)(s->cms), (long)(s->ctsc), (long)(s->cplaced), (long)(s->ctries));
+    int cended = reap(cp, 12000);        /* 0: a later wait never came back */
+    say("[thread] C ms_x100=%d tsc_per_ms=%d placed=%d tries=%d ended=%d\n",
+        (long)(s->cms), (long)(s->ctsc), (long)(s->cplaced), (long)(s->ctries), (long)cended);
     say("PRADYOS_FUTEX_C timedout=%d slept_ok=%d\n", (long)(s->crc),
-        (long)(s->ctsc > 0 && s->cplaced > 0 && s->cms >= 5500));
+        (long)(cended == 1 && s->ctsc > 0 && s->cplaced > 0 && s->cms >= 5500));
 
     /* FD: WAKE(2) never wakes more than 2 of 4 waiters. */
     s->fdw = 0; s->fq = 0;
