@@ -121,3 +121,23 @@ Change:
 | LC12 | no early refusal in the loader | L11 |
 
 **Not gated:** a kill in the middle of `execve`.
+
+## 5. Amendment 2: the relocations of a program
+
+Before `execve` maps a position-independent program it checks every relocation (`elf_dyn_rela`), and for each one it goes through the program's segments until it finds the one that holds the target. A file of 256 KiB, the largest that `execve` takes, has room for 5,550 relocations and 2,300 segments. That makes 12.8 million steps with interrupts off. Any program can write such a file and start it.
+
+Found by reading the loader for the fuzzer's target. Measured with the new arm on the unrepaired loader (QEMU, one processor, 512 MB): nobody else ran for 369 ms in the best of four tries.
+
+Change: the loop calls `sched_breathe` before every 16th relocation. If the caller was killed it returns `ELF_E_NOMEM`. Nothing has been taken at that point.
+
+| Arm | Call |
+|---|---|
+| L12 | a child starts a program with 5,550 relocations, all for the last of 2,300 segments; the program runs and ends with 7 |
+
+**Measured after the repair:** 31 ms.
+
+| Mutant | Change | Expected red on |
+|---|---|---|
+| LC13 | `elf_dyn_rela` does not give up the processor | L12 |
+
+The gate may take 200 seconds now instead of 150. A red arm is tried four times, and each try has become longer. The limit for an arm stays at 50 ms.

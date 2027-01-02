@@ -65,7 +65,7 @@ static long free_pages(void) {
     return (long)m[1];
 }
 
-enum { L1, L2, L2W, L3, L4, L9, L5, L10, ARMS };
+enum { L1, L2, L2W, L3, L4, L9, L5, L10, L12, ARMS };
 struct arm { long gap, ms, r; };
 #define GAP_MS 50
 
@@ -91,7 +91,7 @@ static long watched(struct arm *a, long n, long a1, long a2, long a3, long a4, l
 }
 
 static void report(const struct arm *a) {
-    static const char name[ARMS][4] = { "L1", "L2", "L2W", "L3", "L4", "L9", "L5", "L10" };
+    static const char name[ARMS][4] = { "L1", "L2", "L2W", "L3", "L4", "L9", "L5", "L10", "L12" };
     for (int i = 0; i < ARMS; i++) {
         uline u;
         ul_init(&u);
@@ -133,6 +133,62 @@ static long program(const char *path, long zero) {
     return r == (long)sizeof f ? 0 : -1;
 }
 
+/* A program of 256 KiB, the most that execve takes, with 5,550 relocations, all for the last of 2,300 segments: the
+ * kernel looks through all of them for each relocation, before it maps anything. It ends with 7 too. */
+#define RSEGS 2300ul
+#define RRELA (64 + 56 * RSEGS)
+#define RCOUNT 5550ul
+#define RDYN  (RRELA + 24 * RCOUNT)
+#define RSIZE (RDYN + 64)
+static void segment(unsigned long *p, unsigned long type, unsigned long flags, unsigned long off,
+                    unsigned long va, unsigned long file, unsigned long mem) {
+    p[0] = type | flags << 32;
+    p[1] = off;
+    p[2] = p[3] = va;
+    p[4] = file;
+    p[5] = mem;
+    p[6] = 4096;
+}
+static long relocations(const char *path) {
+    unsigned long *f = (unsigned long *)nsi6(SYS_MMAP, 0, RSIZE, 3, PRIV_ANON, -1, 0);
+    if ((long)f < 0)
+        return -1;
+    f[0] = 0x00010102464C457Ful;
+    f[2] = 0x00000001003E0003ul;             /* ET_DYN, x86-64 */
+    f[3] = RDYN + 48;
+    f[4] = 64;
+    f[6] = 64ul << 32 | 56ul << 48;
+    f[7] = RSEGS;
+    segment(f + 8, 1, 5, 0, 0, RSIZE, RSIZE);
+    for (unsigned long i = 1; i < RSEGS - 1; i++)
+        segment(f + 8 + 7 * i, 1, 6, 0, 0x100000 + 4096 * i, 0, 8);
+    segment(f + 8 + 7 * (RSEGS - 1), 2, 6, RDYN, 0, 48, 48);
+    for (unsigned long i = 0; i < RCOUNT; i++) {
+        unsigned long *r = f + RRELA / 8 + 3 * i;
+        r[0] = 0x100000 + 4096 * (RSEGS - 2);
+        r[1] = 8;                            /* R_X86_64_RELATIVE */
+        r[2] = 0;
+    }
+    unsigned long *d = f + RDYN / 8;
+    d[0] = 7; d[1] = RRELA;                  /* DT_RELA, DT_RELASZ, the end */
+    d[2] = 8; d[3] = 24 * RCOUNT;
+    d[4] = d[5] = 0;
+    d[6] = 0x04B800000007BFul;
+    d[7] = 0x050F0000ul;
+    long fd = nsi(SYS_OPEN, (long)path, 0x241, 0), r = fd;
+    for (unsigned long o = 0; r >= 0 && o < RSIZE; o += (unsigned long)r) {
+        r = nsi(SYS_WRITE, fd, (long)f + (long)o, (long)(RSIZE - o > 65536 ? 65536 : RSIZE - o));
+        if (r == -11) {                      /* the budget for writing */
+            nap(20);
+            r = 0;
+        }
+    }
+    if (fd >= 0)
+        nsi(SYS_CLOSE, fd, 0, 0);
+    nsi(SYS_MUNMAP, (long)f, RSIZE, 0);
+    return r > 0 ? 0 : -1;
+}
+
 static long child(void) {
     SH->started = SH->back = 0;
     return nsi(SYS_FORK, 0, 0, 0);
@@ -154,7 +210,7 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
 
     struct arm a[ARMS];
     for (int i = 0; i < ARMS; i++) { a[i].gap = 1000000; a[i].ms = a[i].r = 0; }
-    long pid, made = program("/LONGBSS.ELF", BIG);
+    long pid, made = program("/LONGBSS.ELF", BIG), made2 = relocations("/LONGREL.ELF");
     for (int round = 0, good = 0; round < 4 && !good; round++) {
         /* L1 to L4: one large mapping from birth to death. */
         long big = watched(&a[L1], SYS_MMAP, 0, BIG, 3, PRIV_ANON, -1);
@@ -180,18 +236,20 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
         long huge = watched(&a[L5], SYS_MMAP, 0, HUGE, 3, PRIV_ANON | HUGETLB, -1);
         nsi(SYS_MUNMAP, huge, HUGE, 0);
 
-        /* L10: a child starts a program that wants as much memory. */
-        int st = 0;
-        pid = child();
-        if (pid == 0) {
-            long argv[2] = { (long)"/LONGBSS.ELF", 0 };
-            nap(60);                         /* until the parent watches */
-            nsi(SYS_EXECVE, argv[0], (long)argv, 0);
-            nsi(SYS_EXIT, 1, 0, 0);
+        /* L10: a child starts a program that wants as much memory. L12: one with many relocations. */
+        for (int i = L10; i <= L12; i++) {
+            int st = 0;
+            pid = child();
+            if (pid == 0) {
+                long argv[2] = { (long)(i == L10 ? "/LONGBSS.ELF" : "/LONGREL.ELF"), 0 };
+                nap(60);                     /* until the parent watches */
+                nsi(SYS_EXECVE, argv[0], (long)argv, 0);
+                nsi(SYS_EXIT, 1, 0, 0);
+            }
+            watched(&a[i], SYS_WAIT4, pid, (long)&st, 0, 0, 0);
+            if ((i == L10 ? made : made2) || st != 7)
+                a[i].r = -1 - st;
         }
-        watched(&a[L10], SYS_WAIT4, pid, (long)&st, 0, 0, 0);
-        if (made || st != 7)
-            a[L10].r = -1;
 
         good = 1;
         for (int i = 0; i < ARMS; i++)
