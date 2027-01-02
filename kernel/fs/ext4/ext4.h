@@ -20,4 +20,6 @@ void ext4_arm_crash(void);
  * (refused unless the boot selected ext4w or ext4w3). The in-line extent
  * count of f's inode, or -errno. */
 struct vfs_file;
+struct blk_device;
+void ext4_selftest_hostile(struct blk_device *bd);   /* DDR-1268, only for smoke-fs-ext4 */
 long ext4_probe_extents(void *ctx, const struct vfs_file *f);
