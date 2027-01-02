@@ -3989,7 +3989,7 @@ int sched_breathe(uint64_t *since) {
         uint64_t fl;
         sched_charge_elapsed(t);
         t->dbg_yields++;
-        t->quantum = t->quantum_reset;
+        SH_SET(t->quantum, SLICE);
         arch_irq_read(fl);
         arch_irq_on();
         schedule_yield();
