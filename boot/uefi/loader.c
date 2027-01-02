@@ -91,10 +91,17 @@ static void die(CHAR16 *msg) {
 #define PTE_RW (1ull << 1)
 #define PTE_PS (1ull << 7)
 
+#define LOW_LAST 0x3FFFFFFFull   /* DDR-1279: the tables built below map 1 GiB, and so does the kernel */
+
+static uint64_t alloc_low_page(EFI_BOOT_SERVICES *bs, uint32_t type) {
+    uint64_t p = LOW_LAST;
+    if (bs->allocate_pages(AllocateMaxAddress, type, 1, &p) != EFI_SUCCESS)
+        die(u"no page below 1 GiB");
+    return p;
+}
+
 static uint64_t alloc_page_zeroed(EFI_BOOT_SERVICES *bs) {
-    uint64_t p = 0;
-    if (bs->allocate_pages(AllocateAnyPages, EfiLoaderData, 1, &p) != EFI_SUCCESS)
-        die(u"page alloc");
+    uint64_t p = alloc_low_page(bs, EfiLoaderData);
     for (uint64_t i = 0; i < PAGE_SIZE / 8; i++)
         ((uint64_t *)p)[i] = 0;
     return p;
@@ -176,6 +183,18 @@ static uint64_t build_page_tables(EFI_BOOT_SERVICES *bs) {
     }
 
     return pml4;
+}
+
+/* DDR-1279: the switch to the new tables and the jump to the kernel, in a page that
+ * both the firmware's tables and the new ones map at its own address. The loader
+ * itself may lie above 1 GiB. */
+static uint64_t build_switch(EFI_BOOT_SERVICES *bs) {
+    static const uint8_t code[] = { 0x0F, 0x22, 0xD9,       /* mov %rcx, %cr3 */
+                                    0xFF, 0xE0 };           /* jmp *%rax      */
+    uint64_t p = alloc_low_page(bs, EfiLoaderCode);
+    for (uint64_t i = 0; i < sizeof code; i++)
+        ((volatile uint8_t *)p)[i] = code[i];
+    return p;
 }
 
 /* ---- kernel image ------------------------------------------------------- */
@@ -417,6 +436,7 @@ EFI_STATUS efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE *st) {
     load_kernel(bs, image);
     kaslr_pick();                                    /* DDR-1179 A3 */
     uint64_t cr3 = build_page_tables(bs);
+    uint64_t go = build_switch(bs);
     query_gop(bs);                           /* DDR-1142: before the map loop */
     print(u"[uefi] handoff\r\n");
 
@@ -453,10 +473,9 @@ exited:
      * put one input in a register an earlier mov has already overwritten. */
     __asm__ volatile(
         "cli\n"
-        "mov %0, %%cr3\n"
-        "jmp *%%rax\n"
+        "jmp *%0\n"                        /* build_switch */
         :
-        : "r"(cr3), "D"(BOOT_INFO_PHYS),
+        : "r"(go), "c"(cr3), "D"(BOOT_INFO_PHYS),
           "S"(g_kaslr_src),                 /* DDR-1179 A3: entropy source */
           "a"(KERNEL_VBASE + (g_kaslr_slot << 21))
         : "memory");

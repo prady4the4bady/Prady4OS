@@ -9948,3 +9948,13 @@ QEMU (TCG) only, not verified on real hardware.
   DDR-1279, a boot loader change, the operator merges it). The kernel still uses only the first
   1 GiB of memory.
 - `kernel.bin` 1,778,256 B; no warnings. QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1279: the UEFI loader with more than 1 GiB of memory
+
+- The loader stopped (triple fault) on every UEFI machine with more than 1 GiB: it and its page
+  tables lie at the top of the memory, and the tables it switches to map the first 1 GiB only.
+  The tables and the two instructions of the switch lie below 1 GiB now.
+- New gate `smoke-uefi-highmem` (2048 MB), shard 4. Starts with 512, 2048 and 6144 MB. Mutants UH1
+  and UH2: not run yet.
+- A boot loader change: the operator decides and merges. QEMU and OVMF only, not verified on real
+  hardware.

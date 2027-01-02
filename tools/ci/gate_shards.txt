@@ -256,4 +256,5 @@
 1	smoke-ownerdisk	240	strict
 4	smoke-conwrite	60	strict
 4	smoke-highmem	60	strict
+4	smoke-uefi-highmem	60	strict
 5	smoke-fpu-state	90	strict
