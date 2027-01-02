@@ -4244,7 +4244,7 @@ smoke-pointer: $(IMG) fat-image sfs-image
 smoke-monitors: $(IMG) fat-image sfs-image
 	@mkdir -p build/gatelogs
 	TIMEOUT_S=150 QEMU_SMP=4 QEMU_GPU=1 QEMU_PROBES=monitors \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_MON_H1 r=0 0,0,1024,768 0,0,0,0 .\nPRADYOS_MON_H2 up=1 was=1024 r=0 0,0,1280,800 0,0,0,0 .\nPRADYOS_MON_H3 r=0 w=2080 h=800 0,0,1280,800 1280,0,800,600 .\nPRADYOS_MON_H4 r=0 .\nPRADYOS_MON_H5 code=7 .\nPRADYOS_MON_H6 x=1586 y=599 .\nPRADYOS_MON_H7 r=0 0,0,1280,800 0,0,0,0 .\nPRADYOS_MON_H8 out=-22 again=0 frames=0 plain=1 .\nPRADYOS_MON_H9 ok=4 switched=4 w=1024 .\nPRADYOS_MON_H10 r=0 kept=0 .\nPRADYOS_MON_DONE .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_MON_H1 r=0 0,0,1024,768 0,0,0,0 .\nPRADYOS_MON_H2 up=1 was=1024 r=0 0,0,1280,800 0,0,0,0 .\nPRADYOS_MON_H3 r=0 w=2080 h=800 0,0,1280,800 1280,0,800,600 .\nPRADYOS_MON_H4 r=0 .\nPRADYOS_MON_H5 code=7 .\nPRADYOS_MON_H6 x=1586 y=599 .\nPRADYOS_MON_H7 r=0 0,0,1280,800 0,0,0,0 .\nPRADYOS_MON_H8 out=-22 again=0 frames=0 plain=1 .\nPRADYOS_MON_H9 ok=4 switched=4 w=1024 .\nPRADYOS_MON_H10 r=0 kept=0 .\nPRADYOS_MON_H11 took=0 r=0 same=1 .\nPRADYOS_MON_DONE .')" \
 	    python3 tools/ci/dispcheck.py $(IMG) monitors
 
 # DDR-805 SIGPIPE gate, selected per-boot by DDR-804 so the probe exists only
