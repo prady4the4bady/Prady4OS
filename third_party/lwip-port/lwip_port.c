@@ -34,6 +34,8 @@
 #include "sched.h"        /* DDR-1239 A1: the ring check runs on another CPU */
 #include "percpu.h"
 #include "netbuf.h"
+#include "crypto/aslr.h"  /* DDR-1275 */
+#include "crypto/hkdf.h"
 
 /* DDR-987. lwIP is built NO_SYS=1 / SYS_LIGHTWEIGHT_PROT=0, i.e. with NO internal
  * locking, on the assumption recorded in lwipopts.h that this is a single core.
@@ -72,14 +74,61 @@ void *malloc(size_t size)            { return pradyos_lwip_malloc(size); }
 void  free(void *p)                  { kfree(p); }
 void *calloc(size_t n, size_t size)  { return pradyos_lwip_calloc(n, size); }
 
-/* Simple xorshift PRNG seeded from the tick counter — entropy for TCP ISN / SYN
- * cookies. Not cryptographic, but unpredictable enough to harden the seq space
- * against off-path guessing on this single-host test target. */
+unsigned int sys_now(void);
+/* DDR-1275: numbers that nobody outside can guess. All three uses are HMACs over a secret made at
+ * this start; the first byte of the text says which use it is. Lock held, or no stack yet. */
+enum { NUM_RAND = 1, NUM_ISN, NUM_TEST };
+static uint8_t  g_num_secret[32];
+static uint32_t g_num_out[8];
+static uint64_t g_num_blocks;             /* g_num_out was made from this count */
+static unsigned g_num_left;               /* values of g_num_out not given yet */
+
+static void num_init(void) {
+    uint64_t s[8];
+    for (unsigned i = 0; i < 8; i++)
+        s[i] = aslr_random();
+    sha256(s, sizeof s, g_num_secret);
+    memset(s, 0, sizeof s);
+}
+
+static void num_block(uint8_t use, const void *text, uint32_t n, uint32_t out[8]) {
+    uint8_t m[40];
+    m[0] = use;
+    memcpy(m + 1, text, n);                /* n is at most 36 */
+    hmac_sha256(g_num_secret, sizeof g_num_secret, m, n + 1, (uint8_t *)out);
+}
+
 unsigned int pradyos_lwip_rand(void) {
-    static unsigned int s;
-    if (!s) s = (unsigned int)(g_ticks ^ 0x9E3779B9u) | 1u;
-    s ^= s << 13; s ^= s >> 17; s ^= s << 5;
-    return s;
+    if (!g_num_left) {
+        g_num_blocks++;
+        num_block(NUM_RAND, &g_num_blocks, sizeof g_num_blocks, g_num_out);
+        g_num_left = 8;
+    }
+    return g_num_out[--g_num_left];
+}
+
+/* An address as 16 bytes, one of IPv4 as ::ffff:a.b.c.d. ip_addr_t itself has gaps and a zone. */
+static void num_addr(uint8_t m[16], const ip_addr_t *a) {
+    memset(m, 0, 16);
+    if (IP_IS_V6(a)) {
+        memcpy(m, ip_2_ip6(a)->addr, 16);
+        return;
+    }
+    m[10] = m[11] = 0xff;
+    memcpy(m + 12, &ip_2_ip4(a)->addr, 4);
+}
+
+/* The start number of a connection, RFC 6528. */
+unsigned int pradyos_lwip_isn(const void *local, unsigned short lport,
+                              const void *remote, unsigned short rport) {
+    uint8_t m[36];
+    uint32_t h[8];
+    num_addr(m, local);
+    num_addr(m + 16, remote);
+    memcpy(m + 32, &lport, 2);
+    memcpy(m + 34, &rport, 2);
+    num_block(NUM_ISN, m, sizeof m, h);
+    return h[0] + sys_now() * 250u;        /* the clock of RFC 6528: 4 us a step */
 }
 
 void pradyos_lwip_diag(const char *fmt, ...) { (void)fmt; }   /* LWIP_DEBUG=0: no-op */
@@ -104,6 +153,26 @@ void pradyos_lwip_assert(const char *file, int line) {
 /* sys_now(): lwIP timer base in milliseconds (PIT @100 Hz -> 10 ms/tick). */
 static unsigned int g_now_add;            /* net_limit_test puts the clock forward (DDR-1271) */
 unsigned int sys_now(void) { return (unsigned int)(g_ticks * 10u) + g_now_add; }
+
+/* DDR-1276: at most ten ICMP error answers in a second, wherever that second begins. Lock held. */
+#define ICMP_PER_S 10u
+static uint32_t g_icmp_lines;             /* how often the console was told */
+int pradyos_icmp_may_answer(void) {
+    static uint32_t at[ICMP_PER_S], told;
+    static uint64_t n;                    /* answers so far; at[n % 10] is the oldest of the last ten */
+    uint32_t now = sys_now(), *o = &at[n % ICMP_PER_S];
+    if (n >= ICMP_PER_S && now - *o < 1000) {
+        if (!g_icmp_lines || now - told >= 60000) {
+            told = now;
+            g_icmp_lines++;
+            kputs("ICMP_RATELIMITED\r\n");
+        }
+        return 0;
+    }
+    *o = now;
+    n++;
+    return 1;
+}
 
 int atoi(const char *s) {
     int n = 0, neg = 0;
@@ -1332,6 +1401,126 @@ static void net_hole_test(void) {
     net_unlock(fl);
 }
 
+/* ---- the limit for ICMP error answers (smoke-net-fuzz, DDR-1276) ---------- */
+/* 40 datagrams for a port that nobody has; the answers that lwIP counts. They do not leave the machine. */
+static uint32_t icmp_burst(uint32_t dst) {
+    uint8_t *f = g_hole_f, *ip = f + 14;
+    memset(f, 0, 60);
+    virtio_net_mac(f);
+    f[12] = 8;
+    ip[0] = 0x45; ip[3] = 28; ip[8] = 64; ip[9] = 17;
+    ip[12] = 10; ip[14] = 2; ip[15] = 77;
+    for (int i = 0; i < 4; i++)
+        ip[16 + i] = (uint8_t)(dst >> (24 - 8 * i));
+    uint16_t c = csum16(ip, 20, 0);
+    ip[10] = (uint8_t)(c >> 8); ip[11] = (uint8_t)c;
+    ip[20] = 0x9c; ip[22] = 0x9c; ip[23] = 1; ip[25] = 8;         /* port 39937, no UDP checksum */
+    netif_output_fn out = g_netif.output;
+    uint32_t before = lwip_stats.icmp.xmit;
+    g_netif.output = hole_out;
+    for (int i = 0; i < 40; i++)
+        pradyos_netif_rx(f, 60);
+    g_netif.output = out;
+    return (lwip_stats.icmp.xmit - before) & 0xffff;              /* lwIP counts in 16 bits */
+}
+
+static void net_icmp_test(void) {
+    uint32_t dst = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(&g_netif)));
+    if (!dst) {
+        kputs("[net] icmp: no lease -- skipped\r\n");
+        return;
+    }
+    uint64_t fl = spin_lock_irqsave(&g_net_lock);
+    for (int i = 0; i < 2; i++) {
+        g_now_add += 1000;
+        uint32_t n = icmp_burst(dst);
+        lim_line(i ? "PRADYOS_NET_L6" : "PRADYOS_NET_L5", "answers", n, ICMP_PER_S, n == ICMP_PER_S);
+    }
+    lim_line("PRADYOS_NET_L7", "lines", g_icmp_lines, 1, g_icmp_lines == 1);
+    net_unlock(fl);
+}
+
+/* ---- numbers that nobody can guess (smoke-net-random, DDR-1275) ----------- */
+#define NUM_PORT 0xb000u
+
+/* The start number that a connection from 10.0.2.`last`, port `port`, gets. */
+static uint32_t num_isn(uint16_t port, uint8_t last, int *ok) {
+    uint32_t dst = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(&g_netif)));
+    pradyos_netif_rx(g_hole_f, (uint32_t)build_seg(g_hole_f, port, last, dst, 8007, 1000, 0, TCP_SYN, 0));
+    for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next)
+        if (p->local_port == 8007 && p->remote_port == port) {
+            uint32_t isn = p->lastack;
+            tcp_abort(p);
+            return isn;
+        }
+    *ok = 0;
+    return 0;
+}
+
+static uint32_t num_kinds(const uint32_t v[8]) {          /* how many different first bytes */
+    uint32_t n = 0;
+    for (int i = 0; i < 8; i++) {
+        int seen = 0;
+        for (int j = 0; j < i; j++)
+            seen |= v[i] >> 24 == v[j] >> 24;
+        n += !seen;
+    }
+    return n;
+}
+
+static void net_number_test(void) {
+    uint32_t v[8], n;
+    int ok = 1;
+    if (!ip4_addr_get_u32(netif_ip4_addr(&g_netif))) {
+        kputs("[net] numbers: no lease -- skipped\r\n");
+        return;
+    }
+    uint64_t fl = spin_lock_irqsave(&g_net_lock);
+    for (uint32_t i = 0; i < 8; i++)
+        v[i] = num_isn((uint16_t)(NUM_PORT + i), 97, &ok);
+    n = num_kinds(v);
+    lim_line("PRADYOS_NET_N1", "ports", n, 8, ok && n >= 3);
+
+    for (uint32_t i = 0; i < 8; i++)
+        v[i] = num_isn(NUM_PORT, (uint8_t)(100 + i), &ok);
+    n = num_kinds(v);
+    lim_line("PRADYOS_NET_N2", "hosts", n, 8, ok && n >= 3);
+
+    n = num_isn(NUM_PORT, 97, &ok);
+    g_now_add += 100;                                     /* a tenth of a second later */
+    n = num_isn(NUM_PORT, 97, &ok) - n;
+    lim_line("PRADYOS_NET_N3", "later", n, 25000, ok && n >= 25000 && n < 1u << 20);
+
+    n = 0;
+    for (int i = 0; i < 8; i++) {
+        uint32_t s = LWIP_RAND();                         /* the old generator: each value is its state */
+        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+        n += LWIP_RAND() == s;
+    }
+    lim_line("PRADYOS_NET_N4", "guessed", n, 8, n == 0);
+
+    ip_addr_t a, b;                                       /* two hosts of one network */
+    IP_ADDR6(&a, lwip_htonl(0xfe800000u), 0, 0, lwip_htonl(1));
+    b = a;
+    for (uint32_t i = 0; i < 8; i++) {
+        ip_2_ip6(&b)->addr[3] = lwip_htonl(100 + i);
+        v[i] = pradyos_lwip_isn(&a, 8007, &b, NUM_PORT);
+    }
+    n = num_kinds(v);
+    lim_line("PRADYOS_NET_N6", "hosts6", n, 8, n >= 3);
+
+    num_block(NUM_TEST, "", 0, v);
+    net_unlock(fl);
+    kline l;
+    kline_init(&l);
+    kline_s(&l, "PRADYOS_NET_N5 start=");
+    kline_x(&l, v[0]);
+    kline_s(&l, " src=");
+    kline_d(&l, aslr_source());                           /* 1 device or RDSEED, 2 RDRAND, 3 TSC */
+    kline_s(&l, " .\r\n");
+    kline_emit(&l);
+}
+
 /* ---- entry points (declared in pradyos_net.h) ---------------------------- */
 
 void net_init(void) {
@@ -1341,6 +1530,7 @@ void net_init(void) {
      * PIT IRQ would otherwise re-enter lwIP (NO_SYS, not reentrant) mid-setup. */
     uint64_t fl;
     fl = spin_lock_irqsave(&g_net_lock);            /* DDR-987 */
+    num_init();                                  /* DDR-1275: before anything asks for a number */
     lwip_init();                                 /* also creates the 127.0.0.1 loopif */
     /* DDR-1141: no static address and NO fallback. A wrong address that looks
      * configured is worse than an unconfigured interface that says so. */
@@ -1380,6 +1570,8 @@ void net_init(void) {
     net_fuzz_test();                             /* malformed-frame + SYN-flood hardening */
     net_limit_test();                            /* DDR-1271: the stack's limits hold */
     net_hole_test();                             /* DDR-1272: holes that are known by name */
+    net_icmp_test();                             /* DDR-1276: the limit for ICMP error answers */
+    net_number_test();                           /* DDR-1275: numbers that nobody can guess */
 }
 
 /* Called from the PIT tick handler. NOTE the real cadence: idt.c gates this on

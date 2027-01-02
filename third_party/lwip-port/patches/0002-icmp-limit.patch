@@ -1,0 +1,30 @@
+icmp: ask the port before an error answer
+
+ADR-025 D6 item 3, DDR-1276: at most ten in a second. lwIP has no hook for it.
+
+--- a/src/core/ipv4/icmp.c
++++ b/src/core/ipv4/icmp.c
+@@ -347,6 +347,10 @@
+   struct netif *netif;
+   u16_t response_pkt_len;
+ 
++  if (!pradyos_icmp_may_answer()) {
++    return;
++  }
++
+   /* increase number of messages attempted to send */
+   MIB2_STATS_INC(mib2.icmpoutmsgs);
+ 
+--- a/src/core/ipv6/icmp6.c
++++ b/src/core/ipv6/icmp6.c
+@@ -389,6 +389,10 @@
+   struct icmp6_hdr *icmp6hdr;
+   u16_t datalen = LWIP_MIN(p->tot_len, LWIP_ICMP6_DATASIZE);
+ 
++  if (!pradyos_icmp_may_answer()) {
++    return;
++  }
++
+   /* ICMPv6 header + datalen (as much of the offending packet as possible) */
+   q = pbuf_alloc(PBUF_IP, sizeof(struct icmp6_hdr) + datalen,
+                  PBUF_RAM);
