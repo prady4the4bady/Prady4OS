@@ -105,7 +105,10 @@ static long fd_write_user(struct fd_entry *e, uint64_t uptr, long count) {
              * write stops the processor for as long as the port needs. yield() opens
              * them, and ends a killed process. */
             if (ktime_mono_ns() - since >= CON_TURN_NS) {
+                uint64_t k9 = __atomic_fetch_and(&current_thread->sig_pending, ~(1ull << 9),
+                                                 __ATOMIC_SEQ_CST) & (1ull << 9);
                 yield();
+                __atomic_fetch_or(&current_thread->sig_pending, k9, __ATOMIC_SEQ_CST);
                 if (total > 0 && (signal_interruptible(current_thread) ||
                                   signal_fatal_pending(current_thread)))   /* A1.1 */
                     return total;
