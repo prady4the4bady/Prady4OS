@@ -3957,7 +3957,7 @@ int sched_breathe(uint64_t *since) {
         uint64_t fl, cr3;
         sched_charge_elapsed(t);
         t->dbg_yields++;
-        t->quantum = t->quantum_reset;
+        t->quantum = SLICE;
         __asm__ volatile("pushfq; pop %0; sti" : "=r"(fl) :: "memory");
         schedule_yield();
         if (!(fl & 0x200u))
