@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <!-- original: PRADYOS, DDR-1180 -->
+  <!-- Emblem: a scorpion seen from above, drawn by hand on a 48-unit grid for this
+       project (DDR-1180 B1, Amendment 2). In this order: body, its two bands, left
+       and right claw, four legs on each side, the tail with its sting. -->
+  <path d="M20 15 Q24 11 28 15 L29 22 Q28.5 29 24 30 Q19.5 29 19 22 Z"/>
+  <path d="M19.3 20 H28.7 M19.6 25 H28.4"/>
+  <path d="M20.4 14.5 L14 11 Q8 10 8 3 M14 11 Q17.5 6 13 2"/>
+  <path d="M27.6 14.5 L34 11 Q40 10 40 3 M34 11 Q30.5 6 35 2"/>
+  <path d="M19.5 17 L13 16 L8 19 M19 21 L12 21.5 L7 26 M19.4 25 L13 27 L10 32 M21 28.5 L17 32 L16 37"/>
+  <path d="M28.5 17 L35 16 L40 19 M29 21 L36 21.5 L41 26 M28.6 25 L35 27 L38 32 M27 28.5 L31 32 L32 37"/>
+  <path d="M24 30 V36 Q24 45 32 45 Q41 45 41 38 Q41 35 37 36"/>
+</svg>

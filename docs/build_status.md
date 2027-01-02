@@ -9786,6 +9786,27 @@ QEMU (TCG) only, not verified on real hardware.
   counts as failed (CodeRabbit on #258).
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-10-20 — DDR-1180 step 2 (C6.2: icon gate, one seed icon)
+
+- **`ci-icon-check`** (`tools/brand/icon_check.py`, python3 stdlib only) runs in the CI `shard-check` job and in `tools/ci/hygiene_check.sh`. Arms: A manifest/files, B SVG subset, C 24-unit grid, D renders at 16/24/32/64 px, E originality marker.
+- **Seed icon:** `assets/brand/icons/close.svg`, hand-drawn on the grid. The full icon set, logo and wordmark are later steps; the logo and wordmark wait on owner decision B1.
+- **Mutants M1-M5** each turned their own arm (A-E) red in CI. M3 also trips D, because its ink leaves the safe area. Correct code is green in `shard-check` run 39364066194; the mutant runs are linked in DDR-1180 §3.
+- The gate proves structure and renderability only. How the icons look and whether they are original rest on the operator's review by eye.
+
+## 2026-10-21 — DDR-1180 step 3 (C6.2: first icon set)
+
+- **12 new icons** in `assets/brand/icons/`, hand-drawn on the 24-unit grid: minimise, maximise, terminal, files, settings, agent, network, power, battery, wifi, lock, mode. With the seed `close`, there are 13. `ci-icon-check` passes on all 13 locally (arms A-E, 16/24/32/64 px).
+- Each SVG carries the DDR-1180 originality marker and a one-line description of what it depicts. None is copied or traced.
+- The gate's rasteriser ignores `rx`, so rounded corners render square in its check; real renderers round them. How the icons look rests on the operator's review by eye. Compositor wiring is DDR-1180 step 5.
+
+## 2026-12-26 — DDR-1180 Amendment 2 (C6.2: the emblem redrawn)
+
+- The emblem now has eight legs that start at the body's edge, a banded body and a tail that
+  stays clear of the legs. A second drawing, `emblem-small`, is for up to 32 px.
+- `ci-icon-check` passes on 13 icons and 3 logo files, locally. The tool did not change, so
+  M1 to M5 and L1 to L3 stand as they ran.
+- Whether it looks right, and is original, is for the operator's review by eye before the merge.
+
 ## 2026-12-26 — DDR-1215 Amendment 3: eight more test programs leave the kernel
 
 - `vfstest`, `agstest`, `privacynettest`, `ftrunctest`, `dnstest1` to

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <!-- original: PRADYOS, DDR-1180 -->
+  <!-- The emblem for up to 32 px, drawn on its own 24-unit grid (DDR-1180 Amendment 2):
+       body, claws, three legs, tail. Fewer parts, each as thick as an icon's.  -->
+  <path d="M9.5 9 Q12 7 14.5 9 V13 Q14.5 16 12 16 Q9.5 16 9.5 13 Z"/>
+  <path d="M9.5 9 L6 7 Q2 6 2 2 M6 7 Q8 5 7 2"/>
+  <path d="M14.5 9 L18 7 Q22 6 22 2 M18 7 Q16 5 17 2"/>
+  <path d="M9.5 11 L3 12 M9.5 14 L4 17 M14.5 11 L21 12"/>
+  <path d="M12 16 V18 Q12 22 16 22 Q20 22 20 19 Q20 17 18 17"/>
+</svg>

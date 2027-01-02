@@ -5028,6 +5028,15 @@ ci-docstate-check:
 ci-docsize-check:
 	@bash tools/ci/docsize_check.sh
 
+.PHONY: ci-icon-check
+# DDR-1180 sec.3: the icon gate. assets/brand/icons/ is hand-written SVG;
+# icon_check.py (stdlib only) checks manifest, SVG subset, grid, renders at
+# 16/24/32/64 px and the originality marker. It proves structure and that each
+# icon draws, not how it looks -- that is the operator's review by eye.
+ci-icon-check:
+	@python3 -I tools/brand/icon_check.py assets/brand/icons
+	@python3 -I tools/brand/icon_check.py assets/brand/logo     # DDR-1180 A1: emblem, wordmark
+
 # DDR-1147 sec.1.5: user/theme_palette.h is GENERATED from the committed
 # reference PNGs. Regenerate and compare: a hand edit, a changed threshold or a
 # changed resolution rule all fail here, not three gates away.
