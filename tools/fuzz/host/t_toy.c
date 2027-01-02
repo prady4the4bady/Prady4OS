@@ -6,7 +6,7 @@
 
 const char t_name[] = "toy";
 const int  t_ops = 0;
-const int  t_ms = 100;
+const int  t_blocks = 1;
 
 void *kmalloc(size_t n);
 void  kfree(void *p);

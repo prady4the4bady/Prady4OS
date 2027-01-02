@@ -1,0 +1,15 @@
+# places 79
+base 1
+ch 0x1cb 08000000
+ch 0x6aa 6d
+ch 0x1e36 db0f0000
+ch 0x22a8 0a
+ch 0x2278 ff030000
+ch 0x1df4 410d0000
+ch 0x4a1 93
+
+base 0
+ch 0x6e 04
+ch 0x1c6 00100000
+ch 0x33 ff
+

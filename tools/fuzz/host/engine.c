@@ -51,6 +51,7 @@ struct shared {
     u32 nplace;
     u8  seen[NSECT];
     u32 sect[NSECT];                                       /* sectors that were read */
+    u64 used;                                              /* blocks of the last input's longest call */
 };
 static struct shared *S;
 
@@ -85,7 +86,29 @@ const char *__asan_default_options(void) {
 }
 const char *__ubsan_default_options(void) { return "print_stacktrace=1"; }
 
+/* A call's time is counted in blocks run: the same on every machine, and however busy it is. */
+static u64 g_left, g_used;
+static void host_stop_clock(void);
+
+static void used_up(void) {
+    host_stop_clock();
+    fprintf(stderr, "HOST: more than its time\n");
+    __sanitizer_print_stack_trace();
+    _exit(97);
+}
+
+/* Before every call to the kernel's code. 0: this input has run enough, let it end. */
+int host_call(void) {
+    u64 all = (u64)t_blocks * 1000000, now = g_left ? all - g_left : 0;
+    S->used = now > S->used ? now : S->used;
+    g_used += now;
+    g_left = all;
+    return g_used < 4 * all;
+}
+
 void __sanitizer_cov_trace_pc(void) {
+    if (g_left && --g_left == 0)
+        used_up();
     u64 pc = (u64)(uintptr_t)__builtin_return_address(0);
     u32 at = (u32)((pc * 0x9E3779B97F4A7C15ull ^ g_last) >> 40) & (MAP - 1);
     g_last = pc * 0xC2B2AE3D27D4EB4Full;
@@ -149,6 +172,7 @@ void host_write(u64 off, u64 len) { dirty(off, len); }
  * would wait for a lock that the report holds. */
 static void host_stop_clock(void) {
     struct itimerval t = { { 0, 0 }, { 0, 0 } };
+    g_left = 0;
     setitimer(ITIMER_VIRTUAL, &t, 0);
 }
 /* Writing a report takes long, and the search meets the same mistakes again and again. */
@@ -168,11 +192,9 @@ void host_finding(const char *what) {
     __sanitizer_print_stack_trace();
     _exit(98);
 }
-static void too_long(int sig) {
+static void too_long(int sig) {                             /* a loop inside the C library */
     (void)sig;
-    fprintf(stderr, "HOST: more than its time\n");
-    __sanitizer_print_stack_trace();
-    _exit(97);
+    used_up();
 }
 
 static void one(void) {
@@ -204,9 +226,12 @@ static void one(void) {
     S->nhit = S->nsect = S->ncmp = 0;
     g_last = 0;
     stand_reset(in->fail_alloc);
-    struct itimerval t = { { 0, 0 }, { t_ms / 1000, t_ms % 1000 * 1000 } };
+    struct itimerval t = { { 0, 0 }, { 20, 0 } };
     setitimer(ITIMER_VIRTUAL, &t, 0);
+    S->used = g_used = g_left = 0;
+    host_call();
     t_run(in);
+    host_call();
     host_stop_clock();
 }
 
@@ -580,7 +605,7 @@ static void put_right(struct input *in) {
 }
 
 /* --- findings ------------------------------------------------------------- */
-static struct { char what[300]; int times; } g_known[200];
+static struct { char what[300]; int times, repeated; struct input *in; } g_known[200];
 static int g_nknown;
 
 static int same(const struct input *in, const char *what) {
@@ -641,7 +666,11 @@ static void finding(struct input in, const char *what) {
         shorten(&in, what);
     snprintf(name, sizeof name, "%s/finding-%s-%d.txt", g_work, t_name, g_nknown);
     snprintf(g_known[g_nknown].what, sizeof g_known[0].what, "%s", what);
-    g_known[g_nknown++].times = 1;
+    g_known[g_nknown].times = 1;
+    g_known[g_nknown].repeated = repeated;
+    if (!(g_known[g_nknown].in = malloc(sizeof in)))
+        exit(2);
+    *g_known[g_nknown++].in = in;
     FILE *f = fopen(name, "w");
     if (!f) {
         perror(name);
@@ -759,6 +788,7 @@ static long search(double seconds, long most, int enough) {
 static int play(const char *file, unsigned *least) {
     char what[300], l[200];
     int bad = 0, n = load(file);
+    u64 most = 0;
     FILE *f = fopen(file, "r");
     *least = 0;
     while (f && !*least && fgets(l, sizeof l, f))
@@ -771,10 +801,12 @@ static int play(const char *file, unsigned *least) {
             print(stdout, g_kept[i]);
             bad++;
         } else {
+            most = S->used > most ? S->used : most;
             news();
         }
     }
-    printf("[host] %s: %d inputs, %d findings, %u places of at least %u\n", t_name, n, bad, g_nplace, *least);
+    printf("[host] %s: %d inputs, %d findings, %u places of at least %u, longest call %llu thousand blocks\n", t_name, n, bad,
+           g_nplace, *least, (unsigned long long)most / 1000);
     return n ? bad : -1;
 }
 
@@ -816,6 +848,44 @@ static int thin(int most) {
     }
     printf("# reached: %u\n", g_nplace);
     return 0;
+}
+
+/* Arms Y1 to Y3: each of the texts stands in a finding. Y4: each finding among them comes again in a fresh process, and no change
+ * and no call in it can be left out. */
+static int gate(int n, char **want) {
+    int all = 1, found = 0, short_enough = 1;
+    u32 most = 0;
+    for (int i = 0; i < n; i++) {
+        int k = 0;
+        while (k < g_nknown && !strstr(g_known[k].what, want[i]))
+            k++;
+        printf("[fuzz-host] Y%d ok=%d %s .\n", i + 1, k < g_nknown, k < g_nknown ? g_known[k].what : want[i]);
+        if (k == g_nknown) {
+            all = 0;
+            continue;
+        }
+        const struct input *in = g_known[k].in;
+        found++;
+        short_enough &= g_known[k].repeated;
+        most = in->nch > most ? in->nch : most;
+        for (u32 j = 0; j < in->nch + in->nop; j++) {
+            struct input t = *in;
+            if (j < in->nch)
+                memmove(&t.ch[j], &t.ch[j + 1], (--t.nch - j) * sizeof *t.ch);
+            else
+                memmove(t.op[j - in->nch], t.op[j - in->nch + 1], (--t.nop - (j - in->nch)) * sizeof *t.op);
+            u32 left = t.nch;
+            int ok = same(&t, g_known[k].what);
+            if (!ok) {                                     /* without it only a checksum is wrong */
+                put_right(&t);
+                ok = t.nch <= left && same(&t, g_known[k].what);
+            }
+            if (ok)
+                short_enough = 0;
+        }
+    }
+    printf("[fuzz-host] Y4 ok=%d changes=%u .\n", found && short_enough, most);
+    return !all || !short_enough;
 }
 
 int main(int argc, char **argv) {
@@ -866,17 +936,8 @@ int main(int argc, char **argv) {
         int bad = play(argv[optind], &least);
         rc = bad || !least || g_nplace < least;
     } else if (!strcmp(cmd, "gate")) {
-        search(120, 0, argc - optind);
-        rc = 0;
-        for (int i = optind; i < argc; i++) {
-            int k = 0;
-            while (k < g_nknown && !strstr(g_known[k].what, argv[i]))
-                k++;
-            if (k == g_nknown) {
-                printf("[host] %s: not found: %s\n", t_name, argv[i]);
-                rc = 1;
-            }
-        }
+        search(300, 0, argc - optind);
+        rc = gate(argc - optind, argv + optind);
     }
     end_child();
     return rc;

@@ -6,7 +6,7 @@
 
 const char t_name[] = "part";
 const int  t_ops = 0;
-const int  t_ms = 1000;
+const int  t_blocks = 100;
 
 static u32 g_reads;
 static u64 g_cap;                                          /* sectors; the image is only the beginning of the disk */

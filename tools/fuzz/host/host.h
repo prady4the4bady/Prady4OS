@@ -30,7 +30,8 @@ struct input {
 /* --- a target ------------------------------------------------------------- */
 extern const char t_name[];
 extern const int  t_ops;                                   /* does it look at op[]? */
-extern const int  t_ms;                                    /* processor time for one input */
+extern const int  t_blocks;                                /* what one call may run, in million blocks */
+int  host_call(void);
 void t_run(const struct input *in);                        /* on g_disk[0 .. g_size) */
 
 /* --- engine.c ------------------------------------------------------------- */

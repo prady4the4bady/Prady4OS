@@ -10,7 +10,7 @@
 
 const char t_name[] = "usb";
 const int  t_ops = 0;
-const int  t_ms = 1000;
+const int  t_blocks = 100;
 
 enum { DEVICE, CONFIG, HUB, CSW, INQUIRY, CAPACITY, SENSE, KINDS };
 #define ROOM 4096u                                         /* of the image, for one answer */

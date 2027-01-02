@@ -17,7 +17,7 @@ void FS_INIT(void);
 #endif
 const char t_name[] = FS_NAME;
 const int  t_ops = 1;
-const int  t_ms = 1000;
+const int  t_blocks = 100;
 
 static const struct vfs_fs_ops *F;
 void vfs_register(const struct vfs_fs_ops *ops) { F = ops; }
@@ -302,6 +302,8 @@ void t_run(const struct input *in) {
     }
     list(c, "/");
     for (u32 i = 0; i < in->nop; i++) {
+        if (!host_call())
+            break;
         call(c, in->op[i]);
         if (FS_MEMORY && stand_held() > FS_MEMORY)
             host_finding("more memory than it may take");

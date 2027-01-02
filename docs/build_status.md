@@ -11347,3 +11347,12 @@ QEMU (TCG) only, not verified on real hardware.
 
 - `agentmemtest`, `invarianttest`, `nethammer`, `vaulttest`, `spawndepthtest` and `benchtest` (39,720 B) leave
   `kernel.bin` for the hash-pinned pack; `smoke-probepack` counts 109. No default boot started them before or after.
+
+## 2027-01-02 — DDR-1264 part 2: the parsers are fuzzed on the build machine
+
+- `tools/fuzz/host/`: nine programs made from the kernel's own source files: the four filesystem drivers, the partition table, the ELF loader, the USB descriptors, the AML interpreter, and a small parser with three mistakes on purpose. Address and undefined-behaviour checks are on, and every run is steered by the code it reaches and the values it compares.
+- The limit for a call counts blocks of code, not seconds. With seconds, a busy machine turned two legal FAT32 volumes into findings.
+- New gate `smoke-fuzz-host` (shard 9, about 25 s, no emulator): Y1 to Y3, the three mistakes are found; Y4, each is repeated and shortened; Y5, 173 kept inputs find nothing in the eight parsers and reach at least as many places as before.
+- Found so far: DDR-1268 (ext4), DDR-1270 (SFS), DDR-1244 section 10 (AML), DDR-890 Amendment 1 (PRADYOS Drive). Each is repaired.
+- Mutants, run on the host: FH1 red on Y1 to Y4, FH2 on Y2, FH3 on Y3, FH4 on Y4, FH5 on Y5 (`elf`), FH6 on Y1. In CI: not run yet.
+- The stand-ins are not the kernel: one thread, no interrupts, no address translation.

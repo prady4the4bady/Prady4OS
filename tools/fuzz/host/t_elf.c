@@ -12,6 +12,9 @@
 #include "kheap.h"
 #include "vfs.h"
 #include "textcache.h"
+#include "pmm.h"
+#include "swap.h"
+#include "sched.h"
 #include "rgroup.h"
 #include "aslr.h"
 #include "vdso_page.h"
@@ -19,21 +22,18 @@
 
 const char t_name[] = "elf";
 const int  t_ops = 0;
-const int  t_ms = 1000;
+const int  t_blocks = 100;
 
 #define FRAMES 600                                         /* memory for 2.4 MB, then there is none */
 #define SLOTS  2048                                        /* a power of two */
 #define AS     0x1000ull
-
-u64 pmm_alloc_page(void);
-void pmm_free_page(u64 p);
 
 static struct { u64 va, pa, flags; } g_map[FRAMES + 1];
 static u16 g_slot[SLOTS];                                  /* by address; 0: free, else 1 + place in g_map */
 static u32 g_maps, g_frames, g_as;
 static u64 g_charged, g_rnd;
 static const u8 *g_ld;
-static u32 g_ldlen, g_reads, g_failio;
+static u32 g_ldlen, g_reads, g_breaths, g_failio;
 
 /* --- memory ---------------------------------------------------------------- */
 void *ptnode_alloc(void) {
@@ -107,6 +107,10 @@ void vmm_destroy_address_space(uint64_t as) {
         ptnode_free((void *)(uintptr_t)g_map[i].pa);
     ptnode_free((void *)(uintptr_t)g_map[FRAMES].pa);
 }
+uint64_t pmm_total_page_count(void) { return 1u << 18; }   /* 1 GB, or the end of memory is never met */
+uint64_t swap_disk_pages(void) { return 0; }
+uint64_t ktime_mono_ns(void) { return 0; }
+int sched_breathe(uint64_t *since) { (void)since; return ++g_breaths == g_failio * 8u; }   /* killed: give up */
 int  rg_mem_charge(struct rgroup *g, uint64_t pages) { (void)g; g_charged += pages; return 0; }
 void rg_mem_uncharge(struct rgroup *g, uint64_t pages) { (void)g; g_charged -= pages; }
 void vdso_map_user(uint64_t as) { (void)as; }
@@ -228,10 +232,12 @@ void t_run(const struct input *in) {
     g_ld = ld;
     g_ldlen = len[1];
     g_rnd = 7;
-    g_reads = g_frames = g_as = 0;
+    g_reads = g_breaths = g_frames = g_as = 0;
     g_failio = in->fail_io;
     build(prog, len[0], 0, 0);
+    host_call();
     build(prog, len[0], &args, &fs);
+    host_call();
     g_rnd = ~0ull / 3;
     build(prog, len[0], &odd, &fs);
     free(prog);

@@ -9,7 +9,7 @@ int host_memcmp(const void *a, const void *b, size_t n);
 
 const char t_name[] = "aml";
 const int  t_ops = 0;
-const int  t_ms = 20000;                                   /* its own limit counts steps, for each method */
+const int  t_blocks = 2000;                                  /* its own limit counts steps, for each method */
 
 void *kmalloc(size_t n);
 void  kfree(void *p);
