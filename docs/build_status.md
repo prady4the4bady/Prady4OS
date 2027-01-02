@@ -9858,9 +9858,9 @@ QEMU (TCG) only, not verified on real hardware.
 
 ## 2027-01-02 — DDR-1267: long system calls give up the processor
 
-- A system call runs with interrupts off. `mmap`, `munmap`, `mprotect`, `fork`, `execve`, `wait4` for a large child and a long `read` from memory did so for as long as the program asked: 256 MB of `mmap` 1.2 s, a failing 1 GB 12.4 s (QEMU, one processor). Found by the system-call fuzzer (DDR-1264).
-- New `sched_breathe()` in those loops: after 10 ms the others get their turn, and a killed `mmap` or `read` stops. An `mmap` larger than memory and swap is refused at once.
-- New gate `smoke-longcall` (L1 to L9), new test program `user/longcall.c` in the probe pack (27 programs).
+- A system call runs with interrupts off. `mmap`, `munmap`, `mprotect`, `fork`, `execve` and `wait4` for a large child did so for as long as the program asked: 256 MB of `mmap` 1.2 s, a failing 1 GB 12.4 s (QEMU, one processor). Found by the system-call fuzzer (DDR-1264).
+- New `sched_breathe()` in those loops: after 10 ms the others get their turn, and a killed `mmap` stops. An `mmap` larger than memory and swap is refused at once.
+- New gate `smoke-longcall` (L1 to L5, L7 to L9), new test program `user/longcall.c` in the probe pack (27 programs). It measures the longest time in which a program that sleeps 10 ms cannot wake: 88 to 836 ms without the repair, 22 to 33 ms with it. Its first version counted wake-ups instead and missed mutants.
 - QEMU only, not verified on real hardware.
 
 ## 2027-01-02 — DDR-1269: waits that SIGKILL does not end
