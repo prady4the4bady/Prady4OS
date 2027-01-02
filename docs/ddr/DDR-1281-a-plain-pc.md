@@ -101,11 +101,32 @@ wheel is the other way round. All goes to the one pointer (`pointer.c`).
 
 **3.4 Sleep.** `ps2kbd_restore` starts the mouse again after the controller's mode.
 
-**3.5 Gate `smoke-ps2mouse`**, `pc`, virtio GPU for its size, no virtio input, movements sent by QMP, probe `pointer`'s program
-or the desktop's own lines. Arms: M1 found with wheel; M2 moved right and down by known amounts; M3 left, right, middle
-button; M4 wheel up and down; M5 keys typed between movements arrive whole, and no movement turns into a key; M6 still works
-after a sleep. The byte rules of 3.3 are tested by the kernel itself: a boot test feeds reports with a lost byte, a false
-first byte and an overflow (M7). Mutants follow with the code.
+**3.5 Gate `smoke-ps2mouse`** (`tools/ci/ps2check.py`), one boot of `pc` with the card of P1, no virtio input and no USB, so
+QEMU's PS/2 mouse is the only pointing device. Movements, buttons, wheel and keys come by QMP; the witnesses are the desktop,
+which prints every button with its place, and the test window, which prints its keys.
+
+| Arm | What must be so |
+|---|---|
+| M7 | the kernel's own test of the rules in 3.3: a lost byte, a false first byte, a pause, an overflow, both signs |
+| M1 | found, with a wheel |
+| M5 | 21 keys typed with a movement before each arrive whole and in order, nothing else arrives |
+| M2, M3 | after five movements in all directions the buttons go down exactly where the pointer should be; each is the right one |
+| M4 | wheel up is +1, wheel down is -1 |
+| M6 | after a sleep it still moves and clicks |
+
+| Mutant | Change | Red on |
+|---|---|---|
+| MS1 | no knock for the wheel | M1 |
+| MS2 | up and down exchanged on the way to the pointer | M2 |
+| MS3 | bit 5 of the status ignored: all bytes are keys | M5 |
+| MS4 | not started again after a sleep | M6 |
+| MS5 | wheel the wrong way | M4 |
+| MS6 | a first byte without bit 3 is taken | M7 |
+| MS7 | no time limit inside a report | M7 |
+| MS8 | the overflow bits ignored | M7 |
+| MS9 | only the left button passed on | M3 |
+
+Not gated: a controller without a mouse (every QEMU PC has one), and a key that arrives during the start.
 
 ## 4. P3: Intel's network card 82540EM
 
