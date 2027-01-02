@@ -289,7 +289,8 @@ long aether_approve(uint64_t action_id, int approve);          /* approve=1 / re
  * SYS_APPROVE_CODE_REWRITE uses it to refuse anything that is not a code
  * rewrite, so it cannot serve as a general approval bypass. */
 int  aether_action_type_of(uint64_t action_id, uint32_t *type_out);
-void aether_drop_pid(uint32_t pid);            /* free an exited agent's queue slots */
+void aether_drop_pid(uint32_t pid);            /* free a killed agent's queue slots */
+void aether_owner_gone(uint32_t pid);          /* DDR-1253: an agent has ended */
 
 /* --- audit log (aether_audit.c) -------------------------------------------- */
 struct aether_audit_entry_pub {                /* the shape SYS_READ_AUDIT returns */
