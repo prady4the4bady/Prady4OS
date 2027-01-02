@@ -377,11 +377,6 @@ The relocations of the kernel with the calls take 9,710 bytes and the reserved t
 kernel alone is therefore compiled position-relative with hidden symbols (`kernel/san/local.h`); the shipped
 kernel is not.
 
-Clang calls `__tsan_read8(address)` and so on. As in Linux's KCSAN: now and then an access sets a
-watchpoint, waits, and looks whether another processor touched the same bytes or the value changed.
-Needs all atomic operations as functions too. Races that are meant have to be written as atomics.
-Details before its code.
-
 ## Amendment 1: where the bits lie (2027-01-02)
 
 The bits came from the end of the *highest* memory region below 1 GiB. Under UEFI that is a small rest, too small for
