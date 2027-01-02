@@ -3355,7 +3355,7 @@ smoke-longcall: $(IMG) fat-image sfs-image
 # and is ended by a signal (W3). Mutants CO1-CO3 in DDR-1265 sec. 3.
 smoke-conwrite: $(IMG) fat-image sfs-image
 	TIMEOUT_S=150 QEMU_PROBES=conwrite \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_CONW_W1 back=0 .\nPRADYOS_CONW_W2 back=0 status=-1 .\nPRADYOS_CONW_W3 short=1 runs=1 status=7 .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_CONW_W1 back=0 .\nPRADYOS_CONW_W2 back=0 soon=1 status=-1 .\nPRADYOS_CONW_W3 short=1 runs=1 status=7 .\nPRADYOS_CONW_W4 back=0 soon=1 status=-1 .\nPRADYOS_CONW_W5 whole=1 inside=0 runs=1 status=7 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-1255: one pipe between processors: every byte right (D), none lost with two
