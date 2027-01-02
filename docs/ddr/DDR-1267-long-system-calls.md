@@ -54,7 +54,7 @@ Where it is called, always between two whole steps, never with a spinlock held:
 
 ## 3. Gate
 
-New gate `smoke-longcall`, one processor. `user/longcall.c` starts a watcher that sleeps 10 ms again and again and counts its wake-ups in shared memory. The main program makes one long call and compares the count before and after with the call's length.
+New gate `smoke-longcall`, one processor, 512 MB (the new setting `QEMU_MEM` of `boot_test.sh`; the other gates boot 128 MB). `user/longcall.c` starts a watcher that sleeps 10 ms again and again and counts its wake-ups in shared memory. The main program makes one long call and compares the count before and after with the call's length.
 
 While a call holds the processor the watcher cannot wake, whatever the call's length. Right after the call it can wake once, before the program reads the count. So a count of 2 or more in one call means that the call gave up the processor. To be sure that it did so all the way, the gate asks for one wake-up per 200 ms of the call, and at least two. A call shorter than 60 ms is too short to judge and passes; the line shows the time, so that this is not hidden.
 
