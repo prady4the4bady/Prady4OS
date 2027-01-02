@@ -21,7 +21,7 @@ kernel_files() {
     pdrive) echo kernel/fs/pdrive/pdrive.c ;;
     part)   echo kernel/drivers/blk/blk_part.c kernel/drivers/usb/usb_vol.c ;;
     elf)    echo kernel/exec/elf.c ;;
-    net)    echo third_party/lwip-port/fw.c ;;
+    net)    echo third_party/lwip-port/fw.c kernel/crypto/sha256.c kernel/crypto/hkdf.c ;;
     usb)    echo kernel/drivers/usb/usb_desc.c kernel/drivers/usb/usb_hub.c kernel/drivers/usb/usb_scsi.c ;;
     esac                                        # toy has none; t_aml.c includes aml.c
 }

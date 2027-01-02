@@ -76,6 +76,9 @@ int rng_bytes(void *p, uint32_t n) {
         ((u8 *)p)[i] = (u8)(0x50 + i);
     return 0;
 }
+/* DDR-1275: always the same secret, or an input would not do the same thing twice. */
+uint64_t aslr_random(void) { return 0x50524144594f5331ull; }
+unsigned aslr_source(void) { return ASLR_SRC_RNG; }
 struct percpu *percpu_get(uint32_t i) { (void)i; return 0; }
 struct tcb *sched_create_blocked(void (*fn)(void *), void *arg, const char *name) { (void)fn; (void)arg; (void)name; return 0; }
 int  sched_unblock(struct tcb *t) { (void)t; return 0; }

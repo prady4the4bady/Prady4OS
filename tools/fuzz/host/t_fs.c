@@ -21,6 +21,8 @@ const int  t_blocks = 100;
 
 static const struct vfs_fs_ops *F;
 void vfs_register(const struct vfs_fs_ops *ops) { F = ops; }
+uint64_t ktime_mono_ns(void) { return 0; }                 /* DDR-1277 */
+int sched_breathe(uint64_t *since) { (void)since; return 0; }
 
 /* --- the disk ------------------------------------------------------------- */
 static u32 g_io, g_fail_io;
