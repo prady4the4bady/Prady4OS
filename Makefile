@@ -4270,7 +4270,7 @@ smoke-suspend: $(IMG) fat-image sfs-image build/nvme.img
 	@mkdir -p build/gatelogs
 	TIMEOUT_S=180 QEMU_SMP=4 QEMU_GPU=1 QEMU_RNG=1 QEMU_PROBES=suspend \
 	QEMU_NET_USER_OPTS=guestfwd=tcp:10.0.2.100:7-cmd:cat \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_SUS_S10 plain=1 long=-22 op=-22 size=-22 sleeps=0 .\nPRADYOS_SUS_S1 r=0 alarm=1 mono=1 real=1 slept=1 .\nPRADYOS_SUS_S2 sse=0 gp=0 tls=1 .\nPRADYOS_SUS_S3 before=0 kept=1 after=0 read=1 .\nPRADYOS_SUS_S4 run=4 home=4 .\nPRADYOS_SUS_S5 half=1 across=1 short=1 .\nPRADYOS_SUS_S6 before=1 after=1 .\nPRADYOS_SUS_S8 x=250 y=468 key=113 .\nPRADYOS_SUS_S11 r=0 woke=2 .\nPRADYOS_SUS_S9 ok=10 bad=0 work=4 net=1 .\nPRADYOS_SUS_DONE .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_SUS_S10 plain=1 long=-22 op=-22 size=-22 sleeps=0 .\nPRADYOS_SUS_S1 r=0 alarm=1 mono=1 real=1 slept=1 .\nPRADYOS_SUS_S2 sse=0 gp=0 tls=1 .\nPRADYOS_SUS_S3 before=0 kept=1 after=0 read=1 .\nPRADYOS_SUS_S4 run=4 home=4 .\nPRADYOS_SUS_S5 half=1 across=1 short=1 .\nPRADYOS_SUS_S6 before=1 after=1 .\nPRADYOS_SUS_S8 x=250 y=468 key=113 .\nPRADYOS_SUS_S11 r=0 woke=2 .\nPRADYOS_SUS_S14 lost=3 again=3 .\nPRADYOS_SUS_S9 ok=10 bad=0 work=4 net=1 .\nPRADYOS_SUS_DONE .')" \
 	    python3 tools/ci/suspcheck.py $(IMG)
 	TIMEOUT_S=90 QEMU_SMP=4 QEMU_NVME=1 QEMU_PROBES=suspend \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_SUS_S12 r=-19 nvme=1 sleeps=0 .')" \

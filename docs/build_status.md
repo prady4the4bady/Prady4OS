@@ -10827,3 +10827,14 @@ QEMU (TCG) only, not verified on real hardware.
 - **Mutants:** PW1 to PW14: not run yet on this version.
 - **Size:** default `kernel.bin` 1707352 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. Only the Q35 chipset's registers are restored by the kernel; `_PTS` and `_WAK` are not run.
+
+## 2027-01-02 — DDR-1243 4.3: after a wake, a lost start signal is sent again
+
+- On a busy host the kernel sometimes said `a CPU did not start again` after a wake: the
+  CPU had taken the firmware's old start signal and ignored the kernel's. The kernel now
+  asks each CPU to show that it came, and starts it again if it does not.
+- `smoke-suspend` has a new arm, S14: at the sixth sleep the kernel sends the firmware's
+  signal at the bad moment itself. Mutant PW15 (one try).
+- With the other CPUs kept off the host's processors for 60 to 600 ms after each wake: the
+  old kernel failed at the fifth wake, the new one came through twelve.
+- QEMU (TCG) only, not verified on real hardware.
