@@ -252,7 +252,7 @@ packets of the image, so these can be changed too.
 
 What 4.4 says, and:
 
-- an assertion of lwIP. The kernel prints it and goes on; here it ends the run;
+- an assertion of lwIP. The kernel prints it and goes on; here it ends the run (but see 5.5);
 - more connections than `MEMP_NUM_TCP_PCB`, or more than 1 MiB of memory held;
 - a frame to the card that is longer than 1,514 bytes or shorter than its header;
 - `read` or `write` that say they moved more bytes than were asked for;
@@ -272,7 +272,24 @@ limit); FN3, the firewall reads a TCP header that is not there (`need` is 4). Fo
 memory of just its length; in the kernel it stands in a buffer of 1,514 bytes. Each must turn `Y5 net` red on an
 input in the kept set.
 
-### 5.5 Limits
+### 5.5 What the first searches missed
+
+The published holes of lwIP 2.2.1 (DDR-1272) were in the stack that was searched, and more than 500,000 inputs found none of
+them. Two reasons:
+
+- **lwIP's assertions were not compiled in**, in the kernel and here: `LWIP_NOASSERT 0` turns them off. "An assertion of
+  lwIP" in 5.3 was a check that could not fail. Since DDR-1272 they are on.
+- **The search does not place packets by the window.** The worst hole needs full pieces that lie one behind the other
+  from the second byte to the end of the window, the last of them first and one byte too long, and then the first byte.
+
+So there is one call more, `window`: a piece for an open connection whose place and length are counted from its receive
+window. And one check more after every call: no connection has a receive window above `TCP_WND`.
+
+To see that this works, the trimming of a piece behind the window is taken out again (mutant FN4). An input written by
+hand then ends with "a receive window over TCP_WND". It is in the kept set, so FN4 must turn `Y5 net` red. It also shows
+that the hole was open for an ordinary connection of a program, not only for the listener in the boot test.
+
+### 5.6 Limits
 
 - One processor and no interrupts: the locking of DDR-987, 988 and 1239 is not tested here.
 - The card is a stand-in; the driver's trust in the device is not tested.
