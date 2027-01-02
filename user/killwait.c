@@ -102,7 +102,7 @@ __attribute__((noreturn, force_align_arg_pointer)) static void waits(void) {
 
 static void arm_w(void) {
     uline u;
-    int st = 0;
+    int st = -99;
     long ms = 0;
     SH->in = SH->kid = 0;
     long a = nsi(SYS_FORK, 0, 0, 0);
@@ -116,6 +116,7 @@ static void arm_w(void) {
     int left = SH->kid > 0 && nsi(SYS_KILL, SH->kid, SIGKILL, 0) == 0;
     ul_init(&u);
     ul_s(&u, "\nPRADYOS_KILLWAIT W ended="); ul_d(&u, e);
+    ul_s(&u, " code="); ul_d(&u, st);        /* 0: it left by itself, before the kill */
     ul_s(&u, " left="); ul_d(&u, left);
     ul_s(&u, " . ms="); ul_d(&u, ms); ul_s(&u, "\n");
     put(&u);
