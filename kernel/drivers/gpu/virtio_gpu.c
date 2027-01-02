@@ -246,9 +246,10 @@ static void pointer_outputs(const struct disp_rect *out) {
     spin_unlock_irqrestore(&P.lk, fl);
 }
 
+/* Not SLOT_TAKEN: a switch writes a request there while frames go on. */
 static struct slot *slot_get(void) {
     for (unsigned k = 0; k < SLOTS; k++)
-        if (G.slot[k].head < 0)
+        if (G.slot[k].head == -1)
             return &G.slot[k];
     return 0;
 }
@@ -600,8 +601,36 @@ void virtio_gpu_outputs(struct disp_rect out[DISP_OUTPUTS]) {
     spin_unlock_irqrestore(&G.lk, fl);
 }
 
+static struct slot *one_slot(void);
+
+/* DISP_SLOT (DDR-1242 6.2): is a slot that a switch has taken left alone? */
+static long slot_test(long take) {
+    static struct slot *mine;
+    if (take) {
+        struct slot *s = mine ? 0 : one_slot();
+        if (!s)
+            return -EBUSY;
+        memset(s->mem, 0xA5, SLOT_BYTES);
+        mine = s;
+        return 0;
+    }
+    if (!mine)
+        return -EINVAL;
+    uint64_t fl = spin_lock_irqsave(&G.lk);
+    long same = mine->head == SLOT_TAKEN;
+    for (unsigned k = 0; k < SLOT_BYTES; k++)
+        same &= mine->mem[k] == 0xA5;
+    if (mine->head == SLOT_TAKEN)
+        mine->head = -1;
+    mine = 0;
+    spin_unlock_irqrestore(&G.lk, fl);
+    return same;
+}
+
 long virtio_gpu_test(long op, long arg) {
     static uint64_t released;
+    if (op == DISP_SLOT && G.up)
+        return slot_test(arg);
     long r = 0;
     uint64_t fl = spin_lock_irqsave(&G.lk);
     if (!G.up) {
