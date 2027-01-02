@@ -10088,6 +10088,19 @@ QEMU (TCG) only, not verified on real hardware.
   its instruction belongs to.
 - The kernel around them: QEMU (TCG) only, not verified on real hardware.
 
+## 2027-01-02 — DDR-890 Amendment 1: the limit of PRADYOS Drive counts real memory
+
+- The drive in memory for agents may hold 1 MiB. It counted the bytes that were asked for,
+  but memory comes in powers of two, and unlink gave back more than was charged.
+- It now charges, reserves and gives back the memory a file takes, and clears the gap in
+  front of a write past the end.
+- `smoke-fs` has the line `[pdrive] limit`. Before: seven files instead of four, two
+  instead of one after an unlink, an append that failed only at write-back, and a gap
+  with old contents.
+- Only the kernel's self-test mounts the drive. No program can reach it yet.
+- Found by the host fuzzer (DDR-1264). Mutants PD1 to PD4: not run yet.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2027-01-02 — DDR-1200 Amendment 5: a false alarm of the RCU check
 
 - `schedule()` checked for an open RCU read section before it turned interrupts off. A thread that was moved to another processor in the middle of the check read the count of the processor it had left. If a timer tick was running there, the kernel printed `RCU FAIL: switch inside a read section`, though nothing was wrong. `smoke-rcu` and `smoke-schedclass` could go red by chance.

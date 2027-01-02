@@ -1452,6 +1452,73 @@ static void fs_print_file(cap_t cap, int mnt, const char *path) {
 /* Exercise the write path: create a file, write to it, read it back, and
  * create+delete a scratch file — all capability-gated (CAP_FS_WRITE). The
  * persistent file (/KOUT.TXT) is left on disk for host-side fsck validation. */
+/* DDR-890 A1: what PRADYOS Drive holds stays inside its limit. One line for smoke-fs. */
+static __attribute__((noinline, minsize)) void pdrive_limit_proof(cap_t cap, int mnt) {
+    enum { BIG = 129 * 1024 };
+    static const uint32_t rest[5] = { 65 * 1024, 33 * 1024, 17 * 1024, 9 * 1024, 1 };
+    static char name[] = "/LIMIT.A";
+    uint64_t saved = current_thread->fs_write_budget;       /* DDR-1214 */
+    uint64_t page = pmm_alloc_pages(6);
+    const unsigned at = sizeof name - 2;
+    struct vfs_file f;
+    int held = 0, again = 0, late = -1, hole = -1;
+    if (page) {
+        uint8_t *b = (uint8_t *)(uintptr_t)page;
+        memset(b, 0xA5, BIG);
+        current_thread->fs_write_budget = ~0ull;
+        /* 129 KiB take 256 KiB of memory: four fit into 1 MiB. */
+        for (int i = 0; i < 8; i++) {
+            name[at] = (char)('A' + i);
+            if (vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, BIG) == BIG)
+                held++;
+        }
+        /* One goes, one fits. */
+        name[at] = 'A';
+        (void)vfs_unlink(cap, mnt, name);
+        for (int i = 0; i < 3; i++) {
+            name[at] = (char)('I' + i);
+            if (vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, BIG) == BIG)
+                again++;
+        }
+        /* Leave 12 KiB. A file of 9,000 bytes takes 16: its last append is refused now, not at write-back. */
+        name[at] = 'B';
+        (void)vfs_unlink(cap, mnt, name);
+        int left = 1;
+        for (int i = 0; i < 5; i++) {
+            name[at] = (char)('L' + i);
+            left = left && vfs_create(cap, mnt, name, &f) == 0 &&
+                   vfs_write(cap, &f, 0, b, rest[i]) == (int)rest[i] && vfs_fsync(&f) == 0;
+        }
+        name[at] = 'Q';
+        if (left && vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, 8000) == 8000) {
+            int r = vfs_write(cap, &f, 8000, b, 1000);
+            late = vfs_fsync(&f) != 0 || r == 1000;
+        }
+        for (char c = 'A'; c <= 'Q'; c++) {
+            name[at] = c;
+            (void)vfs_unlink(cap, mnt, name);
+        }
+        /* A gap shows zeros, not what the file held before. */
+        name[at] = 'Z';
+        if (vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, BIG) == BIG &&
+            vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 100 * 1024, b, 1) == 1 &&
+            vfs_read(cap, &f, 50000, b, 1) == 1)
+            hole = b[0];
+        (void)vfs_unlink(cap, mnt, name);
+        current_thread->fs_write_budget = saved;
+        (void)pmm_free_pages(page, 6);
+    }
+    kline kl;
+    kline_init(&kl);
+    kline_s(&kl, "[pdrive] limit held=");  kline_d(&kl, (uint64_t)held);
+    kline_s(&kl, " again=");               kline_d(&kl, (uint64_t)again);
+    kline_s(&kl, " late=");                kline_s(&kl, late < 0 ? "-" : late ? "1" : "0");
+    kline_s(&kl, " hole=");
+    if (hole < 0) kline_s(&kl, "-"); else kline_d(&kl, (uint64_t)hole);
+    kline_s(&kl, held == 4 && again == 1 && late == 0 && hole == 0 ? " ok=1 .\n" : " ok=0 .\n");
+    kline_emit(&kl);
+}
+
 /* ADR-032: FS write-budget token-bucket proof (deterministic — no wall-clock
  * loop). (a) A fully DRAINED bucket, after simulated elapsed ticks, refills
  * and permits a write — impossible under the old LIFETIME cap (a spent budget
@@ -4932,6 +4999,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                                     kputs((ok && listed && refused && gone)
                                               ? "[pdrive] workspace OK\n"
                                               : "[pdrive] workspace FAIL\n");
+                                    pdrive_limit_proof(cap, pm);
                                 }
                             }
 
