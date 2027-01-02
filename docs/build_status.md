@@ -9927,6 +9927,6 @@ QEMU (TCG) only, not verified on real hardware.
 - The writer now lets others run every 10 ms. It can be killed there, and a signal with a
   handler ends the write with what was written so far.
 - New gate `smoke-conwrite` (W1 to W3), shard 4, green locally in 19 s. Mutants CO1 to CO3
-  are red locally. `n=26` test programs.
+  are red locally. `n=27` test programs.
 - `kernel.bin` 1,774,160 B, with `LOCKDEP=1` 1,794,640 B; no warnings.
   QEMU (TCG) only, not verified on real hardware.
