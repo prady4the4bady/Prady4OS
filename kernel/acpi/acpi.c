@@ -33,7 +33,7 @@ static uint32_t g_high_pages;                   /* mapped for tables above LOW_E
 static const void *acpi_at(uint64_t pa, uint64_t len) {
     if (!pa || !len || len > LEN_MAX || pa >= HIGH_END || pa + len > HIGH_END)
         return 0;
-    if (pa + len <= LOW_END)
+    if (g_high_pages <= ~0u)
         return (const void *)(uintptr_t)pa;
     for (uint64_t at = pa & ~0xFFFull; at < pa + len; at += 0x1000) {
         if (vmm_resolve(vmm_kernel_cr3(), HIGH_VA + at))
