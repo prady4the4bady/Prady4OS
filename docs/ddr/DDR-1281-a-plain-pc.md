@@ -35,14 +35,14 @@ Other cards are left alone: writing to these ports on an unknown machine is a gu
 **2.2 When.** In `display_init`, after every other choice: no virtio GPU, and the loader handed over no picture memory. A
 machine with UEFI keeps what it has today. `[fb] gop none` is printed as before.
 
-**2.3 The mode.** 1280x800 with 32 bits, as UEFI sets it in the gates; if the card refuses, 1024x768. Order: switch the
+**2.3 The mode.** 1280x800 with 32 bits, as UEFI sets it in the gates; if the card refuses, 1024x768, then 800x600. Order: switch the
 mode off, width, height, bits, offsets 0, line length, then on with the linear picture memory. A card with too little
 memory refuses without a word (VirtualBox) or changes the numbers (QEMU). So every register is read back, and only if all
 have the wanted value is there a display. Otherwise the mode is switched off again.
 
 **2.4 The address** comes from the BAR: a memory BAR, not 0; the upper half of a 64-bit BAR counts. Memory decoding is
 switched on. From here on the path is the one of DDR-1142: the same record, the same mapping, the same system calls.
-Its line: `[fb] vga 1280x800 stride=1280 base=<address> used=1`, or `[fb] vga refused`.
+Its line: `[fb] vga 1280x800 stride=1280 fmt=1 base=<address> used=1`, or `[fb] vga refused`.
 
 **2.5 Sleep (DDR-1243).** The UEFI picture forbids sleep, because nothing can set it up again. This one can: the driver has
 `start`, which sets the same mode, without clearing the picture memory.
@@ -63,10 +63,10 @@ A kernel panic is visible on the serial line only, as with UEFI today.
 | V2 | the same | four colours in the four quarters, at the exact size: address, line length, mode |
 | V3 | the same | the desktop has painted over all four |
 | V4 | the same, after a sleep | the desktop is still there, at the same size |
-| V5 | `pc`, card with 3 MiB | 1024x768, and the four colours |
+| V5 | `pc`, card with 2 MiB (QEMU only makes powers of two) | 800x600, and the four colours |
 | V6 | `pc`, VMware card | as V1 and V2, from BAR1 |
 | V7 | `q35`, harness mark, no probe | `[fb] gop none`, no `[fb] vga`, still text mode |
-| V8 | `pc`, no harness mark | `[fb] vga`, and the desktop on the screen: what a user gets |
+| V8 | `pc`, no harness mark, no test programs | `[fb] vga`, the desktop on the screen, and its question after Super+Q: what a user gets |
 
 **2.9 Mutants**
 
@@ -74,11 +74,14 @@ A kernel panic is visible on the serial line only, as with UEFI today.
 |---|---|---|
 | VG1 | the picture memory is always BAR0 | V6 |
 | VG2 | no registers are read back | V5 |
-| VG3 | line length of the record 4 pixels too long | V2 |
+| VG3 | the kernel's view of the picture memory begins 4 pixels late | V2 |
 | VG4 | `start` does not set the mode again | V4 |
 | VG5 | the harness mark is not looked at | V7 |
 | VG6 | only with the probe | V8 |
-| VG7 | the mode is set without the linear picture memory | V2 |
+| VG7 | `start` clears the picture memory | V4 |
+
+Not gated: the bit for linear picture memory (QEMU shows the picture without it), memory decoding (the firmware has
+switched it on), and the 1024x768 step (no QEMU card has room for just that).
 
 ## 3. P2: a PS/2 mouse
 
