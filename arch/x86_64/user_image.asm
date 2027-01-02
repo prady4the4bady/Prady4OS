@@ -491,21 +491,6 @@ global shmtest_elf_end
 shmtest_elf:
     incbin "build/shmtest.elf"
 shmtest_elf_end:
-global threadtest_elf
-global threadtest_elf_end
-threadtest_elf:
-    incbin "build/threadtest.elf"
-threadtest_elf_end:
-global schedtest_elf
-global schedtest_elf_end
-schedtest_elf:
-    incbin "build/schedtest.elf"
-schedtest_elf_end:
-global schedagt_elf
-global schedagt_elf_end
-schedagt_elf:
-    incbin "build/schedagt.elf"     ; DDR-1188 A4: arm H's agent copy
-schedagt_elf_end:
 global accmodetest_elf
 global accmodetest_elf_end
 accmodetest_elf:
@@ -527,16 +512,6 @@ global ledgertest_elf_end
 ledgertest_elf:
     incbin "build/ledgertest.elf"
 ledgertest_elf_end:
-global swaptest_elf
-global swaptest_elf_end
-swaptest_elf:
-    incbin "build/swaptest.elf"     ; DDR-1190 A1.11: smoke-swapent
-swaptest_elf_end:
-global memtest_elf
-global memtest_elf_end
-memtest_elf:
-    incbin "build/memtest.elf"      ; DDR-1190 A2: smoke-mempressure
-memtest_elf_end:
 
 global pcachetest_elf
 global pcachetest_elf_end

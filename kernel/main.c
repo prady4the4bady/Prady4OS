@@ -461,15 +461,10 @@ extern const unsigned char sigsemtest_elf[];          /* DDR-1174: signal semant
 extern const unsigned char sigsemtest_elf_end[];
 extern const unsigned char shmtest_elf[];             /* DDR-1178: MAP_SHARED anon */
 extern const unsigned char shmtest_elf_end[];
-extern const unsigned char threadtest_elf[], threadtest_elf_end[];   /* DDR-1181 */
-extern const unsigned char schedtest_elf[], schedtest_elf_end[];     /* DDR-1188 P1 */
-extern const unsigned char schedagt_elf[], schedagt_elf_end[];       /* DDR-1188 A4 arm H */
 extern const unsigned char accmodetest_elf[], accmodetest_elf_end[]; /* DDR-1182 */
 extern const unsigned char disktest_elf[], disktest_elf_end[];   /* DDR-1143 sec.10.8 */
 extern const unsigned char domcaptest_elf[], domcaptest_elf_end[]; /* DDR-1149 */
 extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 */
-extern const unsigned char swaptest_elf[], swaptest_elf_end[];     /* DDR-1190 A1.11 */
-extern const unsigned char memtest_elf[], memtest_elf_end[];       /* DDR-1190 A2 */
 extern const unsigned char pcachetest_elf[], pcachetest_elf_end[]; /* DDR-1190 A3 */
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void scene_grant(struct tcb *t);
@@ -3334,11 +3329,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * perturb every timing-sensitive gate if it ran each boot. */
                 if (probe_enabled("thread")) {
                     kheap_large_selftest(300);  /* DDR-1207 arm KL (#135) */
-                    struct tcb *th = 0;
-                    uint64_t thlen = (uint64_t)(uintptr_t)threadtest_elf_end -
-                                     (uint64_t)(uintptr_t)threadtest_elf;
-                    if (elf_load((void *)(uintptr_t)threadtest_elf, thlen,
-                                 "THREADTEST", &th) == ELF_OK && th) {
+                    struct tcb *th = probe_spawn("threadtest", "THREADTEST");   /* DDR-1215 A6 */
+                    if (th) {
                         sched_unblock(th);
                         kputs("[user] thread probe spawned\r\n");
                     } else {
@@ -3349,20 +3341,14 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * smnt_pid: it touches no files. Opt-in: it pins spinning
                  * threads to CPU 0 and CPU 1 for several seconds. */
                 if (probe_enabled("schedclass")) {
-                    struct tcb *sc = 0;
-                    uint64_t sclen = (uint64_t)(uintptr_t)schedtest_elf_end -
-                                     (uint64_t)(uintptr_t)schedtest_elf;
-                    if (elf_load((void *)(uintptr_t)schedtest_elf, sclen,
-                                 "SCHEDTEST", &sc) == ELF_OK && sc) {
+                    struct tcb *sc = probe_spawn("schedtest", "SCHEDTEST");     /* DDR-1215 A6 */
+                    if (sc) {
                         /* Arm H: a second, agent copy with no RES_SCHED. It is
                          * loaded and marked an agent while SCHEDTEST is still
                          * blocked, so SCHEDTEST can never find it without
                          * is_agent and grant it RT (CodeRabbit on #138). */
-                        struct tcb *sa = 0;
-                        uint64_t salen = (uint64_t)(uintptr_t)schedagt_elf_end -
-                                         (uint64_t)(uintptr_t)schedagt_elf;
-                        int sa_ok = elf_load((void *)(uintptr_t)schedagt_elf, salen,
-                                             "SCHEDAGT", &sa) == ELF_OK && sa;
+                        struct tcb *sa = probe_spawn("schedagt", "SCHEDAGT");
+                        int sa_ok = sa != 0;
                         if (sa_ok)
                             sa->is_agent = 1;       /* authority BEFORE anyone runs */
                         /* DDR-1188 A4 S3: this launcher plays init (K1). It
@@ -3657,8 +3643,6 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * that must finish. LEDGER is sovereign (SYS_LEDGER, arm N3). */
                 if (probe_enabled("swap")) {
                     static const char *const sroles[5] = { "MAIN", "TAMPER", "REPLAY", "C2", "LEDGER" };
-                    uint64_t swlen = (uint64_t)((uintptr_t)swaptest_elf_end -
-                                                (uintptr_t)swaptest_elf);
                     for (int r = 0; r < 5; r++) {
                         char blob[16];
                         uint32_t n = 0;
@@ -3667,9 +3651,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         for (const char *q = sroles[r]; *q; q++) blob[n++] = *q;
                         blob[n++] = 0;
                         struct exec_args ea = { blob, n, 2, 0 };
-                        struct tcb *st = 0;
-                        if (elf_load_args((void *)(uintptr_t)swaptest_elf, swlen,
-                                          "SWAP", &ea, &st) != ELF_OK || !st) {
+                        struct tcb *st = probe_spawn_args("swaptest", "SWAP", &ea);  /* DDR-1215 A6 */
+                        if (!st) {
                             kputs("[user] SWAP probe FAILED to load\r\n");
                             continue;
                         }
@@ -3682,13 +3665,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 /* DDR-1190 A2.7: C2.1 P1b, gate smoke-mempressure. MAIN is
                  * sovereign: SWAP_PROBE_SWAPON changes global state (A2.5). */
                 if (probe_enabled("mem")) {
-                    uint64_t mlen = (uint64_t)((uintptr_t)memtest_elf_end -
-                                               (uintptr_t)memtest_elf);
                     static const char mblob[] = "MEM\0MAIN";
                     struct exec_args ea = { mblob, sizeof mblob, 2, 0 };
-                    struct tcb *mt = 0;
-                    if (elf_load_args((void *)(uintptr_t)memtest_elf, mlen,
-                                      "MEM", &ea, &mt) == ELF_OK && mt) {
+                    struct tcb *mt = probe_spawn_args("memtest", "MEM", &ea);   /* DDR-1215 A6 */
+                    if (mt) {
                         mt->is_sovereign = 1;             /* authority BEFORE the first run */
                         sched_unblock(mt);
                         kputs("[user] mem probe spawned (MAIN)\r\n");

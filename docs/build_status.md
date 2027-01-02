@@ -9938,3 +9938,11 @@ QEMU (TCG) only, not verified on real hardware.
 - `docs/COMPONENTS.md` lists what comes from others, with pins, licences and every published
   hole of the three borrowed C sources. The gate compares it with the tree.
 - Host only, no emulator.
+
+## 2027-01-02 — DDR-1215 Amendment 6: five more test programs move to the probe pack (batch 5, moved forward)
+
+- `threadtest`, `memtest`, `schedtest`, `swaptest`, `schedagt`: 129,848 B of ELF files that
+  every kernel image carried. The pack holds 31 programs. Only gates start them.
+- It comes before batches 3 and 4 because the updates of lwIP and musl need the room.
+- `kernel.bin` 1,663,568 B (was 1,798,736 B); no warnings.
+- QEMU (TCG) only, not verified on real hardware.
