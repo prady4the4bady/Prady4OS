@@ -258,6 +258,25 @@ static u32 connections(void) {
     return n;
 }
 
+/* A piece for one of the connections from our own network, placed by its window: no search finds these places. Full
+ * pieces can lie one behind the other from the second byte to the end of the window, and then the first byte comes. */
+static void at_window(const u8 *o) {
+    static const u8 flags[] = { TCP_ACK, TCP_ACK | TCP_FIN, TCP_ACK | TCP_PSH, TCP_ACK | TCP_RST, TCP_ACK | TCP_SYN, TCP_RST, 0, TCP_ACK };
+    u32 skip = o[1] & 15, x = 0;
+    struct tcp_pcb *p;
+    for (p = tcp_active_pcbs; p; p = p->next)
+        if (IP_IS_V4_VAL(p->remote_ip) && (x = lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&p->remote_ip)))) >> 8 == 0x0a0002 && !skip--)
+            break;
+    if (!p)
+        return;
+    u32 w = p->rcv_wnd, lens[] = { 0, 1, 10, 536, 1000, 1460, w, w + 1 }, n = lens[o[2] & 7];
+    u32 at[] = { 0, 1, 10, 1000, w / 2, w - n, w - n + 1, w - 1, w, w + 1, 0u - 1, 0u - 1000, 1461, 2921, 4381, 5841 };
+    u8 f[FRAME];
+    n = n < 1460 ? n : 1460;
+    arrive(f, (u32)build_seg(f, p->remote_port, (u8)x, lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(&p->local_ip))), p->local_port,
+                             p->rcv_nxt + at[o[2] >> 4], o[1] & 16 ? p->snd_nxt : p->lastack, flags[o[3] & 7], (int)n));
+}
+
 static int g_h[8];
 static u32 g_gen;
 static void call(const u8 *o) {
@@ -270,6 +289,10 @@ static void call(const u8 *o) {
     u32 len;
     int r;
     struct netaddr a = { { 0xfe, 0xc0, [15] = 2 } }, got;
+    if (o[0] >= 24) {
+        at_window(o);
+        return;
+    }
     switch (o[0] % 13) {
     case 0: case 1:
         arrive(f, packet(o[1], f));
@@ -404,6 +427,9 @@ void t_run(const struct input *in) {
         call(in->op[i]);
         if (connections() > MEMP_NUM_TCP_PCB)
             host_finding("more connections than MEMP_NUM_TCP_PCB");
+        for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next)
+            if (p->rcv_wnd > TCP_WND || p->rcv_ann_wnd > TCP_WND)
+                host_finding("a receive window over TCP_WND");
         if (stand_bytes() > (1u << 20))
             host_finding("more than 1 MiB of memory held");
     }

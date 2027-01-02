@@ -11404,3 +11404,10 @@ QEMU (TCG) only, not verified on real hardware.
 - Mutants, run on the host: FN1 (the echo server keeps its data), FN2 (a frame that is too long is taken) and FN3 (the
   firewall reads a header that is not there), each red on `Y5 net`. In CI: not run yet.
 - Not tested: locking, the network card's driver, and whether an attacker could guess the random numbers.
+
+## 2027-01-02 — DDR-1264 part 3, addition: packets placed by the receive window
+
+- The first network searches could not find the published holes of lwIP (DDR-1272): its assertions were not compiled in,
+  and no search puts packets at the edges of the window. `net` has one call more that does, one check more (no receive
+  window above `TCP_WND`), and one kept input more. With the trimming taken out again, that input is red on the host.
+- The patched copy of lwIP that the kernel uses is now what is fuzzed.

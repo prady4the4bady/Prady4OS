@@ -532,7 +532,7 @@ static u64 odd_number(void) {
     return below(4) ? v : v + below(9) - 4;
 }
 static void some_op(u8 *o) {
-    o[0] = (u8)below(24);
+    o[0] = (u8)below(28);                                  /* 24 and up: what a target has of its own */
     for (int i = 1; i < 4; i++)
         o[i] = (u8)(below(3) ? below(16) : below(256));
 }
