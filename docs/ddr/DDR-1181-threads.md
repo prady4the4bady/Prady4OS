@@ -466,6 +466,30 @@ R14 is checked by reading the code and is **not verified at run time** (the wind
 
 **Not gated.** The `ms=` value. Not verified on real hardware; QEMU (TCG) only.
 
+### 4.10 Amendment (2026-12-28): arm G places the unmap, it does not wait for luck
+
+**The failure.** With the bound of §4.9 arm G read `midcopy=0` again, twice, after the full 6000 ms: `efault=18861` (mutant KH2's run
+[51531225615](https://github.com/prady4the4bady/Prady4OS/actions/runs/51531225615)) and `efault=12178` (mutant EM2's run
+[52203832334](https://github.com/prady4the4bady/Prady4OS/actions/runs/52203832334)). Neither change reaches arm G. Every other arm passed.
+
+**Why §4.9 was not enough.** It took the hits for independent events, so that four times the time would make a miss much rarer. They are
+not independent. `copyout`'s check (`uaccess_pin`) and `munmap` take the same lock, `mm->lock`: the copier waits
+for the toggler there, goes on when the toggler lets go, and so the two loops fall into step. The usual run has 5 to 100 hits in
+1500 ms, a few have 1 or 2, and these two had none in 6000 ms. That the phase is what keeps a run without hits is an inference from the source and
+these counts; the phase itself was not measured.
+
+**Change (probe only; no kernel change).** One unmap in each copy, at a chosen moment:
+1. The copier first times 32 copies that nobody disturbs and keeps the shortest.
+2. In round `k` it zeroes the tail of page A, writes `k` to `gin` and calls. The toggler sees it, waits `k % 64` 64ths of that time, unmaps page B, waits
+   until the call has returned, maps B again and says so. The copier starts the next round only then.
+3. So every 64 rounds try the whole length of the call, the copy included, whatever the speed of the host. The toggler no longer
+   holds the lock when the copier wants it, except when the unmap falls on the check itself.
+4. A new line without a gate, `[thread] G full=<copies that ended before the unmap> call_tsc=<the shortest call>`, shows the third
+   possible outcome.
+
+The gated line, the 1500 ms, the 6000 ms and the sentinel stay as they are. A kernel that never takes the fixup still prints
+`midcopy=0` and fails. Mutants: T8 (the `#PF` handler ignores the fixup range) and G1b (hits are not counted), both rebuilt on this code.
+
 ## 5. Order of work
 
 1. **P1a** — `struct mm` refactor (no behaviour change). Its gate is the whole existing set, green in one CI run.
