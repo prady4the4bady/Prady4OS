@@ -289,6 +289,10 @@ To see that this works, the trimming of a piece behind the window is taken out a
 hand then ends with "a receive window over TCP_WND". It is in the kept set, so FN4 must turn `Y5 net` red. It also shows
 that the hole was open for an ordinary connection of a program, not only for the listener in the boot test.
 
+**The search alone still does not find it.** With the hole put back and the hand-written input left out, three searches of
+240, 300 and 600 seconds found nothing (the last one: 147,360 inputs, 4,075 places). The kept input guards against this
+hole coming back. It is no proof that the search would find the next one of its kind.
+
 ### 5.6 Limits
 
 - One processor and no interrupts: the locking of DDR-987, 988 and 1239 is not tested here.

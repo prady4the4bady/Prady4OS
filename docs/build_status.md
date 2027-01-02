@@ -11409,5 +11409,6 @@ QEMU (TCG) only, not verified on real hardware.
 
 - The first network searches could not find the published holes of lwIP (DDR-1272): its assertions were not compiled in,
   and no search puts packets at the edges of the window. `net` has one call more that does, one check more (no receive
-  window above `TCP_WND`), and one kept input more. With the trimming taken out again, that input is red on the host.
+  window above `TCP_WND`), and one kept input more. With the trimming taken out again (mutant FN4), `Y5 net` is red on
+  that input. The search without that input did not find the hole in up to 10 minutes.
 - The patched copy of lwIP that the kernel uses is now what is fuzzed.
