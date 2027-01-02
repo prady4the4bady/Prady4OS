@@ -765,6 +765,9 @@ if [ -n "${QEMU_AHCI_IMG:-}" ]; then
              -drive if=none,format=raw,file="${QEMU_AHCI_IMG}",id=satadisk0
              -device ide-hd,drive=satadisk0,bus=ahci0.0)
 fi
+# DDR-1280: further devices for one gate, behind bridges for example. Options without spaces.
+PCIDEV=()
+[ -n "${QEMU_PCI:-}" ] && read -ra PCIDEV <<< "$QEMU_PCI"
 CPUOPT=()
 [ -n "${QEMU_CPU:-}" ] && CPUOPT=(-cpu "${QEMU_CPU}")
 
@@ -827,7 +830,7 @@ timeout "${TIMEOUT_S}" qemu-system-x86_64 \
     "${SFSDISK[@]}" \
     "${EXT4DISK[@]}" \
     "${SFS2DISK[@]}" \
-    "${AHCIDEV[@]}" \
+    "${AHCIDEV[@]}" "${PCIDEV[@]}" \
     "${E1000DEV[@]}" \
     -netdev "$NET0" -device virtio-net-pci,netdev=net0 \
     "${GPUDEV[@]}" \

@@ -153,7 +153,9 @@ int aml_os_io(uint64_t at, unsigned n, uint64_t *v, int wr) {
 
 int aml_os_pci(unsigned bus, unsigned dev, unsigned fn, uint64_t at, unsigned n, uint64_t *v, int wr) {
     uint64_t cfg = pcie_cfg_phys((uint8_t)bus);
-    if (!cfg || at + n > PAGE)
+    if (!cfg)
+        return pcie_port_cfg((uint8_t)bus, (uint8_t)dev, (uint8_t)fn, at, n, v, wr);
+    if (at + n > PAGE)
         return -ENODEV;
     return mem_rw(cfg + ((uint64_t)dev << 15) + ((uint64_t)fn << 12) + at, n, v, wr);
 }

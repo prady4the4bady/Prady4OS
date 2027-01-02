@@ -1,8 +1,8 @@
-/* kernel/drivers/pcie/pcie.h — PCIe enumeration via MMCONFIG/ECAM (Phase 3).
+/* kernel/drivers/pcie/pcie.h — the devices on all PCI buses (DDR-1280).
  *
- * Reads the ACPI MCFG table for the ECAM base, maps it, and scans the bus for
- * devices. Config space is addressed as base + (bus<<20 | dev<<15 | func<<12).
- * Requires a PCIe machine with an MCFG table (QEMU q35).
+ * Configuration space is the window that the ACPI table MCFG names, at
+ * base + (bus<<20 | dev<<15 | func<<12), or on a PC without that table the
+ * ports 0xCF8/0xCFC, which reach 256 bytes of each function.
  */
 #pragma once
 #include <stdint.h>
@@ -16,6 +16,8 @@ struct pcie_device {
 void     pcie_init(void);
 uint32_t pcie_read32(uint8_t bus, uint8_t dev, uint8_t func, uint16_t off);
 uint64_t pcie_cfg_phys(uint8_t bus);         /* its configuration space, or 0 (DDR-1244) */
+/* n bytes inside one aligned word through the ports; -ENODEV where the window is used. */
+int      pcie_port_cfg(uint8_t bus, uint8_t dev, uint8_t func, uint64_t at, unsigned n, uint64_t *v, int wr);
 void     pcie_write32(uint8_t bus, uint8_t dev, uint8_t func, uint16_t off, uint32_t val);
 unsigned pcie_device_count(void);
 const struct pcie_device *pcie_device_get(unsigned i);

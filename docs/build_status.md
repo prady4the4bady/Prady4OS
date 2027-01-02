@@ -11603,3 +11603,13 @@ QEMU (TCG) only, not verified on real hardware.
   `gop_gate.sh`, `smoke-iso-userspace`); `smoke-ownerdisk`, `smoke-iso-x86` and the installer's test boot without it.
 - The pack's table may hold 168 programs (was 128).
 - Gates: see the DDR, A8.6. QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1280: every PCI bus, and machines without the MCFG table
+
+- The live ISO found no device on a machine shaped like VirtualBox's default (chipset PIIX3), and no disk in a
+  PCI Express slot on any machine: the kernel scanned bus 0 only, and only through the window that the table MCFG names.
+- It follows the bridges now, and without the table it uses the ports 0xCF8/0xCFC.
+- By hand: ISO on `pc` with a blank SATA disk, `install 0 WIPE-ahci0` done, then booted from that disk with
+  the same nonce.
+- Gate `smoke-pci` (shard 3), two boots, arms B1 to B5. Mutants PB1 to PB6: not run yet.
+- `kernel.bin` 1,638,096 B; no warnings. QEMU (TCG) only, not verified on real hardware or in VirtualBox.

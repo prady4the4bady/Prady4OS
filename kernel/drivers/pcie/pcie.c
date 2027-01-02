@@ -1,9 +1,11 @@
-/* kernel/drivers/pcie/pcie.c — PCIe MMCONFIG enumeration (Phase 3). */
+/* kernel/drivers/pcie/pcie.c — PCI configuration space and the scan of its buses (DDR-1280). */
 #include "pcie.h"
 #include "acpi.h"
 #include "vmm.h"
 #include "pmm.h"          /* PAGE_SIZE */
 #include "console.h"
+#include "errno.h"
+#include "spinlock.h"
 #ifdef __x86_64__
 #include "io.h"
 #endif
@@ -25,13 +27,13 @@ struct mcfg {
 
 #define ECAM_VBASE   0xFFFFC00000000000ull   /* unused kernel VA window for ECAM */
 #define ECAM_BUS_SZ  0x100000ull             /* 1 MiB of config space per bus    */
-#define PCIE_REG_MAX 64
+#define PCIE_REG_MAX 128
 
 static uint64_t g_ecam_phys;
 static uint64_t g_ecam_virt;
 static uint8_t  g_start_bus, g_last_bus;
 static struct pcie_device g_devs[PCIE_REG_MAX];
-static unsigned g_count;
+static unsigned g_count, g_full;
 
 static const char *class_name(uint8_t cls, uint8_t sub) {
     switch (cls) {
@@ -46,16 +48,60 @@ static const char *class_name(uint8_t cls, uint8_t sub) {
     }
 }
 
+static uint32_t g_buses[8];                  /* one bit for each bus to scan; its window is mapped */
+
+static int bus_known(unsigned bus) { return g_buses[bus / 32] >> (bus % 32) & 1; }
+
+static volatile uint32_t *cfg_word(uint8_t bus, uint8_t dev, uint8_t func, uint16_t off) {
+    return (volatile uint32_t *)(uintptr_t)(ECAM_VBASE + ((uint64_t)(bus - g_start_bus) << 20)
+               + ((uint64_t)dev << 15) + ((uint64_t)func << 12) + off);
+}
+
+#ifdef __x86_64__
+/* The ports of every PC: the address to one, the value through the other. */
+static spinlock_t g_port_lock = SPINLOCK_INIT;
+
+static uint32_t cfg_addr(uint8_t bus, uint8_t dev, uint8_t func, uint16_t off) {
+    return 0x80000000u | (uint32_t)bus << 16 | (uint32_t)dev << 11 | (uint32_t)func << 8 | (off & 0xFCu);
+}
+
+int pcie_port_cfg(uint8_t bus, uint8_t dev, uint8_t func, uint64_t at, unsigned n, uint64_t *v, int wr) {
+    if (g_ecam_virt || at + n > 256 || at % 4 + n > 4)
+        return -ENODEV;
+    uint16_t port = (uint16_t)(0xCFC + at % 4);
+    uint64_t fl = spin_lock_irqsave(&g_port_lock);
+    outl(0xCF8, cfg_addr(bus, dev, func, (uint16_t)at));
+    if (!wr)
+        *v = n == 1 ? inb(port) : n == 2 ? inw(port) : inl(port);
+    else if (n == 1)
+        outb(port, (uint8_t)*v);
+    else if (n == 2)
+        outw(port, (uint16_t)*v);
+    else
+        outl(port, (uint32_t)*v);
+    spin_unlock_irqrestore(&g_port_lock, fl);
+    return 0;
+}
+#else
+int pcie_port_cfg(uint8_t bus, uint8_t dev, uint8_t func, uint64_t at, unsigned n, uint64_t *v, int wr) {
+    (void)bus; (void)dev; (void)func; (void)at; (void)n; (void)v; (void)wr;
+    return -ENODEV;
+}
+#endif
+
 uint32_t pcie_read32(uint8_t bus, uint8_t dev, uint8_t func, uint16_t off) {
-    uint64_t a = g_ecam_virt + ((uint64_t)(bus - g_start_bus) << 20)
-               + ((uint64_t)dev << 15) + ((uint64_t)func << 12) + off;
-    return *(volatile uint32_t *)(uintptr_t)a;
+    uint64_t v;
+    if (g_ecam_virt)
+        return bus_known(bus) ? *cfg_word(bus, dev, func, off) : ~0u;
+    return pcie_port_cfg(bus, dev, func, off, 4, &v, 0) ? ~0u : (uint32_t)v;
 }
 
 void pcie_write32(uint8_t bus, uint8_t dev, uint8_t func, uint16_t off, uint32_t val) {
-    uint64_t a = g_ecam_virt + ((uint64_t)(bus - g_start_bus) << 20)
-               + ((uint64_t)dev << 15) + ((uint64_t)func << 12) + off;
-    *(volatile uint32_t *)(uintptr_t)a = val;
+    uint64_t v = val;
+    if (!g_ecam_virt)
+        (void)pcie_port_cfg(bus, dev, func, off, 4, &v, 1);
+    else if (bus_known(bus))
+        *cfg_word(bus, dev, func, off) = val;
 }
 
 uint64_t pcie_cfg_phys(uint8_t bus) {
@@ -78,8 +124,12 @@ static void record(uint8_t bus, uint8_t dev, uint8_t func, uint32_t id) {
     d.prog_if   = (cr >> 8) & 0xFF;
     d.subclass  = (cr >> 16) & 0xFF;
     d.class_code = (cr >> 24) & 0xFF;
-    if (g_count < PCIE_REG_MAX)
-        g_devs[g_count++] = d;
+    if (g_count == PCIE_REG_MAX) {
+        if (!g_full++)
+            kputs("PCIe: too many devices, the rest is left out\r\n");
+        return;
+    }
+    g_devs[g_count++] = d;
 
     kputs("  ");
     kputdec(bus); kputs(":"); kputdec(dev); kputs("."); kputdec(func);
@@ -89,55 +139,102 @@ static void record(uint8_t bus, uint8_t dev, uint8_t func, uint32_t id) {
     kputs("\r\n");
 }
 
-static void scan_bus(uint8_t bus) {
-    for (uint8_t dev = 0; dev < 32; dev++) {
-        uint32_t id0 = pcie_read32(bus, dev, 0, 0);
-        if ((id0 & 0xFFFF) == 0xFFFF)
-            continue;                          /* no device in this slot */
-        record(bus, dev, 0, id0);
-        uint32_t htype = pcie_read32(bus, dev, 0, 0x0C);
-        int multifunc = (htype >> 16) & 0x80;
-        if (!multifunc)
-            continue;
-        for (uint8_t func = 1; func < 8; func++) {
-            uint32_t id = pcie_read32(bus, dev, func, 0);
-            if ((id & 0xFFFF) != 0xFFFF)
-                record(bus, dev, func, id);
-        }
+/* The bus is scanned later in the same pass, so it must lie above this one. */
+static void bridge(uint8_t bus, uint8_t dev, uint8_t func) {
+    uint8_t below = (uint8_t)(pcie_read32(bus, dev, func, 0x18) >> 8);
+    if (below <= bus || below > g_last_bus) {
+        kputs("PCIe: bridge at ");
+        kputdec(bus); kputs(":"); kputdec(dev); kputs("."); kputdec(func);
+        kputs(" has no bus behind it\r\n");
+        return;
     }
+    g_buses[below / 32] |= 1u << (below % 32);
+    /* Memory and DMA must get through; the status half is written as 0. */
+    uint32_t cmd = pcie_read32(bus, dev, func, 0x04) & 0xFFFFu;
+    pcie_write32(bus, dev, func, 0x04, cmd | (1u << 1) | (1u << 2));
+}
+
+static int map_bus(uint8_t bus) {
+    uint64_t at = (uint64_t)(bus - g_start_bus) << 20;
+    for (uint64_t end = at + ECAM_BUS_SZ; at < end; at += PAGE_SIZE)
+        if (vmm_map(ECAM_VBASE + at, g_ecam_phys + at, VMM_RW | VMM_PCD)) {
+            g_buses[bus / 32] &= ~(1u << (bus % 32));
+            kputs("PCIe: no memory to map a bus\r\n");
+            return -1;
+        }
+    return 0;
+}
+
+static void scan_bus(uint8_t bus) {
+    if (g_ecam_virt && bus != g_start_bus && map_bus(bus))
+        return;
+    for (uint8_t dev = 0; dev < 32; dev++)
+        for (uint8_t func = 0, last = 0; func <= last; func++) {
+            uint32_t id = pcie_read32(bus, dev, func, 0);
+            if ((id & 0xFFFF) == 0xFFFF)
+                continue;                      /* no device here */
+            record(bus, dev, func, id);
+            uint32_t htype = pcie_read32(bus, dev, func, 0x0C) >> 16;
+            if (!func && htype & 0x80)
+                last = 7;                      /* several functions */
+            if ((htype & 0x7F) == 1)
+                bridge(bus, dev, func);
+        }
+}
+
+/* The window that ACPI names. 0: none that can be used. */
+static int window(void) {
+    const struct acpi_sdt_header *h = acpi_find_table("MCFG");
+    if (!h)
+        return 0;
+    const struct mcfg *m = (const struct mcfg *)h;
+    for (unsigned i = 0; sizeof *m + (i + 1) * sizeof m->allocs[0] <= m->header.length; i++) {
+        const struct mcfg_alloc *a = &m->allocs[i];
+        if (a->segment || !a->base || a->base & (ECAM_BUS_SZ - 1) || a->start_bus > a->end_bus)
+            continue;
+        g_ecam_phys = a->base;
+        g_start_bus = a->start_bus;
+        g_last_bus = a->end_bus;
+        return 1;
+    }
+    return 0;
 }
 
 void pcie_init(void) {
-    const struct acpi_sdt_header *h = acpi_find_table("MCFG");
-    if (!h) {
-        kputs("PCIe: no MCFG table (need a PCIe machine, e.g. QEMU q35)\r\n");
-        return;
+    int use = window();
+    if (use)
+        use = !map_bus(g_start_bus);
+#ifdef __x86_64__
+    /* A window without a host bridge in it is not there, whatever the table says. */
+    if (use && (*cfg_word(g_start_bus, 0, 0, 0) & 0xFFFF) == 0xFFFF) {
+        uint64_t id = ~0ull;
+        (void)pcie_port_cfg(0, 0, 0, 0, 4, &id, 0);
+        use = (id & 0xFFFF) == 0xFFFF;
     }
-    const struct mcfg *m = (const struct mcfg *)h;
-    unsigned n = (m->header.length - (uint32_t)sizeof(struct acpi_sdt_header) - 8u)
-                 / (unsigned)sizeof(struct mcfg_alloc);
-    if (n == 0) {
-        kputs("PCIe: MCFG has no allocations\r\n");
+#endif
+    if (use) {
+        g_ecam_virt = ECAM_VBASE;
+        kputs("PCIe: ECAM ");
+        kputhex(g_ecam_phys);
+        kputs(" (bus ");
+        kputdec(g_start_bus);
+        kputs("+)\r\n");
+    } else {
+#ifdef __x86_64__
+        kputs("PCIe: no MCFG table, using ports 0xCF8/0xCFC\r\n");
+        g_ecam_phys = 0;
+        g_start_bus = 0;
+        g_last_bus = 255;
+#else
+        kputs("PCIe: no MCFG table\r\n");
         return;
+#endif
     }
-
-    g_ecam_phys = m->allocs[0].base;
-    g_start_bus = m->allocs[0].start_bus;
-    g_last_bus = m->allocs[0].end_bus;
-    g_ecam_virt = ECAM_VBASE;
-
-    kputs("PCIe: ECAM ");
-    kputhex(g_ecam_phys);
-    kputs(" (bus ");
-    kputdec(g_start_bus);
-    kputs("+) — scanning bus 0\r\n");
-
-    /* Map bus 0's 1 MiB of config space, uncached (MMIO). */
-    for (uint64_t off = 0; off < ECAM_BUS_SZ; off += PAGE_SIZE)
-        vmm_map(g_ecam_virt + off, g_ecam_phys + off, VMM_RW | VMM_PCD);
-
     g_count = 0;
-    scan_bus(g_start_bus);
+    g_buses[g_start_bus / 32] |= 1u << (g_start_bus % 32);
+    for (unsigned bus = g_start_bus; bus <= g_last_bus; bus++)
+        if (bus_known(bus))
+            scan_bus((uint8_t)bus);
 
     kputs("PCIe: ");
     kputdec(g_count);
@@ -204,8 +301,11 @@ static struct { uint32_t id; uint8_t dev, reg; uint32_t val; } g_chipset[] = {
 
 #ifdef __x86_64__                        /* DDR-1260 P5: only Q35 has these ports */
 static void port_select(uint8_t dev, uint8_t reg) {
-    outl(0xCF8, 0x80000000u | (uint32_t)dev << 11 | reg);
+    outl(0xCF8, cfg_addr(0, dev, 0, reg));
 }
+static void about_1us(void) { (void)inb(0x80); }
+#else
+static void about_1us(void) { }
 #endif
 
 void pcie_save(void) {
@@ -233,7 +333,15 @@ int pcie_restore(void) {
     const struct pcie_device *d = g_devs;
     if (pcie_read32(d->bus, d->dev, d->func, 0) != g_saved[0][0])
         return -1;
+    unsigned left = 1000000;
     for (unsigned i = 0; i < g_count; i++, d++) {
+        /* The link behind a bridge needs time after a wake: a second for all of them. */
+        while (pcie_read32(d->bus, d->dev, d->func, 0) != g_saved[i][0] && left) {
+            left--;
+            about_1us();
+        }
+        if (pcie_read32(d->bus, d->dev, d->func, 0) != g_saved[i][0])
+            continue;
         for (uint16_t r = 3; r < 16; r++)
             pcie_write32(d->bus, d->dev, d->func, (uint16_t)(r * 4), g_saved[i][r]);
         /* Last: it lets the device answer. The status half is written as 0. */
