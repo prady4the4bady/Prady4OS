@@ -1,0 +1,45 @@
+dns: an answer must have the same question, neither longer nor shorter
+
+CVE-2026-133944, not fixed upstream on 2027-01-02 (savannah bug 68958). The comparison went on behind the end of the
+stored name: labels of zero bytes match the zeros that fill the entry, and then whatever stands behind it in memory.
+It also took a question that is only the beginning of the stored name. Remove this patch when upstream has a fix.
+
+--- a/src/core/dns.c
++++ b/src/core/dns.c
+@@ -690,6 +690,10 @@
+         if (c < 0) {
+           return 0xFFFF;
+         }
++        if (*query == 0) {
++          /* the stored name ends here, the one in the response goes on */
++          return 0xFFFF;
++        }
+         if (lwip_tolower((*query)) != lwip_tolower((u8_t)c)) {
+           return 0xFFFF;
+         }
+@@ -701,7 +705,12 @@
+         ++query;
+         --n;
+       }
+-      ++query;
++      if (*query == '.') {
++        ++query;
++      } else if (*query != 0) {
++        /* the stored name has a longer label */
++        return 0xFFFF;
++      }
+     }
+     n = pbuf_try_get_at(p, response_offset);
+     if (n < 0) {
+@@ -709,6 +718,11 @@
+     }
+   } while (n != 0);
+ 
++  if (*query != 0) {
++    /* the name in the response ends here, the stored one goes on */
++    return 0xFFFF;
++  }
++
+   if (response_offset == 0xFFFF) {
+     /* would overflow */
+     return 0xFFFF;
