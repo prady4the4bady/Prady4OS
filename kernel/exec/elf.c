@@ -27,6 +27,7 @@
 #include "mm.h"           /* DDR-1181 */
 #include "rgroup.h"       /* DDR-1225 §13.3 */
 #include "cred.h"         /* DAC_X */
+#include "swap.h"         /* DDR-1267: swap_disk_pages */
 #include "textcache.h"    /* DDR-1189 A6.2: shared interpreter text */
 #include "errno.h"
 #include "cap.h"
@@ -235,8 +236,10 @@ static int elf_dyn_rela(const uint8_t *img, uint64_t image_len,
     uint64_t off = elf_va_to_off(img, eh, rela, relasz);
     if (off == ~0ull)
         return ELF_E_DYN;
-    uint64_t n = relasz / sizeof(struct elf64_rela);
+    uint64_t n = relasz / sizeof(struct elf64_rela), since = ktime_mono_ns();
     for (uint64_t k = 0; k < n; k++) {
+        if (k % 16 == 0 && sched_breathe(&since))  /* DDR-1267 A2: each looks at every segment */
+            return ELF_E_NOMEM;
         struct elf64_rela r;
         memcpy(&r, img + off + k * sizeof r, sizeof r);
         uint32_t type = (uint32_t)r.r_info;
@@ -376,6 +379,18 @@ static int elf_scan(const uint8_t *img, uint64_t file_len, const struct elf64_eh
     return ELF_OK;
 }
 
+/* DDR-1267: 1 when the PT_LOADs have more pages than memory and swap together.
+ * elf_scan has bounded every one of them. */
+static int elf_never_fits(const uint8_t *img, const struct elf64_ehdr *eh) {
+    uint64_t n = 0;
+    for (uint16_t i = 0; i < eh->e_phnum; i++) {
+        const struct elf64_phdr *ph = elf_ph(img, eh, i);
+        if (ph->p_type == PT_LOAD && ph->p_memsz)
+            n += (page_up(ph->p_vaddr + ph->p_memsz) - page_down(ph->p_vaddr)) / PAGE_SIZE;
+    }
+    return n > pmm_total_page_count() + swap_disk_pages();
+}
+
 /* Map every PT_LOAD of `eh` at `bias` into `as`: from `img` (the whole file),
  * or with `vf` set page by page from that file. */
 static int elf_map_loads(uint64_t as, const uint8_t *img, const struct elf64_ehdr *eh,
@@ -390,6 +405,7 @@ static int elf_map_loads(uint64_t as, const uint8_t *img, const struct elf64_ehd
             return ELF_E_INTERP;
         use_tc = trc == 0;                         /* D9b: never */
     }
+    uint64_t since = ktime_mono_ns();
     for (uint16_t i = 0; i < eh->e_phnum; i++) {
         const struct elf64_phdr *ph = elf_ph(img, eh, i);
         if (ph->p_type != PT_LOAD || ph->p_memsz == 0)
@@ -406,6 +422,8 @@ static int elf_map_loads(uint64_t as, const uint8_t *img, const struct elf64_ehd
                     ((ph->p_offset - ph->p_vaddr) & (PAGE_SIZE - 1)) == 0;
         uint64_t fs0 = ph->p_vaddr + bias, fs1 = fs0 + ph->p_filesz;
         for (uint64_t va = vstart; va < vend; va += PAGE_SIZE) {
+            if (sched_breathe(&since))             /* DDR-1267: killed */
+                return ELF_E_NOMEM;
             uint64_t f = 0;
             if (share && va >= fs0 && va + PAGE_SIZE <= fs1) {
                 uint64_t pg = (ph->p_offset + (va - fs0)) / PAGE_SIZE;
@@ -574,7 +592,11 @@ int elf_build_image(const void *image, uint64_t image_len, const char *name,
     if (interp)
         pages += elf_load_pages(ihdr, (const struct elf64_ehdr *)ihdr);
     uint64_t as = 0;
-    rc = rg_mem_charge(g, pages) < 0 ? ELF_E_NOMEM : ELF_OK;     /* B15 */
+    if (elf_never_fits(img, eh) ||                 /* DDR-1267 */
+        (ihdr && elf_never_fits(ihdr, (const struct elf64_ehdr *)ihdr)))
+        rc = ELF_E_NOMEM;
+    else
+        rc = rg_mem_charge(g, pages) < 0 ? ELF_E_NOMEM : ELF_OK;     /* B15 */
     if (rc == ELF_OK) {
         as = vmm_new_address_space();
         if (!as)
