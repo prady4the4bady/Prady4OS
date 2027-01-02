@@ -172,6 +172,10 @@ struct shared {
     volatile uint64_t a_page;  /* arm A: a MAP_PRIVATE page of the creator */
     volatile long midcopy;     /* arm G: -EFAULTs that left bytes written     */
     volatile long gms;         /* arm G: how long the copier ran, ms          */
+    volatile long gin, gout, gmap; /* arm G: the round that has started, that has
+                                * returned, that has page B back (DDR-1181 §4.10) */
+    volatile long gcall;       /* arm G: a copy without the toggler, TSC counts */
+    volatile long gfull;       /* arm G: copies that ended before the unmap    */
     volatile long lcpu;        /* D/E: the loop thread's CPU (DDR-1181 §4.3)   */
     volatile long ccpu;        /* D/E: the operating thread's CPU, at the op   */
     volatile long placed;      /* D/E/M: the trial proved the sibling ran in
@@ -314,19 +318,32 @@ __attribute__((noreturn, force_align_arg_pointer)) static void t_copier(long arg
     pin(CPU_OP);                         /* DDR-1186: the toggler is on CPU_LOOP */
     /* DDR-1181 §4.9: at least 1500 ms, then on until the first mid-copy
      * fault, never past 6000 ms. What passes is unchanged. */
+    /* DDR-1181 §4.10: the shortest of 32 copies nobody disturbs. */
+    for (int i = 0; i < 32; i++) {
+        uint64_t c0 = tsc();
+        if (nsi(SYS_DMESG, (long)s->page + 256, 4096, 0) != 4096) fail("G copy");
+        long c = (long)(tsc() - c0);
+        if (i == 0 || c < s->gcall) s->gcall = c;
+    }
     uint64_t t0 = now();
     uint64_t end = t0 + 1500 * MS;
     uint64_t hard = t0 + 6000 * MS;
-    for (;;) {
+    for (long k = 1; ; k++) {
         uint64_t t = now();
         if (t >= hard) break;
         if (t >= end && s->midcopy >= 1) break;
         for (int i = 256; i < 4096; i++) a[i] = 0;
-        if (nsi(SYS_DMESG, (long)s->page + 256, 4096, 0) == -EFAULT) {
+        s->gin = k;                      /* the toggler's clock starts */
+        long r = nsi(SYS_DMESG, (long)s->page + 256, 4096, 0);
+        s->gout = k;
+        if (r == -EFAULT) {
             s->efault++;
             for (int i = 256; i < 4096; i++)
                 if (a[i]) { s->midcopy++; break; }
+        } else {
+            s->gfull++;
         }
+        while (s->gmap != k) __asm__ volatile("pause");   /* B is back */
     }
     s->gms = (long)((now() - t0) / MS);
     s->gdone = 1;
@@ -448,6 +465,7 @@ __attribute__((noreturn)) static void child_tlb(struct shared *s, int write) {
 static void clear(struct shared *s) {
     s->go = s->done = s->count = s->late = s->poison = s->efault = s->gdone = 0;
     s->midcopy = s->placed = s->gms = 0;
+    s->gin = s->gout = s->gmap = s->gcall = s->gfull = 0;
     s->lcpu = -1;
     s->ccpu = -2;
 }
@@ -922,11 +940,19 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
         s->page = (uint64_t)pa;
         pin(CPU_LOOP);
         spawn(t_copier, (long)s, 0, 0);
-        while (!s->gdone) {                  /* only B comes and goes */
+        for (long k = 1; ; k++) {            /* only B comes and goes */
+            while (s->gin != k && !s->gdone) __asm__ volatile("pause");
+            if (s->gdone) break;
+            /* DDR-1181 §4.10: once in each copy, a 64th of a copy later than in
+             * the one before, so every 64 rounds try the whole copy. */
+            uint64_t c0 = tsc(), late = (uint64_t)s->gcall * (uint64_t)(k % 64) / 64;
+            while (tsc() - c0 < late) { }
             nsi(SYS_MUNMAP, (long)pb, 4096, 0);
+            while (s->gout != k) __asm__ volatile("pause");
             if (nsi6(SYS_MMAP, (long)pb, 4096, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) != (long)pb)
                 fail("G remap");
+            s->gmap = k;
         }
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }
@@ -934,6 +960,7 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     long survived = reap(gp, 8000);      /* DDR-1181 §4.9: the copier may run 6000 ms */
     say("[thread] G efault=%d midcopy=%d ms=%d\n", (long)(s->efault), (long)(s->midcopy),
         (long)(s->gms));
+    say("[thread] G full=%d call_tsc=%d\n", (long)(s->gfull), (long)(s->gcall));
     say("PRADYOS_THREAD_G survived=%d midcopy_ok=%d\n", (long)(survived),
         (long)(s->midcopy >= 1));
 
