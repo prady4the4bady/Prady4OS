@@ -86,6 +86,8 @@ void *pradyos_lwip_calloc(unsigned long n, unsigned long size);
  * lwIP takes from a counter that everybody knows unless the hook is there. */
 unsigned int pradyos_lwip_rand(void);
 #define LWIP_RAND()                 (pradyos_lwip_rand())
+/* DDR-1276: patches/0002 asks this before each ICMP error answer. */
+int pradyos_icmp_may_answer(void);
 unsigned int pradyos_lwip_isn(const void *local, unsigned short lport,
                               const void *remote, unsigned short rport);
 #define LWIP_HOOK_TCP_ISN(l, lp, r, rp) pradyos_lwip_isn((l), (lp), (r), (rp))

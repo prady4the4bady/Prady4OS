@@ -3104,7 +3104,7 @@ smoke-net-lo: $(IMG) fat-image sfs-image
 # straight into the lwIP receive path. Passing = the kernel survives and prints
 # the sentinel; boot_test.sh already fails the run on any panic string.
 smoke-net-fuzz: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'PRADYOS_NET_FUZZ_OK\nPRADYOS_NET_L1 ok=1 \nPRADYOS_NET_L2 ok=1 \nPRADYOS_NET_L3 ok=1 \nPRADYOS_NET_L4 ok=1 \nPRADYOS_NET_H1 ok=1 \nPRADYOS_NET_H2 ok=1 \nPRADYOS_NET_H3 ok=1 \nPRADYOS_NET_H4 ok=1 \nPRADYOS_NET_H5 ok=1 \nPRADYOS_NET_H6 ok=1 ')" \
+	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'PRADYOS_NET_FUZZ_OK\nPRADYOS_NET_L1 ok=1 \nPRADYOS_NET_L2 ok=1 \nPRADYOS_NET_L3 ok=1 \nPRADYOS_NET_L4 ok=1 \nPRADYOS_NET_L5 ok=1 \nPRADYOS_NET_L6 ok=1 \nPRADYOS_NET_L7 ok=1 \nPRADYOS_NET_H1 ok=1 \nPRADYOS_NET_H2 ok=1 \nPRADYOS_NET_H3 ok=1 \nPRADYOS_NET_H4 ok=1 \nPRADYOS_NET_H5 ok=1 \nPRADYOS_NET_H6 ok=1 ')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-1275: the numbers of the network stack cannot be guessed. Two starts: N1 to N4 in each, and N5

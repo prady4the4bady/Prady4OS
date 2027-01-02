@@ -1,6 +1,6 @@
 # DDR-1276: at most ten ICMP error answers in a second
 
-Status: design. Ref: ADR-025 D6 item 3, DDR-NET-B, DDR-1271 section 4, DDR-1272 (patches of our own), RFC 1812 section 4.3.2.8, RFC 4443 section 2.4 (f). Checklist C9.3.
+Status: built, gate `smoke-net-fuzz`, lines L5 to L7. Ref: ADR-025 D6 item 3, DDR-NET-B, DDR-1271 section 4, DDR-1272 (patches of our own), RFC 1812 section 4.3.2.8, RFC 4443 section 2.4 (f). Checklist C9.3.
 
 ## 1. What was found
 
@@ -19,14 +19,15 @@ Answers to a ping are not error answers and are not counted, as ADR-025 has it.
 
 ## 3. Gate
 
-Two lines more in `smoke-net-fuzz`:
+Three lines more in `smoke-net-fuzz`:
 
 - `PRADYOS_NET_L5`: 40 datagrams for a port that nobody has, at one moment. lwIP's own counter of ICMP messages goes up by 10.
 - `PRADYOS_NET_L6`: a second later the same again, 10 more.
+- `PRADYOS_NET_L7`: the console was told once in all this. The first version of the code told it 30 times.
 
 Before the change L5 says 40.
 
-Mutants: IL1 the port always says yes (L5), IL2 it never says yes again (L6), IL3 lwIP does not ask (L5).
+Mutants: IL1 the port always says yes (L5), IL2 it never says yes again (L6), IL3 lwIP does not ask (L5), IL4 every refusal is printed (L7).
 
 ## 4. Limits
 

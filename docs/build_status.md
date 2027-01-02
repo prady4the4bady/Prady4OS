@@ -10111,3 +10111,11 @@ QEMU (TCG) only, not verified on real hardware.
 - QEMU's machine has no random device here, so the secret comes from the time stamp
   counter, which is weak, and the kernel says so.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1276: at most ten ICMP error answers in a second
+
+- ADR-025 D6 orders this limit, and it was never built. lwIP asks the port before each
+  error answer now (`patches/0002-icmp-limit.patch`), for IPv4 and IPv6.
+- A refusal prints `ICMP_RATELIMITED`, at most once a minute.
+- `smoke-net-fuzz` has three lines more, `PRADYOS_NET_L5` to `L7`.
+- QEMU (TCG) only, not verified on real hardware.

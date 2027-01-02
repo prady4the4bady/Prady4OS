@@ -137,6 +137,26 @@ void pradyos_lwip_assert(const char *file, int line) {
 static unsigned int g_now_add;            /* net_limit_test puts the clock forward (DDR-1271) */
 unsigned int sys_now(void) { return (unsigned int)(g_ticks * 10u) + g_now_add; }
 
+/* DDR-1276: at most ten ICMP error answers in a second, wherever that second begins. Lock held. */
+#define ICMP_PER_S 10u
+static uint32_t g_icmp_lines;             /* how often the console was told */
+int pradyos_icmp_may_answer(void) {
+    static uint32_t at[ICMP_PER_S], told;
+    static uint64_t n;                    /* answers so far; at[n % 10] is the oldest of the last ten */
+    uint32_t now = sys_now(), *o = &at[n % ICMP_PER_S];
+    if (n >= ICMP_PER_S && now - *o < 1000) {
+        if (!g_icmp_lines || now - told >= 60000) {
+            told = now;
+            g_icmp_lines++;
+            kputs("ICMP_RATELIMITED\r\n");
+        }
+        return 0;
+    }
+    *o = now;
+    n++;
+    return 1;
+}
+
 int atoi(const char *s) {
     int n = 0, neg = 0;
     while (*s == ' ') s++;
@@ -1265,6 +1285,45 @@ static void net_hole_test(void) {
     net_unlock(fl);
 }
 
+/* ---- the limit for ICMP error answers (smoke-net-fuzz, DDR-1276) ---------- */
+/* 40 datagrams for a port that nobody has; the answers that lwIP counts. They do not leave the machine. */
+static uint32_t icmp_burst(uint32_t dst) {
+    uint8_t *f = g_hole_f, *ip = f + 14;
+    memset(f, 0, 60);
+    virtio_net_mac(f);
+    f[12] = 8;
+    ip[0] = 0x45; ip[3] = 28; ip[8] = 64; ip[9] = 17;
+    ip[12] = 10; ip[14] = 2; ip[15] = 77;
+    for (int i = 0; i < 4; i++)
+        ip[16 + i] = (uint8_t)(dst >> (24 - 8 * i));
+    uint16_t c = csum16(ip, 20, 0);
+    ip[10] = (uint8_t)(c >> 8); ip[11] = (uint8_t)c;
+    ip[20] = 0x9c; ip[22] = 0x9c; ip[23] = 1; ip[25] = 8;         /* port 39937, no UDP checksum */
+    netif_output_fn out = g_netif.output;
+    uint32_t before = lwip_stats.icmp.xmit;
+    g_netif.output = hole_out;
+    for (int i = 0; i < 40; i++)
+        pradyos_netif_rx(f, 60);
+    g_netif.output = out;
+    return (lwip_stats.icmp.xmit - before) & 0xffff;              /* lwIP counts in 16 bits */
+}
+
+static void net_icmp_test(void) {
+    uint32_t dst = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(&g_netif)));
+    if (!dst) {
+        kputs("[net] icmp: no lease -- skipped\r\n");
+        return;
+    }
+    uint64_t fl = spin_lock_irqsave(&g_net_lock);
+    for (int i = 0; i < 2; i++) {
+        g_now_add += 1000;
+        uint32_t n = icmp_burst(dst);
+        lim_line(i ? "PRADYOS_NET_L6" : "PRADYOS_NET_L5", "answers", n, ICMP_PER_S, n == ICMP_PER_S);
+    }
+    lim_line("PRADYOS_NET_L7", "lines", g_icmp_lines, 1, g_icmp_lines == 1);
+    net_unlock(fl);
+}
+
 /* ---- numbers that nobody can guess (smoke-net-random, DDR-1275) ----------- */
 #define NUM_PORT 0xb000u
 
@@ -1379,6 +1438,7 @@ void net_init(void) {
     net_fuzz_test();                             /* malformed-frame + SYN-flood hardening */
     net_limit_test();                            /* DDR-1271: the stack's limits hold */
     net_hole_test();                             /* DDR-1272: holes that are known by name */
+    net_icmp_test();                             /* DDR-1276: the limit for ICMP error answers */
     net_number_test();                           /* DDR-1275: numbers that nobody can guess */
 }
 

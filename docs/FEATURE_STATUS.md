@@ -176,6 +176,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Code graph MCP | tested | CI selftest | Navigation |
 | Scan for secrets and key files; list of borrowed parts with their published holes (`docs/COMPONENTS.md`) | built; gate not yet run in CI | `smoke-supply`, and a check before each commit (DDR-1274) | No token or key in the tree, and no borrowed part that nobody wrote down. Holes are looked up by hand, not by the gate |
 | Start numbers of TCP, source ports and name questions that an outsider cannot work out | built; gate not yet run in CI | `smoke-net-random` (DDR-1275) | Needs a random device, RDSEED or RDRAND to be strong; without one the kernel prints `aslr: weak entropy` |
+| At most ten ICMP error answers in a second | built; gate not yet run in CI | `smoke-net-fuzz` L5 to L7 (DDR-1276) | Answers to a ping are not counted; SYN cookies (ADR-025 D6 item 5) are not built |
 | VirtualBox runner | ungated | `tools/vbox_runner/run_vbox.sh` (exit 77 = skipped) | Manual hardware-like check |
 
 ## Deferred (operator list; do not pull forward)
