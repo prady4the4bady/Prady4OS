@@ -9973,8 +9973,12 @@ QEMU (TCG) only, not verified on real hardware.
   with one processor for more than 30 s.
 - The writer now lets others run every 10 ms. It can be killed there, and a signal with a
   handler ends the write with what was written so far.
-- New gate `smoke-conwrite` (W1 to W3), shard 4, green locally in 19 s. Mutants CO1 to CO3
-  are red locally. `n=27` test programs.
+- Amendment 1, from the review of #272: a signal that ends the process (SIGTERM, SIGPIPE
+  without a handler) ends the write too. And no wait ends any more for a signal that cannot
+  be delivered because a handler is running; before, each of them returned `-EINTR` again
+  and again inside such a handler.
+- New gate `smoke-conwrite` (W1 to W5), shard 4, green locally in 22 s. Mutants CO1 to CO6.
+  `n=27` test programs.
 - `kernel.bin` 1,774,160 B, with `LOCKDEP=1` 1,794,640 B; no warnings.
   QEMU (TCG) only, not verified on real hardware.
 
