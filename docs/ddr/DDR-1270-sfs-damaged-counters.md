@@ -1,6 +1,6 @@
 # DDR-1270: SFS and the counters of a damaged volume
 
-Status: design. Needs: DDR-1263. Ref: DDR-1246 (damaged tree nodes), DDR-1213 P2a (`failed` mounts, the free list on disk), DDR-1217 P1 (overflow extents), DDR-1264 (the fuzzer that found it).
+Status: built, gate `smoke-sfs-btree`, arms V1 to V7. Needs: DDR-1263. Ref: DDR-1246 (damaged tree nodes), DDR-1213 P2a (`failed` mounts, the free list on disk), DDR-1217 P1 (overflow extents), DDR-1264 (the fuzzer that found it).
 
 Touches: `kernel/fs/sfs/sfs.c`, `kernel/main.c`, `Makefile` (gate `smoke-sfs-btree`).
 
@@ -41,6 +41,8 @@ By reading, the same hole as 1 in three more places:
 | V5 | free list with a good run, one over the journal, one that wraps, one behind `next_free` | only the good run is loaded |
 | V6 | inode with an extent over the journal, then unlink | unlink works, and no free run contains the journal |
 | V7 | inode with 1,048,572 overflow records, then unlink | unlink works with fewer than 1,000 reads |
+
+All seven were red on the driver before the repair. V2 was green there at first: the create did answer `-EIO`, but only after it had written over the root. So the arms read the old file again after the create.
 
 | Mutant | Change | Expected red on |
 |---|---|---|

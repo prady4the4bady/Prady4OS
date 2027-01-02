@@ -4155,6 +4155,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 /* DDR-1263: a full disk, and writes that fail (destructive). */
                 sfs_selftest_full(sbd);
 
+                /* DDR-1270: damaged counters (destructive). */
+                sfs_selftest_counts(sbd);
+
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
                  * CLEAN, remount, provision /etc/aether/config, and root a probe

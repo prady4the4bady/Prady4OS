@@ -9858,3 +9858,10 @@ QEMU (TCG) only, not verified on real hardware.
   are red. Mutants EF1 to EF6 are red locally, each on the arm that DDR-1263 names.
 - On a full disk nothing can be deleted either: that needs the free-space tree (C2.3 P2).
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1270: SFS and the counters of a damaged volume
+
+- The host fuzzer (DDR-1264) found two defects in 15 minutes on SFS volumes that hold files. A `next_free_block` of 0 in the superblock made the next new block overwrite the superblock. An inode with a wrong count of overflow records made truncate and unlink look for up to a million of them.
+- The mount now checks the numbers it writes by: first free block, root and place of the journal. If they cannot be right, files can still be read and every change answers `-EIO`. A journal record with such numbers is not replayed. Free runs outside the volume's used part, or over the journal, are dropped. The search for overflow records stops at the first missing one.
+- `smoke-sfs-btree`, new arms V1 to V7; all seven were red on the driver before the repair.
+- QEMU only, not verified on real hardware.

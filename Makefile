@@ -4704,7 +4704,7 @@ smoke-rng: $(IMG) fat-image sfs-image
 # "B+tree bug" was actually the 1 MiB per-thread write budget; see DDR-763).
 smoke-sfs-btree: $(IMG) fat-image sfs-image
 	TIMEOUT_S=90 \
-	EXTRA_SENTINEL="$$(printf '[sfs] btree churn OK\n[sfs] badnode N1 ok=1 .\n[sfs] badnode N2 ok=1 .\n[sfs] badnode N3 ok=1 .\n[sfs] badnode N4 ok=1 .\n[sfs] badnode N5 ok=1 .\n[sfs] badnode N6 ok=1 .\n[sfs] badnode N7 ok=1 .\n[sfs] badnode N8 ok=1 .\n[sfs] badnode N9 ok=1 .\n[sfs] badnode N10 ok=1 .\n[sfs] full E1 ok=1 \n[sfs] full E2 ok=1 \n[sfs] full E3 ok=1 \n[sfs] full E4 ok=1 \n[sfs] full E5 ok=1 \n[sfs] full E6 ok=1 \n[sfs] full E7 ok=1 ')" \
+	EXTRA_SENTINEL="$$(printf '[sfs] btree churn OK\n[sfs] badnode N1 ok=1 .\n[sfs] badnode N2 ok=1 .\n[sfs] badnode N3 ok=1 .\n[sfs] badnode N4 ok=1 .\n[sfs] badnode N5 ok=1 .\n[sfs] badnode N6 ok=1 .\n[sfs] badnode N7 ok=1 .\n[sfs] badnode N8 ok=1 .\n[sfs] badnode N9 ok=1 .\n[sfs] badnode N10 ok=1 .\n[sfs] full E1 ok=1 \n[sfs] full E2 ok=1 \n[sfs] full E3 ok=1 \n[sfs] full E4 ok=1 \n[sfs] full E5 ok=1 \n[sfs] full E6 ok=1 \n[sfs] full E7 ok=1 \n[sfs] counts V1 ok=1 \n[sfs] counts V2 ok=1 \n[sfs] counts V3 ok=1 \n[sfs] counts V4 ok=1 \n[sfs] counts V5 ok=1 \n[sfs] counts V6 ok=1 \n[sfs] counts V7 ok=1 ')" \
 	FORBIDDEN_SENTINEL="$$(printf 'btree churn FAIL\n[sfs] badnode FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 

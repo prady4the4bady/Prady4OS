@@ -221,8 +221,17 @@ static int wr_block(struct sfs_ctx *c, uint64_t blk, const void *buf) {
  * Until a superblock naming a root without it is on disk, the published root
  * (or, in a transaction, the root an abort restores) may still use it, so
  * handing it to alloc_run now would let a later write overwrite live data. */
+/* DDR-1270: a run that may be reused lies behind the superblock and before next_free, and does not
+ * contain the journal. The numbers come from the disk. Blocks 1 and 2, the first root and its
+ * inode, move like any other. */
+#define SFS_LOG_BLOCK 3u                /* every volume ever made has it there */
+static int sfs_run_ok(const struct sfs_ctx *c, uint64_t start, uint32_t count) {
+    return start != 0 && count != 0 && start < c->next_free && count <= c->next_free - start &&
+           (start > SFS_LOG_BLOCK || start + count <= SFS_LOG_BLOCK);
+}
+
 static void free_run(struct sfs_ctx *c, uint64_t start, uint32_t count) {
-    if (count == 0 || start == 0 || c->snapshot_count != 0)
+    if (!sfs_run_ok(c, start, count) || c->snapshot_count != 0)   /* VC6 */
         return;
     if (c->pending_run_count < (uint32_t)(sizeof c->pending_runs / sizeof c->pending_runs[0])) {
         c->pending_runs[c->pending_run_count].start = start;
@@ -452,9 +461,9 @@ static int sfs_freelist_save(struct sfs_ctx *c) {
 }
 
 static void sfs_freelist_load(struct sfs_ctx *c, uint64_t blk) {
-    c->free_list_blk  = blk;
+    c->free_list_blk  = sfs_run_ok(c, blk, 1) ? blk : 0;    /* DDR-1270: it is written later */
     c->free_run_count = 0;
-    if (!blk)
+    if (!c->free_list_blk)
         return;
     uint64_t page = pmm_alloc_page();
     if (!page)
@@ -469,9 +478,7 @@ static void sfs_freelist_load(struct sfs_ctx *c, uint64_t blk) {
         for (uint32_t i = 0; i < fl->count; i++) {
             /* Each run must lie inside the volume and below the high water, or
              * it is not a block this filesystem ever allocated. */
-            if (fl->runs[i].start == 0 || fl->runs[i].count == 0)
-                continue;
-            if (fl->runs[i].start + fl->runs[i].count > c->next_free)
+            if (!sfs_run_ok(c, fl->runs[i].start, fl->runs[i].count))   /* DDR-1270; VC5 */
                 continue;
             c->free_runs[c->free_run_count].start = fl->runs[i].start;
             c->free_runs[c->free_run_count].count = fl->runs[i].count;
@@ -1780,12 +1787,12 @@ static uint32_t sfs_xext_free(struct sfs_ctx *c, uint64_t ino, uint32_t nx) {
     for (uint32_t i = 0; i < nx; i++) {
         struct sfs_xext x;
         if (xext_get(c, c->root_btree, ino, 4 + i, &x) != 0)
-            continue;                           /* leak, never corruption */
+            break;                              /* DDR-1270: no more behind it, whatever nx says; VC7 */
         struct sfs_leaf_slot s;
         memset(&s, 0, sizeof s);
         s.key = sfs_xkey(ino, 4 + i);           /* block_count 0: a tombstone */
         if (bt_insert(c, &s))
-            continue;
+            break;                              /* the operation fails as a whole (DDR-1263) */
         free_run(c, x.ref.block_start, x.ref.block_count);
         n++;
     }
@@ -2220,6 +2227,14 @@ static int sfs_setmode(void *ctx, const struct vfs_file *f, uint32_t mode) {
 
 /* ---- mount / format / register ------------------------------------------- */
 
+/* DDR-1270: may a volume with these numbers be written? New blocks come from `next` on, so it lies
+ * behind the four fixed blocks and behind the root. */
+static int sfs_counts_ok(const struct sfs_ctx *c, uint64_t root, uint64_t next) {
+    return next >= 4 &&                         /* VC1 */
+           next > root &&                       /* VC2 */
+           c->txn_log_start == SFS_LOG_BLOCK;   /* VC3 */
+}
+
 static int sfs_mount(struct blk_device *bd, void **ctx) {
     if (!bd)
         return -1;
@@ -2258,7 +2273,7 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
      * value outside the allocated range is not a block this filesystem gave
      * out, so it is dropped (the next save allocates a fresh one). */
     c->free_list_alt = sb->free_list_alt;
-    if (c->free_list_alt >= c->next_free || c->free_list_alt == sb->free_extent_tree)
+    if (!sfs_run_ok(c, c->free_list_alt, 1) || c->free_list_alt == sb->free_extent_tree)
         c->free_list_alt = 0;
     sfs_freelist_load(c, sb->free_extent_tree);   /* DDR-889 (item 31) */
     c->snapshot_count = sb->snapshot_count;
@@ -2288,7 +2303,8 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
                 j->free_list_blk != 0 && j->free_list_blk < j->next_free;
             if (j->magic == SFS_JOURNAL_MAGIC &&
                 j->crc32 == sfs_crc32((const uint8_t *)j + 8, 40) &&
-                j->txn_id > c->generation) {
+                j->txn_id > c->generation &&
+                sfs_counts_ok(c, j->root_btree, j->next_free)) {   /* DDR-1270; VC4 */
                 c->root_btree = j->root_btree;
                 c->next_free  = j->next_free;
                 c->next_inode = j->next_inode;
@@ -2314,6 +2330,11 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
             pmm_free_page(jp);
         }
     }
+    /* DDR-1270: its files can still be read and saved. */
+    if (!sfs_counts_ok(c, c->root_btree, c->next_free)) {
+        c->failed = 1;
+        kputs("[sfs] damaged superblock: writes return -EIO\r\n");
+    }
     /* DDR-1213 P2a.2: what this mount knows is on disk (the superblock, or
      * the journal record just replayed). */
     c->pub_root       = c->root_btree;
@@ -2330,7 +2351,7 @@ static int sfs_mount(struct blk_device *bd, void **ctx) {
     /* DDR-1213 P2c.1: the orphan pass. Each listed inode's runs are queued,
      * the list is emptied, and one commit publishes both. A pass cut short
      * runs again from the same published state. */
-    if (c->orphan_count) {
+    if (c->orphan_count && !c->failed) {
         uint32_t n = c->orphan_count, kept = 0;
         struct sfs_op o;
         sfs_op_begin(c, &o);                     /* DDR-1263 */
@@ -3810,6 +3831,139 @@ __attribute__((minsize)) void sfs_selftest_full(struct blk_device *bd) {
     }
     fw_line(7, r == -EIO && r2 == -EIO, (uint64_t)-r, (uint64_t)-r2);
     bd->write = g_fw_real;
+}
+
+/* DDR-1270 self-test (destructive): one number on the disk is changed, then the volume is mounted
+ * again. */
+static uint32_t g_cn_reads;
+static int (*g_cn_read)(struct blk_device *, uint64_t, void *, uint32_t);
+static int cn_read(struct blk_device *bd, uint64_t lba, void *buf, uint32_t n) {
+    return ++g_cn_reads > 1000 ? -EIO : g_cn_read(bd, lba, buf, n);
+}
+
+static void cn_line(int arm, int ok, uint64_t a, uint64_t b) {
+    kline k; kline_init(&k);
+    kline_s(&k, "[sfs] counts V"); kline_d(&k, (uint64_t)arm);
+    kline_s(&k, " ok=");           kline_d(&k, (uint64_t)ok);
+    kline_s(&k, " a=");            kline_d(&k, a);
+    kline_s(&k, " b=");            kline_d(&k, b);
+    kline_s(&k, " .\r\n");
+    kline_emit(&k);
+}
+
+static int cn_old_file(void *ctx) {
+    struct vfs_file f;
+    char b[36];
+    memset(&f, 0, sizeof f);
+    return sfs_open(ctx, "A", &f) == 0 && sfs_read(ctx, &f, 0, b, 35) == 35 && b[0] == 't' && b[34] == 'A';
+}
+
+__attribute__((minsize)) void sfs_selftest_counts(struct blk_device *bd) {
+    void *ctx;
+    struct vfs_file f;
+    struct sfs_ctx *c;
+    uint64_t page = pmm_alloc_page();
+    if (!page)
+        return;
+    memset(&f, 0, sizeof f);
+
+    /* V1 to V3: a number of the superblock. Nothing may be written from then on. */
+    for (int arm = 1; arm <= 3; arm++) {
+        struct sfs_superblock *sb = (struct sfs_superblock *)(uintptr_t)page;
+        int ok = 0, r = 0, old = 0;
+        if (arm == 1)
+            (void)sfs_format(bd);               /* its root is block 1 */
+        else if ((c = fw_new(bd)) != 0)
+            sfs_umount(c);
+        rd_block_bd(bd, 0, sb);
+        if (arm == 1) sb->next_free_block = 2;
+        if (arm == 2) sb->next_free_block = sb->root_btree;
+        if (arm == 3) sb->txn_log_start = 0;
+        wr_block_bd(bd, 0, sb);
+        uint32_t was = sfs_crc32(sb, SFS_BLOCK_SIZE);
+        if (sfs_mount(bd, &ctx) == 0) {
+            old = arm == 1 || cn_old_file(ctx);
+            r = sfs_create(ctx, "N", &f);
+            old = old && (arm == 1 || cn_old_file(ctx));    /* its root is not written over either */
+            sfs_umount(ctx);
+            rd_block_bd(bd, 0, sb);
+            ok = old && r == -EIO && sfs_crc32(sb, SFS_BLOCK_SIZE) == was;
+        }
+        cn_line(arm, ok, (uint64_t)old, (uint64_t)-r);
+    }
+
+    /* V4: a newer journal record whose checksums are right. */
+    int ok = 0, r = -1;
+    uint64_t next = 0, now = 0;
+    if ((c = fw_new(bd)) != 0) {
+        struct sfs_journal_rec *j = (struct sfs_journal_rec *)(uintptr_t)page;
+        next = c->next_free;
+        memset(j, 0, SFS_BLOCK_SIZE);
+        j->magic = SFS_JOURNAL_MAGIC;
+        j->txn_id = c->generation + 1;
+        j->root_btree = c->root_btree;
+        j->next_free = 2;
+        j->next_inode = c->next_inode;
+        j->crc32 = sfs_crc32((const uint8_t *)j + 8, 40);
+        wr_block_bd(bd, 3, j);
+        sfs_umount(c);
+        if (sfs_mount(bd, &ctx) == 0) {
+            now = ((struct sfs_ctx *)ctx)->next_free;
+            r = sfs_create(ctx, "N", &f);
+            ok = cn_old_file(ctx) && r == 0 && now == next;
+            sfs_umount(ctx);
+        }
+    }
+    cn_line(4, ok, next, now);
+
+    /* V5: the list of free runs: one that is right, one over the journal, one that wraps round and
+     * one behind the last block ever used. */
+    uint64_t n = 0, first = 0;
+    if ((c = fw_new(bd)) != 0) {
+        struct sfs_freelist_disk *fl = (struct sfs_freelist_disk *)(uintptr_t)page;
+        memset(fl, 0, SFS_BLOCK_SIZE);
+        fl->magic = SFS_FREELIST_MAGIC;
+        fl->count = 4;
+        fl->runs[0].start = 2;            fl->runs[0].count = 3;
+        fl->runs[1].start = ~0ull;        fl->runs[1].count = 2;
+        fl->runs[2].start = c->next_free; fl->runs[2].count = 1;
+        fl->runs[3].start = 4;            fl->runs[3].count = 1;
+        wr_block_bd(bd, c->free_list_blk, fl);
+        sfs_umount(c);
+        if (sfs_mount(bd, &ctx) == 0) {
+            n = ((struct sfs_ctx *)ctx)->free_run_count;
+            first = ((struct sfs_ctx *)ctx)->free_runs[0].start;
+            sfs_umount(ctx);
+        }
+    }
+    cn_line(5, n == 1 && first == 4, n, first);
+
+    /* V6, V7: the file's own numbers, then it is deleted. */
+    for (int arm = 6; arm <= 7; arm++) {
+        struct sfs_inode *in = (struct sfs_inode *)(uintptr_t)page;
+        uint64_t over = 0, blk;
+        ok = 0;
+        r = -1;
+        g_cn_reads = 0;
+        if ((c = fw_new(bd)) != 0) {
+            if (sfs_open(c, "A", &f) == 0 && (blk = inode_block_of(c, f.cookie, in)) != 0) {
+                if (arm == 6) { in->inline_extents[0].block_start = 3; in->inline_extents[0].block_count = 1; }
+                else          in->xext_count = SFS_MAX_XEXT;
+                wr_block_bd(bd, blk, in);
+                uint32_t had = c->free_run_count;
+                g_cn_read = bd->read;
+                bd->read = cn_read;
+                r = sfs_unlink(c, "A", 0);
+                bd->read = g_cn_read;
+                for (uint32_t i = 0; i < c->free_run_count; i++)
+                    over += c->free_runs[i].start <= 3 && c->free_runs[i].start + c->free_runs[i].count > 3;
+                ok = r == 0 && c->free_run_count > had && over == 0 && g_cn_reads < 1000;
+            }
+            sfs_umount(c);
+        }
+        cn_line(arm, ok, over, g_cn_reads);
+    }
+    pmm_free_page(page);
 }
 
 static const struct vfs_fs_ops sfs_ops = {
