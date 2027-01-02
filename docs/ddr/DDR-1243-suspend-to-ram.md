@@ -112,6 +112,33 @@ the halt. The page belongs to nobody: memory below 1 MiB is not given out.
 
 Another firmware may use another place. That cannot be known in advance.
 
+### 4.3 A start signal that is lost (added 2027-01-02)
+
+Found when the test ran with 2 GiB of memory on a busy host: after the ninth sleep the
+kernel said `a CPU did not start again`. The memory had nothing to do with it. The
+registers of the three other CPUs said that they stood halted on the page of section 4.2.
+
+On a wake SeaBIOS sends its own INIT and STARTUP to all CPUs and does not wait for
+them. When a CPU's turn on the host comes late, the kernel's INIT arrives before the CPU
+took the firmware's STARTUP. QEMU keeps a STARTUP across an INIT (`do_cpu_init`). So
+the CPU takes the INIT, then the old STARTUP, and halts at 0x10000. The kernel's two
+STARTUPs find a CPU that does not wait for one, and are ignored (`apic_sipi`). Shown by
+keeping the CPUs' threads off the host's processors for 100 ms after each wake: the
+fifth wake failed that way.
+
+So the kernel does not trust one signal:
+
+1. INIT, 20 ms, then the mark `g_came` is 0, then STARTUP.
+2. The CPU that starts turns the mark from 0 to 1 and goes on. If it cannot, it halts.
+3. No 1 within 200 ms: the kernel turns the mark from 0 to 2. If it cannot, the CPU
+   has just come. Otherwise it begins again with the INIT, up to 50 times.
+
+The mark is what makes another INIT safe: it never hits a CPU that already runs the
+kernel, and a CPU that was only slow does not come twice. A CPU that took the mark has
+10 s instead of one to be back.
+
+At a start of the machine SeaBIOS waits for the CPUs, so there the signal stays single.
+
 ## 5. `SYS_POWER` (159)
 
 | op | meaning |
@@ -142,6 +169,7 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 | S10 | not sovereign: `-EPERM`; 86,400 s and an unknown op: `-EINVAL` |
 | S11 | no alarm: QEMU's wake request wakes it, reported as "power button": QEMU sets that bit |
 | S13 | before the first sleep the kernel puts code at 0x10000 that counts and halts; after the last one the checker reads the count from outside: 0 |
+| S14 | at the sixth sleep the kernel itself sends each CPU the firmware's STARTUP between its INIT and its own, and waits until the CPU has halted there: all three come, each at the second try at the earliest |
 | S12 | with an NVMe disk attached: `-ENODEV`, named, and the system goes on (until P2) |
 
 ## 7. Mutants
@@ -162,6 +190,7 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 | PW12 | a driver that cannot start again does not prevent the sleep | S12 |
 | PW13 | the ICH9's registers are not restored | S9 (count), S11 |
 | PW14 | nothing is written to 0x10000 | S13 (count; 7 in 12 sleeps when seen) |
+| PW15 | one try only | S14 (no line), S9 |
 
 S13 first filled the area with 0xFF, an invalid instruction. PW14 passed that: the
 firmware's handler for it returns to the same place, for ever, and the kernel's INIT
@@ -182,4 +211,5 @@ caller waits, and so is switched to, before it returns.
 - Memory keys and the vault's state stay in memory while the machine sleeps.
 - UEFI firmware: the same path, not in the gate.
 - No sleep by itself after a time without input: a program's decision, later.
+- Not gated: that a CPU which comes after the mark was taken back stops (section 4.3).
 - Not gated: a machine that does not go down, one-CPU machines without an APIC.
