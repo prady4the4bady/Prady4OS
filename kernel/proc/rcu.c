@@ -67,8 +67,8 @@ uint32_t rcu_fail_bits(void) {
 void rcu_note_switch(void) {
 #if RCU_TORTURE
     uint64_t fl;
-    __asm__ volatile("pushfq; pop %0" : "=r"(fl));
-    if (fl & 0x200u)
+    arch_irq_read(fl);
+    if (ARCH_IRQ_WAS_ON(fl))
         rcu_fail_once(16u, "switch check with interrupts on");
 #endif
     if (g_rcu_nest[cpu_slot()] != 0)
