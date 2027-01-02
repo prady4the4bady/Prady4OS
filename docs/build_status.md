@@ -10269,5 +10269,5 @@ QEMU (TCG) only, not verified on real hardware.
 - The walk behind the access checks (`sfs_pathattr`) took a failed read for an answer: the root directory counted as 0755, and a file it could not look up as "not there", which an open takes for "allowed". A program without rights could get a file that way when a page or a read failed at the right moment.
 - It returns the error now. The 0755 stays only for a volume whose root directory has no inode record.
 - Gate: four new lines in `smoke-sfs-btree`, `[sfs] access A1` to `A4`. Red on the unfixed code: A2, A3 and A4 (4, 2 and 1 of 15 cases).
-- Mutants A20 to A22: not run yet.
+- Mutants A20 to A22: red locally, each on its own arm (A2, A3, A4).
 - QEMU (TCG) only, not verified on real hardware.
