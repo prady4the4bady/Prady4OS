@@ -19,9 +19,10 @@
  *      in between; the gap must equal the number of tcbs the workload reports
  *      it created. This catches a foreign process that starts AND exits inside
  *      the trial, which leaves the fingerprint unchanged (CodeRabbit on #90).
- * An accepted trial's drop is the workload's own. If no trial is clean within
- * PM_BUDGET_TICKS the result is inconclusive (returns 0), and the caller must
- * treat that as a FAIL: background traffic never turns into a pass.
+ * An accepted trial's drop is the workload's own. It tries again until a trial
+ * is clean or PM_BUDGET_TICKS are over (A1: a count of six ran out first).
+ * Then the result is inconclusive (returns 0), and the caller must treat that
+ * as a FAIL: background traffic never turns into a pass.
  *
  * Header-only and stack-only: a probe may not carry a writable section
  * (DDR-826). Syscalls are issued here so the header does not depend on a
@@ -33,7 +34,6 @@
 #define PM_QUIET_TICKS    25     /* 250 ms at the 100 Hz tick                  */
 #define PM_SETTLE_TICKS   30     /* 300 ms after the workload, before f1       */
 #define PM_BUDGET_TICKS   3000   /* 30 s for all trials, quiet waits included  */
-#define PM_TRIALS         6
 
 struct pm_result {
     long drop;        /* accepted trial's free-page drop (positive = pages lost) */
@@ -117,7 +117,7 @@ static inline int pm_measure(long (*work)(void *), void *ctx, struct pm_result *
     pm_sample(&t, &f0);
     deadline = t + PM_BUDGET_TICKS;
     r->drop = r->trials = r->rej_pre = r->rej_post = r->rej_procs = 0;
-    for (int i = 0; i < PM_TRIALS; i++) {
+    for (;;) {
         long p0 = pm_tid_probe();       /* before the quiet wait absorbs it */
         if (p0 <= 0) return 0;
         f0 = pm_quiet(deadline);
@@ -149,7 +149,6 @@ static inline int pm_measure(long (*work)(void *), void *ctx, struct pm_result *
         r->drop = (long)f0 - (long)f1;
         return 1;
     }
-    return 0;
 }
 
 #endif
