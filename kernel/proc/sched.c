@@ -1,6 +1,7 @@
 /* kernel/sched.c — preemptive round-robin kernel scheduler (Phase 2c/2e). */
 #include "san.h"
 #include "arch_ops.h"
+#include "fpu_ops.h"
 #include "sched.h"
 #include "../aether/tune.h"
 #include "cred.h"            /* DDR-1222 P1a */
@@ -63,26 +64,19 @@ static uint64_t g_xcr0;           /* the parts it chose; sched_ap_enter repeats 
 
 static inline void fpu_save(void *area) {
     if (g_xsave_on) {
-        /* EDX:EAX is the requested-feature bitmap; -1 means "everything XCR0
-         * enables". XSAVE writes XSTATE_BV so XRSTOR knows what is present. */
-        __asm__ volatile("xsave (%0)"
-                         :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu)
-                         : "memory");
+        fpu_op_xsave(area);
         san_written(area, PAGE_SIZE);
         return;
     }
-    __asm__ volatile("fxsave (%0)" :: "r"(area) : "memory");
+    fpu_op_fxsave(area);
     san_written(area, 512);
 }
 
 static inline void fpu_restore(const void *area) {
-    if (g_xsave_on) {
-        __asm__ volatile("xrstor (%0)"
-                         :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu)
-                         : "memory");
-        return;
-    }
-    __asm__ volatile("fxrstor (%0)" :: "r"(area) : "memory");
+    if (g_xsave_on)
+        fpu_op_xrstor(area);
+    else
+        fpu_op_fxrstor(area);
 }
 
 /* CR4.OSXSAVE and XCR0 belong to one CPU (DDR-1250 D1). */

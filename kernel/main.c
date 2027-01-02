@@ -1428,11 +1428,16 @@ static void fs_list(cap_t cap, int mnt, const char *path) {
     kputs(path);
     kputs(":\r\n");
     for (int i = 0; i < 32 && vfs_readdir(cap, mnt, path, i, name, &sz) == 0; i++) {
-        kputs("    ");
-        kputs(name);
-        kputs("  ");
-        kputdec(sz);
-        kputs(" bytes\r\n");
+        /* DDR-1237 A1: one write, or another task's output can split the line. */
+        char line[4 + VFS_NAME_MAX + 2 + 10 + 8];
+        uint32_t n = 0, d = 1;
+        for (int k = 0; k < 4; k++) line[n++] = ' ';
+        for (const char *c = name; *c; c++) line[n++] = *c;
+        line[n++] = ' '; line[n++] = ' ';
+        while (sz / d >= 10) d *= 10;
+        for (; d; d /= 10) line[n++] = (char)('0' + sz / d % 10);
+        for (const char *c = " bytes\r\n"; *c; c++) line[n++] = *c;
+        kwrite(line, n);
     }
 }
 
@@ -2127,6 +2132,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     for (unsigned j = 0; j < blk_count(); j++) {
         if (g_root_blk >= 0 && (int)j != g_root_blk)
             continue;                        /* DDR-1224: not ours to mount */
+        if (g_root_blk < 0 && j == g_scratch_blk)
+            continue;                        /* DDR-1223 A2: the self-tests format it */
         int id = vfs_mount(j);
         if (id >= 0) { mnt = id; blk = (int)j; break; }
     }
@@ -4643,6 +4650,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
 
                 /* DDR-1219 §3.8: a failed discard's run is never reused. */
                 sfs_selftest_trimfail(sbd);
+
+                /* DDR-1246: damaged tree nodes are refused (destructive). */
+                sfs_selftest_badnode(sbd);
 
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it

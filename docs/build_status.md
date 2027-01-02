@@ -9887,19 +9887,6 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
 
-## 2026-12-26 — DDR-1223 A1: the scratch disk is never `/persist`
-
-- **Defect:** on a second boot with the same disk image and no fourth disk, boot
-  mounted the scratch disk as `/persist`, and the self-tests then formatted it
-  under that mount. Harmless until something writes there; the audit log
-  (DDR-1221, not merged yet) will. Found by `smoke-battery` (not merged yet).
-- **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
-  scratch disk, and boot says so.
-- New arm B4 in `smoke-dmount`; mutant DM3 takes the fix away.
-- `argpar` (`smoke-execve-argv`): a chain that cannot be pinned to its CPU now
-  counts as failed (CodeRabbit on #258).
-- QEMU (TCG) only, not verified on real hardware.
-
 ## 2026-12-24 — DDR-1230: `execve` replaces its page tables under the address space lock
 
 - `sys_execve` stored the new page tables and freed the old ones without the
@@ -9912,10 +9899,93 @@ QEMU (TCG) only, not verified on real hardware.
 - New line in `smoke-execve-argv`: a probe holds the address spaces of four
   processes in turn, as reclaim does, while they call `execve`.
   `PRADYOS_ARGV_RC done=2 held=1 moved=3 busy=2 thr=-16` on the unfixed kernel,
-  `done=4 held=1 moved=0 busy=0 thr=-16` with the fix. Mutants EM1 to EM3.
+  `done=4 met=1 waited=1 moved=0 busy=0 thr=-16` with the fix: `execve` itself
+  says that it met the probe at both places. Mutants EM1 to EM3.
 - The corruption itself was not reproduced: the probe only watches.
 - `kernel.bin` is 1,864,272 B, as before. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-26 — DDR-1237 A1: a listing line is one write
+
+- `smoke-fs-ext4` went red once in CI, in a run whose change it does not use
+  (run 52000132007): another program's exit line stood between a file's name and
+  its size. The boot listing printed each entry with five console writes.
+- `fs_list` now builds the line and writes it once. `smoke-fs` had the same
+  weakness. Not gated: nothing can force the split.
+
+## 2026-12-26 — DDR-1223 A1: the scratch disk is never `/persist`
+
+- **Defect:** on a second boot with the same disk image and no fourth disk, boot
+  mounted the scratch disk as `/persist`, and the self-tests then formatted it
+  under that mount. A background write through it could then damage the disk
+  or crash the kernel (mutant DM3 did in CI). The audit log (DDR-1221, not
+  merged yet) writes there all the time. Found by `smoke-battery` (not merged
+  yet).
+- **Fix** (`kernel/main.c`): the last disk is not looked at when it is the
+  scratch disk, and boot says so.
+- **The same through the root (A2):** with a blank FAT disk, boot took the scratch
+  disk as the root. That is what B4's first version did, and its boot was red once
+  (`[sfs] btree churn FAIL`). The search for a root now leaves that disk out.
+- New arms B4 and B5 in `smoke-dmount`; mutants DM3 and DM4 take the two fixes away.
+- `argpar` (`smoke-execve-argv`): a chain that cannot be pinned to its CPU now
+  counts as failed (CodeRabbit on #258).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1215 Amendment 3: eight more test programs leave the kernel
+
+- `vfstest`, `agstest`, `privacynettest`, `ftrunctest`, `dnstest1` to
+  `dnstest3` and `auditchaintest` are in `build/probes.pack` now. The pack
+  holds 25 programs; `smoke-probepack` counts them.
+- `probe_spawn_args` passes arguments, for two modes of `vfstest`. Mutant K4
+  drops them: red in CI in shard 4 only (`smoke-vfs`, run 51934086460).
+- `kernel.bin`: 1,876,560 B before, 1,770,064 B now. With `LOCKDEP=1`
+  1,790,544 B, 110,000 B under the size gate. QEMU (TCG) only, not verified on
+  real hardware.
+
+## 2026-12-28 — DDR-1230 A1: a test that could be red by chance
+
+- `smoke-execve-argv` wants to see an `execve` while something else holds its address
+  space. The programs called `execve` again so soon after the last one that this
+  happened only about 4 times in 800 calls, and once in CI not at all (run
+  52192596524, a mutant of another change).
+- The programs sleep 20 ms first now, while address spaces are held: 84 times in 800.
+  Test only; the kernel, the wanted line and the mutants EM1 to EM3 are the same.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1181 §4.10: `smoke-thread` arm G no longer waits for luck
+
+- Arm G needs a page to disappear while the kernel copies into it. Twice in CI
+  (runs 51531225615 and 52203832334, both mutants of other tests) that did not
+  happen once in 6 s, and the gate was red by chance.
+- **Fix (test only, `user/threadtest.c`):** the page is removed once in each copy,
+  a 64th of a copy later each time. Wanted line and time limits are unchanged.
+- Three local runs: 1233, 689 and 724 hits in 1500 ms (before: 5 to 100 in a
+  usual run). Mutants T8 and G1b are rebuilt on this code.
+- The kernel's code is unchanged; `kernel.bin` differs in the probe pack's hashes.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1185 A1: the page meter does not give up after six tries
+
+- `smoke-thread` arm C2 and `smoke-shm` arm C count memory only while no other process
+  starts or ends. In CI run 52310535768 all six tries met one, and the arm was red without
+  a measurement. `pm_measure` now tries until its 30 s are over. What it accepts and the
+  limits in pages are the same.
+- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
+
+## 2026-12-26 — DDR-1246: SFS checks a tree node before it uses it
+
+- SFS used the count, the block numbers and the order in a tree node as they
+  came from the disk, and in two places did not look whether the read had
+  worked. A damaged or hostile disk could make the kernel write outside a page
+  (up to 17 MB) or follow a loop.
+- A listing that failed counted as "this directory is empty", so removing a
+  directory, or renaming onto it, could delete one with files in it.
+- Every node now goes through `rd_node`. A bad one gives `-EIO` and one line on
+  the console, `[sfs] bad node blk=<n> why=<c> .`
+- An inode that cannot be read gives `-EIO` in open, read and truncate; a damaged
+  tree is no longer reported as a full disk. `mkfs.sfs` refuses the same name twice.
+- `smoke-sfs-btree` has ten more lines, `[sfs] badnode N1` to `N10`. Mutants ND1
+  to ND8 are red locally, each on the arm that DDR-1246 names.
 
 ## 2026-12-26 — DDR-1253: the agents' action queue has a lock and gives entries back
 
@@ -9933,19 +10003,31 @@ QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-26 — DDR-1250: the FPU state on every processor and at every start
 
-- **Every machine with `XSAVE` and two or more processors panicked** at the first
-  program on another processor: `XSAVE` was switched on only on the boot processor
+- **With `XSAVE` and two or more processors the kernel panicked** (seen in QEMU; expected
+  on every such computer, not tried on one) at the first program on another processor: `XSAVE` was switched on only on the boot processor
   (since DDR-872). No gate had both. Found by the gate of the virtual machines.
 - With `XSAVE` a program also started with all SSE exceptions unmasked, so 1.0 / 3.0
   ended it. `fork` and new threads got registers from the parent's last switch, not of
   the call. `execve` gave the old program's registers to the new one.
 - New gate `smoke-fpu-state` (shard 5, arms F1 to F6): two boots, `-cpu max` with four
-  processors and the default one without `XSAVE`. Mutants FP1 to FP8: not run yet.
+  processors and the default one without `XSAVE`. Mutants FP1 to FP8: all red
+  locally.
 - `kernel.bin` is 1,770,064 B (`LOCKDEP=1`: 1,790,544 B); no warnings.
 - Amendment 1: a signal handler no longer changes the vector registers of the code it
   interrupted, and starts with the start state itself (arm F6). A thread with a handler
   has one more page for that.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1250 Amendment 2: the x87 pointers keep their upper half
+
+- Saving and loading the FPU state used the 32-bit forms, which cut the addresses of the
+  last x87 instruction and its data. Found by the review of #267.
+- `xsave64`, `xrstor64`, `fxsave64`, `fxrstor64` instead, in `kernel/proc/fpu_ops.h`.
+- New arm F7 of `smoke-fpu-state`. QEMU does not have these pointers, so
+  `tools/ci/fpuptr.c` runs the kernel's four instructions on the build machine's processor.
+- Mutants FQ1 to FQ4 (one old form each): all four red locally on F7, each on the pair
+  its instruction belongs to.
+- The kernel around them: QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-23 — DDR-1222 Amendment 5: an owner check and its change are one step
 
