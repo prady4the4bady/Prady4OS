@@ -1,11 +1,11 @@
 /* third_party/lwip-port/lwipopts.h — PRADYOS lwIP configuration (NET-B, ADR-025).
  *
  * lwIP runs in the kernel, single-threaded, NO_SYS. Every security-relevant knob
- * is set explicitly (not defaulted). Memory is backed by the kernel allocator
- * (kmalloc) rather than large static pools, to honour the "big tables come from
- * the heap, not BSS" rule — so MEM_LIBC_MALLOC + MEMP_MEM_MALLOC are on and route
- * to pradyos_lwip_{malloc,free,calloc} (lwip-port shim). This refines DDR-NET-B's
- * "static pools" note: determinism is kept via the MEMP_NUM_* count caps below.
+ * is set explicitly (not defaulted). Connections, segments, timers and receive
+ * buffers come from pools of a fixed size (ADR-025 D4, DDR-1271): with
+ * MEMP_MEM_MALLOC on, lwIP ignores every MEMP_NUM_* below, and a timer that gets
+ * no memory once never runs again. Data to be sent comes from the kernel heap
+ * through pradyos_lwip_{malloc,free,calloc} (lwip-port shim).
  */
 #ifndef PRADYOS_LWIPOPTS_H
 #define PRADYOS_LWIPOPTS_H
@@ -21,9 +21,9 @@
 #define LWIP_SOCKET                 0
 #define LWIP_TIMERS                 1
 
-/* --- memory: route everything to the kernel heap ------------------------ */
+/* --- memory: fixed pools, and the kernel heap for data to be sent -------- */
 #define MEM_LIBC_MALLOC             1
-#define MEMP_MEM_MALLOC             1
+#define MEMP_MEM_MALLOC             0   /* DDR-1271: the counts below hold */
 void *pradyos_lwip_malloc(unsigned long size);
 void  pradyos_lwip_free(void *p);
 void *pradyos_lwip_calloc(unsigned long n, unsigned long size);
@@ -39,6 +39,9 @@ void *pradyos_lwip_calloc(unsigned long n, unsigned long size);
 #define MEMP_NUM_UDP_PCB            8
 #define MEMP_NUM_RAW_PCB            4
 #define PBUF_POOL_SIZE              128
+#define PBUF_POOL_BUFSIZE           1536 /* a whole frame in one buffer */
+#define TCP_OOSEQ_MAX_PBUFS         8    /* pieces out of order, per connection: each holds a receive buffer */
+#define MEMP_NUM_TCP_SEG            (MEMP_NUM_TCP_PCB * (TCP_SND_QUEUELEN + TCP_OOSEQ_MAX_PBUFS))
 
 /* --- protocols ---------------------------------------------------------- */
 #define LWIP_IPV4                   1
@@ -94,6 +97,7 @@ unsigned int pradyos_lwip_rand(void);
 #define LWIP_NETIF_STATUS_CALLBACK  1
 #define LWIP_NETIF_LINK_CALLBACK    1
 #define LWIP_STATS                  1
+#define MEMP_STATS                  1   /* DDR-1271: the test counts the timers */
 #define LWIP_STATS_DISPLAY          0
 
 /* --- freestanding header control ---------------------------------------- */
@@ -103,6 +107,6 @@ unsigned int pradyos_lwip_rand(void);
 #define LWIP_NO_LIMITS_H            0
 #define LWIP_NO_CTYPE_H             1
 #define LWIP_DEBUG                  0
-#define LWIP_NOASSERT               0
+/* LWIP_NOASSERT stays undefined: lwIP asks whether it is defined, not for its value, so "0" turned every assertion off (DDR-1272). */
 
 #endif /* PRADYOS_LWIPOPTS_H */
