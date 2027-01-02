@@ -2660,13 +2660,15 @@ smoke-fpu: $(IMG) fat-image sfs-image
 # DDR-1250: XSAVE on every CPU, the start state, fork, threads and execve. The
 # first boot is the only one in CI with XSAVE and more than one CPU.
 smoke-fpu-state: $(IMG) fat-image sfs-image
+	cc -O1 -Wall -Wextra -Werror -fPIE -pie -Ikernel/proc -o build/fpuptr tools/ci/fpuptr.c
+	build/fpuptr
 	TIMEOUT_S=120 QEMU_CPU=max QEMU_SMP=4 QEMU_PROBES=fpustate \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_FPUST_F1 mxcsr=8064 fcw=895 bad=0 ymm=1 .\nPRADYOS_FPUST_F2 cpus=4 ok=8 .\nPRADYOS_FPUST_F3 st=0 .\nPRADYOS_FPUST_F4 fork=8 thread=8 .\nPRADYOS_FPUST_F5 st=0 .\nPRADYOS_FPUST_F6 self=8 async=8 clean=1 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	TIMEOUT_S=120 QEMU_PROBES=fpustate \
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_FPUST_F1 mxcsr=8064 fcw=895 bad=0 ymm=0 .\nPRADYOS_FPUST_F2 cpus=1 ok=8 .\nPRADYOS_FPUST_F3 st=0 .\nPRADYOS_FPUST_F4 fork=8 thread=8 .\nPRADYOS_FPUST_F5 st=0 .\nPRADYOS_FPUST_F6 self=8 async=8 clean=1 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[fpu-state] PASS: F1 F2 F3 F4 F5 F6, with XSAVE on 4 CPUs and without on 1"
+	@echo "[fpu-state] PASS: F1 F2 F3 F4 F5 F6 F7, with XSAVE on 4 CPUs and without on 1"
 
 # 5d pradyos-init (PID 1) gate: init prints its banner, forks a child that exits
 # 42, and reaps it via waitpid(-1, WNOHANG) — proving the reap path collects an
@@ -3580,7 +3582,7 @@ smoke-snap: $(IMG) fat-image sfs-image $(MKFS_SFS)
 DMNT_D       := build/gatelogs/dmount
 DMNT_SFS_IMG := build/dmount_sfs.img
 DMNT_BLANK   := build/dmount_blank.img
-smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
+smoke-dmount: $(IMG) fat-image sfs-image $(MKFS_SFS)
 	@echo "[dmount] one context per disk (DDR-1223)..."
 	@mkdir -p $(DMNT_D)
 	$(MKFS_SFS) $(DMNT_SFS_IMG) --blocks 4096
@@ -3593,11 +3595,16 @@ smoke-dmount: $(IMG) sfs-image $(MKFS_SFS)
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@: ---- DDR-1223 A1, B4: the scratch disk, last and with an SFS on it
 	$(MKFS_SFS) $(SFS_IMG) --blocks 4096
-	TIMEOUT_S=120 QEMU_FAT_IMG=$(DMNT_BLANK) QEMU_NO_EXT4=1 \
+	TIMEOUT_S=120 QEMU_NO_EXT4=1 \
 	EXTRA_SENTINEL="$$(printf '[fs] no /persist: blk=2 is the scratch disk .')" \
 	FORBIDDEN_SENTINEL="$$(printf '[fs] persist blk=')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
-	@echo "[dmount] PASS: B0 B1 B2 B3 B4"
+	@: ---- DDR-1223 A2, B5: the same with a blank FAT disk: no root rather than that disk
+	$(MKFS_SFS) $(SFS_IMG) --blocks 4096
+	TIMEOUT_S=60 QEMU_FAT_IMG=$(DMNT_BLANK) QEMU_NO_EXT4=1 \
+	EXTRA_SENTINEL="$$(printf '[fs] no mountable filesystem found')" \
+	    bash tools/qemu_runner/boot_test.sh $(IMG)
+	@echo "[dmount] PASS: B0 B1 B2 B3 B4 B5"
 
 # DDR-1224: boot must not touch disks it does not own. The ISO boots three times
 # with disks that are not test fixtures (no marker, or one that says 0); their sha256 must not change.
@@ -5748,8 +5755,8 @@ smoke-rng: $(IMG) fat-image sfs-image
 # "B+tree bug" was actually the 1 MiB per-thread write budget; see DDR-763).
 smoke-sfs-btree: $(IMG) fat-image sfs-image
 	TIMEOUT_S=90 \
-	EXTRA_SENTINEL="$$(printf '[sfs] btree churn OK')" \
-	FORBIDDEN_SENTINEL="btree churn FAIL" \
+	EXTRA_SENTINEL="$$(printf '[sfs] btree churn OK\n[sfs] badnode N1 ok=1 .\n[sfs] badnode N2 ok=1 .\n[sfs] badnode N3 ok=1 .\n[sfs] badnode N4 ok=1 .\n[sfs] badnode N5 ok=1 .\n[sfs] badnode N6 ok=1 .\n[sfs] badnode N7 ok=1 .\n[sfs] badnode N8 ok=1 .\n[sfs] badnode N9 ok=1 .\n[sfs] badnode N10 ok=1 .')" \
+	FORBIDDEN_SENTINEL="$$(printf 'btree churn FAIL\n[sfs] badnode FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-824 / OPEN-10 reproduction surface. Same probe, -smp 4.
@@ -6554,10 +6561,11 @@ smoke-argon2: $(IMG) fat-image sfs-image
 #   TMO n=0 waited=  -- the timeout elapsed. Asserted as elapsed SECONDS rather
 #                       than as "returned 0", because a poll() that ignored its
 #                       timeout would also return 0 (DDR-1037 §5).
+#   DUP, DUPFREE     -- a copied epoll descriptor (DDR-1266; mutants EP1, EP2)
 smoke-poll: $(IMG) fat-image sfs-image
 	@rm -f build/poll.log
 	@SERIAL_LOG=build/poll.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=poll \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_POLL_EMPTY n=0\nPRADYOS_POLL_IN n=1 rev=1\nPRADYOS_POLL_NVAL n=1 rev=32\nPRADYOS_POLL_FILE n=1 rev=5\nPRADYOS_POLL_TMO n=0 waited=\nPRADYOS_POLL_OK')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_POLL_EMPTY n=0\nPRADYOS_POLL_IN n=1 rev=1\nPRADYOS_POLL_NVAL n=1 rev=32\nPRADYOS_POLL_FILE n=1 rev=5\nPRADYOS_POLL_TMO n=0 waited=\nPRADYOS_POLL_DUP n=1 after=1 .\nPRADYOS_POLL_DUPFREE kept=0 rounds=3000 .\nPRADYOS_POLL_OK')" \
 	FORBIDDEN_SENTINEL="POLLTEST FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@grep -aq "PRADYOS_POLL_TMO n=0 waited=0" build/poll.log && { \
@@ -6567,7 +6575,7 @@ smoke-poll: $(IMG) fat-image sfs-image
 smoke-execve-argv: $(IMG) fat-image sfs-image
 	@rm -f build/argv.log
 	@SERIAL_LOG=build/argv.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_SMP=4 QEMU_PROBES=argv \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_ARGV_PAR done=4 bad=0 .\nPRADYOS_ARGV_RC done=4 held=1 moved=0 busy=0 thr=-16 .\nPRADYOS_ARGV_ALIGN=ok\nPRADYOS_ARGC=3\nPRADYOS_ARGV=argtest\nPRADYOS_ARGV=alpha\nPRADYOS_ARGV=beta\nPRADYOS_ENVP=PRADYOSVAR=set\nPRADYOS_EXEC_FS reset=1\nPRADYOS_ARGV_OK')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_ARGV_PAR done=4 bad=0 .\nPRADYOS_ARGV_RC done=4 met=1 waited=1 moved=0 busy=0 thr=-16 .\nPRADYOS_ARGV_ALIGN=ok\nPRADYOS_ARGC=3\nPRADYOS_ARGV=argtest\nPRADYOS_ARGV=alpha\nPRADYOS_ARGV=beta\nPRADYOS_ENVP=PRADYOSVAR=set\nPRADYOS_EXEC_FS reset=1\nPRADYOS_ARGV_OK')" \
 	FORBIDDEN_SENTINEL="ARGVTEST FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[execve-argv] PASS — $$(grep -a PRADYOS_ARGC build/argv.log | head -1)"

@@ -43,6 +43,7 @@ extern uint8_t kernel_stack[];
 static uint8_t fpu_init_template[FPU_STATE_MAX] __attribute__((aligned(64)));
 
 #ifdef __x86_64__
+#include "fpu_ops.h"
 /* DDR-872 (item 18): 1 once XSAVE is enabled with the AVX/AVX-512 components.
  * Both are written on the BSP in sched_init. The APs run already, but read them
  * only after g_sched_ready, whose release and acquire order the two. */
@@ -63,26 +64,19 @@ static uint64_t g_xcr0;           /* the parts it chose; sched_ap_enter repeats 
 
 static inline void fpu_save(void *area) {
     if (g_xsave_on) {
-        /* EDX:EAX is the requested-feature bitmap; -1 means "everything XCR0
-         * enables". XSAVE writes XSTATE_BV so XRSTOR knows what is present. */
-        __asm__ volatile("xsave (%0)"
-                         :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu)
-                         : "memory");
+        fpu_op_xsave(area);
         san_written(area, PAGE_SIZE);
         return;
     }
-    __asm__ volatile("fxsave (%0)" :: "r"(area) : "memory");
+    fpu_op_fxsave(area);
     san_written(area, 512);
 }
 
 static inline void fpu_restore(const void *area) {
-    if (g_xsave_on) {
-        __asm__ volatile("xrstor (%0)"
-                         :: "r"(area), "a"(0xFFFFFFFFu), "d"(0xFFFFFFFFu)
-                         : "memory");
-        return;
-    }
-    __asm__ volatile("fxrstor (%0)" :: "r"(area) : "memory");
+    if (g_xsave_on)
+        fpu_op_xrstor(area);
+    else
+        fpu_op_fxrstor(area);
 }
 
 /* CR4.OSXSAVE and XCR0 belong to one CPU (DDR-1250 D1). */
@@ -3341,16 +3335,17 @@ static void schedule_locked(uint64_t fl) {
 }
 
 static void schedule(void) {
+    uint64_t fl = local_irq_save();
     rcu_note_switch();             /* DDR-1200 §3 rule 1: no switch inside a read section */
-    schedule_locked(local_irq_save());
+    schedule_locked(fl);
 }
 
 /* DDR-1188 A6 P1 (CodeRabbit on #145): yield()'s switch. The mark is set with
  * interrupts already off, so a tick cannot preempt the thread while it is set,
  * and schedule_locked consumes it on entry. */
 static void schedule_yield(void) {
-    rcu_note_switch();
     uint64_t fl = local_irq_save();
+    rcu_note_switch();
     current_thread->psi_yld = 2u;          /* the request; see schedule_locked */
     schedule_locked(fl);
 }

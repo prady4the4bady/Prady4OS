@@ -83,6 +83,14 @@ static void link_dirent(uint64_t parent, const char *name, int nlen, uint64_t ch
     de.name_len  = (uint8_t)nlen;
     memcpy(de.name, name, (size_t)nlen);
     uint64_t key = (parent << 32) | (uint64_t)sfs_name_hash32(name, nlen);
+    /* DDR-1246: the kernel refuses a tree in which a key comes twice. */
+    for (unsigned i = 0; i < g_nslots; i++) {
+        if (g_slots[i].key == key) {
+            fprintf(stderr, "mkfs.sfs: '%.*s' is there twice, or has the hash of another name\n",
+                    nlen, name);
+            exit(1);
+        }
+    }
     leaf_add(key, &de, sizeof de);
 }
 
