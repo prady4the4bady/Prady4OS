@@ -107,6 +107,6 @@ unsigned int pradyos_lwip_rand(void);
 #define LWIP_NO_LIMITS_H            0
 #define LWIP_NO_CTYPE_H             1
 #define LWIP_DEBUG                  0
-#define LWIP_NOASSERT               0
+/* LWIP_NOASSERT stays undefined: lwIP asks whether it is defined, not for its value, so "0" turned every assertion off (DDR-1272). */
 
 #endif /* PRADYOS_LWIPOPTS_H */

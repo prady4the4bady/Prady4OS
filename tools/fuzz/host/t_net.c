@@ -4,8 +4,9 @@
 #include <sys/mman.h>
 #include "host.h"
 #include "fw_port.h"
-void said(const char *s);
-#define kputs said
+#include "../../../kernel/console.h"
+static void said(kline *k);
+#define kline_emit said
 /* The firewall gets a frame in memory of just its length. In the kernel it stands in a buffer of 1,514 bytes, where a
  * look behind a short frame finds an older one's bytes and nobody notices. */
 static int fw_exact(const u8 *f, u32 len, int dir) {
@@ -16,9 +17,9 @@ static int fw_exact(const u8 *f, u32 len, int dir) {
     return r;
 }
 #define fw_frame fw_exact
-#include "../../../third_party/lwip/src/core/timeouts.c"            /* its list of timers is static */
+#include "../../../build/fuzzhost/lwip/src/core/timeouts.c"            /* its list of timers is static */
 #include "../../../third_party/lwip-port/lwip_port.c"
-#undef kputs
+#undef kline_emit
 #undef fw_frame
 #include "lwip/mld6.h"
 #include "lwip/priv/tcp_priv.h"
@@ -80,15 +81,14 @@ struct tcb *sched_create_blocked(void (*fn)(void *), void *arg, const char *name
 int  sched_unblock(struct tcb *t) { (void)t; return 0; }
 int snprintf(char *b, size_t n, const char *f, ...);
 
-/* The kernel prints an assertion and goes on. Here it is a finding, with its text. */
-void said(const char *s) {
-    static int next;
+/* The kernel prints an assertion and goes on. Here it is a finding, with its place. */
+static void said(kline *k) {
     char what[120];
-    if (next) {
-        snprintf(what, sizeof what, "lwIP: %s", s);
+    if (k->n > 16 && !strncmp(k->b, "[lwip-assert] ", 14)) {
+        snprintf(what, sizeof what, "lwIP: %.*s", (int)(k->n - 16), k->b + 14);
         host_finding(what);
     }
-    next = !strncmp(s, "[lwip-assert]", 13);
+    kline_emit(k);
 }
 
 /* --- putting a packet right -------------------------------------------------- */
