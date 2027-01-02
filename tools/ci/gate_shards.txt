@@ -323,6 +323,7 @@
 3	smoke-pci	180	strict
 2	smoke-print	180	strict
 2	smoke-san-ub	420	strict
+2	smoke-ps2mouse	60	strict
 1	smoke-guest	180	strict
 1	smoke-vmm	180	strict
 1	smoke-agent-heal	120	strict

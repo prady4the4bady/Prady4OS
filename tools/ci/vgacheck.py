@@ -17,12 +17,13 @@ from shortcheck import Short
 LOG, SHOT = "build/gatelogs/smoke-vga-serial.log", "build/gatelogs/vga.ppm"
 COLORS = [b"\xff\0\0", b"\0\xff\0", b"\0\0\xff", b"\xff\xff\0"]
 LAST = "PRADYOS_COMPOSITOR_EXIT"
+TAG = "[vga]"
 
 
 class Vga(Short):
 
     def say(self, arm):
-        print("[vga] %s ok" % arm, flush=True)
+        print("%s %s ok" % (TAG, arm), flush=True)
 
     def shot(self):
         self.qmp.cmd("screendump", filename=os.path.abspath(SHOT))
@@ -139,7 +140,7 @@ def boot(name, run, wanted, **env):
         run(check)
         good = True
     except (OSError, RuntimeError, ValueError, IndexError, KeyError) as e:
-        print("[vga] FAIL %s - %s" % (name, e), flush=True)
+        print("%s FAIL %s - %s" % (TAG, name, e), flush=True)
         try:
             check.qmp.cmd("quit")               # do not wait for the timeout
         except (AttributeError, OSError, RuntimeError, ValueError):

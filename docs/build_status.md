@@ -11621,3 +11621,9 @@ the kernel now sets 1280x800 itself and the desktop uses it, also after a sleep.
 Gates with the harness mark keep the text screen; the ISO and installed systems get the desktop. `boot_test.sh` knows `QEMU_TESTDISKS=0`.
 Real graphics cards with the old BIOS still have no desktop (DDR section 5). QEMU only: VirtualBox itself and real hardware not verified.
 Mutants VG1 to VG7: not run yet.
+
+## 2027-01-02 — DDR-1281 P2: a PS/2 mouse
+
+New driver `kernel/drivers/input/ps2mouse.c`: movement, three buttons, wheel, through the one pointer; it shares the keyboard's controller. New gate
+`smoke-ps2mouse`, arms M1 to M7, green locally in 23 s. Every QEMU PC has this mouse, so the desktop now finds a pointer in every gate.
+QEMU only, not verified on real hardware. Mutants MS1 to MS9 and the other pointer gates: not run yet.

@@ -44,6 +44,7 @@
  * means. Without any help it does so at once.
  */
 #include "ps2kbd.h"
+#include "ps2mouse.h"
 #include "keyhelp.h"
 #include "io.h"
 
@@ -269,9 +270,14 @@ int ps2kbd_find(unsigned code) {
 }
 
 void ps2kbd_isr(void) {
-    if (!(inb(0x64) & 1))
+    uint8_t status = inb(0x64);
+    if (!(status & 1))
         return;                     /* DDR-1243: ps2kbd_save took what was there */
-    ps2kbd_feed(inb(0x60));
+    uint8_t byte = inb(0x60);
+    if (status & 0x20)
+        ps2mouse_feed(byte);        /* DDR-1281: the mouse has the same controller */
+    else
+        ps2kbd_feed(byte);
 }
 
 /* DDR-1243: the controller's mode over a suspend. After a reset it no longer
@@ -288,7 +294,7 @@ static int kbc_wait(uint8_t mask, uint8_t want) {
 void ps2kbd_save(void) {
     g_mode = -1;
     while (inb(0x64) != 0xFF && (inb(0x64) & 1))
-        ps2kbd_feed(inb(0x60));     /* a key that came just now */
+        ps2kbd_isr();               /* a key that came just now */
     if (!kbc_wait(2, 0))
         return;
     outb(0x64, 0x20);
@@ -306,6 +312,7 @@ void ps2kbd_restore(void) {
     outb(0x64, 0x60);
     if (kbc_wait(2, 0))
         outb(0x60, (uint8_t)g_mode);
+    ps2mouse_wake();
 }
 
 int ps2kbd_pop(char *buf, int max) {

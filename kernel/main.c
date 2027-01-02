@@ -70,6 +70,7 @@
 #include "fwcfg.h"        /* DDR-804: per-boot probe selection */
 #include "probepack.h"     /* DDR-1215: gate-only probes from the fw_cfg pack */
 #include "display.h"      /* DDR-1142: virtio-gpu or UEFI GOP framebuffer */
+#include "ps2mouse.h"     /* DDR-1281 */
 #include "kimg.h"         /* DDR-1143 §10.4: pristine kernel image */
 #include "rng.h"          /* DDR-816: kernel entropy */
 #include "vmm_cow.h"
@@ -6076,6 +6077,7 @@ __attribute__((no_stack_protector)) void kmain(struct boot_info *bi) {
     /* DDR-1142: after the loop, so virtio-gpu has had its chance. With no
      * virtio-gpu, a UEFI boot draws on the framebuffer the firmware set up. */
     display_init();
+    ps2mouse_init();                          /* DDR-1281: the screen's size is known */
     power_say();                              /* DDR-1243: every driver has registered */
     /* DDR-972: no real disk means the ISO. Every one of the 147 gates boots
      * through boot_test.sh, which attaches at least one virtio-blk-pci device,
