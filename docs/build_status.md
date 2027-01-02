@@ -9841,4 +9841,20 @@ QEMU (TCG) only, not verified on real hardware.
   tree is no longer reported as a full disk. `mkfs.sfs` refuses the same name twice.
 - `smoke-sfs-btree` has ten more lines, `[sfs] badnode N1` to `N10`. Mutants ND1
   to ND8 are red locally, each on the arm that DDR-1246 names.
+
+## 2026-12-26 — DDR-1250: the FPU state on every processor and at every start
+
+- **Every machine with `XSAVE` and two or more processors panicked** at the first
+  program on another processor: `XSAVE` was switched on only on the boot processor
+  (since DDR-872). No gate had both. Found by the gate of the virtual machines.
+- With `XSAVE` a program also started with all SSE exceptions unmasked, so 1.0 / 3.0
+  ended it. `fork` and new threads got registers from the parent's last switch, not of
+  the call. `execve` gave the old program's registers to the new one.
+- New gate `smoke-fpu-state` (shard 5, arms F1 to F6): two boots, `-cpu max` with four
+  processors and the default one without `XSAVE`. Mutants FP1 to FP8: all red
+  locally.
+- `kernel.bin` is 1,770,064 B (`LOCKDEP=1`: 1,790,544 B); no warnings.
+- Amendment 1: a signal handler no longer changes the vector registers of the code it
+  interrupted, and starts with the start state itself (arm F6). A thread with a handler
+  has one more page for that.
 - QEMU (TCG) only, not verified on real hardware.
