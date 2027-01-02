@@ -1334,7 +1334,7 @@ FS_LONG_NAME := $(shell python3 -c 'print(("a-name-of-more-than-15-characters-" 
 smoke-fs: $(IMG) fat-image sfs-image
 	cp $(FAT_IMG) $(FS_LONG_IMG)
 	mcopy -i $(FS_LONG_IMG) build/note.txt '::/DOCS/$(FS_LONG_NAME)'
-	TIMEOUT_S=120 QEMU_FAT_IMG=$(FS_LONG_IMG) EXTRA_SENTINEL="$$(printf 'msix vec=56\nPRADYOS filesystem works!\nnested file ok\n    $(FS_LONG_NAME)  14 bytes\nlong name read works\n[rtc] 20\nkernel wrote this\ncreated+deleted /TMP.TXT OK\ncreate/lookup OK\nbyte-exact OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\n[sfs] orphan pass ok=1\n[sfs] orphan replay ok=1\n[sfs] orphan rename ok=1\n[sfs] oldmode ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK')" \
+	TIMEOUT_S=120 QEMU_FAT_IMG=$(FS_LONG_IMG) EXTRA_SENTINEL="$$(printf 'msix vec=56\nPRADYOS filesystem works!\nnested file ok\n    $(FS_LONG_NAME)  14 bytes\nlong name read works\n[rtc] 20\nkernel wrote this\ncreated+deleted /TMP.TXT OK\ncreate/lookup OK\nbyte-exact OK\njournal abort/commit/replay OK\n[sfs] txnfree a_ok=1\n[sfs] cowlist crash ok=1\n[sfs] cowlist replay ok=1\n[sfs] cowlist commit ok=1\n[sfs] cowlist nomagic ok=1\n[sfs] orphan pass ok=1\n[sfs] orphan replay ok=1\n[sfs] orphan rename ok=1\n[sfs] oldmode ok=1\nversion-isolation OK\ncompress/readback/tag OK\n[sfs] freelist persist OK\n[pdrive] workspace OK\n[pdrive] limit held=4 again=1 late=0 hole=0 ok=1 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-955: proves the bounded-wait path is present and that its deadline does

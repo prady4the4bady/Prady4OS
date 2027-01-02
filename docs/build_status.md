@@ -9869,3 +9869,16 @@ QEMU (TCG) only, not verified on real hardware.
 - Mutants FQ1 to FQ4 (one old form each): all four red locally on F7, each on the pair
   its instruction belongs to.
 - The kernel around them: QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-890 Amendment 1: the limit of PRADYOS Drive counts real memory
+
+- The drive in memory for agents may hold 1 MiB. It counted the bytes that were asked for,
+  but memory comes in powers of two, and unlink gave back more than was charged.
+- It now charges, reserves and gives back the memory a file takes, and clears the gap in
+  front of a write past the end.
+- `smoke-fs` has the line `[pdrive] limit`. Before: seven files instead of four, two
+  instead of one after an unlink, an append that failed only at write-back, and a gap
+  with old contents.
+- Only the kernel's self-test mounts the drive. No program can reach it yet.
+- Found by the host fuzzer (DDR-1264). Mutants PD1 to PD4: not run yet.
+- QEMU (TCG) only, not verified on real hardware.
