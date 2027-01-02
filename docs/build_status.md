@@ -9862,4 +9862,5 @@ QEMU (TCG) only, not verified on real hardware.
 - New `sched_breathe()` in those loops: after 10 ms the others get their turn, and a killed `mmap` stops. An `mmap` larger than memory and swap is refused at once.
 - New gate `smoke-longcall` (L1 to L5, L7 to L11), new test program `user/longcall.c` in the probe pack (27 programs). It measures the longest time in which a program that sleeps 10 ms cannot wake: 88 to 836 ms without the repair, 22 to 33 ms with it. Its first version counted wake-ups instead and missed mutants.
 - Amendment 1: the loader in `execve` did the same while it filled the new program's memory (384 MB: 288 ms; a refused 1 GB: 5.7 s). It gives way between pages now, and a program larger than memory and swap is refused at once. Arms L10 and L11: 24 ms and 1 ms.
+- Amendment 2: `execve` checked up to 5,550 relocations against 2,300 segments with interrupts off, 369 ms. It gives up the processor there too now, 31 ms (arm L12).
 - QEMU only, not verified on real hardware.
