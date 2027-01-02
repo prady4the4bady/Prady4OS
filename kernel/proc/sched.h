@@ -103,7 +103,8 @@ struct tcb {
     int        exit_status;    /* set by sched_exit; collected by wait4 (5b-9) */
     uint8_t    reap_claimed;   /* DDR-1181 §4.6: a wait4 is reaping this zombie */
     uint8_t    in_wait4;       /* DDR-1181 §4.6: this thread sleeps in wait4    */
-    uint8_t    wait_pad[6];    /* the old 8-byte `waiter` slot: keeps sig_pending
+    uint8_t    in_frozen;      /* DDR-1269: this thread sleeps because it is frozen */
+    uint8_t    wait_pad[5];    /* the old 8-byte `waiter` slot: keeps sig_pending
                                 * and sig_mask where syscall_entry.asm reads them */
 
     /* POSIX signals (PROC-C). */
@@ -438,6 +439,8 @@ int         sched_snapshot(int index, struct procinfo *out);
  * child CLAIMED for the caller, or NULL with *err = -ECHILD, or -EAGAIN when
  * `nohang`. */
 struct tcb *sched_wait_child(struct tcb *self, int pid, int nohang, int *err);
+void        sched_signal_wake(struct tcb *t);   /* DDR-1269: for sig_raise */
+void        sched_frozen_wait(void);            /* DDR-1269: DDR-837's freeze */
 /* Gives back a claim (wait4's status copyout failed) and wakes the process's
  * other waiters, which skipped the claimed zombie. */
 void        sched_unclaim_child(struct tcb *child);
@@ -498,6 +501,11 @@ void        sched_zanchor_probe(uint32_t rounds, struct za_result *out);
 #endif
 void        sched_tick(void);                                   /* from the timer IRQ      */
 void        yield(void);                                        /* cooperative switch      */
+/* DDR-1267: for a long loop in a system call. Gives up the processor when a
+ * user thread has worked for 10 ms since *since (a ktime_mono_ns() value), and
+ * starts a new turn. 1 when the thread has been killed: the caller should stop.
+ * May be called with a sleeping lock held, never with a spinlock. */
+int         sched_breathe(uint64_t *since);
 void        sched_ap_enter(void);                               /* cap-2b: AP joins the scheduler (never returns) */
 extern volatile int g_user_on_ap;                               /* cap-4: an AP ran a ring-3 thread (proof flag) */
 void        sched_block(void);                                  /* block current; switch away */
@@ -534,6 +542,7 @@ void        sched_fpu_over_suspend(int back);   /* the caller's, saved and resto
 void        sched_slice_restart(void);          /* each CPU, after the TSC jumped */
 
 int         sched_unblock(struct tcb *t);   /* mark a blocked thread ready; 1 = it waits for this CPU (A11) */
+__attribute__((noreturn)) void sched_idle_first(void);   /* DDR-1261: the first processor */
 void        sched_oneshot_preempt(void);    /* DDR-1188 A11: from the timer vector */
 /* DDR-1254 P3: may the caller type into a window of this process? */
 int sched_may_steer(uint32_t tgid);

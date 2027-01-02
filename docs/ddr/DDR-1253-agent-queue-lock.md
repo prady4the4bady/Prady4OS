@@ -30,7 +30,7 @@ New gate `smoke-queue-race`, four processors, one test program `user/queuetest.c
 | Arm | What runs | Expected |
 |---|---|---|
 | R | four agents, one per processor, submit at the same moment and ask for the answer, 200 times each. They meet by the time stamp counter, without a system call | every answer is "approved": `rounds=200 lost=0` |
-| F | one agent submits without asking until it is refused, then asks for its first action | refused with `-11`, and the first one is still there: `r=-11 first=2` |
+| F | one agent submits without asking until it is refused, then asks for its first action and fills the place that this gave back | refused with `-11`, and the first one is still there: `r=-11 first=2` |
 | C | after F has ended, another agent submits and asks | `st=2` |
 
 | Mutant | Change | Red on |
@@ -38,6 +38,10 @@ New gate `smoke-queue-race`, four processors, one test program `user/queuetest.c
 | QL1 | the entry is chosen before the lock is taken | R |
 | QL2 | a marked entry is never taken | C |
 | QL3 | any decided entry is taken, marked or not | F |
+
+The first version of F did not fill that place again. Then C always found a free one, and QL2 stayed green. The mutant run showed it.
+
+The old queue (no lock, nothing given back) in this gate: `lost=74`, `140`, `138` and `88` of 200 on processors 0 to 3.
 
 **Not gated:** the locks in `aether_approve`, `aether_poll` and `aether_drop_pid`, the order in the audit log, and a type and a payload from two agents. They follow from the same lock and were checked by reading. An agent may send 60 calls a second, too few for a test that has to meet such short gaps.
 
