@@ -290,11 +290,55 @@ static void add_region(uint64_t s, uint64_t e) {
     }
 }
 
+/* DDR-1278: the tables that CR3 points to. The UEFI loader took their pages from
+ * memory that the map calls usable. */
+#define BOOT_TABLES 32
+static uint64_t g_bt[BOOT_TABLES];
+static uint32_t g_nbt;
+
+static void boot_tables(uint64_t table, int level) {
+    if (g_nbt == BOOT_TABLES) {
+        kputs("\r\n*** NEXUS KERNEL PANIC ***\r\n[pmm] more than 32 page tables at boot\r\n");
+        for (;;)
+            __asm__ volatile("cli; hlt");
+    }
+    g_bt[g_nbt++] = table;
+    for (int i = 0; level > 1 && i < 512; i++) {
+        uint64_t e = ((const uint64_t *)(uintptr_t)table)[i];
+        if ((e & 1) && !(level < 4 && (e & 0x80)))      /* present, and no large page */
+            boot_tables(e & 0x000FFFFFFFFFF000ull, level - 1);
+    }
+}
+
+static void add_around_tables(uint64_t s, uint64_t e) {
+    while (s < e) {
+        uint64_t stop = e;
+        for (uint32_t i = 0; i < g_nbt; i++)
+            if (g_bt[i] >= (s & ~(uint64_t)(PAGE_SIZE - 1)) && g_bt[i] < stop)
+                stop = g_bt[i];
+        add_region(s, stop);
+        s = stop + PAGE_SIZE;
+    }
+}
+
+/* How many of them the free lists contain. */
+static uint32_t boot_tables_free(void) {
+    uint32_t n = 0;
+    for (unsigned o = 0; o < PMM_MAX_ORDER; o++)
+        for (struct free_block *b = free_list[0][o]; b; b = b->next)
+            for (uint32_t i = 0; i < g_nbt; i++)
+                n += g_bt[i] - (uint64_t)(uintptr_t)b < block_size(o);
+    return n;
+}
+
 void pmm_init(const struct boot_info *bi) {
     for (unsigned n = 0; n < NUMA_MAX_NODES; n++)
         for (unsigned i = 0; i < PMM_MAX_ORDER; i++)
             free_list[n][i] = 0;
     free_pages = 0;
+    uint64_t cr3;
+    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    boot_tables(cr3 & 0x000FFFFFFFFFF000ull, 4);
 
     for (uint32_t i = 0; i < bi->e820_count; i++) {
         if (bi->e820[i].type != 1)          /* type 1 = usable RAM */
@@ -304,10 +348,17 @@ void pmm_init(const struct boot_info *bi) {
         if (s < PMM_MIN_PHYS) s = PMM_MIN_PHYS;
         if (e > PMM_MAX_PHYS) e = PMM_MAX_PHYS;
         if (s < e)
-            add_region(s, e);
+            add_around_tables(s, e);
     }
     total_pages = free_pages;               /* DDR-752: all managed frames, before
                                              * the permanent refcount-table carve */
+
+    { kline k; kline_init(&k);
+      kline_s(&k, "[pmm] boot tables n=");
+      kline_d(&k, g_nbt);
+      kline_s(&k, " free=");
+      kline_d(&k, boot_tables_free());
+      kline_s(&k, " .\n"); kline_emit(&k); }
 
     /* COW refcount table: 262144 * 2 B = 512 KiB = order-7 block, taken from the
      * pool (too large for the kernel's low-memory BSS). pmm_alloc_pages runs with
