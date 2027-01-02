@@ -9948,5 +9948,5 @@ QEMU (TCG) only, not verified on real hardware.
 
 - A killed thread stayed in `wait4` until a child ended, in the freeze of a checkpointed process until somebody resumed it, in `sock_read` until the timeout the program chose, and in `dns_resolve` up to 5 s. An agent could put off the operator's kill switch that way. A program of several threads never ended when one of them was in `wait4`. Found by the system-call fuzzer (DDR-1264) and by reading every sleep in the kernel after that.
 - `sig_raise` now wakes the first two, and all four look for the signal. The freeze sleeps under the scheduler's lock, so a resume from another processor cannot be missed.
-- New gate `smoke-killwait` (W, G, F, R, S, D), new test program `user/killwait.c` in the probe pack (28 programs).
+- New gate `smoke-killwait` (W, G, F, R, S, D), new test program `user/killwait.c` in the probe pack (29 programs).
 - QEMU only, not verified on real hardware.
