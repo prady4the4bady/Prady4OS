@@ -267,6 +267,8 @@ USER_LONG_SRC   := user/longcall.c   # DDR-1267: long system calls give up the p
 USER_LONG_ELF   := build/longcall.elf
 USER_KWAIT_SRC  := user/killwait.c   # DDR-1269: SIGKILL ends a thread that waits in the kernel
 USER_KWAIT_ELF  := build/killwait.elf
+USER_PIPE_SRC   := user/pipetest.c       # DDR-1255: a pipe between processors
+USER_PIPE_ELF   := build/pipetest.elf
 USER_E4W5_ELF   := build/e4wtest5.elf    # DDR-1218 A12: boot 9's checksum faults
 USER_DAC_SRC    := user/dactest.c        # DDR-1222 P1: credentials and access checks
 USER_DAC_ELF    := build/dactest.elf
@@ -356,29 +358,7 @@ PROBEPACK_SPECS = hkdftest=$(USER_HKDF_ELF) x25519test=$(USER_X25519_ELF) \
   vfstest=$(USER_VFS_ELF) agstest=$(USER_AGS_ELF) privacynettest=$(USER_PRIVNET_ELF) \
   ftrunctest=$(USER_FTRUNC_ELF) auditchaintest=$(USER_ACH_ELF) \
   dnstest1=$(USER_DNS1_ELF) dnstest2=$(USER_DNS2_ELF) dnstest3=$(USER_DNS3_ELF) \
-  acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) \
-  shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) \
-  ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF) ptrtest=$(USER_PTR_ELF) \
-  usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) \
-  audiotest=$(USER_AUDIO_ELF) displaytest=$(USER_DISP_ELF) suspendtest=$(USER_SUS_ELF) \
-  batterytest=$(USER_BAT_ELF) touchtest=$(USER_TCH_ELF) keyhelptest=$(USER_KEYH_ELF) \
-  $(if $(filter fuzz,$(SAN)),fuzzexec=$(USER_FUZZX_ELF)) cputest=$(USER_CPUT_ELF) agentliar=$(USER_ALIAR_ELF) agentfile=$(USER_AFILE_ELF) agentfam=$(USER_AFAM_ELF) rolewatch=$(USER_RWATCH_ELF) agenttune=$(USER_ATUNE_ELF) agentshell=$(USER_ASHELL_ELF) agenttype=$(USER_ATYPE_ELF) agentui=$(USER_AUI_ELF) agentroot=$(USER_AROOT_ELF) guesttest=$(USER_GUEST_ELF) accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) \
-  actiondeltest=$(USER_ADEL_ELF) actionexptest=$(USER_AEXP_ELF) \
-  actionhypotest=$(USER_AHYP_ELF) actionipctest=$(USER_AIPC_ELF) \
-  actionquerytest=$(USER_AQRY_ELF) actionreadtest=$(USER_AREAD_ELF) \
-  actionspawntest=$(USER_ASPW_ELF) argvtest=$(USER_ARGV_ELF) budgettest=$(USER_BUDGET_ELF) \
-  ckpttest=$(USER_CKPT_ELF) coderewritetest=$(USER_CRW_ELF) disktest=$(USER_DISK_ELF) \
-  exptest=$(USER_EXP_ELF) fat32mctest=$(USER_FAT32MC_ELF) ipctest=$(USER_IPC_ELF) \
-  killagenttest=$(USER_KILLAGENT_ELF) killblocktest=$(USER_KILLB_ELF) \
-  lockboxtest=$(USER_LOCKBOX_ELF) modkeystest=$(USER_MODKEYS_ELF) \
-  mprotecttest=$(USER_MPROT_ELF) polltest=$(USER_POLL_ELF) rbtest=$(USER_RB_ELF) \
-  renametest=$(USER_RENAME_ELF) sigpipetest=$(USER_SIGPIPE_ELF) sigsemtest=$(USER_SIGSEM_ELF) \
-  fpustate=$(USER_FPUST_ELF) queuetest=$(USER_QUEUE_ELF) \
-  threadtest=$(USER_THR_ELF) schedtest=$(USER_SCHED_ELF) schedagt=$(USER_SCHEDAGT_ELF) swaptest=$(USER_SWAP_ELF) memtest=$(USER_MEM_ELF) \
-  pipetest=$(USER_PIPE_ELF) \
-  conwrite=$(USER_CONW_ELF) longcall=$(USER_LONG_ELF) killwait=$(USER_KWAIT_ELF) \
-  agentmemtest=$(USER_AMEM_ELF) invarianttest=$(USER_INV_ELF) nethammer=$(USER_NETHAMMER_ELF) \
-  vaulttest=$(USER_VAULT_ELF) spawndepthtest=$(USER_SDEP_ELF) benchtest=$(USER_BENCH_ELF)
+  $(if $(filter fuzz,$(SAN)),fuzzexec=$(USER_FUZZX_ELF)) fpustate=$(USER_FPUST_ELF) conwrite=$(USER_CONW_ELF) longcall=$(USER_LONG_ELF) killwait=$(USER_KWAIT_ELF) queuetest=$(USER_QUEUE_ELF) pipetest=$(USER_PIPE_ELF) threadtest=$(USER_THR_ELF) schedtest=$(USER_SCHED_ELF) schedagt=$(USER_SCHEDAGT_ELF) swaptest=$(USER_SWAP_ELF) memtest=$(USER_MEM_ELF) agentmemtest=$(USER_AMEM_ELF) invarianttest=$(USER_INV_ELF) nethammer=$(USER_NETHAMMER_ELF) vaulttest=$(USER_VAULT_ELF) spawndepthtest=$(USER_SDEP_ELF) benchtest=$(USER_BENCH_ELF) acctest=$(USER_ACC_ELF) accrottest=$(USER_ACCROT_ELF) stackdemand=$(USER_STACKD_ELF) shmtest=$(USER_SHM_ELF) dyntest=$(USER_DYN_ELF) pcachetest=$(USER_PC_ELF) ssptest=$(USER_SSPT_ELF) argon2test=$(USER_ARGON2_ELF) ptrtest=$(USER_PTR_ELF) usbfattest=$(USER_USBFAT_ELF) net6test=$(USER_NET6_ELF) fwtest=$(USER_FW_ELF) accmodetest=$(USER_ACCM_ELF) actiondagtest=$(USER_DAG_ELF) actiondeltest=$(USER_ADEL_ELF) actionexptest=$(USER_AEXP_ELF) actionhypotest=$(USER_AHYP_ELF) actionipctest=$(USER_AIPC_ELF) actionquerytest=$(USER_AQRY_ELF) actionreadtest=$(USER_AREAD_ELF) actionspawntest=$(USER_ASPW_ELF) argvtest=$(USER_ARGV_ELF) budgettest=$(USER_BUDGET_ELF) ckpttest=$(USER_CKPT_ELF) coderewritetest=$(USER_CRW_ELF) disktest=$(USER_DISK_ELF) exptest=$(USER_EXP_ELF) fat32mctest=$(USER_FAT32MC_ELF) ipctest=$(USER_IPC_ELF) killagenttest=$(USER_KILLAGENT_ELF) killblocktest=$(USER_KILLB_ELF) lockboxtest=$(USER_LOCKBOX_ELF) modkeystest=$(USER_MODKEYS_ELF) mprotecttest=$(USER_MPROT_ELF) polltest=$(USER_POLL_ELF) rbtest=$(USER_RB_ELF) renametest=$(USER_RENAME_ELF) sigpipetest=$(USER_SIGPIPE_ELF) sigsemtest=$(USER_SIGSEM_ELF) audiotest=$(USER_AUDIO_ELF) displaytest=$(USER_DISP_ELF) suspendtest=$(USER_SUS_ELF) batterytest=$(USER_BAT_ELF) touchtest=$(USER_TCH_ELF) keyhelptest=$(USER_KEYH_ELF) guesttest=$(USER_GUEST_ELF) agentroot=$(USER_AROOT_ELF) agentui=$(USER_AUI_ELF) agenttype=$(USER_ATYPE_ELF) agentshell=$(USER_ASHELL_ELF) agenttune=$(USER_ATUNE_ELF) rolewatch=$(USER_RWATCH_ELF) agentliar=$(USER_ALIAR_ELF) agentfile=$(USER_AFILE_ELF) agentfam=$(USER_AFAM_ELF) cputest=$(USER_CPUT_ELF)
 USER_SIGPIPE_SRC := user/sigpipetest.c    # DDR-805: SIGPIPE probe (DDR-804 opt-in)
 USER_SIGPIPE_ELF := build/sigpipetest.elf
 USER_PRIVNET_SRC := user/privacynettest.c # DDR-802: privacy netfilter probe (DDR-804 opt-in)
@@ -456,8 +436,8 @@ KINCLUDES   := -Ikernel -Ikernel/mm -Ikernel/proc -Ikernel/ipc -Ikernel/syscall 
                -Ikernel/acpi -Ikernel/drivers/pcie -Ikernel/drivers/virtio -Ikernel/drivers/rtc -Ikernel/drivers/fwcfg -Ikernel/probe -Ibuild/gen -Ikernel/crypto -Ikernel/drivers/rng \
                -Ikernel/drivers/blk -Ikernel/drivers/net -Ikernel/drivers/gpu -Ikernel/drivers/nvme -Ikernel/drivers/usb -Ikernel/drivers/ahci -Ikernel/drivers/audio -Ikernel/drivers/input -Ikernel/fs/vfs -Ikernel/fs/fat32 -Ikernel/fs/sfs -Ikernel/fs/pdrive \
                -Ikernel/fs/ext4 -Ikernel/exec -Ikernel/include -Ikernel/san -Ikernel/arch/x86_64 -Ikernel/vdso -Ikernel/aether -Ikernel/apic -Ikernel/power
-# DDR-1244 section 3.1: code that finds data relative to itself needs no entry in the
-# KASLR relocation table, whose size is fixed. For the file with the most entries.
+# DDR-1239 A3: code that finds data relative to itself needs no entry in the KASLR
+# relocation table, whose size is fixed. For the file with the most entries.
 KREL        := -fpie -fdirect-access-external-data
 KCFLAGS     := --target=$(X64_TRIPLE) -ffreestanding -fno-pic -fno-pie \
                -mcmodel=kernel -mno-red-zone -mgeneral-regs-only \
@@ -563,7 +543,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-idlewake smoke-killwait smoke-longcall smoke-conwrite smoke-fuzz smoke-fuzz-host fuzz fuzz-host smoke-san-addr smoke-san-ub smoke-san-race smoke-cpu-family smoke-agent-hostile smoke-agent-word smoke-agent-files smoke-agent-family smoke-qsim smoke-agent-skill smoke-agent-control smoke-agent-design smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-pipe-race smoke-agent-type smoke-queue-race smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-print smoke-shortcuts smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-fuzz smoke-fuzz-host fuzz fuzz-host smoke-san-race smoke-san-ub smoke-san-addr smoke-cpu-family smoke-agent-hostile smoke-agent-word smoke-agent-files smoke-agent-family smoke-qsim smoke-agent-skill smoke-agent-control smoke-agent-design smoke-agent-world smoke-agent-heal smoke-agent-contest smoke-agent-verify smoke-agent-invent smoke-agent-lineage smoke-agent-tune smoke-agent-shell smoke-agent-type smoke-agent-ui smoke-agent-root smoke-taskbar smoke-vmm smoke-guest smoke-shortcuts smoke-print smoke-screenkeys smoke-keyhelp smoke-touch smoke-battery smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-supply smoke-idlewake smoke-pipe-race smoke-queue-race smoke-killwait smoke-longcall smoke-conwrite smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -665,7 +645,9 @@ toolchain-check:
 
 # PROC-D: build the musl subset (libc.a + crt1.o) from the pinned submodule.
 # crt1.o is a by-product of the same script run (empty recipe, ordered after lib).
-$(MUSL_LIB): tools/build_musl.sh $(MUSL_OVL)/syscall_overrides.h $(MUSL_OVL)/__set_thread_area.s $(MUSL_DIR)/Makefile
+# Any source file of musl: an update of the submodule must never leave the old library in place (DDR-1273).
+MUSL_SRC := $(MUSL_DIR)/Makefile $(MUSL_DIR)/VERSION $(wildcard $(MUSL_DIR)/src/*/*.[ch] $(MUSL_DIR)/src/*/*/*.[chsS] $(MUSL_DIR)/ldso/*.c $(MUSL_DIR)/include/*.h $(MUSL_DIR)/arch/x86_64/*.h $(MUSL_DIR)/arch/x86_64/bits/*)
+$(MUSL_LIB): tools/build_musl.sh $(MUSL_OVL)/syscall_overrides.h $(MUSL_OVL)/__set_thread_area.s $(MUSL_SRC)
 	bash tools/build_musl.sh
 $(MUSL_CRT): $(MUSL_LIB) ;
 musl: $(MUSL_LIB)
@@ -681,7 +663,7 @@ MUSL_SO_CF    := --target=x86_64-elf -ffreestanding -fPIC -fno-asynchronous-unwi
 MUSL_SO_CRT1  := build/musl-so/lib/Scrt1.o build/musl-so/lib/crti.o
 MUSL_SO_CRTN  := build/musl-so/lib/crtn.o
 P3B_ELFS      := build/p3b/libtest.so build/p3b/libtrel.so build/p3b/dynmain.elf build/p3b/dyntrel.elf build/p3b/dynshare.elf
-$(MUSL_SO): tools/build_musl_so.sh $(MUSL_OVL)/syscall_overrides.h $(MUSL_OVL)/syscall_overrides_so.h $(MUSL_OVL)/__set_thread_area.s $(MUSL_DIR)/Makefile
+$(MUSL_SO): tools/build_musl_so.sh $(MUSL_OVL)/syscall_overrides.h $(MUSL_OVL)/syscall_overrides_so.h $(MUSL_OVL)/__set_thread_area.s $(MUSL_SRC)
 	bash tools/build_musl_so.sh
 musl-so: $(MUSL_SO)
 $(P3B_ELFS) &: $(MUSL_SO) user/libtest.c user/libtrel.c user/dynmain.c user/dyntrel.c user/dynshare.c Makefile
@@ -929,6 +911,8 @@ $(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_LONG_ELF) build/longcall.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_KWAIT_SRC) -o build/killwait.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_KWAIT_ELF) build/killwait.o
+	$(CC) $(USER_C_CFLAGS) -c $(USER_PIPE_SRC) -o build/pipetest.o
+	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_PIPE_ELF) build/pipetest.o
 	$(CC) $(USER_C_CFLAGS) -DE4W_PHASE=5 -c $(USER_E4W_SRC) -o build/e4wtest5.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_E4W5_ELF) build/e4wtest5.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_DAC_SRC) -o build/dactest.o
@@ -1138,7 +1122,7 @@ $(KERNEL_BIN): build/san.flag tools/kreloc/kreloc.py tools/probepack.py $(STAGE1
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_SFSROOT_ELF) build/sfsroottest.o
 	$(CC) $(USER_C_CFLAGS) -c $(USER_BIGWRITE_SRC) -o build/bigwritetest.o
 	$(LD) -nostdlib --strip-all -T $(USER_LD) -o $(USER_BIGWRITE_ELF) build/bigwritetest.o
-	@for e in $(USER_KWAIT_ELF) $(USER_LONG_ELF) $(USER_CONW_ELF) $(USER_FUZZX_ELF) $(USER_CPUT_ELF) $(USER_ALIAR_ELF) $(USER_AFAM_ELF) $(USER_RWATCH_ELF) $(USER_ATUNE_ELF) $(USER_ASHELL_ELF) $(USER_BOX_ELF) $(USER_PIPE_ELF) $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_PRINTD_ELF) $(USER_VMM_ELF) $(USER_AGENT_ELF) $(USER_QUEUE_ELF) $(USER_AROOT_ELF) $(USER_AUI_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_SSPT_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
+	@for e in $(USER_FUZZX_ELF) $(USER_CPUT_ELF) $(USER_ALIAR_ELF) $(USER_AFAM_ELF) $(USER_RWATCH_ELF) $(USER_ATUNE_ELF) $(USER_ASHELL_ELF) $(USER_BOX_ELF) $(USER_AROOT_ELF) $(USER_AUI_ELF) $(USER_VMM_ELF) $(USER_PRINTD_ELF) $(USER_SSPT_ELF) $(USER_PIPE_ELF) $(USER_QUEUE_ELF) $(USER_KWAIT_ELF) $(USER_LONG_ELF) $(USER_CONW_ELF) $(USER_ELF) $(USER_WX_ELF) $(USER_SYS_ELF) $(USER_EXEC_ELF) $(USER_TLS_ELF) $(USER_FPU_ELF) $(USER_CMUSL_ELF) $(USER_INIT_ELF) $(USER_PRISM_ELF) $(USER_AETHERD_ELF) $(USER_AGENT_ELF) $(USER_INPUT_ELF) $(USER_COMP_ELF) $(USER_SURF_ELF) $(USER_SURFDESTROY_ELF) $(USER_AGENTMETRICS_ELF) $(USER_CAPNET_ELF) $(USER_ROOTMNT_ELF) $(USER_FSRM_ELF) $(USER_FAT32MC_ELF) $(USER_NETHAMMER_ELF) $(USER_MODKEYS_ELF) $(USER_FTRUNC_ELF) $(USER_RENAME_ELF) $(USER_STACKD_ELF) $(USER_BENCH_ELF) $(USER_SYSINFO_ELF) $(USER_TIME_ELF) $(USER_DMESG_ELF) $(USER_KILL_ELF) $(USER_SETNAME_ELF) $(USER_FUZZ_ELF) $(USER_SFSROOT_ELF) $(USER_BIGWRITE_ELF) $(USER_METRIC_ELF) $(USER_RTCMONO_ELF) $(USER_SOVEG_ELF) $(USER_EGAUD_ELF) $(USER_PRIVNET_ELF) $(USER_BUDGET_ELF) $(USER_RB_ELF) $(USER_DNS1_ELF) $(USER_DNS2_ELF) $(USER_DNS3_ELF) $(USER_SIGPIPE_ELF) $(USER_SHA256_ELF) $(USER_SHAKE_ELF) $(USER_LOCKBOX_ELF) $(USER_HKDF_ELF) $(USER_X25519_ELF) $(USER_SHA512_ELF) $(USER_AEAD_ELF) $(USER_ED25519_ELF) $(USER_ACC_ELF) $(USER_AREAD_ELF) $(USER_TERM_ELF) $(USER_MPROT_ELF) $(USER_KILLB_ELF) $(USER_SIGSEM_ELF) $(USER_SHM_ELF) $(USER_THR_ELF) $(USER_SCHED_ELF) $(USER_SCHEDAGT_ELF) $(USER_DISK_ELF) $(USER_DOMCAP_ELF) $(USER_LEDGER_ELF) $(USER_SWAP_ELF) $(USER_MEM_ELF) $(USER_PC_ELF) $(USER_VFS_ELF) $(USER_SLOW_ELF) $(USER_ARGT_ELF) $(USER_ARGV_ELF) $(USER_ARGP_ELF) $(USER_ARGPSO_ELF) $(USER_IPC_ELF) $(USER_DYN_ELF) $(USER_PIE_ELF) $(USER_PINT_ELF) $(USER_PTXT_ELF) $(USER_LDT_ELF) $(USER_D0_ELF) $(USER_PII_ELF) $(USER_ACCM_ELF); do test "$$(wc -c < $$e)" -le 262144 || { echo "$$e exceeds 256 KiB (EXEC_MAX user-ELF budget)"; exit 1; }; done
 	@# DDR-1215 P1: the pack and the kernel's pins come from the same ELFs, here,
 	@# so they cannot drift. The PX/PX2 packs are the gate's deliberately broken
 	@# copies (one flipped byte; one table length a sector long). All three are
@@ -1521,6 +1505,11 @@ $(SFS_READBACK): tools/mkfs_sfs/sfs_readback.c kernel/fs/sfs/sfs.h
 # sfs_readback (kernel sfs.h structs + the kernel's leaf-scan/inode/extent read
 # path) recovers it byte-for-byte — proving mkfs output is kernel-decodable. The
 # kernel-boots-and-reads end-to-end proof is DDR-768.
+# DDR-1274: no secret in the tree, and docs/COMPONENTS.md says what is borrowed. Host only; also part of hygiene_check.sh.
+smoke-supply:
+	@python3 tools/ci/supply.py selftest
+	@python3 tools/ci/supply.py
+
 smoke-mkfs-sfs: $(MKFS_SFS) $(SFS_READBACK)
 	@mkdir -p build
 	printf '$(SFS_PERSIST_MARK)' > build/persist.txt
@@ -2683,7 +2672,7 @@ smoke-setname: $(IMG) fat-image sfs-image
 # fault) — full ELF-loader + W^X enforcement end-to-end. Two 8 MiB-stack loads
 # push past the default 30 s, so allow more wall time.
 smoke-user: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf '[user] ELF loaded from SFS; ring-3 thread spawned\nHELLO FROM RING-3\n[user] sys_exit(0)\n[trap] user #PF page fault\n[sfs] lz4+tags compress/readback/tag OK\nPRADYOS_TLS_OK WRITEV_OK\nPRADYOS_MUSL_OK')" \
+	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf '[user] ELF loaded from SFS; ring-3 thread spawned\nHELLO FROM RING-3\n[user] sys_exit(0)\n[trap] user #PF page fault\n[sfs] lz4+tags compress/readback/tag OK\nPRADYOS_TLS_OK WRITEV_OK\nPRADYOS_MUSL_OK\nPRADYOS_MUSL_P ok=1 ')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # 5d FPU-context-switch gate (ADR-023 §D8): two concurrent ring-3 processes pin
@@ -5735,7 +5724,7 @@ smoke-nethammer: $(IMG) fat-image sfs-image
 smoke-probepack: $(IMG) fat-image sfs-image
 	@echo "[probepack] arm P (real pack)"
 	TIMEOUT_S=90 QEMU_PROBES=hkdf,x25519 QEMU_PROBEPACK=build/probes.pack \
-	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=112\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
+	EXTRA_SENTINEL="$$(printf '[probe] pack ok n=113\nPRADYOS_HKDF_VECTORS_OK\nPRADYOS_X25519_VECTORS_OK')" \
 	FORBIDDEN_SENTINEL="$$(printf '[probe] skip\n[probe] LOADFAIL\nHKDF FAIL\nX25519 FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@echo "[probepack] arm PX (hkdftest byte flipped)"
@@ -6625,7 +6614,7 @@ smoke-argon2: $(IMG) fat-image sfs-image
 smoke-poll: $(IMG) fat-image sfs-image
 	@rm -f build/poll.log
 	@SERIAL_LOG=build/poll.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=poll \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_POLL_EMPTY n=0\nPRADYOS_POLL_IN n=1 rev=1\nPRADYOS_POLL_NVAL n=1 rev=32\nPRADYOS_POLL_FILE n=1 rev=5\nPRADYOS_POLL_TMO n=0 waited=\nPRADYOS_POLL_DUP n=1 after=1 .\nPRADYOS_POLL_DUPFREE kept=0 .\nPRADYOS_POLL_OK')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_POLL_EMPTY n=0\nPRADYOS_POLL_IN n=1 rev=1\nPRADYOS_POLL_NVAL n=1 rev=32\nPRADYOS_POLL_FILE n=1 rev=5\nPRADYOS_POLL_TMO n=0 waited=\nPRADYOS_POLL_DUP n=1 after=1 .\nPRADYOS_POLL_DUPFREE kept=0 rounds=3000 .\nPRADYOS_POLL_OK')" \
 	FORBIDDEN_SENTINEL="POLLTEST FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@grep -aq "PRADYOS_POLL_TMO n=0 waited=0" build/poll.log && { \
@@ -6706,6 +6695,8 @@ smoke-dynlink: $(IMG) fat-image sfs-image
 	  [ "$$(grep -ac '^PRADYOS_DYN_DR rc=0$$' $$L)" = 1 ] && [ "$$(grep -ac '^PRADYOS_DYN_D answer=42 libc=1$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm D (DDR-1189 A5), /DYNMAIN.ELF under musl's ld.so did not call lib_answer from libtest.so and printf from libc.so, then exit 0"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_E var=7 fp=42$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm E, the GOT read of lib_var (GLOB_DAT) and libtest.so's symbolic R_X86_64_64 did not both resolve (want var=7 fp=42)"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_G rc=127$$' $$L)" = 1 ] && grep -aq 'Error loading shared library libtrel.so: Permission denied' $$L || { echo "[dynlink] FAIL: arm G, the DT_TEXTREL library was not refused by the kernel's -EACCES on ld.so's W+X mprotect (want rc=127 and Permission denied)"; rc=1; } ; \
+	  grep -a 'PRADYOS_DYN_V[1-5] ' $$L ; \
+	  for v in 1 2 3 4 5; do [ "$$(grep -ac "^PRADYOS_DYN_V$$v ok=1" $$L)" = 1 ] || { echo "[dynlink] FAIL: arm V$$v (DDR-1273), a known hole of musl is in /lib/ld-musl-x86_64.so.1"; rc=1; } ; done ; \
 	  M=$$(grep -a 'PRADYOS_DYN_M pre=' $$L | head -1) ; echo "$$M" ; \
 	  mv() { echo "$$M" | sed -n "s/.* $$1=\(-*[0-9]*\).*/\1/p" ; } ; \
 	  [ "$$(mv pre)" = 127 ] && [ "$$(mv anon)" = 1 ] && [ "$$(mv anonz)" = 0 ] && [ "$$(mv back)" = 1 ] && [ "$$(mv backb)" = 127 ] || { echo "[dynlink] FAIL: arm M0, MAP_FIXED replaces the caller's own pages: pre=$$(mv pre) anon=$$(mv anon) anonz=$$(mv anonz) back=$$(mv back) backb=$$(mv backb) (want 127, 1, 0, 1, 127)"; rc=1; } ; \
@@ -6733,12 +6724,13 @@ smoke-dynlink: $(IMG) fat-image sfs-image
 	  [ "$$(wv m8n)" = -13 ] || { echo "[dynlink] FAIL: arm M8n, X after a whole-area replacement without MAP_PRIVATE: $$(wv m8n) (want -13)"; rc=1; } ; \
 	  grep -a 'PRADYOS_DYN_H[1-5R] ' $$L ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_HR rc=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H (DDR-1189 A6.4), /DYNSHARE.ELF did not run to exit 0"; rc=1; } ; \
-	  [ "$$(grep -ac '^PRADYOS_DYN_H1 shared=208 of=208$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H1, two read-only private mappings of libc.so do not map the same frame on every page (want shared=208 of=208)"; rc=1; } ; \
+	  pg=$$(( ($$(stat -c %s $(MUSL_SO)) + 4095) / 4096 )) ; \
+	  [ "$$(grep -ac "^PRADYOS_DYN_H1 shared=$$pg of=$$pg\$$" $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H1, two read-only private mappings of libc.so do not map the same frame on every page (want shared=$$pg of=$$pg)"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_H2 same=1$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H2, the interpreter page the kernel mapped at AT_BASE is not the mapping's frame for file page 0 (want same=1)"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_H3 before=1 after=0 other=ok mp=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H3, mprotect adding write to a shared text page did not give it its own frame, or the other mapping saw the write (want before=1 after=0 other=ok mp=0)"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_H4 before=1 new=ok old=ok after=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H4, write(2) did not drop the file's text-cache entry (want before=1 new=ok old=ok after=0)"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_H5 before=1 id=same new=ok rn=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H5, a rename onto a cached file did not drop the mount's text-cache entries (want before=1 id=same new=ok rn=0)"; rc=1; } ; \
-	  [ $$rc = 0 ] && echo "[dynlink] PASS — arms A, B, C1-C5, D0a-D0c, D0r, D, E, G, F0-F7, F8a-F8c, F9, M0-M8, M8p, M8r, M8w, M8n and H1-H5" ; exit $$rc
+	  [ $$rc = 0 ] && echo "[dynlink] PASS — arms A, B, C1-C5, D0a-D0c, D0r, D, E, G, F0-F7, F8a-F8c, F9, M0-M8, M8p, M8r, M8w, M8n, H1-H5 and V1-V5" ; exit $$rc
 
 smoke-mprotect: $(IMG) fat-image sfs-image
 	@rm -f build/mprotect.log

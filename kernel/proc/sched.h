@@ -533,7 +533,6 @@ void        yield(void);                                        /* cooperative s
  * May be called with a sleeping lock held, never with a spinlock. */
 int         sched_breathe(uint64_t *since);
 void        sched_ap_enter(void);                               /* cap-2b: AP joins the scheduler (never returns) */
-__attribute__((noreturn)) void sched_idle_first(void);          /* DDR-1260 P5, DDR-1261: the first CPU */
 extern volatile int g_user_on_ap;                               /* cap-4: an AP ran a ring-3 thread (proof flag) */
 void        sched_block(void);                                  /* block current; switch away */
 /* DDR-SMP-3c-locks-4: sleep on a condition verified under `lk`. Sets the caller

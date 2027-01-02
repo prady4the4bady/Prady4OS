@@ -51,6 +51,7 @@ Mutants, each takes one repair back: LH1 the trimming (H1), LH2 the check before
 ## 4. Limits
 
 - The bounds checks that have no line above are not gated: DHCP options across buffers, TCP options, header lengths. What they read too far stays inside a receive buffer of 1,536 bytes here, so a boot shows no difference.
+- The kernel grows by 12,288 bytes, nearly all of it the assertions (`LOCKDEP=1` 1,811,024 B, 89,520 B left).
 - The main line is not a release. When 2.2.2 comes out, the pin should go there.
 - A name server on the same network can still send false answers if it guesses the number and port of a question. That is DNS without signatures, not this hole.
 - The advisories were read on one day. DDR-1274 makes that a list that is checked.
