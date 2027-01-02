@@ -11487,3 +11487,4 @@ QEMU (TCG) only, not verified on real hardware.
   window above `TCP_WND`), and one kept input more. With the trimming taken out again (mutant FN4), `Y5 net` is red on
   that input. The search without that input did not find the hole in up to 10 minutes.
 - The patched copy of lwIP that the kernel uses is now what is fuzzed.
+- FN4, run on the host: red on `Y5 net`. In CI: not run yet. A search of 100 minutes after all repairs: 1,104,780 inputs, 4,468 places, no finding.

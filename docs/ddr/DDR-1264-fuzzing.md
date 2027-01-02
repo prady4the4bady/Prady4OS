@@ -306,6 +306,24 @@ Until 24 hours in a row bring no new block, on each of the targets. Written down
 of those in the kernel and per file, every finding with its repair, and the largest files that stay unreached,
 with the reason.
 
+The targets of parts 2 and 3 take turns on one processor, 20 minutes each, and each turn starts from everything the
+earlier ones kept. A turn without a new step adds its time to that target's count; a new step sets the count back to
+zero. "24 hours in a row" therefore means 24 hours of searching, not of waiting.
+
+Searches before that, after the repairs of section 7:
+
+| Target | Seconds | Inputs | Places | Findings |
+|---|---|---|---|---|
+| `net` | 6,001 | 1,104,780 | 4,468 | 0 |
+| `aml` | 700 | 22,860 | 1,136 | 0 |
+| `ext4` | 716 | 211,080 | 1,168 | 0 |
+| `sfs` | 700 | 291,300 | 916 | 0 |
+| `fat32` | 700 | 87,660 | 673 | 0 |
+| `elf` | 700 | 1,063,860 | 369 | 0 |
+| `usb` | 700 | 9,297,360 | 133 | 0 |
+| `pdrive` | 700 | 3,537,600 | 113 | 0 |
+| `part` | 700 | 454,560 | 84 | 1, a fault of the test itself (below) |
+
 ## 7. What it has found
 
 | | Found by | Defect | Repair |
@@ -321,6 +339,9 @@ with the reason.
 | 9 | `net` | connections from outside without limit; a timer that gets no memory once never runs again | DDR-1271, lines L1 to L4 of `smoke-net-fuzz` |
 
 Without a finding so far: `elf` (2,420,040 inputs), `usb` (9,973,020), `part` (469,620).
+
+**Not a defect: one report of `part`.** A partition table with its entries at sector 2^63 - 1 ended in a read outside the disk's memory. The fault was in the
+test's disk, whose check of the range wrapped round. With that repaired the same input gives no finding.
 
 **Not a defect: FAT32 "more than its time".** Two inputs of 113,160 ran for a second. The volume's directory pointed
 at itself. The driver stops at 65,536 entries, the largest directory that FAT allows, so each lookup costs what it
