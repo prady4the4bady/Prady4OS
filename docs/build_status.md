@@ -9943,7 +9943,9 @@ QEMU (TCG) only, not verified on real hardware.
 - On UEFI machines the page tables that the kernel runs on were in the free lists. The first
   program to get one of those pages would have written over them. They are left out now.
 - New gate `smoke-highmem` (2048 and 6144 MB), shard 4; `smoke-uefi` wants
-  `[pmm] boot tables n=7 free=0 .` as well. Mutants HI1 to HI3: not run yet.
+  `[pmm] boot tables n=7 free=0 .` as well. Mutants, run locally:
+  HI1 and HI2 end in the kernel panic in `smoke-highmem`, HI3 is red in `smoke-uefi`
+  (`boot tables`). With `LOCKDEP=1` the kernel has 1,802,832 B, 97,712 B left.
 - **Still open:** with UEFI and more than 1 GiB the loader itself stops (triple fault,
   DDR-1279, a boot loader change, the operator merges it). The kernel still uses only the first
   1 GiB of memory.
