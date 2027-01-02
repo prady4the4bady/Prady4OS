@@ -516,3 +516,35 @@ the flag gates that select the same probes; their sentinels are missing if a
 program does not start.
 
 **A6.5 Not covered.** As A3.5. QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 7 (before code): batch 6, the last programs only a gate starts
+
+**Why now, before batches 3 and 4.** The kernel with the address checks
+(DDR-1262) and the repairs merged up to #270 has 8,520 B left under the size gate
+with `LOCKDEP=1` (local build, Jan 2), and batch 5 is already in it. The updates of
+lwIP and musl (DDR-1272, DDR-1273) still add up to 24 KB.
+
+**What moves** (stripped ELF sizes; 38,400 B in all): `invarianttest` 7,128,
+`nethammer` 7,000, `agentmemtest` 6,448, `vaulttest` 6,416, `benchtest` 5,864,
+`spawndepthtest` 5,544. Every launch site is already behind `probe_enabled`, so
+no default boot and no installed system starts any of them, before or after.
+
+**A7.1 Rules kept at each site.** Authority flags are set on the blocked thread,
+before `sched_unblock`. `agentmemtest`, `vaulttest` and `nethammer` are loaded
+once per instance, as before: each instance keeps its own flags and its own
+success line.
+
+**A7.2 Failure lines.** All `FAILED` lines stay. `LOADFAIL` adds the code.
+
+**A7.3 Gates and mutants.** No new gate, no new mutant.
+`smoke-probepack` counts the pack exactly: 31 becomes 37. The programs are run
+by `smoke-agentmem`, `smoke-invariants`, `smoke-nethammer`, `smoke-vault`,
+`smoke-spawndepth` and `smoke-bench`; their sentinels are missing if a program
+does not start.
+
+**A7.4 What stays.** The programs that every boot starts, and `bigwritetest`,
+`rootmounttest` and `sfsroottest`, which start when their disk is there. Moving
+them would change the default boot of an image without the pack; that is a later
+batch.
+
+**A7.5 Not covered.** As A3.5. QEMU (TCG) only, not verified on real hardware.
