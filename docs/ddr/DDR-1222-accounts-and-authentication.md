@@ -403,3 +403,43 @@ On the unfixed kernel (local boot): red. `ids=0`; the kernel says `AGENT_ROLLED_
 **Stop-list check.** The rule takes something away from tasks that were started for an undo. No capability, key, trust root, boot loader or workflow. No gate is added; one required line gets one more field.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 16. Amendment 8: a check that could not read refuses (before the code)
+
+**How this was found.** By reading the branch again before its review. [Certain] from the code at `3b2b1ece`, and shown by the test below. `sfs_pathattr` walks a path for the checks of section 3 and allocates a page and reads the disk for each step. Three of its answers were wrong when such a step failed:
+
+| What failed | What the walk said | What the VFS made of it |
+|---|---|---|
+| reading the root directory's inode | mode 0755, owner 0:0 | search and listing allowed, also on a root directory set to 0700 |
+| looking up the last name | 0, as for a name that does not exist | allowed: the file's own mode is not looked at, and a sticky directory is not either |
+| looking up a directory on the way | `-ENOENT` | for an open: "the open itself says so", so allowed |
+
+The open that follows does its own lookup. When that one succeeds, a caller who is not root has the file without any check. The failure need not be a broken disk: a page that cannot be had is enough, and a program can bring the machine close to that by itself. How often the second lookup then succeeds was not measured. Nothing on `dev/phase1` is affected; it has no user ids.
+
+1. **The rule.** The walk returns the error (`-ENOMEM` or `-EIO`) when a step could not read. Only a name that was looked for and is not there counts as absent.
+2. **`sfs_attr` says why it failed**: `-ENOMEM`, `-EIO`, or `-ENOENT` when the inode has no record. The 0755 0:0 of section 9 stays for exactly one case: a volume whose root directory has no inode record.
+3. **The VFS is not changed.** Every error but the two above already refuses.
+4. **Limit, not new.** A directory on the way whose inode cannot be read is reported as `-ENOTDIR`. That refuses too; only the name of the error is wrong.
+
+**Gate.** `smoke-sfs-btree`, which runs the other self-tests with failing disks. `sfs_selftest_access` sets the root directory to 0700, walks `/A` and `/D/X`, and refuses each read of the walk once (15 cases).
+
+| Arm | Line | Checks |
+|---|---|---|
+| A1 | `[sfs] access A1 ok=1` | without a failure both walks see the root's 0700 and the file |
+| A2 | `[sfs] access A2 ok=1` | no walk reports a root mode other than 0700 |
+| A3 | `[sfs] access A3 ok=1` | no walk ends with "allowed" without having seen the file |
+| A4 | `[sfs] access A4 ok=1` | no walk says that a name is not there |
+
+On the unfixed code (local boot): A1 `ok=1`; A2 `ok=0 a=4`, A3 `ok=0 a=2`, A4 `ok=0 a=1`, each of 15.
+
+| Mutant | Change | Red on |
+|---|---|---|
+| A20 | the root's 0755 also after a failed read | A2 |
+| A21 | a failed lookup of the last name is "absent" | A3 |
+| A22 | a failed lookup on the way is `-ENOENT` | A4 |
+
+Not gated: the same walk without memory. The self-test refuses reads, not pages; both end in the same two return paths.
+
+**Stop-list check.** The change only refuses what was let through by mistake. No capability, key, trust root, boot loader or workflow. One gate gets four more required lines.
+
+QEMU (TCG) only, not verified on real hardware.
