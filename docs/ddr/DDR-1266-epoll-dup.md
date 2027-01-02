@@ -1,6 +1,6 @@
 # DDR-1266: an epoll descriptor that was copied with `dup2`
 
-Status: design. Ref: DDR-787 (pipe ends are counted), DDR-1178 A3.2 (shared memory holds), DDR-1213 P1 (open file descriptions), DDR-1037 (`poll`, its test program), DDR-1264 (the fuzzer that found it).
+Status: built. Results in the pull request. Ref: DDR-787 (pipe ends are counted), DDR-1178 A3.2 (shared memory holds), DDR-1213 P1 (open file descriptions), DDR-1037 (`poll`, its test program), DDR-1264 (the fuzzer that found it).
 
 ## 1. The defect
 
