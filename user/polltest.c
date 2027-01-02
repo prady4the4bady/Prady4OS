@@ -153,15 +153,17 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     nsi(SYS_CLOSE, 40, 0, 0);
     nsi(SYS_CLOSE, other, 0, 0);
 
-    long had = free_pages();
+    long had = free_pages(), rounds = 0;
     for (int i = 0; i < 3000; i++) {
         ep = nsi(SYS_EPOLL_CREATE, 1, 0, 0);
-        nsi(SYS_DUP2, ep, 40, 0);
-        nsi(SYS_CLOSE, ep, 0, 0);
-        nsi(SYS_CLOSE, 40, 0, 0);
+        int ok = ep >= 0 && nsi(SYS_DUP2, ep, 40, 0) == 40;
+        ok &= nsi(SYS_CLOSE, ep, 0, 0) == 0;
+        ok &= nsi(SYS_CLOSE, 40, 0, 0) == 0;
+        rounds += ok;                       /* a call that fails takes no memory: no proof */
     }
     { uline u; ul_init(&u); ul_s(&u, "PRADYOS_POLL_DUPFREE kept=");
-      ul_d(&u, had - free_pages() >= 1500); ul_s(&u, " .\n"); wr(ul_end(&u)); }
+      ul_d(&u, had - free_pages() >= 1500); ul_s(&u, " rounds="); ul_d(&u, rounds);
+      ul_s(&u, " .\n"); wr(ul_end(&u)); }
 
     wr("PRADYOS_POLL_OK\n");
     nsi(SYS_EXIT, 0, 0, 0);
