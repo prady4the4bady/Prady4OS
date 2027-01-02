@@ -78,6 +78,7 @@ This is not special to the console. `signal_interruptible` is asked by every wai
 | W4 | a child without a handler gets SIGTERM during its `write` | `back=0 soon=1 status=-1` |
 | W5 | a child's handler for SIGUSR1 sends itself SIGUSR2, which has a handler too, and then writes 512 KiB | that `write` returns all of it, the second handler runs only after the first: `whole=1 inside=0 runs=1 status=7` |
 
+
 | Mutant | Change | Must fail |
 |---|---|---|
 | CO4 | SIGKILL is kept from `yield` in this loop, so it acts on the way out | W2 |
@@ -85,3 +86,5 @@ This is not special to the console. `signal_interruptible` is asked by every wai
 | CO6 | `signal_interruptible` does not look whether a handler runs (the old code) | W5 |
 
 CO1 to CO3 are built again on the new code.
+
+**Seen while testing, not changed.** `sigreturn` goes straight back to the program. A signal that waited for the handler's end is delivered at the program's next system call or timer tick, at most 10 ms later, not at once. W5's child makes one more call for that reason.
