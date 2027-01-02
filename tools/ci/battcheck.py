@@ -129,6 +129,13 @@ def host(prog):
             bad += 1
             print("[battery] FAIL - exit %d:\n%s" % (out.returncode, out.stdout[-400:]))
     print("[battery] %d results compared with Intel's, %d bad" % (count, bad), flush=True)
+    # Name (XBUF, Buffer (Ones) {1 ... 9}): a size that wraps round when one is added (section 9)
+    path = write("build/battery-ones.aml",
+                 as_dsdt(bytes(36) + b"\x08XBUF\x11\x0b\xff" + bytes(range(1, 10)), 2))
+    out = subprocess.run([prog, "run", path], stdout=subprocess.PIPE, text=True)
+    if out.returncode or " load=-12 " not in out.stdout:
+        bad += 1
+        print("[battery] FAIL - a buffer of 2^64 - 1 bytes: exit %d:\n%s" % (out.returncode, out.stdout[-400:]))
     runs = [subprocess.Popen([prog, "fuzz", str(CHANGES), str(1000000 * bits), path])
             for bits, path in tables.items()]
     bad += sum(1 for r in runs if r.wait())
