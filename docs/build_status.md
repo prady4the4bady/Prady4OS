@@ -9825,7 +9825,8 @@ QEMU (TCG) only, not verified on real hardware.
   starts or ends. In CI run 52310535768 all six tries met one, and the arm was red without
   a measurement. `pm_measure` now tries until its 30 s are over. What it accepts and the
   limits in pages are the same.
-- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
+- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): both red in CI
+  (runs 52327749970 and 52330742273).
 
 ## 2026-12-26 — DDR-1246: SFS checks a tree node before it uses it
 
@@ -9841,7 +9842,81 @@ QEMU (TCG) only, not verified on real hardware.
   tree is no longer reported as a full disk. `mkfs.sfs` refuses the same name twice.
 - `smoke-sfs-btree` has ten more lines, `[sfs] badnode N1` to `N10`. Mutants ND1
   to ND8 are red locally, each on the arm that DDR-1246 names.
+
+## 2026-12-26 — DDR-1250: the FPU state on every processor and at every start
+
+- **With `XSAVE` and two or more processors the kernel panicked** (seen in QEMU; expected
+  on every such computer, not tried on one) at the first program on another processor: `XSAVE` was switched on only on the boot processor
+  (since DDR-872). No gate had both. Found by the gate of the virtual machines.
+- With `XSAVE` a program also started with all SSE exceptions unmasked, so 1.0 / 3.0
+  ended it. `fork` and new threads got registers from the parent's last switch, not of
+  the call. `execve` gave the old program's registers to the new one.
+- New gate `smoke-fpu-state` (shard 5, arms F1 to F6): two boots, `-cpu max` with four
+  processors and the default one without `XSAVE`. Mutants FP1 to FP8: all red
+  locally.
+- `kernel.bin` is 1,770,064 B (`LOCKDEP=1`: 1,790,544 B); no warnings.
+- Amendment 1: a signal handler no longer changes the vector registers of the code it
+  interrupted, and starts with the start state itself (arm F6). A thread with a handler
+  has one more page for that.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1250 Amendment 2: the x87 pointers keep their upper half
+
+- Saving and loading the FPU state used the 32-bit forms, which cut the addresses of the
+  last x87 instruction and its data. Found by the review of #267.
+- `xsave64`, `xrstor64`, `fxsave64`, `fxrstor64` instead, in `kernel/proc/fpu_ops.h`.
+- New arm F7 of `smoke-fpu-state`. QEMU does not have these pointers, so
+  `tools/ci/fpuptr.c` runs the kernel's four instructions on the build machine's processor.
+- Mutants FQ1 to FQ4 (one old form each): all four red locally on F7, each on the pair
+  its instruction belongs to.
+- The kernel around them: QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1266: an epoll descriptor that was copied with `dup2`
+
+- **Any program could stop the machine with two system calls**, `epoll_create` and
+  `dup2` of the descriptor it got: the copy was not counted, so the interest table was
+  freed twice, a kernel panic. As old as `dup2` and `epoll`. Found by the search over
+  all system calls (DDR-1264).
+- An epoll instance now counts its descriptors; the last close frees it.
+- `smoke-poll` has two lines more, `PRADYOS_POLL_DUP` and `PRADYOS_POLL_DUPFREE`.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1200 Amendment 5: a false alarm of the RCU check
+
+- `schedule()` checked for an open RCU read section before it turned interrupts off. A thread that was moved to another processor in the middle of the check read the count of the processor it had left. If a timer tick was running there, the kernel printed `RCU FAIL: switch inside a read section`, though nothing was wrong. `smoke-rcu` and `smoke-schedclass` could go red by chance.
+- The check now runs with interrupts off. In `RCU_TORTURE=1` builds it reports when it is called with interrupts on, and `smoke-rcu` arm A wants no report. A first test that waited for the mistake to happen by chance missed its mutant.
+- QEMU only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1178 A4.11: `smoke-shm` arm FH no longer waits for an answer that is gone
+
+- In its last round the writer thread overwrote its answer with "finished" at once. If
+  the main thread did not look in between, it waited until the gate's time was over.
+- Seen twice in the memory-checking build, the second time with the machine's memory
+  kept: `go=32 ack=-1 bplaced=16 bfail=0`, the main thread alone.
+- **Fix (test only, `user/shmtest.c`):** the writer waits until its last answer was read.
+  The main thread looks away for 30 ms in that round, so the old order fails every time.
+- Mutant SF1 (the old order): red locally, `fh_y=15`.
+- The kernel's code is unchanged. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1199 §2.2: `surfdestroytest` no longer takes another program's window for a failure
+
+- `SURFDESTROY FAIL: reuse slot not reused` had turned three CI runs red by chance and was
+  unexplained. A fourth sighting shows it: `surfacetest` made a window between this test's
+  close and its next create. The kernel gave out the lowest free slot, as it should.
+- **Fix (test only):** 40 tries, at least 32 must get the same slot back. Another program's
+  change can spoil one try only.
+- Mutant SD1 (every fourth window takes the highest free slot): red locally,
+  `reuse same=20 of=40`.
+- OPEN-1 is not touched by this. QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1266 section 4: `smoke-poll` counts the rounds that worked
+
+- `PRADYOS_POLL_DUPFREE` did not look at what its calls returned: with a `close` that
+  fails, it took no memory after about 60 rounds and still said `kept=0`. Found by the
+  review of #269. It now says `kept=0 rounds=3000 .`, and the gate wants all of it.
+- Mutant EP3 (`close` of an epoll descriptor fails and keeps it).
+- Test only, the kernel's code is unchanged. QEMU (TCG) only, not verified on real
+  hardware.
 
 ## 2026-12-29 — DDR-1265: a long write to the console gives up the processor
 
