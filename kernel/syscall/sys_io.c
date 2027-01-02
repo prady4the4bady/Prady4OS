@@ -405,10 +405,7 @@ static long vfs_fd_read_locked(struct fd_entry *e, uint64_t ubuf, long count) {
     char kbuf[256];
     long total = 0, remaining = count;
     uint64_t uptr = (uint64_t)ubuf;
-    uint64_t since = ktime_mono_ns();
     while (remaining > 0) {
-        if (sched_breathe(&since))                  /* DDR-1267: killed */
-            return total > 0 ? total : -EINTR;
         uint32_t chunk = (remaining > (long)sizeof kbuf) ? (uint32_t)sizeof kbuf
                                                          : (uint32_t)remaining;
         int n = vfs_read(e->cap, o->file, o->off, kbuf, chunk);

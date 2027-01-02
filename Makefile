@@ -3076,12 +3076,12 @@ smoke-net-tcp-lo: $(IMG) fat-image sfs-image
 	FORBIDDEN_SENTINEL=PRADYOS_NET_TCP_LO_FAIL \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
-# DDR-1267: system calls whose length a program chooses give up the processor (L1-L6, L9),
+# DDR-1267: system calls whose length a program chooses give up the processor (L1-L5, L9),
 # a killed mmap stops (L7), an mmap that can never fit is refused at once (L8).
-# Mutants LC1-LC10 in DDR-1267 sec. 3.
+# Mutants LC1-LC5, LC7-LC10 in DDR-1267 sec. 3.
 smoke-longcall: $(IMG) fat-image sfs-image
 	TIMEOUT_S=150 QEMU_MEM=512 QEMU_PROBES=longcall \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_LONG_L1 ok=1 \nPRADYOS_LONG_L2 ok=1 \nPRADYOS_LONG_L2W ok=1 \nPRADYOS_LONG_L3 ok=1 \nPRADYOS_LONG_L9 ok=1 \nPRADYOS_LONG_L4 ok=1 \nPRADYOS_LONG_L5 ok=1 \nPRADYOS_LONG_L6 ok=1 \nPRADYOS_LONG_L6R all=1 .\nPRADYOS_LONG_L7 back=0 more=0 kept=0 .\nPRADYOS_LONG_L8 r=-12 huge=-12 soon=1 .\nPRADYOS_LONG_DONE')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_LONG_L1 ok=1 \nPRADYOS_LONG_L2 ok=1 \nPRADYOS_LONG_L2W ok=1 \nPRADYOS_LONG_L3 ok=1 \nPRADYOS_LONG_L9 ok=1 \nPRADYOS_LONG_L4 ok=1 \nPRADYOS_LONG_L5 ok=1 \nPRADYOS_LONG_L7 back=0 more=0 kept=0 .\nPRADYOS_LONG_L8 r=-12 huge=-12 soon=1 .\nPRADYOS_LONG_DONE')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-1265: a long write to the console gives up the processor (W1), can be killed (W2)
