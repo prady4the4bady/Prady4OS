@@ -59,3 +59,29 @@ Expected on the old code: the parent does not run before the child has written e
 - Several programs that write at the same time still share one port: the console stays as slow as it is.
 - Other system calls that work for a long time without giving up the processor may exist. The fuzzer goes on looking for them. `read` of a large file that is already in memory is a candidate, not measured.
 - QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 1 (before code): signals that end a process, and signals that have to wait
+
+From the review of #272. Three findings, all right.
+
+**A1.1 A signal that ends the process.** After `yield` the loop looks only for a signal with a handler. `yield` itself ends the process only for SIGKILL. SIGTERM or SIGPIPE without a handler ends a process too, but only on the way out of the system call: after `kill <pid>` the writer prints all the rest first. Change: `write` also returns what it has written when `signal_fatal_pending` says so, and the process ends on the way out.
+
+**A1.2 A signal that cannot be delivered yet.** While a handler runs, `signal_deliver` holds back everything but SIGKILL. `signal_interruptible` does not know that. So a handler that writes for more than 10 ms while another handled signal waits gets its `write` cut short at every turn, and a program that writes once loses the rest.
+
+This is not special to the console. `signal_interruptible` is asked by every wait that a signal can end (a pipe, a console read, `poll`, `nanosleep`, futex, file locks), and each of them ends with `-EINTR` inside such a handler, although nothing can be delivered; when the handler tries again it ends at once again. `signal_fatal_pending` had the same fault and was repaired in DDR-1206 Amendment 1 with this argument. Change, in the one place: `signal_interruptible` says 0 while a handler runs. SIGKILL is asked for separately in all of them and is not touched.
+
+**A1.3 W2 could not tell.** It waits for the killed child without a limit. A kernel that ends the child only when everything is printed shows the same `back=0 status=-1`. Change: the parent asks 100 times, 10 ms apart, whether the child has ended. The rest of the 4 MiB takes longer than that (A1.4 has the measured time).
+
+| Arm | What runs | Expected |
+|---|---|---|
+| W2 | as before, and the child has ended within the 100 questions | `back=0 soon=1 status=-1` |
+| W4 | a child without a handler gets SIGTERM during its `write` | `back=0 soon=1 status=-1` |
+| W5 | a child's handler for SIGUSR1 sends itself SIGUSR2, which has a handler too, and then writes 512 KiB | that `write` returns all of it, the second handler runs only after the first: `whole=1 inside=0 runs=1 status=7` |
+
+| Mutant | Change | Must fail |
+|---|---|---|
+| CO4 | SIGKILL is kept from `yield` in this loop, so it acts on the way out | W2 |
+| CO5 | the loop does not ask `signal_fatal_pending` | W4 |
+| CO6 | `signal_interruptible` does not look whether a handler runs (the old code) | W5 |
+
+CO1 to CO3 are built again on the new code.
