@@ -10712,6 +10712,15 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` 1,827,584 B, 32,776 B more. QEMU (TCG) only, not verified on real
   hardware.
 
+## 2027-01-02 — DDR-1239 A3: the KASLR relocation table had 86 bytes left
+
+- With lwIP's checks on (DDR-1272) and IPv6, the table of the `LOCKDEP=1` kernel took
+  8,106 of its 8,192 bytes, and two branches later the build stopped.
+- `kernel/main.c` now finds its data relative to itself. The table of the default kernel
+  falls from 7,824 to 6,197 bytes; `kernel.bin` grows by 320 B to 1,717,328 B.
+- KASLR, the loader and the table's place did not change. No new gate: the build proves the
+  table complete, `smoke-kaslr` boots it. QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-25 — DDR-1239 P3: IPv6 for programs (`c42-ipv6-user`)
 
 - Three new calls: `SYS_SOCK_CONNECT6` (153), `SYS_NET_ALLOW6` (154) and
