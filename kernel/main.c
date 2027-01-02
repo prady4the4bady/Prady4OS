@@ -408,8 +408,6 @@ extern const unsigned char capnettest_elf[];         /* L6/7: CAP_NET socket-aut
 extern const unsigned char capnettest_elf_end[];
 extern const unsigned char rootmounttest_elf[];      /* fs: per-process root-mount probe (DDR-739) */
 extern const unsigned char rootmounttest_elf_end[];
-extern const unsigned char benchtest_elf[];            /* perf: RDTSC benchmark (DDR-870) */
-extern const unsigned char benchtest_elf_end[];
 extern const unsigned char stackdemand_elf[];         /* ADR-038: demand-paged stack probe */
 extern const unsigned char stackdemand_elf_end[];
 extern const unsigned char renametest_elf[];          /* fs: SFS rename probe (DDR-962) */
@@ -418,8 +416,6 @@ extern const unsigned char fsrmtest_elf[];            /* fs: ring-3 file lifecyc
 extern const unsigned char fsrmtest_elf_end[];
 extern const unsigned char fat32mctest_elf[];         /* DDR-973: FAT32 multi-cluster read probe */
 extern const unsigned char fat32mctest_elf_end[];
-extern const unsigned char nethammer_elf[];           /* DDR-990: two-CPU connect/close hammer */
-extern const unsigned char nethammer_elf_end[];
 int ps2kbd_selftest(void);                           /* DDR-993 §3: paired-modifier kernel arm */
 
 /* DDR-994 §6 arm B: spins in the REAL mnt_lock against a held scratch mount,
@@ -443,8 +439,6 @@ extern const unsigned char lockboxtest_elf[];         /* DDR-812: metric lockbox
 extern const unsigned char lockboxtest_elf_end[];
 extern const unsigned char coderewritetest_elf[];     /* DDR-842: code-rewrite gate */
 extern const unsigned char coderewritetest_elf_end[];
-extern const unsigned char invarianttest_elf[];       /* DDR-844: S1-S8 attack gate */
-extern const unsigned char invarianttest_elf_end[];
 extern const unsigned char actiondagtest_elf[];       /* DDR-839: DAG action queue */
 extern const unsigned char actiondagtest_elf_end[];
 extern const unsigned char actionreadtest_elf[];      /* DDR-1015: 3C ACTION_READ_FILE */
@@ -488,16 +482,10 @@ extern const unsigned char actionexptest_elf[];       /* DDR-1083: 3C RUN_EXPERI
 extern const unsigned char actionexptest_elf_end[];
 extern const unsigned char actionipctest_elf[];       /* DDR-1084: 3C SEND_IPC */
 extern const unsigned char actionipctest_elf_end[];
-extern const unsigned char spawndepthtest_elf[];      /* DDR-838: spawn-depth cap */
-extern const unsigned char spawndepthtest_elf_end[];
 extern const unsigned char ckpttest_elf[];            /* DDR-837: checkpoint/resume */
 extern const unsigned char ckpttest_elf_end[];
 extern const unsigned char killagenttest_elf[];       /* DDR-1159: SYS_KILL_AGENT gate */
 extern const unsigned char killagenttest_elf_end[];
-extern const unsigned char agentmemtest_elf[];        /* DDR-836: agent memory */
-extern const unsigned char agentmemtest_elf_end[];
-extern const unsigned char vaulttest_elf[];           /* DDR-834: credential vault */
-extern const unsigned char vaulttest_elf_end[];
 extern const unsigned char accrottest_elf[];          /* DDR-815: ACC rotation */
 extern const unsigned char accrottest_elf_end[];
 extern const unsigned char sigpipetest_elf[];         /* DDR-805: SIGPIPE probe */
@@ -2711,12 +2699,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 if (probe_enabled("nethammer")) {
                     int netallow_add(uint32_t host_be, uint16_t port);
                     (void)netallow_add(0x7F000001u, 8007);   /* 127.0.0.1:8007 */
-                    uint64_t nhlen = (uint64_t)((uintptr_t)nethammer_elf_end - (uintptr_t)nethammer_elf);
                     int spawned = 0;
                     for (int nh_i = 0; nh_i < 2; nh_i++) {
-                        struct tcb *nh = 0;
-                        if (elf_load((void *)(uintptr_t)nethammer_elf, nhlen,
-                                     "NETHAMMER", &nh) == ELF_OK && nh) {
+                        struct tcb *nh = probe_spawn("nethammer", "NETHAMMER");
+                        if (nh) {
                             nh->is_net = 1;      /* CAP_NET, deliberately not sovereign */
                             sched_unblock(nh);
                             spawned++;
@@ -2800,18 +2786,14 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * would be permitted to do most of what this attempts and the
                  * gate would assert nothing. */
                 if (probe_enabled("invariants")) {
-                    struct tcb *iv = 0;
-                    uint64_t l = (uint64_t)((uintptr_t)invarianttest_elf_end - (uintptr_t)invarianttest_elf);
-                    int rc = elf_load((void *)(uintptr_t)invarianttest_elf, l, "INVARIANT", &iv);
-                    if (rc == ELF_OK && iv) {
+                    struct tcb *iv = probe_spawn("invarianttest", "INVARIANT");
+                    if (iv) {
                         iv->is_agent = 1;
                         iv->is_memory = 1;   /* so the S2/S6 memory arms reach the bounds checks */
                         sched_unblock(iv);
                         kputs("[user] invariant attack probe spawned (agent)\r\n");
                     } else {
-                        kputs("[user] INVARIANT elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)rc);
-                        kputs("\r\n");
+                        kputs("[user] INVARIANT elf_load FAILED\r\n");
                     }
                 }
                 /* DDR-842 item 6: FOUR roles. The capability split IS the
@@ -2877,18 +2859,13 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * only applies to agent lineages — a non-agent founder would sit
                  * at depth 0 forever and the gate would prove nothing. */
                 if (probe_enabled("spawndepth")) {
-                    struct tcb *sd = 0;
-                    uint64_t sdlen = (uint64_t)((uintptr_t)spawndepthtest_elf_end - (uintptr_t)spawndepthtest_elf);
-                    int sdrc = elf_load((void *)(uintptr_t)spawndepthtest_elf, sdlen,
-                                        "SPAWNDEPTH", &sd);
-                    if (sdrc == ELF_OK && sd) {
+                    struct tcb *sd = probe_spawn("spawndepthtest", "SPAWNDEPTH");
+                    if (sd) {
                         sd->is_agent = 1;
                         sched_unblock(sd);
                         kputs("[user] spawn-depth probe spawned (agent)\r\n");
                     } else {
-                        kputs("[user] SPAWNDEPTH elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)sdrc);
-                        kputs("\r\n");
+                        kputs("[user] SPAWNDEPTH elf_load FAILED\r\n");
                     }
                 }
                 /* DDR-837: checkpoint/resume gate. THREE instances — a sovereign
@@ -2951,59 +2928,43 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * CAP_MEMORY, the other does not — because the capability check
                  * is half of what is under test. */
                 if (probe_enabled("agentmem")) {
-                    uint64_t mlen = (uint64_t)((uintptr_t)agentmemtest_elf_end - (uintptr_t)agentmemtest_elf);
-                    struct tcb *m_cap = 0, *m_no = 0;
-                    int mrc_c = elf_load((void *)(uintptr_t)agentmemtest_elf, mlen,
-                                         "AGENTMEM_C", &m_cap);
-                    if (mrc_c == ELF_OK && m_cap) {
+                    struct tcb *m_cap = probe_spawn("agentmemtest", "AGENTMEM_C");
+                    if (m_cap) {
                         m_cap->is_agent = 1;
                         m_cap->is_memory = 1;
                         sched_unblock(m_cap);
                         kputs("[user] agent-memory probe spawned (CAP_MEMORY)\r\n");
                     } else {
-                        kputs("[user] AGENTMEM cap elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)mrc_c);
-                        kputs("\r\n");
+                        kputs("[user] AGENTMEM cap elf_load FAILED\r\n");
                     }
-                    int mrc_n = elf_load((void *)(uintptr_t)agentmemtest_elf, mlen,
-                                         "AGENTMEM_N", &m_no);
-                    if (mrc_n == ELF_OK && m_no) {
+                    struct tcb *m_no = probe_spawn("agentmemtest", "AGENTMEM_N");
+                    if (m_no) {
                         m_no->is_agent = 1;      /* an agent, but WITHOUT CAP_MEMORY */
                         sched_unblock(m_no);
                         kputs("[user] agent-memory probe spawned (no CAP_MEMORY)\r\n");
                     } else {
-                        kputs("[user] AGENTMEM nocap elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)mrc_n);
-                        kputs("\r\n");
+                        kputs("[user] AGENTMEM nocap elf_load FAILED\r\n");
                     }
                 }
                 /* DDR-834: credential vault gate. Spawned TWICE at different
                  * privilege for the same reason as the rotation probe: the
                  * capability split is part of what is under test. */
                 if (probe_enabled("vault")) {
-                    uint64_t vlen = (uint64_t)((uintptr_t)vaulttest_elf_end - (uintptr_t)vaulttest_elf);
-                    struct tcb *v_sov = 0, *v_ag = 0;
-                    int vrc_s = elf_load((void *)(uintptr_t)vaulttest_elf, vlen,
-                                         "VAULT_S", &v_sov);
-                    if (vrc_s == ELF_OK && v_sov) {
+                    struct tcb *v_sov = probe_spawn("vaulttest", "VAULT_S");
+                    if (v_sov) {
                         v_sov->is_sovereign = 1;
                         sched_unblock(v_sov);
                         kputs("[user] vault probe spawned (sovereign)\r\n");
                     } else {
-                        kputs("[user] VAULT sovereign elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)vrc_s);
-                        kputs("\r\n");
+                        kputs("[user] VAULT sovereign elf_load FAILED\r\n");
                     }
-                    int vrc_a = elf_load((void *)(uintptr_t)vaulttest_elf, vlen,
-                                         "VAULT_A", &v_ag);
-                    if (vrc_a == ELF_OK && v_ag) {
+                    struct tcb *v_ag = probe_spawn("vaulttest", "VAULT_A");
+                    if (v_ag) {
                         v_ag->is_agent = 1;
                         sched_unblock(v_ag);
                         kputs("[user] vault probe spawned (agent)\r\n");
                     } else {
-                        kputs("[user] VAULT agent elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)vrc_a);
-                        kputs("\r\n");
+                        kputs("[user] VAULT agent elf_load FAILED\r\n");
                     }
                 }
                 /* DDR-815: ACC rotation gate. The SAME ELF is spawned TWICE —
@@ -3961,10 +3922,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * of syscalls, which would perturb the timing-sensitive gates
                  * if it ran on every boot. */
                 if (probe_enabled("bench")) {
-                    struct tcb *bp = 0;
-                    uint64_t blen2 = (uint64_t)((uintptr_t)benchtest_elf_end - (uintptr_t)benchtest_elf);
-                    if (elf_load((void *)(uintptr_t)benchtest_elf, blen2,
-                                 "BENCHTEST", &bp) == ELF_OK && bp) {
+                    struct tcb *bp = probe_spawn("benchtest", "BENCHTEST");
+                    if (bp) {
                         sched_unblock(bp);
                         kputs("[user] ELF loaded (embedded); perf benchmark spawned\r\n");
                     }

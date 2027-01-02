@@ -9946,3 +9946,9 @@ QEMU (TCG) only, not verified on real hardware.
 - It comes before batches 3 and 4 because the updates of lwIP and musl need the room.
 - `kernel.bin` 1,663,568 B (was 1,798,736 B); no warnings.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1215 Amendment 7: probe pack batch 6, moved forward
+
+- `agentmemtest`, `invarianttest`, `nethammer`, `vaulttest`, `spawndepthtest` and `benchtest` (38,400 B) leave
+  `kernel.bin` for the hash-pinned pack; `smoke-probepack` counts 37. No default boot started them before or after.
+- `kernel.bin` 1,626,704 B (was 1,663,568 B); no warnings. QEMU (TCG) only, not verified on real hardware.
