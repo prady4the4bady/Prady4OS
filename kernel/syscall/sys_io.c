@@ -19,9 +19,8 @@
 #include "console.h"
 #include "uaccess.h"
 #include "errno.h"
-#include "aether.h"               /* DDR-1221: auditlog_flush */
 #include "pmm.h"                 /* DDR-764: 4 KiB bounce page for FD_VFS writes */
-#include "aether.h"              /* DDR-1170: per-task byte budget */
+#include "aether.h"              /* DDR-1170: per-task byte budget; DDR-1221: auditlog_flush */
 #include "shm.h"                 /* DDR-1178 A4.8: no growth of a mapped file */
 
 /* DDR-1213 P1: the FD_VFS write, with the description's offset lock held

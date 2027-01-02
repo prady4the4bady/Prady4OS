@@ -376,3 +376,14 @@ One mistake in the test itself was found on the way: R10's partner overwrote its
 The relocations of the kernel with the calls take 9,710 bytes and the reserved table has 8,192. This test
 kernel alone is therefore compiled position-relative with hidden symbols (`kernel/san/local.h`); the shipped
 kernel is not.
+
+## Amendment 1: where the bits lie (2027-01-02)
+
+The bits came from the end of the *highest* memory region below 1 GiB. Under UEFI that is a small rest, too small for
+them, and the checker stayed off: with 512 MB every arm said `ok=0 kind=none`. They come from the end of the
+**largest** region now. With BIOS that is the same region as before. Memory above it stays unused.
+
+Since DDR-1278 they also stay under the lowest table that CR3 points to, if one lies in that region.
+
+Seen by hand: with UEFI, 512 MB and two processors all arms S1 to S12 are right and the boot to PRISM finds nothing.
+Not gated: `smoke-san-addr` starts with BIOS. With more than 1 GiB and UEFI it needs the loader of DDR-1279.
