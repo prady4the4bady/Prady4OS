@@ -79,6 +79,14 @@ static void link_dirent(uint64_t parent, const char *name, int nlen, uint64_t ch
     de.name_len  = (uint8_t)nlen;
     memcpy(de.name, name, (size_t)nlen);
     uint64_t key = (parent << 32) | (uint64_t)sfs_name_hash32(name, nlen);
+    /* DDR-1246: the kernel refuses a tree in which a key comes twice. */
+    for (unsigned i = 0; i < g_nslots; i++) {
+        if (g_slots[i].key == key) {
+            fprintf(stderr, "mkfs.sfs: '%.*s' is there twice, or has the hash of another name\n",
+                    nlen, name);
+            exit(1);
+        }
+    }
     leaf_add(key, &de, sizeof de);
 }
 
@@ -308,6 +316,11 @@ int main(int argc, char **argv) {
     /* Finalize: bulk-load the slots into the B+tree (DDR-773). Must precede the
      * superblock — it consumes blocks and yields the root. */
     uint64_t root_btree = write_tree();
+    if (g_next_free > blocks) {                 /* DDR-1263: the kernel refuses such a root */
+        fprintf(stderr, "mkfs.sfs: the files need %llu blocks, --blocks is %llu\n",
+                (unsigned long long)g_next_free, (unsigned long long)blocks);
+        return 1;
+    }
 
     /* Superblock (block 0) — same fields as kernel sfs_format(). */
     memset(blk, 0, sizeof blk);
