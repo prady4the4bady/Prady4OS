@@ -52,8 +52,7 @@ struct epoll {
 void epoll_get(struct epoll *ep) { __atomic_add_fetch(&ep->refs, 1, __ATOMIC_RELAXED); }
 
 void epoll_put(struct epoll *ep) {
-    if (__atomic_sub_fetch(&ep->refs, 1, __ATOMIC_ACQ_REL) == 0)
-        kfree(ep);
+    __atomic_sub_fetch(&ep->refs, 1, __ATOMIC_ACQ_REL);   /* EP2: never freed */
 }
 
 static struct epoll *epoll_of(struct tcb *t, int epfd) {
