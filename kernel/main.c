@@ -1957,8 +1957,6 @@ static void install_mark_print(cap_t cap, int mnt) {
     }
 }
 
-/* DDR-1214: compiled for size. Boot self-tests only; the LOCKDEP=1 build has
- * little .text before the next 4 KiB step of the size gate. */
 /* DDR-1261, probe `idlewake`: how long the first processor takes to run a thread that an interrupt
  * has made ready while nothing else runs. 300 reads from a disk that answers 1000 times a second at
  * most, then 50 sleeps of 1 ms. Called before anything else is ready. */
@@ -2018,6 +2016,8 @@ static __attribute__((minsize)) void idle_wake_probe(void) {
     kline_emit(&k);
 }
 
+/* DDR-1214: compiled for size. Boot self-tests only; the LOCKDEP=1 build has
+ * little .text before the next 4 KiB step of the size gate. */
 static __attribute__((minsize)) void fs_test_thread(void *arg) {
     cap_t cap = (cap_t)(uintptr_t)arg;
     char dn[VFS_NAME_MAX + 1];                 /* one name from a listing (DDR-1237) */
