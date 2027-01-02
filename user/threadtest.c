@@ -189,7 +189,8 @@ struct shared {
     volatile long ready, hdone;
     volatile long frc_f;       /* DDR-1195 §3: FF/FG WAIT result, 99 = not returned */
     volatile long ctsc;        /* DDR-1195 §2: FC TSC counts per ms */
-    volatile long ctries;      /* DDR-1195 §2: FC placement attempts (0 = none placed) */
+    volatile long ctries;      /* DDR-1195 §2: FC placement attempts */
+    volatile long cplaced;     /* DDR-1195 §8: FC waits that were placed, 1 to 5 */
 };
 
 static long spawn(void (*fn)(long), long arg, uint64_t tls, uint64_t ctid) {
@@ -992,51 +993,60 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     say("PRADYOS_FUTEX_B eagain=%d\n", (long)(s->brc));
 
     /* FC: a 55 ms timeout returns -ETIMEDOUT and is never early (DDR-1195
-     * §2). The sleep is measured with the TSC, not the 10 ms vDSO clock, and
-     * the WAIT starts ~0.5 ms before a tick edge: the worst case for a
-     * deadline counted in tick edges. */
-    s->fcw = 0; s->crc = 1; s->cms = 0; s->ctsc = 0; s->ctries = 0;
+     * §2, §8). The WAIT starts ~0.5 ms before a tick edge: the worst case for
+     * a deadline counted in tick edges. The sleep is counted in the kernel's
+     * 10 ms clock, less the part of the first tick that was over (TSC). */
+    s->fcw = 0; s->crc = 1; s->cms = 0; s->ctsc = 0; s->ctries = 0; s->cplaced = 0;
     long cp = nsi(SYS_FORK, 0, 0, 0);
     if (cp < 0) fail("fork");
     if (cp == 0) {
-        uint64_t per[3];
-        for (int w = 0; w < 3; w++) {          /* median of three 100 ms windows */
+        /* Cycles in a ms: the smallest of the kernel's own rate and three
+         * 100 ms windows. A window with lost ticks gives up to four times as
+         * many, and then a good sleep looks short. */
+        uint32_t shift = ((const volatile uint32_t *)VDSO_USER_VA)[10];   /* vdso_page.h */
+        uint32_t mult = ((const volatile uint32_t *)VDSO_USER_VA)[3];
+        uint64_t per_ms = mult ? (1000000ull << shift) / mult : ~0ull;
+        for (int w = 0; w < 3; w++) {
             uint64_t c0 = tsc_at_edge(), v0 = now();
             while (now() < v0 + 100 * MS) __asm__ volatile("pause");
             uint64_t c1 = tsc();
-            per[w] = (c1 - c0) / 100;
+            if ((c1 - c0) / 100 < per_ms)
+                per_ms = (c1 - c0) / 100;
         }
-        uint64_t lo = per[0] < per[1] ? per[0] : per[1];
-        uint64_t hi = per[0] < per[1] ? per[1] : per[0];
-        uint64_t per_ms = per[2] < lo ? lo : (per[2] > hi ? hi : per[2]);
         s->ctsc = (long)per_ms;
         /* Place the call 0.1-1.0 ms before the next edge. A preemption in
          * the spin can carry it past the edge, which would let the unfixed
-         * kernel pass, so check the placement and re-place (up to 8 tries)
-         * instead of trusting the spin (CodeRabbit 4439813890). No try placed
-         * leaves ctries = 0 and FC red, never a pass. */
+         * kernel pass, so check the placement and re-place instead of trusting
+         * the spin (CodeRabbit 4439813890). On a busy host 1 try in 20 hits, so
+         * it goes on for 8 s (DDR-1195 §8). Without a placed wait FC
+         * is red, never a pass. */
         struct fx_ts ts = { 0, 55 * (long)MS };
-        uint64_t c3 = 0;
-        for (int tr = 1; tr <= 8 && !s->ctries; tr++) {
+        uint64_t until = now() + 8000 * MS;
+        /* The shortest of up to five waits. A busy host can only make a wait
+         * longer in this clock: a good one is never below 60 ms, and a short
+         * one that was woken late does not hide the others. */
+        while (s->cplaced < 5 && now() < until) {
             uint64_t c2 = tsc_at_edge();
             uint64_t v2 = now();
             while (tsc() - c2 < per_ms * 95 / 10) __asm__ volatile("pause");
-            c3 = tsc();
-            uint64_t off = c3 - c2;
-            if (now() == v2 && off >= per_ms * 9 && off < per_ms * 99 / 10)
-                s->ctries = tr;
+            uint64_t off = tsc() - c2;
+            s->ctries++;
+            if (now() != v2 || off < per_ms * 9 || off >= per_ms * 99 / 10)
+                continue;
+            long r = fx(&s->fcw, FUTEX_WAIT, 0, &ts);
+            long ms = (long)((now() - v2) / (MS / 100)) - (long)(off * 100 / per_ms);
+            if (s->cplaced == 0 || r != -110) s->crc = r;   /* any other answer stays */
+            if (s->cplaced == 0 || ms < s->cms) s->cms = ms;   /* 1/100 ms */
+            s->cplaced++;
         }
-        if (!s->ctries) { nsi(SYS_EXIT, 0, 0, 0); for (;;) { } }
-        s->crc = fx(&s->fcw, FUTEX_WAIT, 0, &ts);
-        uint64_t c4 = tsc();
-        s->cms = per_ms ? (long)((c4 - c3) * 100 / per_ms) : 0;   /* 1/100 ms */
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }
     }
-    reap(cp, 5000);
-    say("[thread] C ms_x100=%d tsc_per_ms=%d placed_try=%d\n", (long)(s->cms), (long)(s->ctsc), (long)(s->ctries));
+    int cended = reap(cp, 12000);        /* 0: a later wait never came back */
+    say("[thread] C ms_x100=%d tsc_per_ms=%d placed=%d tries=%d ended=%d\n",
+        (long)(s->cms), (long)(s->ctsc), (long)(s->cplaced), (long)(s->ctries), (long)cended);
     say("PRADYOS_FUTEX_C timedout=%d slept_ok=%d\n", (long)(s->crc),
-        (long)(s->ctsc > 0 && s->ctries > 0 && s->cms >= 5500));
+        (long)(cended == 1 && s->ctsc > 0 && s->cplaced > 0 && s->cms >= 5500));
 
     /* FD: WAKE(2) never wakes more than 2 of 4 waiters. */
     s->fdw = 0; s->fq = 0;

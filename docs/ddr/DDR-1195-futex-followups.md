@@ -104,3 +104,56 @@ The fixed tree and the mutants were built on head `b094260`, which stacks on #10
 | F2-5 no `futex_kick` (`signal.c`) | [41396059384](https://github.com/prady4the4bady/Prady4OS/actions/runs/41396059384) | **red on FG only** | `killed_waiter=0`, then `THREAD FAIL: killed child never reaped`; FF green |
 
 **What the runs show.** §1 is measured, not inferred: without the fix, a 55 ms timeout ended after 50.71 ms. **TCG only. Not verified on real hardware.**
+
+## 8. Arm FC on a busy host (added 2027-01-02)
+
+**What happened.** `smoke-thread` was red in CI on a pull request that does not touch futexes
+([run 53300569326](https://github.com/prady4the4bady/Prady4OS/actions/runs/53300569326), shard 2):
+`[thread] C ms_x100=0 tsc_per_ms=2595811 placed_try=0`. None of the 8 tries was placed (§2 item 2), so the
+wait was never made. In 90 older logs the tries needed are 1 (71 times), 2, 3, 5 and 7.
+
+**Why.** Shown with the same program on four virtual processors that share two busy ones:
+
+1. **Eight tries are 160 ms.** A try fails when the host takes the processor away during the 9.5 ms spin, or
+   shows the edge late. Here 1 try in 9 to 1 in 60 hits. One busy moment of the host is enough.
+2. **The median of three windows is not safe.** A guest that gets no time loses ticks, so "100 ms" of ticks
+   last longer, and the count per millisecond comes out too high: up to 8.0 million on a 2.1 GHz processor. A
+   correct sleep of 101 ms was then read as 47 ms, "too early".
+3. **One sleep proves little.** With more tries alone, mutant F2-9 (no extra tick) passed: its 50 ms sleep was
+   woken late and read 61 ms.
+
+**Change, in the test only.**
+
+- It tries for 8 s instead of 8 times. What counts as placed stays as it is, and no placed wait stays red.
+- Up to five placed waits, and the **shortest** counts. Any answer but `-ETIMEDOUT` stays and is red.
+- The sleep is counted in the kernel's 10 ms clock, less the part of the first tick that was over (9.0 to 9.9 ms
+  by the TSC). Clock and deadline count the same ticks, so a busy host can only make a wait longer. Good code
+  reads at least 60 ms, the code without the extra tick 50 to 51 ms.
+- The child must end by itself. If one of the later waits never comes back, `reap()` has to kill it (`ended=0`), and
+  FC is red even when the waits before it were right (review finding on #274).
+- Cycles in a millisecond, now only needed for the placement: the smallest of the three windows and the kernel's
+  own rate (`mult` and `shift` of the clock page), because lost ticks make them too high.
+
+The sentinel and the 55 ms stay.
+
+**Measured** with the arm run 25 times in each boot, four virtual processors on two host processors, with 0, 1 and 2
+busy programs beside them (rows with 50: 1 and 2 only):
+
+| Version of the test | Good code green | F2-9 red |
+|---|---|---|
+| 8 tries, median of three windows | 0 of 1 (the red above, reproduced) | not run |
+| 8 s, median of three windows | 32 of 50 | not run |
+| 8 s, smallest of four values, one wait | 73 of 75 | passed in `smoke-thread` |
+| the same, middle of three waits | 50 of 50 | 27 of 75 |
+| **shortest of five, kernel's clock** | **75 of 75** | **75 of 75** |
+
+**Limit.** The arm now checks that the timeout is not early in the kernel's own time. A tick that the host delivers
+too early or too late is not its subject.
+
+One case can read a good wait one tick short (not seen, found by reading the code): `timer_tick` counts `g_ticks` up
+before it moves `wall_time_ns`. If the host stops the boot processor between the two, and another processor ends the
+wait in that moment, the waiter reads the clock one tick behind. That is a few instructions once in 10 ms, and FC
+would then be red, never falsely green. The order in the kernel stays as it is here; this change is test-only.
+
+**Mutants**, built on this change: F2-9 (no extra tick) and F2-7 (the timeout is ignored), both red on FC.
+F2-10 (the third 55 ms wait never times out) is red only through `ended=0`.

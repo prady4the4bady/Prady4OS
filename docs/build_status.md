@@ -9950,3 +9950,13 @@ QEMU (TCG) only, not verified on real hardware.
   DDR-1279, a boot loader change, the operator merges it). The kernel still uses only the first
   1 GiB of memory.
 - `kernel.bin` 1,778,256 B; no warnings. QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1195 section 8: arm FC of `smoke-thread` on a busy host
+
+- It tried 8 times to start its wait right before a tick, and was red when a busy host
+  spoiled all eight. It tries for 8 s now and takes the shortest of up to five waits,
+  counted in the kernel's own ticks. The wanted line and the 55 ms stay.
+- Arm run 75 times with and without load: good kernel green 75 times (60 ms), mutant F2-9
+  red 75 times (50 ms).
+- A wait that never returns after a good one is red too (`ended=0`; review finding on #274).
+- QEMU (TCG) only, not verified on real hardware.
