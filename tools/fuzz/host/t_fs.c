@@ -11,6 +11,10 @@
 #error "FS_NAME and FS_INIT say which driver"
 #endif
 void FS_INIT(void);
+/* A file system without a disk says how much memory it may take. */
+#ifndef FS_MEMORY
+#define FS_MEMORY 0
+#endif
 const char t_name[] = FS_NAME;
 const int  t_ops = 1;
 const int  t_ms = 1000;
@@ -64,7 +68,7 @@ static const char *const g_path[16] = {
 };
 static u64 number(u8 a, u8 b) {
     static const u64 n[] = { 0, 1, 511, 512, 513, 4095, 4096, 4097, 8192, 65536, 1 << 20, 0x7fffffff, 0xffffffff,
-                             0x100000000, 0x7ffffffffffff000, 0 };
+                             0x100000000, 0x7ffffffffffff000, 1 << 19 };
     return a < 16 ? n[a] + (b < 16 ? 0 : b) : (u64)a * 256 + b;
 }
 static u64 ident(void *c, const struct vfs_file *f) { return F->ident ? F->ident(c, f) : 0; }
@@ -141,7 +145,7 @@ static void call(void *c, const u8 *o) {
     case 4: case 5: case 6: case 7:
         if (h[i].used) {
             int write = (o[0] % 24) > 5 && F->write;
-            u64 off = o[2] & 1 ? h[i].f.size : number(o[2], o[3]);
+            u64 off = o[2] < 128 ? h[i].f.size : number(o[2] & 31, o[3]);
             u32 len = 1u << (o[3] % 18);
             len += o[3] >> 5;
             u8 *b = malloc(len);
@@ -292,13 +296,16 @@ void t_run(const struct input *in) {
     g_io = 0;
     g_fail_io = in->fail_io;
     g_iofail = g_txn = 0;
-    if (F->mount(&g_bd, &c)) {
+    if (F->mount(FS_MEMORY ? 0 : &g_bd, &c)) {
         stand_leaks();
         return;
     }
     list(c, "/");
-    for (u32 i = 0; i < in->nop; i++)
+    for (u32 i = 0; i < in->nop; i++) {
         call(c, in->op[i]);
+        if (FS_MEMORY && stand_held() > FS_MEMORY)
+            host_finding("more memory than it may take");
+    }
     if (g_txn)
         F->txn_abort(c);
     for (int i = 0; i < HANDLES; i++)

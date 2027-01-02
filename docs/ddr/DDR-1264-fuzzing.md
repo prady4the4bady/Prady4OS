@@ -142,7 +142,7 @@ checks, coverage and reports of every comparison. No emulator: thousands of inpu
 | Target | Kernel files | Input | What is run |
 |---|---|---|---|
 | `sfs`, `ext4`, `fat32` | the driver | a small valid volume with some bytes changed | mount, list, open, read, then changes (create, write, rename, link, truncate, remove, free space), unmount, mount again |
-| `pdrive` | the driver | bytes | the same calls, as far as it has them |
+| `pdrive` | the driver | no disk | the same calls, as far as it has them; it may not hold more than its limit of 1 MiB |
 | `part` | `blk_part.c`, `usb_vol.c` | the first sectors of a disk | the partition table |
 | `elf` | `elf.c` | a program file with some bytes changed | `elf_build_image`, with an interpreter and without |
 | `usb` | `usb_desc.c`, `usb_hub.c`, `usb_scsi.c` | the device's answers | every parser of an answer |
@@ -212,3 +212,10 @@ with the reason.
 | | Found by | Defect | Repair |
 |---|---|---|---|
 | 1 | first search over all calls, after 1658 programs | one long write to the console stops the processor | DDR-1265, gate `smoke-conwrite` |
+| 2 | second search over all calls | `epoll_create` and `dup2` free one object twice: two calls stop the machine | DDR-1266, gate `smoke-poll` |
+| 3 | second search over all calls | `mmap`, `munmap`, `fork`, `mprotect`, `wait4` and `execve` keep the processor for up to seconds | DDR-1267, gate `smoke-longcall` |
+| 4 | reading the calls of 3 | four waits that SIGKILL does not end | DDR-1269, gate `smoke-killwait` |
+| 5 | `ext4` | counters of a damaged volume: endless loops, accesses outside the group | DDR-1268, arms X1 to X5 of `smoke-fs-ext4` |
+| 6 | `sfs` | counters of a damaged volume: the superblock is overwritten, endless loops | DDR-1270, arms V1 to V7 of `smoke-sfs-btree` |
+| 7 | `aml` | a buffer whose size wraps round: a write past its memory | DDR-1244 section 10, host part of `smoke-battery` |
+| 8 | `pdrive` | the limit counts the bytes asked for, not the memory taken | DDR-890 Amendment 1, `smoke-fs` |

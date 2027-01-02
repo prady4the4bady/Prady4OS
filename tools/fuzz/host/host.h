@@ -44,5 +44,6 @@ void host_report(const void *pc);                          /* a report begins; d
 /* --- stand.c -------------------------------------------------------------- */
 void stand_reset(u32 fail_alloc);                          /* before a run; frees what is left */
 void stand_leaks(void);                                    /* a finding if something is not freed */
+u64  stand_held(void);                                    /* bytes of pages in use */
 int  stand_failed(void);                                   /* has an allocation been made to fail? */
 #endif

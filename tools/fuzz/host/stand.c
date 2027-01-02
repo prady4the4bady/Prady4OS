@@ -8,9 +8,10 @@
 
 void __sanitizer_symbolize_pc(void *pc, const char *fmt, char *out, size_t size);
 
-struct block { struct block *next, **at; void *p, *by; };
+struct block { struct block *next, **at; void *p, *by; u64 pages; };
 static struct block *g_blocks;
 static u32 g_count, g_fail;
+static u64 g_held;
 static int g_failed;
 void *host_current;
 
@@ -27,7 +28,8 @@ static void *take(size_t size, size_t align, void *by) {
     if (!p || !b)
         abort();
     memset(p, 0xA5, all);                                  /* neither of the kernel's allocators clears */
-    *b = (struct block){ g_blocks, &g_blocks, p, by };
+    *b = (struct block){ g_blocks, &g_blocks, p, by, align ? size : 0 };
+    g_held += b->pages;
     if (g_blocks)
         g_blocks->at = &b->next;
     g_blocks = b;
@@ -41,6 +43,7 @@ static void give(void *p) {
             *b->at = b->next;
             if (b->next)
                 b->next->at = b->at;
+            g_held -= b->pages;
             free(b);
             break;
         }
@@ -55,6 +58,7 @@ void stand_reset(u32 fail_alloc) {
     g_failed = 0;
 }
 int stand_failed(void) { return g_failed; }
+u64 stand_held(void) { return g_held; }
 void stand_leaks(void) {
     char where[200], what[260];
     if (!g_blocks)
