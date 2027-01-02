@@ -4,6 +4,13 @@
 #include "console.h"
 #include "string.h"
 #include "io.h"
+#include "vmm.h"
+
+#define LOW_END  (1ull << 30)               /* mapped at its physical address */
+#define HIGH_END (1ull << 39)
+#define HIGH_VA  0xFFFFD90000000000ull      /* clear of ECAM and every driver's window */
+#define FACS_VA  (HIGH_VA + HIGH_END)       /* the one table that the kernel writes */
+#define LEN_MAX  (16ull << 20)
 
 struct rsdp {
     char     signature[8];      /* "RSD PTR " */
@@ -20,6 +27,33 @@ struct rsdp {
 static const struct acpi_sdt_header *g_root;   /* RSDT or XSDT */
 static int      g_use_xsdt;
 static uint32_t g_count;                        /* number of table pointers */
+
+static uint32_t g_high_pages;                   /* mapped for tables above LOW_END */
+
+/* DDR-1278: firmware memory to read, or 0. Above 1 GiB its pages are mapped here,
+ * once and for good. */
+static void *high_at(uint64_t pa, uint64_t len, uint64_t va, uint64_t flags) {
+    if (!pa || !len || len > LEN_MAX || pa >= HIGH_END || pa + len > HIGH_END)
+        return 0;
+    if (pa + len <= LOW_END)
+        return (void *)(uintptr_t)pa;
+    for (uint64_t at = pa & ~0xFFFull; at < pa + len; at += 0x1000) {
+        if (vmm_resolve(vmm_kernel_cr3(), va + at))
+            continue;
+        if (vmm_map(va + at, at, flags) != 0)
+            return 0;
+        g_high_pages++;
+    }
+    return (void *)(uintptr_t)(va + pa);
+}
+
+static const void *acpi_at(uint64_t pa, uint64_t len) { return high_at(pa, len, HIGH_VA, VMM_NX); }
+
+/* A whole table, or 0. */
+static const struct acpi_sdt_header *table_at(uint64_t pa) {
+    const struct acpi_sdt_header *h = acpi_at(pa, sizeof *h);
+    return h && h->length >= sizeof *h ? acpi_at(pa, h->length) : 0;
+}
 
 static uint8_t sum8(const void *p, uint32_t n) {
     const uint8_t *b = (const uint8_t *)p;
@@ -64,10 +98,8 @@ static const struct rsdp *find_rsdp(void) {
  * truncated or stale value is rejected and we fall back rather than following a
  * wild pointer into whatever is mapped there. */
 static const struct rsdp *validate_rsdp(uint64_t pa) {
-    if (!pa)
-        return 0;
-    const char *p = (const char *)(uintptr_t)pa;
-    return rsdp_ok(p) ? (const struct rsdp *)p : 0;
+    const char *p = acpi_at(pa, sizeof(struct rsdp));
+    return p && rsdp_ok(p) ? (const struct rsdp *)p : 0;
 }
 
 void acpi_init(uint64_t rsdp_hint) {
@@ -90,11 +122,15 @@ void acpi_init(uint64_t rsdp_hint) {
         return;
     }
     if (r->revision >= 2 && r->xsdt_address) {
-        g_root = (const struct acpi_sdt_header *)(uintptr_t)r->xsdt_address;
+        g_root = table_at(r->xsdt_address);
         g_use_xsdt = 1;
     } else {
-        g_root = (const struct acpi_sdt_header *)(uintptr_t)(uint64_t)r->rsdt_address;
+        g_root = table_at(r->rsdt_address);
         g_use_xsdt = 0;
+    }
+    if (!g_root) {
+        kputs("ACPI: root table not readable\r\n");
+        return;
     }
     g_count = (g_root->length - (uint32_t)sizeof(struct acpi_sdt_header)) /
               (g_use_xsdt ? 8u : 4u);
@@ -116,8 +152,8 @@ const struct acpi_sdt_header *acpi_find_table(const char sig[4]) {
         uint64_t addr = g_use_xsdt
             ? ((const uint64_t *)ents)[i]
             : (uint64_t)((const uint32_t *)ents)[i];
-        const struct acpi_sdt_header *h = (const struct acpi_sdt_header *)(uintptr_t)addr;
-        if (memcmp(h->signature, sig, 4) == 0)
+        const struct acpi_sdt_header *h = table_at(addr);
+        if (h && memcmp(h->signature, sig, 4) == 0)
             return h;
     }
     return 0;
@@ -161,10 +197,10 @@ static void s3_find(const struct acpi_sdt_header *fadt) {
     g_pm1_half = b[88] / 2;
     g_smi_cmd = (uint16_t)acpi_rd32(fadt, 48);
     g_acpi_on = b[52];
-    if (!facs || facs >= (1ull << 30) || !g_pm1_evt[0] || g_pm1_half < 2)
+    if (!g_pm1_evt[0] || g_pm1_half < 2)
         return;
-    uint8_t *f = (uint8_t *)(uintptr_t)facs;
-    if (f[0] == 'F' && f[1] == 'A' && f[2] == 'C' && f[3] == 'S' && acpi_rd32(f, 4) >= 64)
+    uint8_t *f = high_at(facs, 64, FACS_VA, VMM_RW | VMM_NX);       /* DDR-1278 */
+    if (f && f[0] == 'F' && f[1] == 'A' && f[2] == 'C' && f[3] == 'S' && acpi_rd32(f, 4) >= 64)
         g_facs = f;
 }
 
@@ -172,10 +208,11 @@ void acpi_power_init(void) {
     const struct acpi_sdt_header *fadt = acpi_find_table("FACP");
     if (!fadt) { kputs("ACPI: no FADT (no S5)\r\n"); return; }
 
-    /* FADT field offsets (ACPI 6.x §5.2.9): DSDT=40, PM1a_CNT_BLK=64,
-     * PM1b_CNT_BLK=68. The 32-bit fields are always populated by QEMU/SeaBIOS
-     * and the tables live in identity-mapped low RAM (see acpi_find_table). */
-    uint32_t dsdt = acpi_rd32(fadt, 40);
+    /* FADT field offsets (ACPI 6.x §5.2.9): DSDT=40, X_DSDT=140, PM1a_CNT_BLK=64,
+     * PM1b_CNT_BLK=68. The 32-bit fields are always populated by QEMU/SeaBIOS. */
+    uint64_t dsdt = acpi_rd32(fadt, 40);
+    if (!dsdt && fadt->length >= 148)
+        dsdt = acpi_rd32(fadt, 140) | (uint64_t)acpi_rd32(fadt, 144) << 32;
     g_pm1a_cnt = (uint16_t)acpi_rd32(fadt, 64);
     g_pm1b_cnt = (uint16_t)acpi_rd32(fadt, 68);     /* DDR-1243: was 66, always 0 */
     if (!g_pm1a_cnt || !dsdt) { kputs("ACPI: FADT lacks PM1a/DSDT (no S5)\r\n"); return; }
@@ -184,7 +221,8 @@ void acpi_power_init(void) {
      * first two integer elements of the following Package — SLP_TYPa/b. This is
      * NOT a full AML interpreter; if _S5_ is hidden behind AML control flow the
      * scan fails and poweroff becomes a no-op. */
-    const struct acpi_sdt_header *d = (const struct acpi_sdt_header *)(uintptr_t)dsdt;
+    const struct acpi_sdt_header *d = table_at(dsdt);
+    if (!d) { kputs("ACPI: DSDT not readable (no S5)\r\n"); return; }
     const uint8_t *aml = (const uint8_t *)d + sizeof *d;
     uint32_t n = d->length - (uint32_t)sizeof *d;
     /* DDR-892 (item 27): the SAME scan finds \_S3_ as well as \_S5_. The two
@@ -203,7 +241,10 @@ void acpi_power_init(void) {
                       (i >= 2 && aml[i-2] == 0x08 && aml[i-1] == '\\');
         if (!name_ok || aml[i+4] != 0x12)
             continue;
-        const uint8_t *p = aml + i + 5;         /* past "_Sx_" + PackageOp        */
+        uint8_t w[16] = { 0 };                  /* DDR-1278: no read behind the table */
+        for (uint32_t k = 0; k < sizeof w && i + k < n; k++)
+            w[k] = aml[i + k];
+        const uint8_t *p = w + 5;               /* past "_Sx_" + PackageOp        */
         p += ((*p & 0xC0u) >> 6) + 2;           /* skip PkgLength(+extra) + NumElem */
         if (*p == 0x0A) p++;                    /* optional BytePrefix            */
         uint8_t ta = *p++;
@@ -256,6 +297,13 @@ void acpi_power_init(void) {
     }
 
     s3_find(fadt);
+    { kline k; kline_init(&k);                       /* DDR-1278: smoke-highmem */
+      kline_s(&k, "[acpi] high=");
+      kline_d(&k, g_high_pages != 0);
+      kline_s(&k, " pages=");
+      kline_d(&k, g_high_pages);
+      kline_s(&k, "\n"); kline_emit(&k); }
+
     kputs("ACPI: FADT ok, S5 ");
     kputs(g_s5_ok ? "found" : "NOT found");
     kputs(g_reset_port ? ", reset-reg\r\n" : "\r\n");
