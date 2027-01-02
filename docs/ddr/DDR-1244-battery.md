@@ -249,3 +249,13 @@ can use them.
    I/O ports are checked again behind it. Change: the sum is checked before it is made.
 
 Gate: `smoke-battery`, host part, one process for each: `-22`, `-110`, `-34`. Mutants BA16 to BA18.
+
+## 12. With more than 1 GiB of memory (2027-01-02)
+
+The firmware's tables lie above 1 GiB there, and the interpreter's loader passed over each of them:
+no battery, and no `\_S5_` method either. DDR-1278 maps the tables when they are read, and since
+then `acpi_dsdt` and `acpi_table` go through it. The loader asks how many tables there are
+(`acpi_tables`) and passes over one that cannot be read instead of ending there.
+
+Gate: `smoke-battery`'s first boot with a battery has 2048 MB, the one without keeps 128 MB. Mutant
+BA19: the loader refuses tables above 1 GiB, as before (B1, and `errors=0 s3=1 ec=1 batteries=3`).

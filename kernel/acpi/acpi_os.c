@@ -226,7 +226,7 @@ static void devices_init(void) {
 }
 
 static int table(const struct acpi_sdt_header *h, int bits64) {
-    if (!h || (uint64_t)(uintptr_t)h >= 1u << 30 || h->length <= sizeof *h || h->length > 1u << 24)
+    if (!h || h->length <= sizeof *h)
         return -EINVAL;
     uint8_t sum = 0;
     for (uint32_t i = 0; i < h->length; i++)
@@ -241,11 +241,9 @@ static void load(void) {
     int bits64 = dsdt && dsdt->revision >= 2;
     if (aml_init() || !dsdt)
         return;
-    for (unsigned i = 0; ; i++) {
+    for (unsigned i = 0; i <= acpi_tables(); i++) {
         h = i ? acpi_table(i - 1) : dsdt;
-        if (!h)
-            break;
-        if (i && memcmp(h->signature, "SSDT", 4))
+        if (!h || (i && memcmp(h->signature, "SSDT", 4)))
             continue;
         if (table(h, bits64) < 0)
             aml_errors++;
