@@ -10083,6 +10083,22 @@ QEMU (TCG) only, not verified on real hardware.
 - `kernel.bin` 1,774,160 B, with `LOCKDEP=1` 1,794,640 B; no warnings.
   QEMU (TCG) only, not verified on real hardware.
 
+## 2027-01-02 — DDR-1278: a PC with more than 1 GiB of memory
+
+- The kernel stopped with a page fault at boot on every BIOS machine with more than 1 GiB: the
+  firmware's ACPI tables lie at the top of the memory, above what the kernel maps. No gate had
+  started a machine with more than 512 MB. Such tables are mapped now when they are read.
+- On UEFI machines the page tables that the kernel runs on were in the free lists. The first
+  program to get one of those pages would have written over them. They are left out now.
+- New gate `smoke-highmem` (2048 and 6144 MB), shard 4; `smoke-uefi` wants
+  `[pmm] boot tables n=7 free=0 .` as well. Mutants, run locally:
+  HI1 and HI2 end in the kernel panic in `smoke-highmem`, HI3 is red in `smoke-uefi`
+  (`boot tables`). With `LOCKDEP=1` the kernel has 1,802,832 B, 97,712 B left.
+- **Still open:** with UEFI and more than 1 GiB the loader itself stops (triple fault,
+  DDR-1279, a boot loader change, the operator merges it). The kernel still uses only the first
+  1 GiB of memory.
+- `kernel.bin` 1,778,256 B; no warnings. QEMU (TCG) only, not verified on real hardware.
+
 ## 2027-01-02 — DDR-1267: long system calls give up the processor
 
 - A system call runs with interrupts off. `mmap`, `munmap`, `mprotect`, `fork`, `execve` and `wait4` for a large child did so for as long as the program asked: 256 MB of `mmap` 1.2 s, a failing 1 GB 12.4 s (QEMU, one processor). Found by the system-call fuzzer (DDR-1264).
@@ -10096,7 +10112,7 @@ QEMU (TCG) only, not verified on real hardware.
 
 - A killed thread stayed in `wait4` until a child ended, in the freeze of a checkpointed process until somebody resumed it, in `sock_read` until the timeout the program chose, and in `dns_resolve` up to 5 s. An agent could put off the operator's kill switch that way. A program of several threads never ended when one of them was in `wait4`. Found by the system-call fuzzer (DDR-1264) and by reading every sleep in the kernel after that.
 - `sig_raise` now wakes the first two, and all four look for the signal. The freeze sleeps under the scheduler's lock, so a resume from another processor cannot be missed.
-- New gate `smoke-killwait` (W, G, F, R, S, D), new test program `user/killwait.c` in the probe pack (28 programs).
+- New gate `smoke-killwait` (W, G, F, R, S, D), new test program `user/killwait.c` in the probe pack (29 programs).
 - QEMU only, not verified on real hardware.
 
 ## 2027-01-02 — DDR-1268: ext4 and the numbers of a hostile volume
@@ -10104,6 +10120,13 @@ QEMU (TCG) only, not verified on real hardware.
 - Three numbers of an ext4 volume were used without a check: the block size (an undefined shift, and an impossible volume was mounted), the size of a group descriptor (a read up to 44 bytes behind a page) and the length of a directory (a loop that could keep the processor for years). Found by the host fuzzer (DDR-1264 part 2).
 - Mount now refuses the first two. A directory that claims more blocks than the disk has, or a block that is not there, gives `-EIO`.
 - `smoke-fs-ext4` has six more lines (`[ext4] hostile X0` to `X5`) from a self-test that changes bytes between the driver and the disk.
+- QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1277: changing a file's length on ext4
+
+- Growing, shortening or deleting a 32 MiB file on ext4 held the processor for 243 to 322 ms, and refusing a length larger than the disk took 1.1 to 3.2 s. Growing a file that has blocks behind its size wrote a list of extents that does not ascend; `e2fsck` reports it. Found by the long host search (DDR-1264 part 4) and by reading the code around it. On `dev/phase1` only sovereign processes reach `/ext4`.
+- The driver looks at the extents and no longer at every block, and gives way to others while it allocates and frees.
+- `smoke-longcall` has five more arms (L13 to L17) and its own ext4 disk of 256 MiB: 29, 32, 30 and 2 ms, and the growth is refused. Mutants FL1 to FL4: not run yet.
 - QEMU only, not verified on real hardware.
 
 ## 2026-12-26 — DDR-1253: the agents' action queue has a lock and gives entries back
@@ -10249,6 +10272,25 @@ QEMU (TCG) only, not verified on real hardware.
   hole of the three borrowed C sources. The gate compares it with the tree.
 - Host only, no emulator.
 
+## 2027-01-02 — DDR-1275: numbers in the network stack that nobody can guess
+
+- The start number of every TCP connection was 6510 plus the age of the stack, and the
+  numbers of questions to a name server followed from each other. Found by reading.
+- Both come from HMAC-SHA-256 over a secret of this start now (`aslr_random`), the start
+  number as RFC 6528 says.
+- `smoke-net-random` (shard 8) starts twice, lines `PRADYOS_NET_N1` to `N5`.
+- QEMU's machine has no random device here, so the secret comes from the time stamp
+  counter, which is weak, and the kernel says so.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1276: at most ten ICMP error answers in a second
+
+- ADR-025 D6 orders this limit, and it was never built. lwIP asks the port before each
+  error answer now (`patches/0002-icmp-limit.patch`), for IPv4 and IPv6.
+- A refusal prints `ICMP_RATELIMITED`, at most once a minute.
+- `smoke-net-fuzz` has three lines more, `PRADYOS_NET_L5` to `L7`.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2027-01-02 — DDR-1215 Amendment 6: five more test programs move to the probe pack (batch 5, moved forward)
 
 - `threadtest`, `memtest`, `schedtest`, `swaptest`, `schedagt`: 129,848 B of ELF files that
@@ -10306,6 +10348,14 @@ QEMU (TCG) only, not verified on real hardware.
 - `smoke-rollback`: the undo task's line ends with `ids=3`. Mutant A19 (no
   check). Never on `dev/phase1`, which has no user ids. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2027-01-02 — DDR-1222 Amendment 8: a file check that could not read refuses
+
+- The walk behind the access checks (`sfs_pathattr`) took a failed read for an answer: the root directory counted as 0755, and a file it could not look up as "not there", which an open takes for "allowed". A program without rights could get a file that way when a page or a read failed at the right moment.
+- It returns the error now. The 0755 stays only for a volume whose root directory has no inode record.
+- Gate: four new lines in `smoke-sfs-btree`, `[sfs] access A1` to `A4`. Red on the unfixed code: A2, A3 and A4 (4, 2 and 1 of 15 cases).
+- Mutants A20 to A22: red locally, each on its own arm (A2, A3, A4).
+- QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-23 — DDR-1225 P1: system call filter (C3.2)
 
@@ -10725,6 +10775,14 @@ QEMU (TCG) only, not verified on real hardware.
 - KASLR, the loader and the table's place did not change. No new gate: the build proves the
   table complete, `smoke-kaslr` boots it. QEMU (TCG) only, not verified on real hardware.
 
+## 2027-01-02 — DDR-1275 with IPv6: the whole address goes into the start number
+
+- A connection's start number is made from both addresses as 16 bytes each; one of IPv4
+  counts as `::ffff:a.b.c.d`. Gate `smoke-net-random` has a new arm, N6: eight hosts of one
+  IPv6 network get different numbers. Mutant RN7 (four bytes only) is for N2 and N6.
+- The limit for ICMP error answers (DDR-1276) holds for IPv6 from here on.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-25 — DDR-1239 P3: IPv6 for programs (`c42-ipv6-user`)
 
 - Three new calls: `SYS_SOCK_CONNECT6` (153), `SYS_NET_ALLOW6` (154) and
@@ -10803,7 +10861,8 @@ QEMU (TCG) only, not verified on real hardware.
 ## 2026-12-26 — DDR-1242 P3: sizes, several outputs, plugging
 
 - **What:** one framebuffer covers up to four outputs that stand side by side, each at the size that the device reports. The device's message that an output was plugged in, resized or unplugged is read by interrupt. `SYS_DISPLAY` op 3 switches to the outputs as they are; op 2 says where each one stands. The framebuffer is made of counted pages, so a program that still maps an old one does no harm. The pointer goes from output to output.
-- **Gate:** `smoke-monitors` (shard 5), arms H1 to H10. Two VNC clients ask for other sizes; screenshots of both outputs are compared exactly.
+- **Repair (DDR-1242 6.2):** a frame that started while a switch was writing a request could take the same slot; the frame then never ended and the picture stood still until the next boot. Found by reading, before any release. Arm H11 takes a slot as the switch does and shows a frame meanwhile. Mutant MN11, the code before the repair, is red on H11 locally.
+- **Gate:** `smoke-monitors` (shard 5), arms H1 to H11. Two VNC clients ask for other sizes; screenshots of both outputs are compared exactly.
 - **Mutants:** MN1 to MN10, each red locally: MN1 to MN4, MN7 to MN10 on the arm they are meant for, MN6 on H10 and H9, MN5 by a kernel panic at the first switch (DDR-1242, table of P3). MN2 was first red on H4 only, because the test picture repeated every 256 pixels; since `9593b0ab` it is red on H3.
 - **Size:** default `kernel.bin` 1686776 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. The desktop does not use it yet (P4).
@@ -10827,6 +10886,24 @@ QEMU (TCG) only, not verified on real hardware.
 - **Mutants:** PW1 to PW14: not run yet on this version.
 - **Size:** default `kernel.bin` 1707352 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. Only the Q35 chipset's registers are restored by the kernel; `_PTS` and `_WAK` are not run.
+
+## 2027-01-02 — DDR-1243 4.3: after a wake, a lost start signal is sent again
+
+- On a busy host the kernel sometimes said `a CPU did not start again` after a wake: the
+  CPU had taken the firmware's old start signal and ignored the kernel's. The kernel now
+  asks each CPU to show that it came, and starts it again if it does not.
+- `smoke-suspend` has a new arm, S14: at the sixth sleep the kernel sends the firmware's
+  signal at the bad moment itself. Mutant PW15 (one try).
+- With the other CPUs kept off the host's processors for 60 to 600 ms after each wake: the
+  old kernel failed at the fifth wake, the new one came through twelve.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1243 4.4: sleeping with more than 1 GiB of memory
+
+- The table that takes the wake address lies above 1 GiB there, and the kernel refused to
+  sleep. It is mapped now, alone, and may be written. The first boot of `smoke-suspend`
+  has 2 GiB, and `smoke-highmem` wants `[acpi] S3 ready`. Mutants PW16 and PW17.
+- QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-26 — DDR-1243 P2: disks, sound and the e1000e sleep too
 
@@ -10852,6 +10929,23 @@ QEMU (TCG) only, not verified on real hardware.
 - `Buffer (Ones) {...}` in a 64-bit table has a size of 2^64 - 1. The interpreter added 1, got 0, allocated nothing and copied the bytes behind the size over the heap. Found by the host fuzzer of DDR-1264.
 - The size is now checked before the addition. `smoke-battery`'s host part loads such a table under the sanitizers.
 - QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1244 section 11: three more faults of the AML interpreter
+
+- A store whose conversion runs a method that replaces the same object wrote to freed memory; index
+  fields inside index fields ran for hours, past the limit of operations; a region at the very end
+  of the address space passed its check. Only the firmware's tables can do any of it. Found by reading.
+- `smoke-battery`, host part, has a hostile table for them (`tools/ci/hostile.asl`): green, and red
+  three times with the old interpreter. Mutants, run locally: BA16, BA17 and BA18 are red in the host
+  part, each on its own table. The whole gate is green.
+- `kernel.bin` 1,638,072 B; no warnings. QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1244 section 12: the battery with more than 1 GiB of memory
+
+- The tables that describe the battery lie above 1 GiB there, and the loader refused them.
+  It reads them through DDR-1278's mapping now. The first boot of `smoke-battery` has 2 GiB.
+  Mutant BA19.
+- QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-26 — DDR-1245 P1: touch screens
 
