@@ -35,7 +35,7 @@ static const void *acpi_at(uint64_t pa, uint64_t len) {
         return 0;
     if (pa + len <= LOW_END)
         return (const void *)(uintptr_t)pa;
-    for (uint64_t at = pa & ~0xFFFull; at < pa + len; at += 0x1000) {
+    for (uint64_t at = pa & ~0xFFFull; at <= pa; at += 0x1000) {
         if (vmm_resolve(vmm_kernel_cr3(), HIGH_VA + at))
             continue;
         if (vmm_map(HIGH_VA + at, at, VMM_NX) != 0)
