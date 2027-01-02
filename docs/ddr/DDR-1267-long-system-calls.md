@@ -23,7 +23,7 @@ mmap(0, 0x40000000, 2, 0x22, -1, 0)
 
 The numbers differ from run to run (the first rows contain the host's own first touch of the memory), but not the shape: no limit but the size asked for. They are emulator times; on a real computer the same calls are faster by some factor and hold the processor just the same.
 
-By reading, the same holds for `mmap` with `MAP_HUGETLB` and with `MAP_FIXED` over old pages, `mprotect`, `execve` of a large program (it frees the old memory), and `read` of a long piece of a file that is in memory. Shared memory objects end at 1 MiB and a file write at its budget of 1 MiB; those are left alone.
+By reading, the same holds for `mmap` with `MAP_HUGETLB` and with `MAP_FIXED` over old pages, `mprotect`, `execve` of a large program (it frees the old memory). A `read` of a file is not among them: it waits for the disk again and again, and the others run meanwhile (measured: 24 ms at most in 0.8 MB). Shared memory objects end at 1 MiB and a file write at its budget of 1 MiB; those are left alone.
 
 The memory of a process that ended is freed by its parent, inside `wait4`. So a program can also slow down its parent this way. A process without a parent is taken down by a kernel thread, which runs with interrupts on.
 
@@ -46,45 +46,44 @@ Where it is called, always between two whole steps, never with a spinlock held:
 | `vmm_protect_range` | two pages, in every pass |
 | `vmm_fork_address_space_cow` | two page tables of 512 entries |
 | `free_subtree` (`wait4`, `execve`) | two page tables |
-| `vfs_fd_read_locked` | two pieces of 256 bytes |
 
-- **A killed caller** stops `mmap` and `read` early. `mmap` gives back what it had mapped.
+- **A killed caller** stops `mmap` early. `mmap` gives back what it had mapped.
 - **Nobody sees a half-done call** that could not see one before: a program's other threads on other processors could always look at the page tables in the middle. Everything that changes them waits for the lock.
 - **`mmap` of more pages than memory and swap together have** is refused at once with `-ENOMEM`, before the first page. It could never succeed, because every page is filled at once.
 
 ## 3. Gate
 
-New gate `smoke-longcall`, one processor, 512 MB (the new setting `QEMU_MEM` of `boot_test.sh`; the other gates boot 128 MB). `user/longcall.c` starts a watcher that sleeps 10 ms again and again and counts its wake-ups in shared memory. The main program makes one long call and compares the count before and after with the call's length.
+New gate `smoke-longcall`, one processor, 512 MB (the new setting `QEMU_MEM` of `boot_test.sh`; the other gates boot 128 MB). `user/longcall.c` starts a watcher that sleeps 10 ms again and again and keeps the longest time between two of its wake-ups. While a call holds the processor the watcher cannot wake, so this time is at least as long as the call held on.
 
-While a call holds the processor the watcher cannot wake, whatever the call's length. Right after the call it can wake once, before the program reads the count. So a count of 2 or more in one call means that the call gave up the processor. To be sure that it did so all the way, the gate asks for one wake-up per 200 ms of the call, and at least two. A call shorter than 60 ms is too short to judge and passes; the line shows the time, so that this is not hidden.
+Limit: 50 ms. Each call is tried up to four times and the best try counts: a call that holds on does so every time, a stall of the host does not come back in every try.
+
+**The first version of this gate proved nothing.** It counted the watcher's wake-ups during the call. But after a long call the scheduler lets everybody else catch up first, and the watcher woke many times before the program read the count. Mutants LC2 and LC3 stayed green, which showed it.
 
 | Arm | Call |
 |---|---|
-| L1 | `mmap` of 192 MB |
-| L2 | `mprotect` of it |
+| L1 | `mmap` of 384 MB |
+| L2, L2W | `mprotect` of it, to read-only and back |
 | L3 | `fork` with it |
 | L4 | `munmap` of it |
-| L9 | `wait4` for a child that has ended and had 192 MB of its own |
-| L5 | `mmap` of 128 MB in huge pages |
-| L6 | `read` of a file of 0.8 MB that is in memory (the C library); L6R: all of it arrives |
+| L9 | `wait4` for a child that has ended and had 384 MB of its own |
+| L5 | `mmap` of 384 MB in huge pages |
 | L7 | a child killed in the middle of an `mmap` ends, and its pages come back |
 | L8 | `mmap` of 1 GB, in small and in huge pages, is refused in less than 300 ms |
 
-**Measured** in one boot of the repaired kernel (QEMU, one processor, 512 MB), while the rest of the system was starting beside it. The times contain the turns of the others, so they are longer than in section 1.
+**Measured** (QEMU, one processor, 512 MB), longest time without a wake-up in the best try:
 
-| Arm | L1 | L2 | L2, back to writable | L3 | L4 | L9 | L5 | L6 | L8 |
-|---|---|---|---|---|---|---|---|---|---|
-| ms | 1,042 | 504 | 495 | 183 | 3,003 | 1,545 | 231 | 828 | 0 |
-| wake-ups | 60 | 30 | 33 | 10 | 241 | 135 | 19 | 77 | |
+| Arm | L1 | L2 | L2W | L3 | L4 | L9 | L5 |
+|---|---|---|---|---|---|---|---|
+| without the repair, ms | 298 | 88 | 114 | 97 | 836 | 424 | 115 |
+| with it, ms | 29 | 22 | 28 | 26 | 26 | 33 | 27 |
 
 | Mutant | Change | Expected red on |
 |---|---|---|
-| LC1 | `mmap` does not give up the processor | L1 |
+| LC1 | `mmap` does not give up the processor | L1, L7 |
 | LC2 | `vmm_protect_range` does not | L2 |
 | LC3 | `fork` does not | L3 |
 | LC4 | `vmm_unmap_range_flush` does not | L4 |
 | LC5 | `mmap_huge` does not | L5 |
-| LC6 | the file read does not | L6 |
 | LC7 | `mmap` goes on although the caller was killed | L7 |
 | LC8 | no early refusal | L8 |
 | LC9 | `sched_breathe` opens no window for interrupts | L1 |
