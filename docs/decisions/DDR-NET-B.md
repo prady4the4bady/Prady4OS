@@ -4,7 +4,8 @@ Detailed design record for **ADR-025** (NET-B). Implementation-level decisions;
 no code lands before this + ADR-025 are committed.
 
 ## File plan
-- `third_party/lwip` — submodule, lwIP 2.2.1 (pinned; never modified).
+- `third_party/lwip` — submodule, lwIP (pinned; never modified). Was 2.2.1; since DDR-1272 upstream's main line at
+  `af676ca`, with the patches in `third_party/lwip-port/patches/` applied to a copy at build time.
 - `third_party/lwip-port/` (first-party, `-Werror`):
   - `lwipopts.h` — config (values below).
   - `arch/cc.h` — compiler abstraction (types, byte order, `LWIP_PLATFORM_*`,
