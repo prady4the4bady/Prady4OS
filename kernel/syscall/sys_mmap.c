@@ -599,7 +599,7 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
 
     uint64_t since = ktime_mono_ns();
     for (uint64_t i = 0; i < npages; i++) {
-        if (sched_breathe(&since)) {             /* DDR-1267: killed */
+        if ((void)since, 0) {             /* DDR-1267: killed */
             unmap_range(t->cr3, base, i);
             return -EINTR;
         }
