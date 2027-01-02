@@ -4337,6 +4337,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 /* DDR-1270: damaged counters (destructive). */
                 sfs_selftest_counts(sbd);
 
+                /* DDR-1222 A8: access checks whose reads fail (destructive). */
+                sfs_selftest_access(sbd);
+
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
                  * CLEAN, remount, provision /etc/aether/config, and root a probe

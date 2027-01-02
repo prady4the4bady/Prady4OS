@@ -10263,3 +10263,11 @@ QEMU (TCG) only, not verified on real hardware.
 - `smoke-rollback`: the undo task's line ends with `ids=3`. Mutant A19 (no
   check). Never on `dev/phase1`, which has no user ids. QEMU (TCG) only, not
   verified on real hardware.
+
+## 2027-01-02 — DDR-1222 Amendment 8: a file check that could not read refuses
+
+- The walk behind the access checks (`sfs_pathattr`) took a failed read for an answer: the root directory counted as 0755, and a file it could not look up as "not there", which an open takes for "allowed". A program without rights could get a file that way when a page or a read failed at the right moment.
+- It returns the error now. The 0755 stays only for a volume whose root directory has no inode record.
+- Gate: four new lines in `smoke-sfs-btree`, `[sfs] access A1` to `A4`. Red on the unfixed code: A2, A3 and A4 (4, 2 and 1 of 15 cases).
+- Mutants A20 to A22: not run yet.
+- QEMU (TCG) only, not verified on real hardware.
