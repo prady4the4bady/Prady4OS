@@ -9825,7 +9825,8 @@ QEMU (TCG) only, not verified on real hardware.
   starts or ends. In CI run 52310535768 all six tries met one, and the arm was red without
   a measurement. `pm_measure` now tries until its 30 s are over. What it accepts and the
   limits in pages are the same.
-- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
+- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): both red in CI
+  (runs 52327749970 and 52330742273).
 
 ## 2026-12-26 — DDR-1246: SFS checks a tree node before it uses it
 
@@ -9869,6 +9870,161 @@ QEMU (TCG) only, not verified on real hardware.
 - Mutants FQ1 to FQ4 (one old form each): all four red locally on F7, each on the pair
   its instruction belongs to.
 - The kernel around them: QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1266: an epoll descriptor that was copied with `dup2`
+
+- **Any program could stop the machine with two system calls**, `epoll_create` and
+  `dup2` of the descriptor it got: the copy was not counted, so the interest table was
+  freed twice, a kernel panic. As old as `dup2` and `epoll`. Found by the search over
+  all system calls (DDR-1264).
+- An epoll instance now counts its descriptors; the last close frees it.
+- `smoke-poll` has two lines more, `PRADYOS_POLL_DUP` and `PRADYOS_POLL_DUPFREE`.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1200 Amendment 5: a false alarm of the RCU check
+
+- `schedule()` checked for an open RCU read section before it turned interrupts off. A thread that was moved to another processor in the middle of the check read the count of the processor it had left. If a timer tick was running there, the kernel printed `RCU FAIL: switch inside a read section`, though nothing was wrong. `smoke-rcu` and `smoke-schedclass` could go red by chance.
+- The check now runs with interrupts off. In `RCU_TORTURE=1` builds it reports when it is called with interrupts on, and `smoke-rcu` arm A wants no report. A first test that waited for the mistake to happen by chance missed its mutant.
+- QEMU only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1178 A4.11: `smoke-shm` arm FH no longer waits for an answer that is gone
+
+- In its last round the writer thread overwrote its answer with "finished" at once. If
+  the main thread did not look in between, it waited until the gate's time was over.
+- Seen twice in the memory-checking build, the second time with the machine's memory
+  kept: `go=32 ack=-1 bplaced=16 bfail=0`, the main thread alone.
+- **Fix (test only, `user/shmtest.c`):** the writer waits until its last answer was read.
+  The main thread looks away for 30 ms in that round, so the old order fails every time.
+- Mutant SF1 (the old order): red locally, `fh_y=15`.
+- The kernel's code is unchanged. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1199 §2.2: `surfdestroytest` no longer takes another program's window for a failure
+
+- `SURFDESTROY FAIL: reuse slot not reused` had turned three CI runs red by chance and was
+  unexplained. A fourth sighting shows it: `surfacetest` made a window between this test's
+  close and its next create. The kernel gave out the lowest free slot, as it should.
+- **Fix (test only):** 40 tries, at least 32 must get the same slot back. Another program's
+  change can spoil one try only.
+- Mutant SD1 (every fourth window takes the highest free slot): red locally,
+  `reuse same=20 of=40`.
+- OPEN-1 is not touched by this. QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1266 section 4: `smoke-poll` counts the rounds that worked
+
+- `PRADYOS_POLL_DUPFREE` did not look at what its calls returned: with a `close` that
+  fails, it took no memory after about 60 rounds and still said `kept=0`. Found by the
+  review of #269. It now says `kept=0 rounds=3000 .`, and the gate wants all of it.
+- Mutant EP3 (`close` of an epoll descriptor fails and keeps it).
+- Test only, the kernel's code is unchanged. QEMU (TCG) only, not verified on real
+  hardware.
+
+## 2026-12-29 — DDR-1265: a long write to the console gives up the processor
+
+- One `write` of a program to the console kept its processor until everything was out,
+  with interrupts off: no timer, no other program, and the writer could not be killed. No
+  right was needed. Found by the fuzzer (DDR-1264, not merged yet): 64 MB stopped a machine
+  with one processor for more than 30 s.
+- The writer now lets others run every 10 ms. It can be killed there, and a signal with a
+  handler ends the write with what was written so far.
+- New gate `smoke-conwrite` (W1 to W3), shard 4, green locally in 19 s. Mutants CO1 to CO3
+  are red locally. `n=27` test programs.
+- `kernel.bin` 1,774,160 B, with `LOCKDEP=1` 1,794,640 B; no warnings.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1267: long system calls give up the processor
+
+- A system call runs with interrupts off. `mmap`, `munmap`, `mprotect`, `fork`, `execve` and `wait4` for a large child did so for as long as the program asked: 256 MB of `mmap` 1.2 s, a failing 1 GB 12.4 s (QEMU, one processor). Found by the system-call fuzzer (DDR-1264).
+- New `sched_breathe()` in those loops: after 10 ms the others get their turn, and a killed `mmap` stops. An `mmap` larger than memory and swap is refused at once.
+- New gate `smoke-longcall` (L1 to L5, L7 to L11), new test program `user/longcall.c` in the probe pack (28 programs). It measures the longest time in which a program that sleeps 10 ms cannot wake: 88 to 836 ms without the repair, 22 to 33 ms with it. Its first version counted wake-ups instead and missed mutants.
+- Amendment 1: the loader in `execve` did the same while it filled the new program's memory (384 MB: 288 ms; a refused 1 GB: 5.7 s). It gives way between pages now, and a program larger than memory and swap is refused at once. Arms L10 and L11: 24 ms and 1 ms.
+- Amendment 2: `execve` checked up to 5,550 relocations against 2,300 segments with interrupts off, 369 ms. It gives up the processor there too now, 31 ms (arm L12).
+- QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1269: waits that SIGKILL does not end
+
+- A killed thread stayed in `wait4` until a child ended, in the freeze of a checkpointed process until somebody resumed it, in `sock_read` until the timeout the program chose, and in `dns_resolve` up to 5 s. An agent could put off the operator's kill switch that way. A program of several threads never ended when one of them was in `wait4`. Found by the system-call fuzzer (DDR-1264) and by reading every sleep in the kernel after that.
+- `sig_raise` now wakes the first two, and all four look for the signal. The freeze sleeps under the scheduler's lock, so a resume from another processor cannot be missed.
+- New gate `smoke-killwait` (W, G, F, R, S, D), new test program `user/killwait.c` in the probe pack (28 programs).
+- QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1268: ext4 and the numbers of a hostile volume
+
+- Three numbers of an ext4 volume were used without a check: the block size (an undefined shift, and an impossible volume was mounted), the size of a group descriptor (a read up to 44 bytes behind a page) and the length of a directory (a loop that could keep the processor for years). Found by the host fuzzer (DDR-1264 part 2).
+- Mount now refuses the first two. A directory that claims more blocks than the disk has, or a block that is not there, gives `-EIO`.
+- `smoke-fs-ext4` has six more lines (`[ext4] hostile X0` to `X5`) from a self-test that changes bytes between the driver and the disk.
+- QEMU only, not verified on real hardware.
+
+## 2026-12-26 — DDR-1253: the agents' action queue has a lock and gives entries back
+
+- **Two agents on two processors could take the same entry** of the queue, and
+  one of the two actions was lost. There was no lock around the table. Now there
+  is one around every function that uses it.
+- **An agent that ended without asking for its answers kept its entries for
+  good.** After 256 of them no agent on the machine could propose anything until
+  the next start. They are now marked when the agent ends, and a submit that
+  finds the table full takes one that is decided.
+- New gate `smoke-queue-race` (arms R, F, C; four processors), test program
+  `user/queuetest.c` in the pack.
+- Mutants QL1 to QL3: red locally, each on its own arm (DDR-1253 section 3). The first QL2 stayed green, so part F of the gate now fills
+  the table again before it ends.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-27 — DDR-1255: a pipe has a lock
+
+- `pipe.c` had none. A reader on another processor could take a byte before it was stored, two
+  writers could lose bytes, and the counts of open ends could get lost.
+- `write` returned 0 when another writer filled the pipe first, and `read` reported the end of the
+  input when another reader was faster. Both wait again now.
+- Gate `smoke-pipe-race` (4 processors), green locally: D, W, R, C. `n=26` test programs.
+- The old code gave a reader 4 MB from a pipe with 2 MB in it. Mutants PL1 to PL5: red locally,
+  each on its own arm (PL1 on D and W).
+- `kernel.bin` 1,770,064 B, with `LOCKDEP=1` 1,790,544 B; no warnings.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-28 — DDR-1259: a forked process has a name of its own
+
+- **Defect:** after `SYS_SETNAME`, `fork` and `SYS_THREAD_CREATE` handed on a
+  pointer into the parent's thread record. Once the parent was reaped, the
+  process list read freed kernel memory for the child's name.
+- **Fix** (`kernel/proc/sched.c`, `name_from`): the text is copied.
+- `smoke-setname` has a new line for it; mutant NM1 hands on the pointer again.
+
+- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
+
+## 2026-12-29 — DDR-1261: the first processor looks for work after every interrupt
+
+- The idle loop of processor 0 was `for (;;) hlt`: a thread that a disk or timer interrupt made
+  ready ran only when the idle thread's slice of two ticks was over. The other processors look at
+  the queues after every interrupt; now processor 0 does too (`sched_idle_first`).
+- Measured on one processor (QEMU, TCG): 300 reads from a disk that answers 1000 times a second
+  took 5,918 ms and take 199 ms; 50 sleeps of 1 ms took 1,003 ms and take 53 ms.
+- New gate `smoke-idlewake` (arms W1 disk, W2 timer); the runner knows `QEMU_FAT_IOPS`.
+- Mutants IW1 (the old loop: 50 short sleeps take 1006 ms) and IW2 (the disk is not slowed: 300 reads
+  take 23 ms) are red locally.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1263: SFS on a full disk, and after a write that failed
+
+- SFS handed out blocks behind the end of the disk, threw away the result of writing a tree
+  node, and then published a superblock that named it. After that nothing on the volume could
+  be found again. Create, mkdir, link, rename, unlink, chmod and truncate could all get there.
+- The first error of an operation is now kept (`struct sfs_ctx.err`). While it is set nothing
+  is written and nothing is published, and the operation is undone in memory. A full disk
+  gives `-ENOSPC`, a failed write `-EIO`; the files that were there stay there.
+- From the second review of PR #266: a damaged node is no longer reported as "disk full" or
+  "no such file" by create and by open, and `mkfs.sfs` refuses files that need more than
+  `--blocks`.
+- `smoke-sfs-btree` has seven more lines, `[sfs] full E1` to `E7`. On the old code all seven
+  are red. Mutants EF1 to EF6 are red locally, each on the arm that DDR-1263 names.
+- On a full disk nothing can be deleted either: that needs the free-space tree (C2.3 P2).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1270: SFS and the counters of a damaged volume
+
+- The host fuzzer (DDR-1264) found two defects in 15 minutes on SFS volumes that hold files. A `next_free_block` of 0 in the superblock made the next new block overwrite the superblock. An inode with a wrong count of overflow records made truncate and unlink look for up to a million of them.
+- The mount now checks the numbers it writes by: first free block, root and place of the journal. If they cannot be right, files can still be read and every change answers `-EIO`. A journal record with such numbers is not replayed. Free runs outside the volume's used part, or over the journal, are dropped. The search for overflow records stops at the first missing one.
+- `smoke-sfs-btree`, new arms V1 to V7; all seven were red on the driver before the repair.
+- QEMU only, not verified on real hardware.
 
 ## 2027-01-02 — DDR-890 Amendment 1: the limit of PRADYOS Drive counts real memory
 

@@ -7,7 +7,9 @@
  *
  *  1. churn:  a create/close loop far exceeding the 16-slot table never wedges
  *             (explicit close reclaims)              -> PRADYOS_SURFDESTROY_CHURN_OK
- *  2. reuse:  create A, close A, create B; B reuses the freed slot (A == B)
+ *  2. reuse:  create A, close A, create B; B reuses the freed slot (A == B), at
+ *             least 32 times in 40: the other window programs change the table
+ *             too, but each change can spoil one try only (DDR-1199 2.2)
  *                                                    -> PRADYOS_SURFDESTROY_REUSE_OK
  *  3. exit:   fork a child that fills every free slot and exits WITHOUT closing;
  *             after the parent reaps it, the parent can re-claim at least as many
@@ -17,7 +19,8 @@
  *
  * Freestanding (no libc): links against user/user.ld's single R+X segment, so it
  * must have NO writable globals — all state is on the stack. Output is raw
- * SYS_WRITE of fixed strings (the gate greps sentinels; no numbers formatted).
+ * SYS_WRITE of fixed strings (the gate greps sentinels); one count is written in
+ * two digits.
  */
 
 #define SYS_WRITE           6
@@ -28,6 +31,9 @@
 #define SYS_SURFACE_CREATE  48
 #define SYS_SURFACE_COMMIT  50
 #define SYS_SURFACE_CLOSE   59
+
+#define REUSE_TRIES 40
+#define REUSE_WANT  32          /* DDR-1199 2.2 */
 
 static inline long nsi(long n, long a1, long a2, long a3) {
     long r;
@@ -77,13 +83,22 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     wr("PRADYOS_SURFDESTROY_CHURN_OK\n");
 
     /* 2. reuse — the freed slot is the first re-handed out. */
-    long a = nsi(SYS_SURFACE_CREATE, 32, 32, 0);
-    if (a < 0) die("reuse create A");
-    if (nsi(SYS_SURFACE_CLOSE, a, 0, 0) != 0) die("reuse close A");
-    long b = nsi(SYS_SURFACE_CREATE, 32, 32, 0);
-    if (b < 0) die("reuse create B");
-    if (b != a) die("reuse slot not reused");
-    nsi(SYS_SURFACE_CLOSE, b, 0, 0);
+    int same = 0;
+    for (int i = 0; i < REUSE_TRIES; i++) {
+        long a = nsi(SYS_SURFACE_CREATE, 32, 32, 0);
+        if (a < 0) die("reuse create A");
+        if (nsi(SYS_SURFACE_CLOSE, a, 0, 0) != 0) die("reuse close A");
+        long b = nsi(SYS_SURFACE_CREATE, 32, 32, 0);
+        if (b < 0) die("reuse create B");
+        same += a == b;
+        if (nsi(SYS_SURFACE_CLOSE, b, 0, 0) != 0) die("reuse close B");
+    }
+    if (same < REUSE_WANT) {
+        char m[] = "reuse same=00 of=40";
+        m[11] = (char)('0' + same / 10);
+        m[12] = (char)('0' + same % 10);
+        die(m);
+    }
     wr("PRADYOS_SURFDESTROY_REUSE_OK\n");
 
     /* 3. exit reclamation — a child leaks a full table's worth on exit; the
