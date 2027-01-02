@@ -9917,3 +9917,20 @@ QEMU (TCG) only, not verified on real hardware.
 - Mutant EP3 (`close` of an epoll descriptor fails and keeps it).
 - Test only, the kernel's code is unchanged. QEMU (TCG) only, not verified on real
   hardware.
+
+## 2026-12-29 — DDR-1265: a long write to the console gives up the processor
+
+- One `write` of a program to the console kept its processor until everything was out,
+  with interrupts off: no timer, no other program, and the writer could not be killed. No
+  right was needed. Found by the fuzzer (DDR-1264, not merged yet): 64 MB stopped a machine
+  with one processor for more than 30 s.
+- The writer now lets others run every 10 ms. It can be killed there, and a signal with a
+  handler ends the write with what was written so far.
+- Amendment 1, from the review of #272: a signal that ends the process (SIGTERM, SIGPIPE
+  without a handler) ends the write too. And no wait ends any more for a signal that cannot
+  be delivered because a handler is running; before, each of them returned `-EINTR` again
+  and again inside such a handler.
+- New gate `smoke-conwrite` (W1 to W5), shard 4, green locally in 22 s. Mutants CO1 to CO6.
+  `n=27` test programs.
+- `kernel.bin` 1,774,160 B, with `LOCKDEP=1` 1,794,640 B; no warnings.
+  QEMU (TCG) only, not verified on real hardware.

@@ -254,4 +254,5 @@
 0	smoke-dmount	260	strict
 4	smoke-cowpages	60	strict
 1	smoke-ownerdisk	240	strict
+4	smoke-conwrite	60	strict
 5	smoke-fpu-state	90	strict
