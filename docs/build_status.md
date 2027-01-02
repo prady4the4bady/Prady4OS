@@ -9976,7 +9976,8 @@ QEMU (TCG) only, not verified on real hardware.
   starts or ends. In CI run 52310535768 all six tries met one, and the arm was red without
   a measurement. `pm_measure` now tries until its 30 s are over. What it accepts and the
   limits in pages are the same.
-- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
+- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): both red in CI
+  (runs 52327749970 and 52330742273).
 
 ## 2026-12-29 — DDR-1261: the first processor looks for work after every interrupt
 
@@ -9989,9 +9990,6 @@ QEMU (TCG) only, not verified on real hardware.
 - Mutants IW1 (the old loop: 50 short sleeps take 1006 ms) and IW2 (the disk is not slowed: 300 reads
   take 23 ms) are red locally.
 - QEMU (TCG) only, not verified on real hardware.
-
-- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): both red in CI
-  (runs 52327749970 and 52330742273).
 
 ## 2026-12-26 — DDR-1246: SFS checks a tree node before it uses it
 
