@@ -15,7 +15,12 @@
 #define SYS_EXIT     4
 #define SYS_WRITE    6
 #define SYS_OPEN     7
+#define SYS_CLOSE    8
 #define SYS_PIPE    17
+#define SYS_DUP2    18
+#define SYS_EPOLL_CREATE 19
+#define SYS_EPOLL_CTL    20
+#define SYS_EPOLL_WAIT   21
 /* SYS_CLOCK (57) returns seconds-since-midnight AS A VALUE. NOT SYS_TIME (72),
  * which takes a struct rtc_time* out-pointer and returns 0/-EFAULT — differencing
  * two of those measures nothing, and the first draft of this probe did exactly
@@ -23,6 +28,7 @@
  * One-second resolution, which is enough for a 2 s wait (DDR-1029 used the same
  * clock and recorded its coarseness). */
 #define SYS_CLOCK   57
+#define SYS_MEMINFO 74
 #define SYS_POLL   102
 
 #define POLLIN     0x001
@@ -37,6 +43,28 @@ static inline long nsi(long n, long a1, long a2, long a3) {
                      : "a"(n), "D"(a1), "S"(a2), "d"(a3)
                      : "rcx", "r11", "memory");
     return r;
+}
+
+static inline long nsi4(long n, long a1, long a2, long a3, long a4) {
+    long r;
+    register long r10 __asm__("r10") = a4;
+    __asm__ volatile("syscall" : "=a"(r)
+                     : "a"(n), "D"(a1), "S"(a2), "d"(a3), "r"(r10)
+                     : "rcx", "r11", "memory");
+    return r;
+}
+
+struct epoll_event { unsigned events; unsigned long data; } __attribute__((packed));
+
+static long waits(long ep) {
+    struct epoll_event ev[2];
+    return nsi4(SYS_EPOLL_WAIT, ep, (long)ev, 2, 0);
+}
+
+static long free_pages(void) {
+    unsigned long m[4] = { 0, 0, 0, 0 };      /* total, free, used; page size */
+    nsi(SYS_MEMINFO, (long)m, 0, 0);
+    return (long)m[1];
 }
 
 static unsigned slen(const char *s) { unsigned n = 0; while (s[n]) n++; return n; }
@@ -110,6 +138,32 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     { uline u; ul_init(&u); ul_s(&u, "PRADYOS_POLL_TMO n=");     /* DDR-1056 */
       ul_d(&u, n); ul_s(&u, " waited="); ul_d(&u, t1 - t0);
       ul_s(&u, "\n"); wr(ul_end(&u)); }
+
+    /* ---- DDR-1266: a copied epoll descriptor is the same instance, and the
+     * instance lives until both are closed. The pipe still holds arm B's byte. */
+    long ep = nsi(SYS_EPOLL_CREATE, 1, 0, 0);
+    nsi(SYS_DUP2, ep, 40, 0);
+    struct epoll_event add = { POLLIN, 1 };
+    nsi4(SYS_EPOLL_CTL, 40, 1, pfd[0], (long)&add);
+    n = waits(ep);
+    nsi(SYS_CLOSE, ep, 0, 0);
+    long other = nsi(SYS_EPOLL_CREATE, 1, 0, 0);
+    { uline u; ul_init(&u); ul_s(&u, "PRADYOS_POLL_DUP n="); ul_d(&u, n);
+      ul_s(&u, " after="); ul_d(&u, waits(40)); ul_s(&u, " .\n"); wr(ul_end(&u)); }
+    nsi(SYS_CLOSE, 40, 0, 0);
+    nsi(SYS_CLOSE, other, 0, 0);
+
+    long had = free_pages(), rounds = 0;
+    for (int i = 0; i < 3000; i++) {
+        ep = nsi(SYS_EPOLL_CREATE, 1, 0, 0);
+        int ok = ep >= 0 && nsi(SYS_DUP2, ep, 40, 0) == 40;
+        ok &= nsi(SYS_CLOSE, ep, 0, 0) == 0;
+        ok &= nsi(SYS_CLOSE, 40, 0, 0) == 0;
+        rounds += ok;                       /* a call that fails takes no memory: no proof */
+    }
+    { uline u; ul_init(&u); ul_s(&u, "PRADYOS_POLL_DUPFREE kept=");
+      ul_d(&u, had - free_pages() >= 1500); ul_s(&u, " rounds="); ul_d(&u, rounds);
+      ul_s(&u, " .\n"); wr(ul_end(&u)); }
 
     wr("PRADYOS_POLL_OK\n");
     nsi(SYS_EXIT, 0, 0, 0);

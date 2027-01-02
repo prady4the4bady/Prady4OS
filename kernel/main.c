@@ -3187,6 +3187,25 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (embedded); rollback probe spawned\r\n");
                     }
                 }
+                if (probe_enabled("queue")) {
+                    /* DDR-1253: four at once, then F, then C, each after the last. */
+                    static const char part[] = "0123FC";
+                    uint32_t pids[6] = { 0 };
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'Q', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        uint64_t until = g_ticks + 6000;
+                        for (int j = 0; j < i && i >= 4; j++)
+                            while (pids[j] && sched_find_pid(pids[j]) && g_ticks < until)
+                                yield();
+                        struct tcb *qt = probe_spawn_args("queuetest", "QUEUETEST", &ea);
+                        if (!qt)
+                            break;
+                        qt->is_agent = 1;
+                        pids[i] = qt->pid;
+                        sched_unblock(qt);
+                    }
+                }
                 if (probe_enabled("dns")) {
                     /* DDR-1141 sec.4/sec.6. Three images in SERIES. Phase 1 runs
                      * BEFORE 10.77.0.2:53 is on the allowlist, so its refused
@@ -3757,6 +3776,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] MEM probe FAILED to load\r\n");
                     }
                 }
+                if (probe_enabled("fpustate")) {     /* DDR-1250 */
+                    struct tcb *fs = probe_spawn("fpustate", "FPUSTATE");
+                    if (fs)
+                        sched_unblock(fs);
+                }
                 /* DDR-1213 P1: C2.2, gate smoke-vfs (open file descriptions).
                  * P2b: sovereign, for SYS_PCACHE_PROBE's DISCARD, DIRTY,
                  * FSKIND and FREE ops (P2b.1); FAT32-rooted. */
@@ -3963,7 +3987,36 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
                     }
                 }
+                if (probe_enabled("killwait")) {     /* DDR-1269 */
+                    static const char sblob[] = "KILLWAIT\0S";
+                    static const char dblob[] = "KILLWAIT\0D";
+                    struct exec_args sa = { sblob, sizeof sblob, 2, 0 };
+                    struct exec_args da = { dblob, sizeof dblob, 2, 0 };
+                    struct tcb *kw[3] = { probe_spawn("killwait", "KILLWAIT"),
+                                          probe_spawn_args("killwait", "KILLWAITS", &sa),
+                                          probe_spawn_args("killwait", "KILLWAITD", &da) };
+                    for (int i = 0; i < 3; i++)
+                        if (kw[i]) {
+                            kw[i]->is_sovereign = 1;  /* authority BEFORE the first run */
+                            sched_unblock(kw[i]);
+                        }
+                }
+                if (probe_enabled("longcall")) {     /* DDR-1267 */
+                    struct tcb *lc = probe_spawn("longcall", "LONGCALL");
+                    if (lc)
+                        sched_unblock(lc);
+                }
+                if (probe_enabled("conwrite")) {     /* DDR-1265 */
+                    struct tcb *cw = probe_spawn("conwrite", "CONWRITE");
+                    if (cw)
+                        sched_unblock(cw);
+                }
                 /* DDR-1228: private pages still shared after fork. */
+                if (probe_enabled("piperace")) {     /* DDR-1255 */
+                    struct tcb *pt = probe_spawn("pipetest", "PIPETEST");
+                    if (pt)
+                        sched_unblock(pt);
+                }
                 if (probe_enabled("cowpages")) {
                     struct tcb *cp = probe_spawn("cowpages", "COWPAGES");
                     if (cp) {
@@ -4209,6 +4262,9 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
 
                 /* DDR-1219 §3.8: a failed discard's run is never reused. */
                 sfs_selftest_trimfail(sbd);
+
+                /* DDR-1246: damaged tree nodes are refused (destructive). */
+                sfs_selftest_badnode(sbd);
 
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
@@ -4565,6 +4621,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
         } else {
             kputs("[ext4] open /EXT4.TXT failed\r\n");
         }
+        if (probe_enabled("ext4h"))
+            ext4_selftest_hostile(blk_get(3));   /* DDR-1268 */
     }
 }
 

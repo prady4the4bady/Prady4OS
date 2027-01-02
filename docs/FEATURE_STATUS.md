@@ -86,7 +86,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 
 | Feature | Status | Gate(s) | Use case |
 |---|---|---|---|
-| POSIX core (read/write/open/fork/exec/wait/mmap/pipe/epoll/poll/mprotect/ftruncate/rename/unlink) | gated | `smoke-sys*`, `smoke-poll`, `smoke-mprotect`, `smoke-ftruncate`, `smoke-rename*`, `smoke-execve-argv` | User programs |
+| POSIX core (read/write/open/fork/exec/wait/mmap/pipe/epoll/poll/mprotect/ftruncate/rename/unlink) | gated | `smoke-sys*`, `smoke-poll`, `smoke-pipe-race`, `smoke-mprotect`, `smoke-ftruncate`, `smoke-rename*`, `smoke-execve-argv` | User programs |
 | File-backed `MAP_PRIVATE` mmap | gated | `smoke-sysmmap` | Map a file read-only/private |
 | io_uring (read/write, aligned ring) | partial | `smoke-sysiouring` | Batched I/O; no FSYNC/OPENAT/eventfd/chaining, index fields inert |
 | FAT32 r/w | gated | `smoke-fs`, `smoke-fs-rw`, `smoke-fat32-multicluster` | Boot volume, user binaries |
@@ -123,6 +123,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | init + service manager | gated | `smoke-init` | Start/supervise services |
 | PRISM shell (pipes, redirection, quoting, erase, jobs, `wait`, `source`, `audit`) | gated | `smoke-shell` | Interactive shell |
 | User-space ASLR: stack top, mmap base and `ET_DYN` image base drawn per exec (DDR-1189 A1 and A2, C1.6 P1 #154, P2 #156) | gated (emulated-verified; not verified on real hardware) | `smoke-dynlink` A, B, C2 | 16 bits for the stack top and 18 each for the mmap base and the PIE base (DDR-1189 L3), fewer than Linux. `ET_EXEC` images stay at their link addresses. The gate runs with virtio-rng; without a hardware source the TSC path runs, which is weak and not called secure |
+| FPU, SSE and AVX state per thread, on every processor, defined at program start, `fork`, thread creation and `execve`, and kept over a signal handler (DDR-872, DDR-1250) | gated (emulated-verified; not verified on real hardware) | `smoke-fpu-state` F1 to F6, `smoke-fpu` | With `XSAVE` on four processors and without on one. AVX-512 is not gated |
 | Static PIE: `ET_DYN` without `PT_INTERP`, `R_X86_64_RELATIVE` applied by the loader after a writable-target check, `AT_PHDR`/`AT_ENTRY` for `ET_DYN` (DDR-1189 A2, C1.6 P2, #156) | gated (emulated-verified; not verified on real hardware) | `smoke-dynlink` C1–C5 | `PT_GNU_RELRO` is not enforced; a musl `rcrt1` static PIE is untested; the entry check, the shared-page rule and the other P2-2 refusals are not gated |
 | Kernel half of dynamic linking: `PT_INTERP` loaded by the kernel (`AT_BASE`, no kernel relocation), L1 W^X across time in `mmap`/`mprotect`, `MAP_FIXED` over the caller's own private areas (DDR-1189 A3, C1.6 P3a, #158); the write history per page (`PTE_SW_EVERW`) and `x_ok` from a whole-area replacement (DDR-1189 A4, #162) | gated (emulated-verified; not verified on real hardware) | `smoke-dynlink` F0–F6, M0–M7, D0a–D0c, D0r, F7, F8a–F8c, M8, M8p, M8r, M8w, M8n | Only a freestanding test interpreter (`/LIB/LDTEST.SO`) is exercised; musl `ld.so` is P3b. `x_ok` stays per area: a partial read-only replacement does not set it. An interpreter path that is relative or unterminated, a non-`ET_DYN` interpreter, a second `PT_INTERP` and an `ET_EXEC` with `PT_INTERP` ending above `USER_PIE_TOP` (an `ET_EXEC` without one may end at `USER_IMAGE_TOP`) are refused but not gated |
 | Shared libraries: musl's own `ld.so`/`libc.so` loads a dynamically linked program and its `DT_NEEDED` libraries; a `DT_TEXTREL` library is refused (DDR-1189 A5, C1.6 P3b, #166) | gated (emulated-verified; not verified on real hardware) | `smoke-dynlink` arms D, E, G, F9 | [45450942178](https://github.com/prady4the4bady/Prady4OS/actions/runs/45450942178) |
@@ -146,7 +147,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 
 | Feature | Status | Gate(s) | Use case |
 |---|---|---|---|
-| Action queue, policy, DAG, forced-pending types | gated | `smoke-aether-queue`, `smoke-actiondag`, `smoke-actiondel` | Agent proposes, operator approves |
+| Action queue, policy, DAG, forced-pending types | gated | `smoke-aether-queue`, `smoke-queue-race`, `smoke-actiondag`, `smoke-actiondel` | Agent proposes, operator approves |
 | All 8 Section 3C action types end to end | gated | `smoke-action*`, `smoke-coderewrite`, `smoke-runexp`, `smoke-sendipc` | Agent actions with audit |
 | Agent executes its approved write (reads it back) | gated | `smoke-aether` | Agent does the work it was approved for |
 | Audit chain, tamper detection, cursor drain | gated | `smoke-auditchain`, `smoke-auditchain-tamper`, `smoke-shell` (audit) | Tamper-evident record |
