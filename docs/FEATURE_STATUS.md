@@ -38,6 +38,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Hybrid ISO (BIOS + UEFI) | gated | `smoke-iso-x86`, `smoke-iso-userspace` | Bootable release media; live OS on SFS root |
 | Install to disk | gated | `smoke-install` | Install from the live ISO and boot the installed disk |
 | Buddy PMM, poison | gated | `smoke-pmm-poison` | Physical memory; catches use-after-free |
+| More than 1 GiB of memory | gated | `smoke-highmem` | BIOS only: starts with 2 and 6 GiB, but uses the first 1 GiB (DDR-1278). UEFI with more than 1 GiB does not start yet (DDR-1279) |
 | NUMA topology / alloc / steal | gated | `smoke-numa`, `smoke-numa-alloc`, `smoke-numa-steal` | Node-local memory and scheduling |
 | COW fork, shared-PTE accounting | gated | `smoke-cowfork`, `smoke-sharedpte` | Cheap fork |
 | Demand-paged user stack | gated | `smoke-stack-demand` | Stacks grow on use; guard page kills overflow |
@@ -199,6 +200,9 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 |---|---|---|---|
 | `aether/` Python host layer (build provenance, audit JSONL, invariants) | tested | `pytest aether/tests` in CI | Dev-machine tooling. It is **not** a duplicate of `kernel/aether/`; see DDR-1166 §2 |
 | Code graph MCP | tested | CI selftest | Navigation |
+| Scan for secrets and key files; list of borrowed parts with their published holes (`docs/COMPONENTS.md`) | built; gate not yet run in CI | `smoke-supply`, and a check before each commit (DDR-1274) | No token or key in the tree, and no borrowed part that nobody wrote down. Holes are looked up by hand, not by the gate |
+| Start numbers of TCP, source ports and name questions that an outsider cannot work out | built; gate not yet run in CI | `smoke-net-random` (DDR-1275) | Needs a random device, RDSEED or RDRAND to be strong; without one the kernel prints `aslr: weak entropy` |
+| At most ten ICMP error answers in a second | built; gate not yet run in CI | `smoke-net-fuzz` L5 to L7 (DDR-1276) | Answers to a ping are not counted; SYN cookies (ADR-025 D6 item 5) are not built |
 | VirtualBox runner | ungated | `tools/vbox_runner/run_vbox.sh` (exit 77 = skipped) | Manual hardware-like check |
 
 ## Deferred (operator list; do not pull forward)

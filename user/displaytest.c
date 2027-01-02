@@ -364,6 +364,10 @@ static void monitors_part(struct screen *s) {
         nap(10);
     SAY({ "PRADYOS_MON_H10 r=", r }, { " kept=", less < 64 ? 0 : less });
     shot(30);
+    long took = nsi(SYS_DISPLAY, DISP_SLOT, 1, 0);
+    r = flush(0, 0);
+    SAY({ "PRADYOS_MON_H11 took=", took }, { " r=", r },
+        { " same=", nsi(SYS_DISPLAY, DISP_SLOT, 0, 0) });
     SAY({ "PRADYOS_MON_DONE", NONE });
 }
 
