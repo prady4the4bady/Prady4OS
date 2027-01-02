@@ -89,7 +89,7 @@ uint64_t vmm_fork_address_space_cow(uint64_t parent_cr3) {
                            (size_t)VMM_HUGE_SIZE);
                     continue;
                 }
-                (void)sched_breathe(&since);       /* DDR-1267 */
+                (void)since;       /* DDR-1267 */
                 uint64_t *pt = table_at(e2);
                 for (unsigned i1 = 0; i1 < 512; i1++) {
                     uint64_t e1 = pt[i1];
