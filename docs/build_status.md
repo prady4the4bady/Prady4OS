@@ -9934,3 +9934,17 @@ QEMU (TCG) only, not verified on real hardware.
   `n=27` test programs.
 - `kernel.bin` 1,774,160 B, with `LOCKDEP=1` 1,794,640 B; no warnings.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1278: a PC with more than 1 GiB of memory
+
+- The kernel stopped with a page fault at boot on every BIOS machine with more than 1 GiB: the
+  firmware's ACPI tables lie at the top of the memory, above what the kernel maps. No gate had
+  started a machine with more than 512 MB. Such tables are mapped now when they are read.
+- On UEFI machines the page tables that the kernel runs on were in the free lists. The first
+  program to get one of those pages would have written over them. They are left out now.
+- New gate `smoke-highmem` (2048 and 6144 MB), shard 4; `smoke-uefi` wants
+  `[pmm] boot tables n=7 free=0 .` as well. Mutants HI1 to HI3: not run yet.
+- **Still open:** with UEFI and more than 1 GiB the loader itself stops (triple fault,
+  DDR-1279, a boot loader change, the operator merges it). The kernel still uses only the first
+  1 GiB of memory.
+- `kernel.bin` 1,778,256 B; no warnings. QEMU (TCG) only, not verified on real hardware.
