@@ -36,7 +36,7 @@ New gate `smoke-killwait`, `user/killwait.c`, one processor. "Ended" means withi
 
 | Arm | Test |
 |---|---|
-| W | A child waits in `wait4` for a grandchild that sleeps. Killed, it ends, and the grandchild is still alive. |
+| W | A child waits in `wait4` for a grandchild that sleeps. Killed, it ends, and the grandchild is still alive. The exit status must be that of a killed program: if the wait had ended by itself, the child would have left with 0. |
 | G | A child of two threads: one waits in `wait4` in the same way, the other calls `exit`. The child ends. |
 | F | A frozen child (its counter stands still) ends when it is killed. |
 | R | A frozen child runs on when it is resumed, and not before, although it was sent SIGCHLD meanwhile. |
