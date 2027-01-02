@@ -2,7 +2,7 @@
  *
  * Finds the RSDP, walks the RSDT/XSDT, and returns ACPI tables by signature.
  * This unblocks MCFG (PCIe ECAM, now), and later MADT (APIC) and FADT (power).
- * All table physical addresses are assumed to live in identity-mapped low RAM.
+ * Tables above the identity map (1 GiB) are mapped when they are read (DDR-1278).
  */
 #pragma once
 #include <stdint.h>
@@ -34,9 +34,10 @@ void acpi_power_init(void);
 int  acpi_power_available(void);
 __attribute__((noreturn)) void acpi_poweroff(void);
 
-/* DDR-1244, for acpi_os.c. acpi_table: the i-th table, 0 behind the last.
+/* DDR-1244, for acpi_os.c. acpi_table: the i-th of acpi_tables(), 0 if it cannot be read.
  * acpi_global_lock: -EBUSY: the firmware has it. */
 const struct acpi_sdt_header *acpi_dsdt(void);
+uint32_t acpi_tables(void);
 const struct acpi_sdt_header *acpi_table(uint32_t i);
 unsigned acpi_s3_type(void);
 int      acpi_global_lock(int take);
