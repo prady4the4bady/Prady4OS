@@ -9913,3 +9913,17 @@ QEMU (TCG) only, not verified on real hardware.
 - `smoke-net-fuzz` has six lines more, `PRADYOS_NET_H1` to `H6`. The old stack fails all
   six.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1273: holes in the C library that are known by name
+
+- musl 1.2.5 is on the boot volume as a whole, for programs that somebody brings along,
+  and 64 of its files are linked into our own. Five of its published holes were tried out
+  on both versions first: `iconv` from EUC-KR moves its output pointer out of the buffer,
+  `glob` crashes on a large `gl_offs`, `printf` takes a width that cannot be negated and
+  reads a number that was never set, and `iconv` from GB18030 gives wrong characters.
+- musl is now at upstream's `35ae119` (main line; release 1.2.6 has only the first repair).
+- After this change run `git submodule update`. Both libraries are built again when any
+  source file of musl changes.
+- `smoke-dynlink` has five lines more, `PRADYOS_DYN_V1` to `V5`, and counts the library's
+  pages from the file instead of a fixed 208; `smoke-user` asks for `PRADYOS_MUSL_P ok=1`.
+- QEMU (TCG) only, not verified on real hardware.

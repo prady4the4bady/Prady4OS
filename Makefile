@@ -511,7 +511,9 @@ toolchain-check:
 
 # PROC-D: build the musl subset (libc.a + crt1.o) from the pinned submodule.
 # crt1.o is a by-product of the same script run (empty recipe, ordered after lib).
-$(MUSL_LIB): tools/build_musl.sh $(MUSL_OVL)/syscall_overrides.h $(MUSL_OVL)/__set_thread_area.s $(MUSL_DIR)/Makefile
+# Any source file of musl: an update of the submodule must never leave the old library in place (DDR-1273).
+MUSL_SRC := $(MUSL_DIR)/Makefile $(MUSL_DIR)/VERSION $(wildcard $(MUSL_DIR)/src/*/*.[ch] $(MUSL_DIR)/src/*/*/*.[chsS] $(MUSL_DIR)/ldso/*.c $(MUSL_DIR)/include/*.h $(MUSL_DIR)/arch/x86_64/*.h $(MUSL_DIR)/arch/x86_64/bits/*)
+$(MUSL_LIB): tools/build_musl.sh $(MUSL_OVL)/syscall_overrides.h $(MUSL_OVL)/__set_thread_area.s $(MUSL_SRC)
 	bash tools/build_musl.sh
 $(MUSL_CRT): $(MUSL_LIB) ;
 musl: $(MUSL_LIB)
@@ -527,7 +529,7 @@ MUSL_SO_CF    := --target=x86_64-elf -ffreestanding -fPIC -fno-asynchronous-unwi
 MUSL_SO_CRT1  := build/musl-so/lib/Scrt1.o build/musl-so/lib/crti.o
 MUSL_SO_CRTN  := build/musl-so/lib/crtn.o
 P3B_ELFS      := build/p3b/libtest.so build/p3b/libtrel.so build/p3b/dynmain.elf build/p3b/dyntrel.elf build/p3b/dynshare.elf
-$(MUSL_SO): tools/build_musl_so.sh $(MUSL_OVL)/syscall_overrides.h $(MUSL_OVL)/syscall_overrides_so.h $(MUSL_OVL)/__set_thread_area.s $(MUSL_DIR)/Makefile
+$(MUSL_SO): tools/build_musl_so.sh $(MUSL_OVL)/syscall_overrides.h $(MUSL_OVL)/syscall_overrides_so.h $(MUSL_OVL)/__set_thread_area.s $(MUSL_SRC)
 	bash tools/build_musl_so.sh
 musl-so: $(MUSL_SO)
 $(P3B_ELFS) &: $(MUSL_SO) user/libtest.c user/libtrel.c user/dynmain.c user/dyntrel.c user/dynshare.c Makefile
@@ -2326,7 +2328,7 @@ smoke-setname: $(IMG) fat-image sfs-image
 # fault) — full ELF-loader + W^X enforcement end-to-end. Two 8 MiB-stack loads
 # push past the default 30 s, so allow more wall time.
 smoke-user: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf '[user] ELF loaded from SFS; ring-3 thread spawned\nHELLO FROM RING-3\n[user] sys_exit(0)\n[trap] user #PF page fault\n[sfs] lz4+tags compress/readback/tag OK\nPRADYOS_TLS_OK WRITEV_OK\nPRADYOS_MUSL_OK')" \
+	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf '[user] ELF loaded from SFS; ring-3 thread spawned\nHELLO FROM RING-3\n[user] sys_exit(0)\n[trap] user #PF page fault\n[sfs] lz4+tags compress/readback/tag OK\nPRADYOS_TLS_OK WRITEV_OK\nPRADYOS_MUSL_OK\nPRADYOS_MUSL_P ok=1 ')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # 5d FPU-context-switch gate (ADR-023 §D8): two concurrent ring-3 processes pin
@@ -5475,6 +5477,8 @@ smoke-dynlink: $(IMG) fat-image sfs-image
 	  [ "$$(grep -ac '^PRADYOS_DYN_DR rc=0$$' $$L)" = 1 ] && [ "$$(grep -ac '^PRADYOS_DYN_D answer=42 libc=1$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm D (DDR-1189 A5), /DYNMAIN.ELF under musl's ld.so did not call lib_answer from libtest.so and printf from libc.so, then exit 0"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_E var=7 fp=42$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm E, the GOT read of lib_var (GLOB_DAT) and libtest.so's symbolic R_X86_64_64 did not both resolve (want var=7 fp=42)"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_G rc=127$$' $$L)" = 1 ] && grep -aq 'Error loading shared library libtrel.so: Permission denied' $$L || { echo "[dynlink] FAIL: arm G, the DT_TEXTREL library was not refused by the kernel's -EACCES on ld.so's W+X mprotect (want rc=127 and Permission denied)"; rc=1; } ; \
+	  grep -a 'PRADYOS_DYN_V[1-5] ' $$L ; \
+	  for v in 1 2 3 4 5; do [ "$$(grep -ac "^PRADYOS_DYN_V$$v ok=1" $$L)" = 1 ] || { echo "[dynlink] FAIL: arm V$$v (DDR-1273), a known hole of musl is in /lib/ld-musl-x86_64.so.1"; rc=1; } ; done ; \
 	  M=$$(grep -a 'PRADYOS_DYN_M pre=' $$L | head -1) ; echo "$$M" ; \
 	  mv() { echo "$$M" | sed -n "s/.* $$1=\(-*[0-9]*\).*/\1/p" ; } ; \
 	  [ "$$(mv pre)" = 127 ] && [ "$$(mv anon)" = 1 ] && [ "$$(mv anonz)" = 0 ] && [ "$$(mv back)" = 1 ] && [ "$$(mv backb)" = 127 ] || { echo "[dynlink] FAIL: arm M0, MAP_FIXED replaces the caller's own pages: pre=$$(mv pre) anon=$$(mv anon) anonz=$$(mv anonz) back=$$(mv back) backb=$$(mv backb) (want 127, 1, 0, 1, 127)"; rc=1; } ; \
@@ -5502,12 +5506,13 @@ smoke-dynlink: $(IMG) fat-image sfs-image
 	  [ "$$(wv m8n)" = -13 ] || { echo "[dynlink] FAIL: arm M8n, X after a whole-area replacement without MAP_PRIVATE: $$(wv m8n) (want -13)"; rc=1; } ; \
 	  grep -a 'PRADYOS_DYN_H[1-5R] ' $$L ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_HR rc=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H (DDR-1189 A6.4), /DYNSHARE.ELF did not run to exit 0"; rc=1; } ; \
-	  [ "$$(grep -ac '^PRADYOS_DYN_H1 shared=208 of=208$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H1, two read-only private mappings of libc.so do not map the same frame on every page (want shared=208 of=208)"; rc=1; } ; \
+	  pg=$$(( ($$(stat -c %s $(MUSL_SO)) + 4095) / 4096 )) ; \
+	  [ "$$(grep -ac "^PRADYOS_DYN_H1 shared=$$pg of=$$pg\$$" $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H1, two read-only private mappings of libc.so do not map the same frame on every page (want shared=$$pg of=$$pg)"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_H2 same=1$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H2, the interpreter page the kernel mapped at AT_BASE is not the mapping's frame for file page 0 (want same=1)"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_H3 before=1 after=0 other=ok mp=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H3, mprotect adding write to a shared text page did not give it its own frame, or the other mapping saw the write (want before=1 after=0 other=ok mp=0)"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_H4 before=1 new=ok old=ok after=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H4, write(2) did not drop the file's text-cache entry (want before=1 new=ok old=ok after=0)"; rc=1; } ; \
 	  [ "$$(grep -ac '^PRADYOS_DYN_H5 before=1 id=same new=ok rn=0$$' $$L)" = 1 ] || { echo "[dynlink] FAIL: arm H5, a rename onto a cached file did not drop the mount's text-cache entries (want before=1 id=same new=ok rn=0)"; rc=1; } ; \
-	  [ $$rc = 0 ] && echo "[dynlink] PASS — arms A, B, C1-C5, D0a-D0c, D0r, D, E, G, F0-F7, F8a-F8c, F9, M0-M8, M8p, M8r, M8w, M8n and H1-H5" ; exit $$rc
+	  [ $$rc = 0 ] && echo "[dynlink] PASS — arms A, B, C1-C5, D0a-D0c, D0r, D, E, G, F0-F7, F8a-F8c, F9, M0-M8, M8p, M8r, M8w, M8n, H1-H5 and V1-V5" ; exit $$rc
 
 smoke-mprotect: $(IMG) fat-image sfs-image
 	@rm -f build/mprotect.log
