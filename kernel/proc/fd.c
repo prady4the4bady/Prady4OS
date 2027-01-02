@@ -4,7 +4,7 @@
 #include "kheap.h"
 #include "vfs.h"       /* struct vfs_ofd (DDR-1213 P1) */
 #include "pipe.h"      /* pipe_close / pipe_incref (FD_PIPE) */
-#include "epoll.h"     /* epoll_free (FD_EPOLL) */
+#include "epoll.h"     /* epoll_put (DDR-1266) */
 #include "shm.h"       /* shm_hold / shm_unhold (FD_SHM, DDR-1178 A3) */
 
 void fd_table_init(struct fd_table *t) {
@@ -67,7 +67,7 @@ void fd_free_ex(struct tcb *t, int fd, int posix) {
          * Dropping the last writer is what lets a blocked reader see EOF. */
         pipe_close(x.pipe, x.flags == PIPE_WRITE_END);
     } else if (x.kind == FD_EPOLL && x.epoll) {
-        epoll_free(x.epoll);          /* sole owner (not inherited/dup'd) */
+        epoll_put(x.epoll);           /* DDR-1266: the last one frees it */
     } else if (x.kind == FD_SHM) {
         shm_unhold(x.mnt);            /* DDR-1178 A3.2: this entry's hold */
     } else if (x.kind == FD_VFS && x.ofd) {
