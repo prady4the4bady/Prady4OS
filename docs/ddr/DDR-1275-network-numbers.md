@@ -1,6 +1,6 @@
 # DDR-1275: numbers in the network stack that nobody can guess
 
-Status: design. Ref: ADR-025 D6 (security of the network stack), DDR-1189 L2 (`aslr_random`), DDR-811 (SHA-256, HMAC), DDR-1271, DDR-1272 (the same stack), RFC 6528 (start numbers of TCP), RFC 5452 (answers of name servers). Checklist C9.3.
+Status: built, gate `smoke-net-random`. Ref: ADR-025 D6 (security of the network stack), DDR-1189 L2 (`aslr_random`), DDR-811 (SHA-256, HMAC), DDR-1271, DDR-1272 (the same stack), RFC 6528 (start numbers of TCP), RFC 5452 (answers of name servers). Checklist C9.3.
 
 ## 1. What was found
 
@@ -16,7 +16,7 @@ All in `third_party/lwip-port`.
 
 1. `net_init` makes a secret of 32 bytes before the stack starts: SHA-256 over eight values of `aslr_random`. It stays in memory for this one start and is never printed, stored or used for anything else. It is no key in the sense of C3.3: nothing is encrypted or signed with it.
 2. `pradyos_lwip_rand` returns HMAC-SHA-256 of the secret over a counter, eight values from each block.
-3. `LWIP_HOOK_TCP_ISN` is defined as RFC 6528 says: HMAC of the secret over both addresses and both ports, plus a clock that counts every 4.096 microseconds. Each pair of ends has a number space of its own, and a new connection between the same ends starts behind the old one.
+3. `LWIP_HOOK_TCP_ISN` is defined as RFC 6528 says: HMAC of the secret over both addresses and both ports, plus the clock of the stack (`sys_now`) in steps of 4 microseconds. Each pair of ends has a number space of its own, and a new connection between the same ends starts behind the old one.
 
 The three uses of the secret begin with different bytes, so no output of one is an output of another.
 
@@ -26,7 +26,7 @@ The three uses of the secret begin with different bytes, so no output of one is 
 
 - **N1** eight connections from one address, eight ports: the first bytes of their start numbers take at least three values. (By chance fewer: once in 10^12.)
 - **N2** the same with one port and eight addresses.
-- **N3** the same connection twice: the second number lies behind the first by less than 2^20, which is 4.3 s.
+- **N3** the same connection twice, with the stack's clock put forward by 100 ms in between: the second number lies behind the first by at least 25,000 and less than 2^20, which is 4.2 s.
 - **N4** eight times: a value, and the value that the old generator would give after it. None is equal. (By chance one: once in 5 * 10^8.)
 - **N5** a value made for this test alone differs between the two starts.
 
@@ -38,6 +38,7 @@ Mutants: RN1 the hook is not defined (N1, N2), RN2 no clock in the start number 
 
 - The secret is as good as `aslr_random`: a virtio random device or RDSEED, else RDRAND, else the time stamp counter. The last is weak; the kernel says so at every such start (`aslr: weak entropy`). The gate's machine has neither device nor instruction, so N5 shows that the starts differ and not that they cannot be guessed.
 - Somebody who sees the packets does not need to guess. Against them only encryption helps (TLS, C4.2 P4).
+- The clock moves every 10 ms. The precise one (`ktime_mono_ns`) is not running yet when the network comes up.
 - Each new connection costs about four rounds of SHA-256 more.
 - With IPv6 (C4.2 P2) the whole address must go into the start number. Until that is written the file does not compile there.
 - QEMU (TCG) only, not verified on real hardware.

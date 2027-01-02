@@ -10100,3 +10100,14 @@ QEMU (TCG) only, not verified on real hardware.
 - `docs/COMPONENTS.md` lists what comes from others, with pins, licences and every published
   hole of the three borrowed C sources. The gate compares it with the tree.
 - Host only, no emulator.
+
+## 2027-01-02 — DDR-1275: numbers in the network stack that nobody can guess
+
+- The start number of every TCP connection was 6510 plus the age of the stack, and the
+  numbers of questions to a name server followed from each other. Found by reading.
+- Both come from HMAC-SHA-256 over a secret of this start now (`aslr_random`), the start
+  number as RFC 6528 says.
+- `smoke-net-random` (shard 8) starts twice, lines `PRADYOS_NET_N1` to `N5`.
+- QEMU's machine has no random device here, so the secret comes from the time stamp
+  counter, which is weak, and the kernel says so.
+- QEMU (TCG) only, not verified on real hardware.
