@@ -158,21 +158,6 @@ fsrmtest_elf:
     incbin "build/fsrmtest.elf"
 fsrmtest_elf_end:
 
-; DDR-990: two-CPU connect/close hammer — the positive proof of the DDR-987 fix
-; that the gate suite cannot supply at a ~1/20 base rate.
-global nethammer_elf
-global nethammer_elf_end
-nethammer_elf:
-    incbin "build/nethammer.elf"
-nethammer_elf_end:
-
-; DDR-870: perf benchmark probe (Group 8 items 44/45)
-global benchtest_elf
-global benchtest_elf_end
-benchtest_elf:
-    incbin "build/benchtest.elf"
-benchtest_elf_end:
-
 ; DDR-801 (R3): per-destination egress audit probe.
 global egressaudittest_elf
 global egressaudittest_elf_end
@@ -180,30 +165,7 @@ egressaudittest_elf:
     incbin "build/egressaudittest.elf"
 egressaudittest_elf_end:
 
-global vaulttest_elf
-global vaulttest_elf_end
-vaulttest_elf:
-    incbin "build/vaulttest.elf"
-vaulttest_elf_end:
 
-global agentmemtest_elf
-global agentmemtest_elf_end
-agentmemtest_elf:
-    incbin "build/agentmemtest.elf"
-agentmemtest_elf_end:
-
-global spawndepthtest_elf
-global spawndepthtest_elf_end
-spawndepthtest_elf:
-    incbin "build/spawndepthtest.elf"
-spawndepthtest_elf_end:
-
-
-global invarianttest_elf
-global invarianttest_elf_end
-invarianttest_elf:
-    incbin "build/invarianttest.elf"
-invarianttest_elf_end:
 ; DDR-1141: SYS_DNS_RESOLVE probe, three phases (L / A / sovereign P)
 
 global sovegresstest_elf

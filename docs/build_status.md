@@ -11119,3 +11119,8 @@ QEMU (TCG) only, not verified on real hardware.
 - Not covered: wrong order of memory operations; a race whose sides never meet in a boot.
 - Mutants SR1 to SR10: not run yet.
 - Default `kernel.bin` 1,855,160 B; `SAN=race` 1,829,408 B. QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1215 Amendment 7: probe pack batch 6
+
+- `agentmemtest`, `invarianttest`, `nethammer`, `vaulttest`, `spawndepthtest` and `benchtest` (39,720 B) leave
+  `kernel.bin` for the hash-pinned pack; `smoke-probepack` counts 109. No default boot started them before or after.
