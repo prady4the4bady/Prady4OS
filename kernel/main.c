@@ -1959,9 +1959,70 @@ static void install_mark_print(cap_t cap, int mnt) {
 
 /* DDR-1214: compiled for size. Boot self-tests only; the LOCKDEP=1 build has
  * little .text before the next 4 KiB step of the size gate. */
+/* DDR-1261, probe `idlewake`: how long the first processor takes to run a thread that an interrupt
+ * has made ready while nothing else runs. 300 reads from a disk that answers 1000 times a second at
+ * most, then 50 sleeps of 1 ms. Called before anything else is ready. */
+static __attribute__((minsize)) void idle_wake_probe(void) {
+    static spinlock_t lk = SPINLOCK_INIT;
+    uint64_t page = pmm_alloc_page();
+    void *sector = (void *)(uintptr_t)page;
+    if (!page)
+        return;
+    int bad = 0, shots = 0;
+    uint64_t t0 = ktime_mono_ns(), most = 0;
+    for (uint64_t i = 0; i < 300 && !bad; i++) {
+        uint64_t t = ktime_mono_ns();
+        bad = blk_read(1, i, sector, 1) != 0;
+        t = ktime_mono_ns() - t;
+        if (t > most)
+            most = t;
+    }
+    uint64_t reads = ktime_mono_ns() - t0;
+    t0 = ktime_mono_ns();
+    for (int i = 0; i < 50; i++) {
+        uint64_t end = ktime_mono_ns() + 1000000;
+        int hr = hrt_arm(current_thread, end);
+        shots += hr != 0;
+        uint64_t fl = spin_lock_irqsave(&lk);
+        while (ktime_mono_ns() < end) {
+            volatile int done = 0;
+            __atomic_store_n(&current_thread->fx_lock, &lk, __ATOMIC_SEQ_CST);
+            sched_block_timeout(&lk, &done, 2);
+        }
+        __atomic_store_n(&current_thread->fx_lock, (spinlock_t *)0, __ATOMIC_SEQ_CST);
+        spin_unlock_irqrestore(&lk, fl);
+        if (hr)
+            hrt_cancel(current_thread);
+    }
+    uint64_t sleeps = ktime_mono_ns() - t0;
+    pmm_free_page(page);
+    reads /= 1000000;
+    sleeps /= 1000000;
+    kline k;
+    kline_init(&k);
+    kline_s(&k, "[idle] W1 disk ok=");
+    kline_d(&k, !bad && reads >= 150 && reads <= 1500);
+    kline_s(&k, " . ms=");
+    kline_d(&k, reads);
+    kline_s(&k, " most_us=");
+    kline_d(&k, most / 1000);
+    kline_s(&k, " bad=");
+    kline_d(&k, (uint64_t)bad);
+    kline_s(&k, "\r\n[idle] W2 timer ok=");
+    kline_d(&k, shots == 50 && sleeps >= 50 && sleeps <= 500);
+    kline_s(&k, " . ms=");
+    kline_d(&k, sleeps);
+    kline_s(&k, " shots=");
+    kline_d(&k, (uint64_t)shots);
+    kline_s(&k, "\r\n");
+    kline_emit(&k);
+}
+
 static __attribute__((minsize)) void fs_test_thread(void *arg) {
     cap_t cap = (cap_t)(uintptr_t)arg;
     char dn[VFS_NAME_MAX + 1];                 /* one name from a listing (DDR-1237) */
+    if (probe_enabled("idlewake"))
+        idle_wake_probe();
 #if ZANCHOR_TEST
     /* DDR-1201 §5 (#115), `make smoke-zanchor` only. Run first: the APs are
      * idle (so they steal the collector and this thread off a held CPU) and
@@ -3126,6 +3187,25 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (embedded); rollback probe spawned\r\n");
                     }
                 }
+                if (probe_enabled("queue")) {
+                    /* DDR-1253: four at once, then F, then C, each after the last. */
+                    static const char part[] = "0123FC";
+                    uint32_t pids[6] = { 0 };
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'Q', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        uint64_t until = g_ticks + 6000;
+                        for (int j = 0; j < i && i >= 4; j++)
+                            while (pids[j] && sched_find_pid(pids[j]) && g_ticks < until)
+                                yield();
+                        struct tcb *qt = probe_spawn_args("queuetest", "QUEUETEST", &ea);
+                        if (!qt)
+                            break;
+                        qt->is_agent = 1;
+                        pids[i] = qt->pid;
+                        sched_unblock(qt);
+                    }
+                }
                 if (probe_enabled("dns")) {
                     /* DDR-1141 sec.4/sec.6. Three images in SERIES. Phase 1 runs
                      * BEFORE 10.77.0.2:53 is on the allowlist, so its refused
@@ -3696,6 +3776,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] MEM probe FAILED to load\r\n");
                     }
                 }
+                if (probe_enabled("fpustate")) {     /* DDR-1250 */
+                    struct tcb *fs = probe_spawn("fpustate", "FPUSTATE");
+                    if (fs)
+                        sched_unblock(fs);
+                }
                 /* DDR-1213 P1: C2.2, gate smoke-vfs (open file descriptions).
                  * P2b: sovereign, for SYS_PCACHE_PROBE's DISCARD, DIRTY,
                  * FSKIND and FREE ops (P2b.1); FAT32-rooted. */
@@ -3902,7 +3987,36 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
                     }
                 }
+                if (probe_enabled("killwait")) {     /* DDR-1269 */
+                    static const char sblob[] = "KILLWAIT\0S";
+                    static const char dblob[] = "KILLWAIT\0D";
+                    struct exec_args sa = { sblob, sizeof sblob, 2, 0 };
+                    struct exec_args da = { dblob, sizeof dblob, 2, 0 };
+                    struct tcb *kw[3] = { probe_spawn("killwait", "KILLWAIT"),
+                                          probe_spawn_args("killwait", "KILLWAITS", &sa),
+                                          probe_spawn_args("killwait", "KILLWAITD", &da) };
+                    for (int i = 0; i < 3; i++)
+                        if (kw[i]) {
+                            kw[i]->is_sovereign = 1;  /* authority BEFORE the first run */
+                            sched_unblock(kw[i]);
+                        }
+                }
+                if (probe_enabled("longcall")) {     /* DDR-1267 */
+                    struct tcb *lc = probe_spawn("longcall", "LONGCALL");
+                    if (lc)
+                        sched_unblock(lc);
+                }
+                if (probe_enabled("conwrite")) {     /* DDR-1265 */
+                    struct tcb *cw = probe_spawn("conwrite", "CONWRITE");
+                    if (cw)
+                        sched_unblock(cw);
+                }
                 /* DDR-1228: private pages still shared after fork. */
+                if (probe_enabled("piperace")) {     /* DDR-1255 */
+                    struct tcb *pt = probe_spawn("pipetest", "PIPETEST");
+                    if (pt)
+                        sched_unblock(pt);
+                }
                 if (probe_enabled("cowpages")) {
                     struct tcb *cp = probe_spawn("cowpages", "COWPAGES");
                     if (cp) {
@@ -4510,6 +4624,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
         } else {
             kputs("[ext4] open /EXT4.TXT failed\r\n");
         }
+        if (probe_enabled("ext4h"))
+            ext4_selftest_hostile(blk_get(3));   /* DDR-1268 */
     }
 }
 
@@ -4576,8 +4692,7 @@ static void sched_demo(void) {
     __asm__ volatile("sti");
     kputs("NEXUS: scheduler + IPC + ring-3 + virtio-blk + VFS live\r\n");
 
-    for (;;)                               /* this context is now the idle thread */
-        __asm__ volatile("hlt");
+    sched_idle_first();                    /* this context is now the idle thread */
 }
 
 /* Phase 5b slice 2: exercise the validated user-pointer copy path (ADR-022).
