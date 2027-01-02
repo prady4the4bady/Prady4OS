@@ -1,4 +1,5 @@
 ; arch/x86_64/user_image.asm — embed the built ring-3 ELF into the kernel image.
+; The product's programs and hello; the test programs are in the probe pack (DDR-1215).
 ; ============================================================================
 ; The Phase 5a gate loads the user program *from SFS*: the kernel writes these
 ; embedded bytes to a freshly formatted SFS volume, then reads them back and
@@ -15,22 +16,6 @@ global hello_elf_end
 hello_elf:
     incbin "build/hello.elf"
 hello_elf_end:
-
-; W^X negative-regression program (writes to its own text -> #PF -> clean kill).
-
-; Phase 5b syscall test program (grows per slice; exercises read/write/open/...).
-
-; Phase 5b slice 7 execve target: the kernel writes this to the FAT32 root as
-; /EXECTEST.ELF; systest then SYS_EXECVE's it (replaces its own image).
-
-; PROC-D step 1: SYS_SET_TLS + SYS_WRITEV probe. Sets FS base to a stack scratch
-; slot, round-trips a value through %fs:0, then gathers two iovecs to fd 1.
-
-; PROC-D step 3: the first ring-3 C program, statically linked against the musl
-; subset. Written to SFS and loaded back; prints "PRADYOS_MUSL_OK ..." via printf.
-
-; 5d: FPU-context-switch regression. Two instances run concurrently; each checks
-; its XMM0 survives a yield to the other. Proves per-thread FXSAVE (ADR-023 §D8).
 
 ; 5d: pradyos-init (PID 1), a musl C program. Reaps children; forks one that
 ; exits 42. Prints "PRADYOS_INIT_OK ..." then "init: reaped PID=N exit=42".
@@ -71,8 +56,6 @@ agent_base_elf:
     incbin "build/agent_base.elf"
 agent_base_elf_end:
 
-; L7 (DDR-703): ring-3 keyboard input reader. Polls SYS_INPUT_POLL.
-
 ; L7 (DDR-704): in-house sovereign-desktop compositor. Renders over the FB +
 ; reacts to the keyboard; spawned with CAP_SOVEREIGN so it can flip the mode.
 global compositor_elf
@@ -80,51 +63,3 @@ global compositor_elf_end
 compositor_elf:
     incbin "build/compositor.elf"
 compositor_elf_end:
-
-; L7 (DDR-706): per-client surface test window. Creates+commits a surface.
-
-; L7 (DDR-729): surface lifecycle/destroy test — churn, reuse, exit-reclamation.
-
-; L7 (DDR-730): per-agent live-metrics probe.
-
-; L6/7 (DDR-731): CAP_NET socket-authority probe.
-
-; fs (DDR-739): per-process root-mount probe.
-
-; fs (DDR-744): ring-3 file-lifecycle probe (O_CREAT open + SYS_UNLINK on SFS).
-
-; DDR-990: two-CPU connect/close hammer — the positive proof of the DDR-987 fix
-; that the gate suite cannot supply at a ~1/20 base rate.
-
-; DDR-870: perf benchmark probe (Group 8 items 44/45)
-
-; DDR-801 (R3): per-destination egress audit probe.
-
-
-
-
-
-; DDR-1141: SYS_DNS_RESOLVE probe, three phases (L / A / sovereign P)
-
-
-; DDR-796 (BUG-1): SYS_CLOCK monotonicity probe under SMP.
-
-; F#68/DDR-795: sealed metric-region probe (reads the root, then proves a
-; ring-3 write to it faults).
-
-; sys (DDR-748): SYS_SYSINFO CPU/system introspection probe.
-
-; sys (DDR-749): SYS_TIME wall-clock probe.
-
-; sys (DDR-750): SYS_DMESG kernel-log read-back probe.
-
-; proc (DDR-755): SYS_KILL fork/kill/reap probe.
-
-; proc (DDR-756): SYS_SETNAME self-rename probe.
-
-; sec (DDR-758): hostile-syscall fuzz probe.
-
-; fs (DDR-760): persistent SFS-root probe.
-
-; fs (DDR-764): ring-3 large-write probe.
-

@@ -643,7 +643,8 @@ with `SAN=fuzz` (local builds, Jan 2). The size gate is not raised for this
 `fputest` 4,440, `exectest` 4,368, `wxviol` 4,336.
 The pin table grows by 27 entries.
 
-**What stays:** the seven product programs and `hello` (section 3.1).
+**What stays:** `hello` (section 3.1) and the six programs of the product: `init`,
+`prism`, `aether_daemon`, `agent_base`, `compositor`, `printd`.
 
 **A8.1 What changes for a machine without the pack.** This is the change that
 section 3.3 named and the operator approved (section 10, answer 3): an installed

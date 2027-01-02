@@ -11597,7 +11597,7 @@ QEMU (TCG) only, not verified on real hardware.
 ## 2027-01-02 — DDR-1215 A8: batch 7, the test programs of every boot leave the kernel
 
 - 27 programs moved into the probe pack (139 in all): everything `arch/x86_64/user_image.asm` still held except the
-  seven product programs and `hello`. `kernel.bin` 1,867,472 -> 1,634,000 B in the default build.
+  six programs of the product and `hello`. `kernel.bin` 1,867,472 -> 1,634,000 B in the default build.
 - A machine without the pack (an installed system, the live ISO) starts none of them any more; operator answer 3 in
   DDR-1215 section 10. CI and every local test hand the pack over (`TESTDISKS`, `boot_test.sh`, `flood_gate.sh`,
   `gop_gate.sh`, `smoke-iso-userspace`); `smoke-ownerdisk`, `smoke-iso-x86` and the installer's test boot without it.
