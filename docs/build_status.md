@@ -9902,3 +9902,12 @@ QEMU (TCG) only, not verified on real hardware.
 - Mutant SD1 (every fourth window takes the highest free slot): red locally,
   `reuse same=20 of=40`.
 - OPEN-1 is not touched by this. QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1266 section 4: `smoke-poll` counts the rounds that worked
+
+- `PRADYOS_POLL_DUPFREE` did not look at what its calls returned: with a `close` that
+  fails, it took no memory after about 60 rounds and still said `kept=0`. Found by the
+  review of #269. It now says `kept=0 rounds=3000 .`, and the gate wants all of it.
+- Mutant EP3 (`close` of an epoll descriptor fails and keeps it).
+- Test only, the kernel's code is unchanged. QEMU (TCG) only, not verified on real
+  hardware.
