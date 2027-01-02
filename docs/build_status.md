@@ -9844,8 +9844,8 @@ QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-26 — DDR-1250: the FPU state on every processor and at every start
 
-- **Every machine with `XSAVE` and two or more processors panicked** at the first
-  program on another processor: `XSAVE` was switched on only on the boot processor
+- **With `XSAVE` and two or more processors the kernel panicked** (seen in QEMU; expected
+  on every such computer, not tried on one) at the first program on another processor: `XSAVE` was switched on only on the boot processor
   (since DDR-872). No gate had both. Found by the gate of the virtual machines.
 - With `XSAVE` a program also started with all SSE exceptions unmasked, so 1.0 / 3.0
   ended it. `fork` and new threads got registers from the parent's last switch, not of
@@ -9858,6 +9858,17 @@ QEMU (TCG) only, not verified on real hardware.
   interrupted, and starts with the start state itself (arm F6). A thread with a handler
   has one more page for that.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1250 Amendment 2: the x87 pointers keep their upper half
+
+- Saving and loading the FPU state used the 32-bit forms, which cut the addresses of the
+  last x87 instruction and its data. Found by the review of #267.
+- `xsave64`, `xrstor64`, `fxsave64`, `fxrstor64` instead, in `kernel/proc/fpu_ops.h`.
+- New arm F7 of `smoke-fpu-state`. QEMU does not have these pointers, so
+  `tools/ci/fpuptr.c` runs the kernel's four instructions on the build machine's processor.
+- Mutants FQ1 to FQ4 (one old form each): all four red locally on F7, each on the pair
+  its instruction belongs to.
+- The kernel around them: QEMU (TCG) only, not verified on real hardware.
 
 ## 2027-01-02 — DDR-1200 Amendment 5: a false alarm of the RCU check
 
