@@ -3076,7 +3076,7 @@ smoke-net-lo: $(IMG) fat-image sfs-image
 # straight into the lwIP receive path. Passing = the kernel survives and prints
 # the sentinel; boot_test.sh already fails the run on any panic string.
 smoke-net-fuzz: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL=PRADYOS_NET_FUZZ_OK \
+	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'PRADYOS_NET_FUZZ_OK\nPRADYOS_NET_L1 ok=1 \nPRADYOS_NET_L2 ok=1 \nPRADYOS_NET_L3 ok=1 \nPRADYOS_NET_L4 ok=1 ')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-753 TCP loopback gate: the kernel opens a TCP client to the in-guest echo

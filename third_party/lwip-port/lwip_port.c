@@ -9,6 +9,9 @@
 #include "lwip/etharp.h"
 #include "lwip/udp.h"
 #include "lwip/tcp.h"
+#include "lwip/priv/tcp_priv.h" /* DDR-1271: the list of connections */
+#include "lwip/memp.h"
+#include "lwip/stats.h"
 #include "lwip/timeouts.h"
 #include "lwip/ip_addr.h"
 #include "lwip/dhcp.h"      /* DDR-1141 */
@@ -41,17 +44,20 @@ static spinlock_t g_net_lock = SPINLOCK_INIT;
 #include "pradyos_net.h"
 
 /* ---- lwIP platform shims (declared in lwipopts.h / arch/cc.h) -------------- */
-void *pradyos_lwip_malloc(unsigned long size)            { return kmalloc((size_t)size); }
+static int g_mem_refuse;                  /* net_limit_test: the heap has nothing (DDR-1271) */
+void *pradyos_lwip_malloc(unsigned long size) {
+    return g_mem_refuse ? 0 : kmalloc((size_t)size);
+}
 void  pradyos_lwip_free(void *p)                         { kfree(p); }
 void *pradyos_lwip_calloc(unsigned long n, unsigned long size) {
     size_t total = (size_t)n * (size_t)size;
-    void *p = kmalloc(total);
+    void *p = pradyos_lwip_malloc(total);
     if (p) memset(p, 0, total);
     return p;
 }
 /* A few lwIP paths call the libc names directly (not via mem_clib_*); route them
  * to the kernel allocator too (matches the third_party/lwip-port/stdlib.h shim). */
-void *malloc(size_t size)            { return kmalloc(size); }
+void *malloc(size_t size)            { return pradyos_lwip_malloc(size); }
 void  free(void *p)                  { kfree(p); }
 void *calloc(size_t n, size_t size)  { return pradyos_lwip_calloc(n, size); }
 
@@ -75,7 +81,8 @@ void pradyos_lwip_assert(const char *msg) {
 }
 
 /* sys_now(): lwIP timer base in milliseconds (PIT @100 Hz -> 10 ms/tick). */
-unsigned int sys_now(void) { return (unsigned int)(g_ticks * 10u); }
+static unsigned int g_now_add;            /* net_limit_test puts the clock forward (DDR-1271) */
+unsigned int sys_now(void) { return (unsigned int)(g_ticks * 10u) + g_now_add; }
 
 int atoi(const char *s) {
     int n = 0, neg = 0;
@@ -376,6 +383,8 @@ static void tcp_echo_init(void) {
     if (tcp_bind(pcb, IP_ANY_TYPE, 8007) != ERR_OK) { tcp_close(pcb); return; }
     struct tcp_pcb *lpcb = tcp_listen(pcb);       /* listen() frees the old pcb on success */
     if (!lpcb) { tcp_close(pcb); return; }
+    /* DDR-1271: its connections inherit this, so an outgoing one can push them out. */
+    tcp_setprio(lpcb, TCP_PRIO_MIN);
     tcp_accept(lpcb, tcp_echo_accept);
 }
 
@@ -447,10 +456,11 @@ static uint16_t csum16(const uint8_t *d, int len, uint32_t seed) {
     return (uint16_t)~s;
 }
 
-/* Build an Ethernet+IPv4+TCP SYN to OUR leased address (DDR-1141 sec.2.2) from
- * a varying source. It hardcoded 10.0.2.15; on any other lease every segment
+/* Build an Ethernet+IPv4+TCP segment with `data` bytes (at most 200) to OUR
+ * leased address (DDR-1141 sec.2.2) from a varying source. It hardcoded 10.0.2.15; on any other lease every segment
  * died at the IP layer before TCP parsing and the flood quietly tested less. */
-static int build_syn(uint8_t *f, uint16_t sport, uint8_t srclast, uint32_t dst) {
+static int build_seg(uint8_t *f, uint16_t sport, uint8_t srclast, uint32_t dst, uint16_t dport,
+                     uint32_t seq, uint32_t ack, uint8_t flags, int data) {
     uint8_t mac[6];
     virtio_net_mac(mac);
     /* Ethernet */
@@ -458,7 +468,7 @@ static int build_syn(uint8_t *f, uint16_t sport, uint8_t srclast, uint32_t dst) 
     f[6] = 0x52; f[7] = 0x55; f[8] = 0x0a; f[9] = 0x00; f[10] = 0x02; f[11] = 0x02;
     f[12] = 0x08; f[13] = 0x00;              /* IPv4 */
     uint8_t *ip = f + 14;
-    ip[0] = 0x45; ip[1] = 0x00; ip[2] = 0x00; ip[3] = 40;   /* ver/ihl, tos, total len */
+    ip[0] = 0x45; ip[1] = 0x00; ip[2] = 0x00; ip[3] = (uint8_t)(40 + data); /* ver/ihl, tos, total len */
     ip[4] = sport; ip[5] = 0x13; ip[6] = 0x00; ip[7] = 0x00;/* id, flags/frag */
     ip[8] = 64; ip[9] = 6; ip[10] = 0; ip[11] = 0;          /* ttl, proto=TCP, csum */
     ip[12] = 10; ip[13] = 0; ip[14] = 2; ip[15] = srclast;  /* src 10.0.2.x */
@@ -467,18 +477,21 @@ static int build_syn(uint8_t *f, uint16_t sport, uint8_t srclast, uint32_t dst) 
     uint16_t ic = csum16(ip, 20, 0); ip[10] = ic >> 8; ip[11] = ic & 0xff;
     uint8_t *tcp = ip + 20;
     tcp[0] = sport >> 8; tcp[1] = sport & 0xff;             /* sport */
-    tcp[2] = 0x27; tcp[3] = 0x0f;                           /* dport 9999 (closed: RST, no PCB) */
-    tcp[4] = sport; tcp[5] = 0x42; tcp[6] = 0x00; tcp[7] = 0x01;  /* seq */
-    tcp[8] = tcp[9] = tcp[10] = tcp[11] = 0;                /* ack */
-    tcp[12] = 0x50; tcp[13] = 0x02;                         /* dataoff=5, SYN */
+    tcp[2] = dport >> 8; tcp[3] = dport & 0xff;
+    for (int i = 0; i < 4; i++) {
+        tcp[4 + i] = (uint8_t)(seq >> (24 - 8 * i));
+        tcp[8 + i] = (uint8_t)(ack >> (24 - 8 * i));
+    }
+    tcp[12] = 0x50; tcp[13] = flags;                        /* dataoff=5 */
     tcp[14] = 0xfa; tcp[15] = 0xf0;                         /* window */
     tcp[16] = tcp[17] = 0; tcp[18] = tcp[19] = 0;           /* csum, urg */
     /* TCP checksum over pseudo-header (src,dst,proto,len) + segment. */
     uint32_t pseudo = (10u << 8 | 0) + (2u << 8 | srclast)
                     + (dst >> 16) + (dst & 0xffffu)
-                    + 6u + 20u;
-    uint16_t tc = csum16(tcp, 20, pseudo); tcp[16] = tc >> 8; tcp[17] = tc & 0xff;
-    return 54;
+                    + 6u + 20u + (uint32_t)data;
+    memset(tcp + 20, 'x', (size_t)data);
+    uint16_t tc = csum16(tcp, 20 + data, pseudo); tcp[16] = tc >> 8; tcp[17] = tc & 0xff;
+    return 54 + data;
 }
 
 static void net_fuzz_test(void) {
@@ -504,7 +517,8 @@ static void net_fuzz_test(void) {
         return;
     }
     for (int i = 0; i < 256; i++) {
-        int n = build_syn(f, (uint16_t)(0x8000 + i), (uint8_t)(100 + (i & 0x3f)), dst);
+        int n = build_seg(f, (uint16_t)(0x8000 + i), (uint8_t)(100 + (i & 0x3f)), dst,
+                          9999, (uint32_t)i << 24 | 0x420001u, 0, TCP_SYN, 0);  /* 9999: closed */
         net_inject_locked(f, (uint32_t)n);        /* DDR-988 sec.9 */
         if ((i & 0x1f) == 0) net_timeouts_locked();      /* DDR-987 sec.8 */
     }
@@ -932,6 +946,83 @@ void psock_reap_owner(uint32_t pid) {
     }
 }
 
+/* ---- the stack's limits (smoke-net-fuzz, DDR-1271) ------------------------ */
+#define LIM_PORT  0x9000u                 /* the senders' ports: LIM_PORT + i */
+#define LIM_SYNS  64
+
+static void lim_line(const char *arm, const char *what, uint32_t n, uint32_t m, int ok) {
+    kline l;
+    kline_init(&l);
+    kline_s(&l, arm);
+    kline_s(&l, ok ? " ok=1 " : " ok=0 ");
+    kline_s(&l, what);
+    kline_s(&l, "=");
+    kline_d(&l, n);
+    kline_s(&l, " of=");
+    kline_d(&l, m);
+    kline_s(&l, " .\r\n");
+    kline_emit(&l);
+}
+
+/* A connection that this test opened from outside, or 0. */
+static struct tcp_pcb *lim_pcb(void) {
+    for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next)
+        if (p->local_port == 8007 && p->remote_port >= LIM_PORT
+            && p->remote_port < LIM_PORT + LIM_SYNS)
+            return p;
+    return 0;
+}
+
+static void net_limit_test(void) {
+    static uint8_t f[64];
+    uint32_t dst = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(&g_netif)));
+    if (!dst) {
+        kputs("[net] limits: no lease -- skipped\r\n");
+        return;
+    }
+    for (uint32_t i = 0; i < LIM_SYNS; i++)
+        net_inject_locked(f, (uint32_t)build_seg(f, (uint16_t)(LIM_PORT + i), (uint8_t)(100 + i), dst,
+                                                 8007, 1000, 0, TCP_SYN, 0));
+    uint64_t fl = spin_lock_irqsave(&g_net_lock);
+    uint32_t conns = 0;
+    for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next)
+        conns++;
+    lim_line("PRADYOS_NET_L1", "conns", conns, MEMP_NUM_TCP_PCB,
+             lim_pcb() && conns <= MEMP_NUM_TCP_PCB);
+
+    struct tcp_pcb *out = tcp_new();
+    lim_line("PRADYOS_NET_L2", "out", out != 0, 1, out != 0);
+    if (out)
+        tcp_abort(out);
+
+    struct tcp_pcb *p = lim_pcb();
+    uint32_t waiting = 0;
+    if (p) {
+        uint16_t port = p->remote_port;
+        uint8_t last = (uint8_t)(100 + port - LIM_PORT);
+        uint32_t seq = p->rcv_nxt, ack = p->snd_nxt;
+        pradyos_netif_rx(f, (uint32_t)build_seg(f, port, last, dst, 8007, seq, ack, TCP_ACK, 0));
+        for (uint32_t i = 0; i < 40; i++)
+            pradyos_netif_rx(f, (uint32_t)build_seg(f, port, last, dst, 8007, seq + 2 + 2 * i, ack,
+                                                    TCP_ACK, 1));
+        for (struct tcp_seg *s = p->ooseq; s; s = s->next)
+            waiting += pbuf_clen(s->p);
+    }
+    lim_line("PRADYOS_NET_L3", "waiting", waiting, 8, waiting >= 1 && waiting <= 8);
+
+    uint32_t before = lwip_stats.memp[MEMP_SYS_TIMEOUT]->used;
+    g_now_add += 2000;
+    g_mem_refuse = 1;
+    sys_check_timeouts();
+    g_mem_refuse = 0;
+    uint32_t after = lwip_stats.memp[MEMP_SYS_TIMEOUT]->used;
+    lim_line("PRADYOS_NET_L4", "timers", after, before, before >= 5 && after == before);
+
+    while ((p = lim_pcb()) != 0)
+        tcp_abort(p);
+    net_unlock(fl);
+}
+
 /* ---- entry points (declared in pradyos_net.h) ---------------------------- */
 
 void net_init(void) {
@@ -972,6 +1063,7 @@ void net_init(void) {
     net_loopback_test();
     net_loopback_tcp_test();                     /* DDR-753: TCP client echo over loopback */
     net_fuzz_test();                             /* malformed-frame + SYN-flood hardening */
+    net_limit_test();                            /* DDR-1271: the stack's limits hold */
 }
 
 /* Called from the PIT tick handler. NOTE the real cadence: idt.c gates this on
