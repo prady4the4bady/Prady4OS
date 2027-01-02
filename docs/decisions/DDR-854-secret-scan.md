@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-08-07
+**Replaced:** by `tools/ci/supply.py` (DDR-1274), which runs as a gate
 **Scope:** `tools/ci/secret_scan.sh`, fixture de-literalisation in
 `aether/tests/test_budget.py`. No kernel surface.
 
