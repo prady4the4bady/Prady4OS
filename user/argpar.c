@@ -15,7 +15,9 @@
  *
  * Then the same once more while the parent holds their address spaces in turn,
  * as memory reclaim does (SWAP_PROBE_HOLD), until an execve has met it at both
- * places where that matters (DDR-1230 §3.1). And execve from a process with a
+ * places where that matters (DDR-1230 §3.1). There every program sleeps before its
+ * execve: without that, the call before ends together with a hold, and the next
+ * one comes too early for another (DDR-1230 A1). And execve from a process with a
  * second thread must be refused.
  *
  * Exit code of a chain: 0 all its own, 2 somebody else's, 3 execve said -EBUSY,
@@ -34,6 +36,7 @@
 #define SYS_THREAD_CREATE 110
 #define SYS_THREAD_EXIT   111
 #define SYS_SCHED_CPU 118       /* op 1: pin to a CPU */
+#define SYS_NANOSLEEP 121
 #define SYS_SWAP_PROBE 125
 #define PROBE_HOLD     15
 #define EBUSY          16
@@ -73,14 +76,17 @@ static void id_str(char *p) {
     p[11] = 0;
 }
 
-__attribute__((noreturn)) static void again(int left) {
+__attribute__((noreturn)) static void again(int left, int hold) {
     static const char a0[] = "argpar";
-    char id[12], n[2];
+    char id[12], n[3];
+    const long nap[2] = { 0, 20000000 };    /* two holds */
     const char *argv[4], *envp[2];          /* on the stack: no writable globals */
     id_str(id);
-    n[0] = (char)('A' + left); n[1] = 0;
+    n[0] = (char)('A' + left); n[1] = hold ? 'h' : 0; n[2] = 0;
     argv[0] = a0; argv[1] = id + 3; argv[2] = n; argv[3] = 0;
     envp[0] = id; envp[1] = 0;
+    if (hold)
+        nsi(SYS_NANOSLEEP, (long)nap, 0, 0);
     long r = nsi(SYS_EXECVE, (long)"/ARGPAR.ELF", (long)argv, (long)envp);
     nsi(SYS_EXIT, r == -EBUSY ? 3 : 1, 0, 0);
     for (;;) { }
@@ -103,8 +109,9 @@ static void chains(int hold, struct result *r) {
     for (int i = 0; i < CHAINS; i++) {
         pid[i] = nsi(SYS_FORK, 0, 0, 0);
         if (pid[i] == 0) {
-            nsi(SYS_SCHED_CPU, 1, i, 0);
-            again(ROUNDS);
+            if (nsi(SYS_SCHED_CPU, 1, i, 0) != 0)   /* not on its own CPU: no race */
+                nsi(SYS_EXIT, 1, 0, 0);
+            again(ROUNDS, hold);
         }
     }
     for (int left = CHAINS; left; ) {
@@ -175,6 +182,8 @@ __attribute__((noreturn)) static void parent(void) {
     ul_s(&u, " moved="); ul_d(&u, r.moved);
     ul_s(&u, " busy="); ul_d(&u, r.busy);
     ul_s(&u, " thr="); ul_d(&u, thr);
+    ul_s(&u, " . met="); ul_d(&u, met);
+    ul_s(&u, " waited="); ul_d(&u, waited);
     emit(&u);
     nsi(SYS_EXIT, 0, 0, 0);
     for (;;) { }
@@ -191,7 +200,7 @@ __attribute__((noreturn, used)) void par_main(const uint64_t *sp) {
         nsi(SYS_EXIT, 2, 0, 0);
     if (av[2][0] == 'A')
         nsi(SYS_EXIT, 0, 0, 0);
-    again(av[2][0] - 'A' - 1);
+    again(av[2][0] - 'A' - 1, av[2][1] == 'h');
 }
 
 /* argc is on the stack at entry and must be read before any prologue runs

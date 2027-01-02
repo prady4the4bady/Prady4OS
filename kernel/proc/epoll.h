@@ -10,4 +10,8 @@
 
 struct epoll;
 
+/* DDR-1266: one reference per descriptor; the last put frees the instance. */
+void epoll_get(struct epoll *ep);
+void epoll_put(struct epoll *ep);
+
 void epoll_register(void);   /* SYS_EPOLL_CREATE / _CTL / _WAIT */
