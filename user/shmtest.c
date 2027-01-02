@@ -199,7 +199,9 @@ struct fh_state {
 
 static int fh_wait(volatile long *v, long want) {
     for (long i = 0; i < FH_SPIN; i++) {
-        if (__atomic_load_n(v, __ATOMIC_ACQUIRE) == want) return 1;
+        long x = __atomic_load_n(v, __ATOMIC_ACQUIRE);
+        if (x == want) return 1;
+        if (x == -1) return 0;                          /* the writer has stopped */
         __asm__ volatile("pause");
     }
     return 0;
@@ -221,6 +223,8 @@ __attribute__((noreturn, force_align_arg_pointer)) static void fh_writer(long ar
             __atomic_add_fetch(&f->bplaced, 1, __ATOMIC_SEQ_CST);
         __atomic_store_n(&f->ack, 2 * r + 2, __ATOMIC_RELEASE);
     }
+    /* A4.11: "finished" replaces the last answer, so the main thread must have seen that first. */
+    if (!f->bfail && !fh_wait(&f->go, 2 * FH_ROUNDS + 1)) f->bfail = 4;
     __atomic_store_n(&f->ack, -1, __ATOMIC_RELEASE);
     nsi(SYS_THREAD_EXIT, 0, 0, 0);
     for (;;) { }
@@ -248,13 +252,18 @@ static void fh_arm(void) {
         long rc = nsi(SYS_MSYNC, m, 4096, MS_SYNC);   /* writes X_r, clears D */
         if (rc != 0) fail("fh_msync1", rc);
         __atomic_store_n(&f->go, 2 * r + 2, __ATOMIC_RELEASE);
+        if (r == FH_ROUNDS - 1) {                       /* A4.11: look away, 30 ms, so a lost answer shows */
+            volatile const unsigned long *ns = (volatile const unsigned long *)0x00007FFFFFF00000ull;
+            for (unsigned long t0 = *ns; *ns - t0 < 30000000u; ) __asm__ volatile("pause");
+        }
         if (!fh_wait(&f->ack, 2 * r + 2)) fail("fh_y", f->bfail * 100 + r);
         rc = nsi(SYS_MSYNC, m, 4096, MS_SYNC);        /* must write Y_r */
         if (rc != 0) fail("fh_msync2", rc);
         if (on == FH_CPU_A && nsi(SYS_SCHED_CPU, 0, 0, 0) == FH_CPU_A) aplaced++;
         if (pread1(FH_PATH, 0) != (unsigned)(0x80 + r)) lost++;
     }
-    if (!fh_wait(&f->ack, -1)) fail("fh_join", f->bfail);
+    __atomic_store_n(&f->go, 2 * FH_ROUNDS + 1, __ATOMIC_RELEASE);
+    if (!fh_wait(&f->ack, -1) || f->bfail) fail("fh_join", f->bfail);
     nsi(SYS_MUNMAP, stk, 0, 0);                         /* B has exited */
     long placed = aplaced < f->bplaced ? aplaced : f->bplaced;
     {
