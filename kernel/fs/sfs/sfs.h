@@ -215,6 +215,7 @@ void sfs_selftest_trimfail(struct blk_device *bd);   /* DDR-1219 §3.8 T4 */
 void sfs_selftest_badnode(struct blk_device *bd);    /* DDR-1246 N1..N10 */
 void sfs_selftest_full(struct blk_device *bd);       /* DDR-1263 E1..E7 */
 void sfs_selftest_counts(struct blk_device *bd);     /* DDR-1270 V1..V7 */
+void sfs_selftest_access(struct blk_device *bd);     /* DDR-1222 A8 A1..A4 */
 
 /* DDR-762-v2: read the committed superblock's high-water block (next_free_block)
  * straight off the device — lets a self-test observe block reuse (free-space GC)
