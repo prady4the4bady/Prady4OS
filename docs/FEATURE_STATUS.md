@@ -174,6 +174,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 |---|---|---|---|
 | `aether/` Python host layer (build provenance, audit JSONL, invariants) | tested | `pytest aether/tests` in CI | Dev-machine tooling. It is **not** a duplicate of `kernel/aether/`; see DDR-1166 §2 |
 | Code graph MCP | tested | CI selftest | Navigation |
+| Scan for secrets and key files; list of borrowed parts with their published holes (`docs/COMPONENTS.md`) | built; gate not yet run in CI | `smoke-supply`, and a check before each commit (DDR-1274) | No token or key in the tree, and no borrowed part that nobody wrote down. Holes are looked up by hand, not by the gate |
 | VirtualBox runner | ungated | `tools/vbox_runner/run_vbox.sh` (exit 77 = skipped) | Manual hardware-like check |
 
 ## Deferred (operator list; do not pull forward)
