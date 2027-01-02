@@ -9,6 +9,9 @@
 #include "lwip/etharp.h"
 #include "lwip/udp.h"
 #include "lwip/tcp.h"
+#include "lwip/priv/tcp_priv.h" /* DDR-1271: the list of connections */
+#include "lwip/memp.h"
+#include "lwip/stats.h"
 #include "lwip/timeouts.h"
 #include "lwip/ip_addr.h"
 #include "lwip/dhcp.h"      /* DDR-1141 */
@@ -16,6 +19,10 @@
 #include "lwip/ethip6.h"    /* DDR-1239 P2 */
 #include "lwip/nd6.h"
 #include "netif/ethernet.h"
+
+#if LWIP_VERSION < 0x02020200            /* DDR-1272: 2.2.1 has holes that are known by name */
+#error "third_party/lwip is older than the commit this tree names: git submodule update"
+#endif
 
 #include "kheap.h"
 #include "console.h"
@@ -47,17 +54,20 @@ static spinlock_t g_net_lock = SPINLOCK_INIT;
 #include "pradyos_net.h"
 
 /* ---- lwIP platform shims (declared in lwipopts.h / arch/cc.h) -------------- */
-void *pradyos_lwip_malloc(unsigned long size)            { return kmalloc((size_t)size); }
+static int g_mem_refuse;                  /* net_limit_test: the heap has nothing (DDR-1271) */
+void *pradyos_lwip_malloc(unsigned long size) {
+    return g_mem_refuse ? 0 : kmalloc((size_t)size);
+}
 void  pradyos_lwip_free(void *p)                         { kfree(p); }
 void *pradyos_lwip_calloc(unsigned long n, unsigned long size) {
     size_t total = (size_t)n * (size_t)size;
-    void *p = kmalloc(total);
+    void *p = pradyos_lwip_malloc(total);
     if (p) memset(p, 0, total);
     return p;
 }
 /* A few lwIP paths call the libc names directly (not via mem_clib_*); route them
  * to the kernel allocator too (matches the third_party/lwip-port/stdlib.h shim). */
-void *malloc(size_t size)            { return kmalloc(size); }
+void *malloc(size_t size)            { return pradyos_lwip_malloc(size); }
 void  free(void *p)                  { kfree(p); }
 void *calloc(size_t n, size_t size)  { return pradyos_lwip_calloc(n, size); }
 
@@ -72,16 +82,27 @@ unsigned int pradyos_lwip_rand(void) {
 }
 
 void pradyos_lwip_diag(const char *fmt, ...) { (void)fmt; }   /* LWIP_DEBUG=0: no-op */
-void pradyos_lwip_assert(const char *msg) {
-    kputs("[lwip-assert] ");
-    kputs(msg ? msg : "(null)");
-    kputs("\r\n");
+static uint32_t g_asserts;                /* how many failed since the start */
+static int g_assert_quiet;                /* net_hole_test makes one fail on purpose */
+void pradyos_lwip_assert(const char *file, int line) {
+    g_asserts++;
+    if (g_assert_quiet)
+        return;
+    kline l;
+    kline_init(&l);
+    kline_s(&l, "[lwip-assert] ");
+    kline_s(&l, file);
+    kline_c(&l, ':');
+    kline_d(&l, (uint32_t)line);
+    kline_s(&l, "\r\n");
+    kline_emit(&l);
     /* Do NOT halt the kernel on a stack assert — log and continue; the network
      * path is non-critical and must never DoS the system. */
 }
 
 /* sys_now(): lwIP timer base in milliseconds (PIT @100 Hz -> 10 ms/tick). */
-unsigned int sys_now(void) { return (unsigned int)(g_ticks * 10u); }
+static unsigned int g_now_add;            /* net_limit_test puts the clock forward (DDR-1271) */
+unsigned int sys_now(void) { return (unsigned int)(g_ticks * 10u) + g_now_add; }
 
 int atoi(const char *s) {
     int n = 0, neg = 0;
@@ -413,6 +434,8 @@ static void tcp_echo_listen(const ip_addr_t *at) {
     if (tcp_bind(pcb, at, 8007) != ERR_OK) { tcp_close(pcb); return; }
     struct tcp_pcb *lpcb = tcp_listen(pcb);       /* listen() frees the old pcb on success */
     if (!lpcb) { tcp_close(pcb); return; }
+    /* DDR-1271: its connections inherit this, so an outgoing one can push them out. */
+    tcp_setprio(lpcb, TCP_PRIO_MIN);
     tcp_accept(lpcb, tcp_echo_accept);
 }
 
@@ -487,10 +510,11 @@ static uint16_t csum16(const uint8_t *d, int len, uint32_t seed) {
     return (uint16_t)~s;
 }
 
-/* Build an Ethernet+IPv4+TCP SYN to OUR leased address (DDR-1141 sec.2.2) from
- * a varying source. It hardcoded 10.0.2.15; on any other lease every segment
+/* Build an Ethernet+IPv4+TCP segment with `data` bytes to OUR
+ * leased address (DDR-1141 sec.2.2) from a varying source. It hardcoded 10.0.2.15; on any other lease every segment
  * died at the IP layer before TCP parsing and the flood quietly tested less. */
-static int build_syn(uint8_t *f, uint16_t sport, uint8_t srclast, uint32_t dst) {
+static int build_seg(uint8_t *f, uint16_t sport, uint8_t srclast, uint32_t dst, uint16_t dport,
+                     uint32_t seq, uint32_t ack, uint8_t flags, int data) {
     uint8_t mac[6];
     virtio_net_mac(mac);
     /* Ethernet */
@@ -498,7 +522,7 @@ static int build_syn(uint8_t *f, uint16_t sport, uint8_t srclast, uint32_t dst) 
     f[6] = 0x52; f[7] = 0x55; f[8] = 0x0a; f[9] = 0x00; f[10] = 0x02; f[11] = 0x02;
     f[12] = 0x08; f[13] = 0x00;              /* IPv4 */
     uint8_t *ip = f + 14;
-    ip[0] = 0x45; ip[1] = 0x00; ip[2] = 0x00; ip[3] = 40;   /* ver/ihl, tos, total len */
+    ip[0] = 0x45; ip[1] = 0x00; ip[2] = (uint8_t)((40 + data) >> 8); ip[3] = (uint8_t)(40 + data); /* ver/ihl, tos, total len */
     ip[4] = sport; ip[5] = 0x13; ip[6] = 0x00; ip[7] = 0x00;/* id, flags/frag */
     ip[8] = 64; ip[9] = 6; ip[10] = 0; ip[11] = 0;          /* ttl, proto=TCP, csum */
     ip[12] = 10; ip[13] = 0; ip[14] = 2; ip[15] = srclast;  /* src 10.0.2.x */
@@ -507,18 +531,21 @@ static int build_syn(uint8_t *f, uint16_t sport, uint8_t srclast, uint32_t dst) 
     uint16_t ic = csum16(ip, 20, 0); ip[10] = ic >> 8; ip[11] = ic & 0xff;
     uint8_t *tcp = ip + 20;
     tcp[0] = sport >> 8; tcp[1] = sport & 0xff;             /* sport */
-    tcp[2] = 0x27; tcp[3] = 0x0f;                           /* dport 9999 (closed: RST, no PCB) */
-    tcp[4] = sport; tcp[5] = 0x42; tcp[6] = 0x00; tcp[7] = 0x01;  /* seq */
-    tcp[8] = tcp[9] = tcp[10] = tcp[11] = 0;                /* ack */
-    tcp[12] = 0x50; tcp[13] = 0x02;                         /* dataoff=5, SYN */
+    tcp[2] = dport >> 8; tcp[3] = dport & 0xff;
+    for (int i = 0; i < 4; i++) {
+        tcp[4 + i] = (uint8_t)(seq >> (24 - 8 * i));
+        tcp[8 + i] = (uint8_t)(ack >> (24 - 8 * i));
+    }
+    tcp[12] = 0x50; tcp[13] = flags;                        /* dataoff=5 */
     tcp[14] = 0xfa; tcp[15] = 0xf0;                         /* window */
     tcp[16] = tcp[17] = 0; tcp[18] = tcp[19] = 0;           /* csum, urg */
     /* TCP checksum over pseudo-header (src,dst,proto,len) + segment. */
     uint32_t pseudo = (10u << 8 | 0) + (2u << 8 | srclast)
                     + (dst >> 16) + (dst & 0xffffu)
-                    + 6u + 20u;
-    uint16_t tc = csum16(tcp, 20, pseudo); tcp[16] = tc >> 8; tcp[17] = tc & 0xff;
-    return 54;
+                    + 6u + 20u + (uint32_t)data;
+    memset(tcp + 20, 'x', (size_t)data);
+    uint16_t tc = csum16(tcp, 20 + data, pseudo); tcp[16] = tc >> 8; tcp[17] = tc & 0xff;
+    return 54 + data;
 }
 
 static void net_fuzz_test(void) {
@@ -544,7 +571,8 @@ static void net_fuzz_test(void) {
         return;
     }
     for (int i = 0; i < 256; i++) {
-        int n = build_syn(f, (uint16_t)(0x8000 + i), (uint8_t)(100 + (i & 0x3f)), dst);
+        int n = build_seg(f, (uint16_t)(0x8000 + i), (uint8_t)(100 + (i & 0x3f)), dst,
+                          9999, (uint32_t)i << 24 | 0x420001u, 0, TCP_SYN, 0);  /* 9999: closed */
         net_inject_locked(f, (uint32_t)n);        /* DDR-988 sec.9 */
         if ((i & 0x1f) == 0) net_timeouts_locked();      /* DDR-987 sec.8 */
     }
@@ -1014,6 +1042,272 @@ void psock_reap_owner(uint32_t pid) {
     }
 }
 
+/* ---- the stack's limits (smoke-net-fuzz, DDR-1271) ------------------------ */
+#define LIM_PORT  0x9000u                 /* the senders' ports: LIM_PORT + i */
+#define LIM_SYNS  64
+
+static void lim_line(const char *arm, const char *what, uint32_t n, uint32_t m, int ok) {
+    kline l;
+    kline_init(&l);
+    kline_s(&l, arm);
+    kline_s(&l, ok ? " ok=1 " : " ok=0 ");
+    kline_s(&l, what);
+    kline_s(&l, "=");
+    kline_d(&l, n);
+    kline_s(&l, " of=");
+    kline_d(&l, m);
+    kline_s(&l, " .\r\n");
+    kline_emit(&l);
+}
+
+/* A connection that this test opened from outside, or 0. */
+static struct tcp_pcb *lim_pcb(void) {
+    for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next)
+        if (p->local_port == 8007 && p->remote_port >= LIM_PORT
+            && p->remote_port < LIM_PORT + LIM_SYNS)
+            return p;
+    return 0;
+}
+
+static void net_limit_test(void) {
+    static uint8_t f[64];
+    uint32_t dst = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(&g_netif)));
+    if (!dst) {
+        kputs("[net] limits: no lease -- skipped\r\n");
+        return;
+    }
+    for (uint32_t i = 0; i < LIM_SYNS; i++)
+        net_inject_locked(f, (uint32_t)build_seg(f, (uint16_t)(LIM_PORT + i), (uint8_t)(100 + i), dst,
+                                                 8007, 1000, 0, TCP_SYN, 0));
+    uint64_t fl = spin_lock_irqsave(&g_net_lock);
+    uint32_t conns = 0;
+    for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next)
+        conns++;
+    lim_line("PRADYOS_NET_L1", "conns", conns, MEMP_NUM_TCP_PCB,
+             lim_pcb() && conns <= MEMP_NUM_TCP_PCB);
+
+    struct tcp_pcb *out = tcp_new();
+    lim_line("PRADYOS_NET_L2", "out", out != 0, 1, out != 0);
+    if (out)
+        tcp_abort(out);
+
+    struct tcp_pcb *p = lim_pcb();
+    uint32_t waiting = 0;
+    if (p) {
+        uint16_t port = p->remote_port;
+        uint8_t last = (uint8_t)(100 + port - LIM_PORT);
+        uint32_t seq = p->rcv_nxt, ack = p->snd_nxt;
+        pradyos_netif_rx(f, (uint32_t)build_seg(f, port, last, dst, 8007, seq, ack, TCP_ACK, 0));
+        for (uint32_t i = 0; i < 40; i++)
+            pradyos_netif_rx(f, (uint32_t)build_seg(f, port, last, dst, 8007, seq + 2 + 2 * i, ack,
+                                                    TCP_ACK, 1));
+        for (struct tcp_seg *s = p->ooseq; s; s = s->next)
+            waiting += pbuf_clen(s->p);
+    }
+    lim_line("PRADYOS_NET_L3", "waiting", waiting, 8, waiting >= 1 && waiting <= 8);
+
+    uint32_t before = lwip_stats.memp[MEMP_SYS_TIMEOUT]->used;
+    g_now_add += 2000;
+    g_mem_refuse = 1;
+    sys_check_timeouts();
+    g_mem_refuse = 0;
+    uint32_t after = lwip_stats.memp[MEMP_SYS_TIMEOUT]->used;
+    lim_line("PRADYOS_NET_L4", "timers", after, before, before >= 5 && after == before);
+
+    while ((p = lim_pcb()) != 0)
+        tcp_abort(p);
+    net_unlock(fl);
+}
+
+/* ---- holes that are known by name (smoke-net-fuzz, DDR-1272) -------------- */
+#define HOLE_PORT 8009                    /* it takes data and never makes room for more */
+#define HOLE_PEER 0xa000u
+static uint8_t g_hole_f[1514];
+
+static err_t hole_recv(void *arg, struct tcp_pcb *p, struct pbuf *q, err_t err) {
+    (void)arg; (void)p; (void)err;
+    if (q)
+        pbuf_free(q);
+    return ERR_OK;
+}
+static err_t hole_accept(void *arg, struct tcp_pcb *p, err_t err) {
+    (void)arg; (void)err;
+    if (p)
+        tcp_recv(p, hole_recv);
+    return ERR_OK;
+}
+static struct tcp_pcb *hole_pcb(uint16_t peer) {
+    for (struct tcp_pcb *p = tcp_active_pcbs; p; p = p->next)
+        if (p->local_port == HOLE_PORT && p->remote_port == peer)
+            return p;
+    return 0;
+}
+static void hole_seg(uint16_t peer, uint32_t seq, uint8_t flags, uint32_t n) {
+    struct tcp_pcb *p = hole_pcb(peer);
+    uint32_t dst = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(&g_netif)));
+    pradyos_netif_rx(g_hole_f, (uint32_t)build_seg(g_hole_f, peer, 99, dst, HOLE_PORT, seq, p ? p->snd_nxt : 0, flags, (int)n));
+}
+/* The larger one of the window that the stack keeps and the one it told the other side. */
+static uint32_t hole_window(const struct tcp_pcb *p) {
+    return p->rcv_wnd > p->rcv_ann_wnd ? p->rcv_wnd : p->rcv_ann_wnd;
+}
+/* `n` bytes in order, in pieces of 1,000. */
+static uint32_t hole_fill(uint16_t peer, uint32_t seq, uint32_t n) {
+    for (uint32_t k; n; n -= k, seq += k) {
+        k = n < 1000 ? n : 1000;
+        hole_seg(peer, seq, TCP_ACK, k);
+    }
+    return seq;
+}
+
+static u16_t g_hole_id, g_hole_port;      /* the last question to the name server */
+static u32_t g_hole_got;                  /* and what the stack made of the answer */
+static err_t hole_out(struct netif *n, struct pbuf *p, const ip4_addr_t *to) {
+    uint8_t h[30];
+    (void)n; (void)to;
+    if (pbuf_copy_partial(p, h, sizeof h, 0) == sizeof h && h[0] == 0x45 && h[9] == 17) {
+        g_hole_port = (u16_t)(h[20] << 8 | h[21]);
+        g_hole_id = (u16_t)(h[28] << 8 | h[29]);
+    }
+    return ERR_OK;
+}
+static void hole_found(const char *name, const ip_addr_t *a, void *arg) {
+    (void)name; (void)arg;
+    g_hole_got = a ? lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(a))) : 1;
+}
+/* An answer to the question for "a.hole", with `more` labels of seven zero bytes each behind the name; below zero
+ * it is an answer to the question for "a". */
+static void hole_answer(uint32_t server, uint32_t dst, int more) {
+    static const uint8_t name[] = "\1a\4hole", rest[] = { 0, 0, 1, 0, 1, 0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 10, 9, 8 };
+    uint8_t *f = g_hole_f, *ip = f + 14, *d = ip + 28;
+    uint32_t n = 12;
+    memset(f, 0, 200);
+    virtio_net_mac(f);
+    f[12] = 8;
+    d[0] = (uint8_t)(g_hole_id >> 8); d[1] = (uint8_t)g_hole_id;
+    d[2] = 0x81; d[3] = 0x80; d[5] = 1; d[7] = 1;
+    memcpy(d + n, name, 7);
+    for (n += more < 0 ? 2 : 7; more > 0; more--, n += 8)
+        d[n] = 7;
+    memcpy(d + n, rest, sizeof rest);
+    n += sizeof rest;
+    d[n++] = 7;                                  /* 10.9.8.7, and it does not keep (TTL 0) */
+    ip[0] = 0x45; ip[2] = (uint8_t)((n + 28) >> 8); ip[3] = (uint8_t)(n + 28); ip[8] = 64; ip[9] = 17;
+    for (int i = 0; i < 4; i++) {
+        ip[12 + i] = (uint8_t)(server >> (24 - 8 * i));
+        ip[16 + i] = (uint8_t)(dst >> (24 - 8 * i));
+    }
+    uint16_t c = csum16(ip, 20, 0);
+    ip[10] = (uint8_t)(c >> 8); ip[11] = (uint8_t)c;
+    ip[21] = 53; ip[22] = (uint8_t)(g_hole_port >> 8); ip[23] = (uint8_t)g_hole_port;
+    ip[24] = (uint8_t)((n + 8) >> 8); ip[25] = (uint8_t)(n + 8);      /* no UDP checksum */
+    pradyos_netif_rx(f, 42 + n);
+}
+
+static void net_hole_test(void) {
+    uint32_t dst = lwip_ntohl(ip4_addr_get_u32(netif_ip4_addr(&g_netif)));
+    uint32_t server = lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(dns_getserver(0))));
+    if (!dst || !server) {
+        kputs("[net] holes: no lease -- skipped\r\n");
+        return;
+    }
+    uint64_t fl = spin_lock_irqsave(&g_net_lock);
+    struct tcp_pcb *l = tcp_new(), *p;
+    if (l && tcp_bind(l, IP_ADDR_ANY, HOLE_PORT) == ERR_OK && (p = tcp_listen(l)) != 0) {
+        l = p;
+        tcp_accept(l, hole_accept);
+    }
+    for (uint16_t i = 0; i < 3; i++)
+        hole_seg((uint16_t)(HOLE_PEER + i), 1000, TCP_SYN, 0);
+
+    /* H1: a piece that ends one byte behind the window waits, then the gap before it is filled. */
+    uint32_t left = 99999, room = 0;
+    hole_seg(HOLE_PEER, 1001, TCP_ACK, 0);
+    if ((p = hole_pcb(HOLE_PEER)) != 0) {
+        room = p->rcv_wnd;
+        hole_seg(HOLE_PEER, 1001 + room - 999, TCP_ACK, 1000);
+        hole_fill(HOLE_PEER, 1001, room - 999);
+        left = hole_window(p);
+    }
+    lim_line("PRADYOS_NET_H1", "left", left, room, left == 0 && room >= 8000);
+
+    /* H2: a piece that fills the last 1,000 bytes lies over a waiting one that ends the connection. */
+    left = 99999;
+    hole_seg(HOLE_PEER + 1, 1001, TCP_ACK, 0);
+    if ((p = hole_pcb(HOLE_PEER + 1)) != 0) {
+        room = p->rcv_wnd;
+        uint32_t seq = hole_fill(HOLE_PEER + 1, 1001, room - 1000);
+        hole_seg(HOLE_PEER + 1, seq + 10, TCP_ACK | TCP_FIN, 1);
+        hole_seg(HOLE_PEER + 1, seq, TCP_ACK, 1000);
+        left = hole_window(p);
+    }
+    lim_line("PRADYOS_NET_H2", "left", left, 1000, left < 1000 && room >= 8000);
+
+    /* H3: the third step of opening a connection, far outside the window; then the right one. */
+    int early = -1, late = -1;
+    hole_seg(HOLE_PEER + 2, 0x10001001u, TCP_ACK, 0);
+    if ((p = hole_pcb(HOLE_PEER + 2)) != 0) {
+        early = p->state == ESTABLISHED;
+        hole_seg(HOLE_PEER + 2, 1001, TCP_ACK, 0);
+        late = (p = hole_pcb(HOLE_PEER + 2)) != 0 && p->state == ESTABLISHED;
+    }
+    lim_line("PRADYOS_NET_H3", "early", (uint32_t)early, 0, early == 0 && late == 1);
+
+    /* H4: answers to a longer and to a shorter question, then the right one. */
+    netif_output_fn out = g_netif.output;
+    ip_addr_t a;
+    g_netif.output = hole_out;
+    g_hole_got = 0;
+    uint32_t wrong = 1, right = 0;
+    if (dns_gethostbyname("a.hole", &a, hole_found, 0) == ERR_INPROGRESS && g_hole_port) {
+        hole_answer(server, dst, 2);
+        hole_answer(server, dst, -1);
+        wrong = g_hole_got;
+        g_hole_got = 0;
+        hole_answer(server, dst, 0);
+        right = g_hole_got;
+    }
+    g_netif.output = out;
+    lim_line("PRADYOS_NET_H4", "wrong", wrong, right, wrong == 0 && right == 0x0a090807u);
+
+    /* H5: an ARP message that ends after six bytes, in a buffer that held a whole one. */
+    uint8_t *f = g_hole_f;
+    static const uint8_t arp[] = { 0, 1, 8, 0, 6, 4, 0, 2, 0x52, 0x55, 9, 9, 9, 9 };
+    ip4_addr_t who;
+    const ip4_addr_t *w;
+    struct eth_addr *e;
+    memset(f, 0, 60);
+    virtio_net_mac(f);
+    f[12] = 0x88; f[13] = 0xb5;                  /* a protocol that nobody takes */
+    memcpy(f + 14, arp, sizeof arp);
+    f[28] = 10; f[30] = 2; f[31] = 98;
+    virtio_net_mac(f + 32);
+    for (int i = 0; i < 4; i++)
+        f[38 + i] = (uint8_t)(dst >> (24 - 8 * i));
+    pradyos_netif_rx(f, 42);
+    f[12] = 8; f[13] = 6;
+    pradyos_netif_rx(f, 20);
+    IP4_ADDR(&who, 10, 0, 2, 98);
+    int shorted = etharp_find_addr(&g_netif, &who, &e, &w) >= 0;
+    pradyos_netif_rx(f, 42);
+    int whole = etharp_find_addr(&g_netif, &who, &e, &w) >= 0;
+    lim_line("PRADYOS_NET_H5", "short", (uint32_t)shorted, (uint32_t)whole, !shorted && whole);
+
+    for (uint16_t i = 0; i < 3; i++)
+        if ((p = hole_pcb((uint16_t)(HOLE_PEER + i))) != 0)
+            tcp_abort(p);
+    if (l)
+        tcp_close(l);
+
+    /* H6: no assertion of lwIP failed since the start, and one that fails is counted. */
+    uint32_t before = g_asserts;
+    g_assert_quiet = 1;
+    LWIP_ASSERT("on purpose", before == g_asserts + 1);
+    g_assert_quiet = 0;
+    lim_line("PRADYOS_NET_H6", "failed", before, g_asserts, before == 0 && g_asserts == 1);
+    net_unlock(fl);
+}
+
 /* ---- entry points (declared in pradyos_net.h) ---------------------------- */
 
 void net_init(void) {
@@ -1060,6 +1354,8 @@ void net_init(void) {
     net_loopback_tcp_test(&g_lo6, "PRADYOS_NET_TCP6_LO_OK\r\n",  /* DDR-1239 P2 */
                           "PRADYOS_NET_TCP6_LO_FAIL\r\n");
     net_fuzz_test();                             /* malformed-frame + SYN-flood hardening */
+    net_limit_test();                            /* DDR-1271: the stack's limits hold */
+    net_hole_test();                             /* DDR-1272: holes that are known by name */
 }
 
 /* Called from the PIT tick handler. NOTE the real cadence: idt.c gates this on

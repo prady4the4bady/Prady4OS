@@ -412,16 +412,12 @@ extern const unsigned char capnettest_elf[];         /* L6/7: CAP_NET socket-aut
 extern const unsigned char capnettest_elf_end[];
 extern const unsigned char rootmounttest_elf[];      /* fs: per-process root-mount probe (DDR-739) */
 extern const unsigned char rootmounttest_elf_end[];
-extern const unsigned char benchtest_elf[];            /* perf: RDTSC benchmark (DDR-870) */
-extern const unsigned char benchtest_elf_end[];
 extern const unsigned char renametest_elf[];          /* fs: SFS rename probe (DDR-962) */
 extern const unsigned char renametest_elf_end[];
 extern const unsigned char fsrmtest_elf[];            /* fs: ring-3 file lifecycle probe (DDR-744) */
 extern const unsigned char fsrmtest_elf_end[];
 extern const unsigned char fat32mctest_elf[];         /* DDR-973: FAT32 multi-cluster read probe */
 extern const unsigned char fat32mctest_elf_end[];
-extern const unsigned char nethammer_elf[];           /* DDR-990: two-CPU connect/close hammer */
-extern const unsigned char nethammer_elf_end[];
 int ps2kbd_selftest(void);                           /* DDR-993 §3: paired-modifier kernel arm */
 
 /* DDR-994 §6 arm B: spins in the REAL mnt_lock against a held scratch mount,
@@ -443,8 +439,6 @@ extern const unsigned char lockboxtest_elf[];         /* DDR-812: metric lockbox
 extern const unsigned char lockboxtest_elf_end[];
 extern const unsigned char coderewritetest_elf[];     /* DDR-842: code-rewrite gate */
 extern const unsigned char coderewritetest_elf_end[];
-extern const unsigned char invarianttest_elf[];       /* DDR-844: S1-S8 attack gate */
-extern const unsigned char invarianttest_elf_end[];
 extern const unsigned char actiondagtest_elf[];       /* DDR-839: DAG action queue */
 extern const unsigned char actiondagtest_elf_end[];
 extern const unsigned char actionreadtest_elf[];      /* DDR-1015: 3C ACTION_READ_FILE */
@@ -457,15 +451,10 @@ extern const unsigned char killblocktest_elf[];       /* DDR-1090: SIGKILL vs wa
 extern const unsigned char killblocktest_elf_end[];
 extern const unsigned char sigsemtest_elf[];          /* DDR-1174: signal semantics */
 extern const unsigned char sigsemtest_elf_end[];
-extern const unsigned char threadtest_elf[], threadtest_elf_end[];   /* DDR-1181 */
-extern const unsigned char schedtest_elf[], schedtest_elf_end[];     /* DDR-1188 P1 */
-extern const unsigned char schedagt_elf[], schedagt_elf_end[];       /* DDR-1188 A4 arm H */
 extern const unsigned char accmodetest_elf[], accmodetest_elf_end[]; /* DDR-1182 */
 extern const unsigned char disktest_elf[], disktest_elf_end[];   /* DDR-1143 sec.10.8 */
 extern const unsigned char domcaptest_elf[], domcaptest_elf_end[]; /* DDR-1149 */
 extern const unsigned char ledgertest_elf[], ledgertest_elf_end[]; /* DDR-1150 */
-extern const unsigned char swaptest_elf[], swaptest_elf_end[];     /* DDR-1190 A1.11 */
-extern const unsigned char memtest_elf[], memtest_elf_end[];       /* DDR-1190 A2 */
 void ocr_grant(struct tcb *t);                        /* DDR-1149: sys_aether.c */
 void scene_grant(struct tcb *t);
 void browse_grant(struct tcb *t);
@@ -488,16 +477,10 @@ extern const unsigned char actionexptest_elf[];       /* DDR-1083: 3C RUN_EXPERI
 extern const unsigned char actionexptest_elf_end[];
 extern const unsigned char actionipctest_elf[];       /* DDR-1084: 3C SEND_IPC */
 extern const unsigned char actionipctest_elf_end[];
-extern const unsigned char spawndepthtest_elf[];      /* DDR-838: spawn-depth cap */
-extern const unsigned char spawndepthtest_elf_end[];
 extern const unsigned char ckpttest_elf[];            /* DDR-837: checkpoint/resume */
 extern const unsigned char ckpttest_elf_end[];
 extern const unsigned char killagenttest_elf[];       /* DDR-1159: SYS_KILL_AGENT gate */
 extern const unsigned char killagenttest_elf_end[];
-extern const unsigned char agentmemtest_elf[];        /* DDR-836: agent memory */
-extern const unsigned char agentmemtest_elf_end[];
-extern const unsigned char vaulttest_elf[];           /* DDR-834: credential vault */
-extern const unsigned char vaulttest_elf_end[];
 extern const unsigned char sigpipetest_elf[];         /* DDR-805: SIGPIPE probe */
 extern const unsigned char sigpipetest_elf_end[];
 extern const unsigned char budgettest_elf[];          /* DDR-1170: per-task budgets */
@@ -1422,11 +1405,16 @@ static void fs_list(cap_t cap, int mnt, const char *path) {
     kputs(path);
     kputs(":\r\n");
     for (int i = 0; i < 32 && vfs_readdir(cap, mnt, path, i, name, &sz) == 0; i++) {
-        kputs("    ");
-        kputs(name);
-        kputs("  ");
-        kputdec(sz);
-        kputs(" bytes\r\n");
+        /* DDR-1237 A1: one write, or another task's output can split the line. */
+        char line[4 + VFS_NAME_MAX + 2 + 10 + 8];
+        uint32_t n = 0, d = 1;
+        for (int k = 0; k < 4; k++) line[n++] = ' ';
+        for (const char *c = name; *c; c++) line[n++] = *c;
+        line[n++] = ' '; line[n++] = ' ';
+        while (sz / d >= 10) d *= 10;
+        for (; d; d /= 10) line[n++] = (char)('0' + sz / d % 10);
+        for (const char *c = " bytes\r\n"; *c; c++) line[n++] = *c;
+        kwrite(line, n);
     }
 }
 
@@ -1453,6 +1441,73 @@ static void fs_print_file(cap_t cap, int mnt, const char *path) {
 /* Exercise the write path: create a file, write to it, read it back, and
  * create+delete a scratch file — all capability-gated (CAP_FS_WRITE). The
  * persistent file (/KOUT.TXT) is left on disk for host-side fsck validation. */
+/* DDR-890 A1: what PRADYOS Drive holds stays inside its limit. One line for smoke-fs. */
+static __attribute__((noinline, minsize)) void pdrive_limit_proof(cap_t cap, int mnt) {
+    enum { BIG = 129 * 1024 };
+    static const uint32_t rest[5] = { 65 * 1024, 33 * 1024, 17 * 1024, 9 * 1024, 1 };
+    static char name[] = "/LIMIT.A";
+    uint64_t saved = current_thread->fs_write_budget;       /* DDR-1214 */
+    uint64_t page = pmm_alloc_pages(6);
+    const unsigned at = sizeof name - 2;
+    struct vfs_file f;
+    int held = 0, again = 0, late = -1, hole = -1;
+    if (page) {
+        uint8_t *b = (uint8_t *)(uintptr_t)page;
+        memset(b, 0xA5, BIG);
+        current_thread->fs_write_budget = ~0ull;
+        /* 129 KiB take 256 KiB of memory: four fit into 1 MiB. */
+        for (int i = 0; i < 8; i++) {
+            name[at] = (char)('A' + i);
+            if (vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, BIG) == BIG)
+                held++;
+        }
+        /* One goes, one fits. */
+        name[at] = 'A';
+        (void)vfs_unlink(cap, mnt, name);
+        for (int i = 0; i < 3; i++) {
+            name[at] = (char)('I' + i);
+            if (vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, BIG) == BIG)
+                again++;
+        }
+        /* Leave 12 KiB. A file of 9,000 bytes takes 16: its last append is refused now, not at write-back. */
+        name[at] = 'B';
+        (void)vfs_unlink(cap, mnt, name);
+        int left = 1;
+        for (int i = 0; i < 5; i++) {
+            name[at] = (char)('L' + i);
+            left = left && vfs_create(cap, mnt, name, &f) == 0 &&
+                   vfs_write(cap, &f, 0, b, rest[i]) == (int)rest[i] && vfs_fsync(&f) == 0;
+        }
+        name[at] = 'Q';
+        if (left && vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, 8000) == 8000) {
+            int r = vfs_write(cap, &f, 8000, b, 1000);
+            late = vfs_fsync(&f) != 0 || r == 1000;
+        }
+        for (char c = 'A'; c <= 'Q'; c++) {
+            name[at] = c;
+            (void)vfs_unlink(cap, mnt, name);
+        }
+        /* A gap shows zeros, not what the file held before. */
+        name[at] = 'Z';
+        if (vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, BIG) == BIG &&
+            vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 100 * 1024, b, 1) == 1 &&
+            vfs_read(cap, &f, 50000, b, 1) == 1)
+            hole = b[0];
+        (void)vfs_unlink(cap, mnt, name);
+        current_thread->fs_write_budget = saved;
+        (void)pmm_free_pages(page, 6);
+    }
+    kline kl;
+    kline_init(&kl);
+    kline_s(&kl, "[pdrive] limit held=");  kline_d(&kl, (uint64_t)held);
+    kline_s(&kl, " again=");               kline_d(&kl, (uint64_t)again);
+    kline_s(&kl, " late=");                kline_s(&kl, late < 0 ? "-" : late ? "1" : "0");
+    kline_s(&kl, " hole=");
+    if (hole < 0) kline_s(&kl, "-"); else kline_d(&kl, (uint64_t)hole);
+    kline_s(&kl, held == 4 && again == 1 && late == 0 && hole == 0 ? " ok=1 .\n" : " ok=0 .\n");
+    kline_emit(&kl);
+}
+
 /* ADR-032: FS write-budget token-bucket proof (deterministic — no wall-clock
  * loop). (a) A fully DRAINED bucket, after simulated elapsed ticks, refills
  * and permits a write — impossible under the old LIFETIME cap (a spent budget
@@ -1969,9 +2024,70 @@ static void install_mark_print(cap_t cap, int mnt) {
 
 /* DDR-1214: compiled for size. Boot self-tests only; the LOCKDEP=1 build has
  * little .text before the next 4 KiB step of the size gate. */
+/* DDR-1261, probe `idlewake`: how long the first processor takes to run a thread that an interrupt
+ * has made ready while nothing else runs. 300 reads from a disk that answers 1000 times a second at
+ * most, then 50 sleeps of 1 ms. Called before anything else is ready. */
+static __attribute__((minsize)) void idle_wake_probe(void) {
+    static spinlock_t lk = SPINLOCK_INIT;
+    uint64_t page = pmm_alloc_page();
+    void *sector = (void *)(uintptr_t)page;
+    if (!page)
+        return;
+    int bad = 0, shots = 0;
+    uint64_t t0 = ktime_mono_ns(), most = 0;
+    for (uint64_t i = 0; i < 300 && !bad; i++) {
+        uint64_t t = ktime_mono_ns();
+        bad = blk_read(1, i, sector, 1) != 0;
+        t = ktime_mono_ns() - t;
+        if (t > most)
+            most = t;
+    }
+    uint64_t reads = ktime_mono_ns() - t0;
+    t0 = ktime_mono_ns();
+    for (int i = 0; i < 50; i++) {
+        uint64_t end = ktime_mono_ns() + 1000000;
+        int hr = hrt_arm(current_thread, end);
+        shots += hr != 0;
+        uint64_t fl = spin_lock_irqsave(&lk);
+        while (ktime_mono_ns() < end) {
+            volatile int done = 0;
+            __atomic_store_n(&current_thread->fx_lock, &lk, __ATOMIC_SEQ_CST);
+            sched_block_timeout(&lk, &done, 2);
+        }
+        __atomic_store_n(&current_thread->fx_lock, (spinlock_t *)0, __ATOMIC_SEQ_CST);
+        spin_unlock_irqrestore(&lk, fl);
+        if (hr)
+            hrt_cancel(current_thread);
+    }
+    uint64_t sleeps = ktime_mono_ns() - t0;
+    pmm_free_page(page);
+    reads /= 1000000;
+    sleeps /= 1000000;
+    kline k;
+    kline_init(&k);
+    kline_s(&k, "[idle] W1 disk ok=");
+    kline_d(&k, !bad && reads >= 150 && reads <= 1500);
+    kline_s(&k, " . ms=");
+    kline_d(&k, reads);
+    kline_s(&k, " most_us=");
+    kline_d(&k, most / 1000);
+    kline_s(&k, " bad=");
+    kline_d(&k, (uint64_t)bad);
+    kline_s(&k, "\r\n[idle] W2 timer ok=");
+    kline_d(&k, shots == 50 && sleeps >= 50 && sleeps <= 500);
+    kline_s(&k, " . ms=");
+    kline_d(&k, sleeps);
+    kline_s(&k, " shots=");
+    kline_d(&k, (uint64_t)shots);
+    kline_s(&k, "\r\n");
+    kline_emit(&k);
+}
+
 static __attribute__((minsize)) void fs_test_thread(void *arg) {
     cap_t cap = (cap_t)(uintptr_t)arg;
     char dn[VFS_NAME_MAX + 1];                 /* one name from a listing (DDR-1237) */
+    if (probe_enabled("idlewake"))
+        idle_wake_probe();
 #if ZANCHOR_TEST
     /* DDR-1201 §5 (#115), `make smoke-zanchor` only. Run first: the APs are
      * idle (so they steal the collector and this thread off a held CPU) and
@@ -2121,6 +2237,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
     for (unsigned j = 0; j < blk_count(); j++) {
         if (g_root_blk >= 0 && (int)j != g_root_blk)
             continue;                        /* DDR-1224: not ours to mount */
+        if (g_root_blk < 0 && j == g_scratch_blk)
+            continue;                        /* DDR-1223 A2: the self-tests format it */
         int id = vfs_mount(j);
         if (id >= 0) { mnt = id; blk = (int)j; break; }
     }
@@ -2182,10 +2300,16 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
 
     /* DDR-768: cross-reboot persistence proof. A host mkfs.sfs image (attached
      * LAST via QEMU_SFS2/QEMU_SFSROOT) is peeked at the highest blk index — block
-     * 0 for the SFS magic (the blank in-kernel SFS disk isn't formatted until
-     * below, so this only fires for a PRE-formatted host image) — then mounted
+     * 0 for the SFS magic — then mounted
      * and read back, proving the kernel decodes a host-authored SFS volume. */
-    if (blk_count() >= 1) {
+    if (blk_count() >= 1 && blk_count() - 1 == g_scratch_blk) {
+        /* DDR-1223 A1: from its second boot on an image, that disk holds an SFS
+         * too. The self-tests below format it, so nobody may have it mounted. */
+        kline k; kline_init(&k);
+        kline_s(&k, "[fs] no /persist: blk="); kline_d(&k, g_scratch_blk);
+        kline_s(&k, " is the scratch disk .\r\n");
+        kline_emit(&k);
+    } else if (blk_count() >= 1) {
         unsigned pi = blk_count() - 1;
         uint8_t sb0[512];
         uint64_t magic = 0;
@@ -2201,9 +2325,11 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                   kline_s(&k, " .\r\n");
                   kline_emit(&k); }
                 /* DDR-1221: the durable audit log lives on /persist. The
-                 * probe auditlog1 keeps the periodic thread off (§2.3). */
+                 * probes auditlog1 and trim1 keep the periodic thread off
+                 * (§2.3, §2.7: smoke-trim counts this disk's blocks). */
                 if (pmnt >= 0)
-                    auditlog_init(cap, pmnt, !probe_enabled("auditlog1"));
+                    auditlog_init(cap, pmnt, !probe_enabled("auditlog1") &&
+                                             !probe_enabled("trim1"));
                 struct vfs_file pf;
                 if (pmnt >= 0 && vfs_open(cap, pmnt, "/PERSIST.TXT", &pf) == 0) {
                     static const char mark[] = "PRADYOS-SFS-PERSIST-DDR768-OK";
@@ -2732,12 +2858,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 if (probe_enabled("nethammer")) {
                     int netallow_add(uint32_t host_be, uint16_t port);
                     (void)netallow_add(0x7F000001u, 8007);   /* 127.0.0.1:8007 */
-                    uint64_t nhlen = (uint64_t)((uintptr_t)nethammer_elf_end - (uintptr_t)nethammer_elf);
                     int spawned = 0;
                     for (int nh_i = 0; nh_i < 2; nh_i++) {
-                        struct tcb *nh = 0;
-                        if (elf_load((void *)(uintptr_t)nethammer_elf, nhlen,
-                                     "NETHAMMER", &nh) == ELF_OK && nh) {
+                        struct tcb *nh = probe_spawn("nethammer", "NETHAMMER");
+                        if (nh) {
                             nh->is_net = 1;      /* CAP_NET, deliberately not sovereign */
                             sched_unblock(nh);
                             spawned++;
@@ -2819,18 +2943,14 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * would be permitted to do most of what this attempts and the
                  * gate would assert nothing. */
                 if (probe_enabled("invariants")) {
-                    struct tcb *iv = 0;
-                    uint64_t l = (uint64_t)((uintptr_t)invarianttest_elf_end - (uintptr_t)invarianttest_elf);
-                    int rc = elf_load((void *)(uintptr_t)invarianttest_elf, l, "INVARIANT", &iv);
-                    if (rc == ELF_OK && iv) {
+                    struct tcb *iv = probe_spawn("invarianttest", "INVARIANT");
+                    if (iv) {
                         iv->is_agent = 1;
                         iv->is_memory = 1;   /* so the S2/S6 memory arms reach the bounds checks */
                         sched_unblock(iv);
                         kputs("[user] invariant attack probe spawned (agent)\r\n");
                     } else {
-                        kputs("[user] INVARIANT elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)rc);
-                        kputs("\r\n");
+                        kputs("[user] INVARIANT elf_load FAILED\r\n");
                     }
                 }
                 /* DDR-842 item 6: FOUR roles. The capability split IS the
@@ -2896,18 +3016,13 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * only applies to agent lineages — a non-agent founder would sit
                  * at depth 0 forever and the gate would prove nothing. */
                 if (probe_enabled("spawndepth")) {
-                    struct tcb *sd = 0;
-                    uint64_t sdlen = (uint64_t)((uintptr_t)spawndepthtest_elf_end - (uintptr_t)spawndepthtest_elf);
-                    int sdrc = elf_load((void *)(uintptr_t)spawndepthtest_elf, sdlen,
-                                        "SPAWNDEPTH", &sd);
-                    if (sdrc == ELF_OK && sd) {
+                    struct tcb *sd = probe_spawn("spawndepthtest", "SPAWNDEPTH");
+                    if (sd) {
                         sd->is_agent = 1;
                         sched_unblock(sd);
                         kputs("[user] spawn-depth probe spawned (agent)\r\n");
                     } else {
-                        kputs("[user] SPAWNDEPTH elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)sdrc);
-                        kputs("\r\n");
+                        kputs("[user] SPAWNDEPTH elf_load FAILED\r\n");
                     }
                 }
                 /* DDR-837: checkpoint/resume gate. THREE instances — a sovereign
@@ -2970,59 +3085,43 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * CAP_MEMORY, the other does not — because the capability check
                  * is half of what is under test. */
                 if (probe_enabled("agentmem")) {
-                    uint64_t mlen = (uint64_t)((uintptr_t)agentmemtest_elf_end - (uintptr_t)agentmemtest_elf);
-                    struct tcb *m_cap = 0, *m_no = 0;
-                    int mrc_c = elf_load((void *)(uintptr_t)agentmemtest_elf, mlen,
-                                         "AGENTMEM_C", &m_cap);
-                    if (mrc_c == ELF_OK && m_cap) {
+                    struct tcb *m_cap = probe_spawn("agentmemtest", "AGENTMEM_C");
+                    if (m_cap) {
                         m_cap->is_agent = 1;
                         m_cap->is_memory = 1;
                         sched_unblock(m_cap);
                         kputs("[user] agent-memory probe spawned (CAP_MEMORY)\r\n");
                     } else {
-                        kputs("[user] AGENTMEM cap elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)mrc_c);
-                        kputs("\r\n");
+                        kputs("[user] AGENTMEM cap elf_load FAILED\r\n");
                     }
-                    int mrc_n = elf_load((void *)(uintptr_t)agentmemtest_elf, mlen,
-                                         "AGENTMEM_N", &m_no);
-                    if (mrc_n == ELF_OK && m_no) {
+                    struct tcb *m_no = probe_spawn("agentmemtest", "AGENTMEM_N");
+                    if (m_no) {
                         m_no->is_agent = 1;      /* an agent, but WITHOUT CAP_MEMORY */
                         sched_unblock(m_no);
                         kputs("[user] agent-memory probe spawned (no CAP_MEMORY)\r\n");
                     } else {
-                        kputs("[user] AGENTMEM nocap elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)mrc_n);
-                        kputs("\r\n");
+                        kputs("[user] AGENTMEM nocap elf_load FAILED\r\n");
                     }
                 }
                 /* DDR-834: credential vault gate. Spawned TWICE at different
                  * privilege for the same reason as the rotation probe: the
                  * capability split is part of what is under test. */
                 if (probe_enabled("vault")) {
-                    uint64_t vlen = (uint64_t)((uintptr_t)vaulttest_elf_end - (uintptr_t)vaulttest_elf);
-                    struct tcb *v_sov = 0, *v_ag = 0;
-                    int vrc_s = elf_load((void *)(uintptr_t)vaulttest_elf, vlen,
-                                         "VAULT_S", &v_sov);
-                    if (vrc_s == ELF_OK && v_sov) {
+                    struct tcb *v_sov = probe_spawn("vaulttest", "VAULT_S");
+                    if (v_sov) {
                         v_sov->is_sovereign = 1;
                         sched_unblock(v_sov);
                         kputs("[user] vault probe spawned (sovereign)\r\n");
                     } else {
-                        kputs("[user] VAULT sovereign elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)vrc_s);
-                        kputs("\r\n");
+                        kputs("[user] VAULT sovereign elf_load FAILED\r\n");
                     }
-                    int vrc_a = elf_load((void *)(uintptr_t)vaulttest_elf, vlen,
-                                         "VAULT_A", &v_ag);
-                    if (vrc_a == ELF_OK && v_ag) {
+                    struct tcb *v_ag = probe_spawn("vaulttest", "VAULT_A");
+                    if (v_ag) {
                         v_ag->is_agent = 1;
                         sched_unblock(v_ag);
                         kputs("[user] vault probe spawned (agent)\r\n");
                     } else {
-                        kputs("[user] VAULT agent elf_load FAILED rc=");
-                        kputdec((uint64_t)(int64_t)vrc_a);
-                        kputs("\r\n");
+                        kputs("[user] VAULT agent elf_load FAILED\r\n");
                     }
                 }
                 /* DDR-815: ACC rotation gate. The SAME ELF is spawned TWICE —
@@ -3163,6 +3262,25 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         rp->is_sovereign = 1;
                         sched_unblock(rp);
                         kputs("[user] ELF loaded (embedded); rollback probe spawned\r\n");
+                    }
+                }
+                if (probe_enabled("queue")) {
+                    /* DDR-1253: four at once, then F, then C, each after the last. */
+                    static const char part[] = "0123FC";
+                    uint32_t pids[6] = { 0 };
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'Q', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        uint64_t until = g_ticks + 6000;
+                        for (int j = 0; j < i && i >= 4; j++)
+                            while (pids[j] && sched_find_pid(pids[j]) && g_ticks < until)
+                                yield();
+                        struct tcb *qt = probe_spawn_args("queuetest", "QUEUETEST", &ea);
+                        if (!qt)
+                            break;
+                        qt->is_agent = 1;
+                        pids[i] = qt->pid;
+                        sched_unblock(qt);
                     }
                 }
                 if (probe_enabled("dns")) {
@@ -3371,11 +3489,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * perturb every timing-sensitive gate if it ran each boot. */
                 if (probe_enabled("thread")) {
                     kheap_large_selftest(300);  /* DDR-1207 arm KL (#135) */
-                    struct tcb *th = 0;
-                    uint64_t thlen = (uint64_t)(uintptr_t)threadtest_elf_end -
-                                     (uint64_t)(uintptr_t)threadtest_elf;
-                    if (elf_load((void *)(uintptr_t)threadtest_elf, thlen,
-                                 "THREADTEST", &th) == ELF_OK && th) {
+                    struct tcb *th = probe_spawn("threadtest", "THREADTEST");   /* DDR-1215 A6 */
+                    if (th) {
                         sched_unblock(th);
                         kputs("[user] thread probe spawned\r\n");
                     } else {
@@ -3386,20 +3501,14 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * smnt_pid: it touches no files. Opt-in: it pins spinning
                  * threads to CPU 0 and CPU 1 for several seconds. */
                 if (probe_enabled("schedclass")) {
-                    struct tcb *sc = 0;
-                    uint64_t sclen = (uint64_t)(uintptr_t)schedtest_elf_end -
-                                     (uint64_t)(uintptr_t)schedtest_elf;
-                    if (elf_load((void *)(uintptr_t)schedtest_elf, sclen,
-                                 "SCHEDTEST", &sc) == ELF_OK && sc) {
+                    struct tcb *sc = probe_spawn("schedtest", "SCHEDTEST");     /* DDR-1215 A6 */
+                    if (sc) {
                         /* Arm H: a second, agent copy with no RES_SCHED. It is
                          * loaded and marked an agent while SCHEDTEST is still
                          * blocked, so SCHEDTEST can never find it without
                          * is_agent and grant it RT (CodeRabbit on #138). */
-                        struct tcb *sa = 0;
-                        uint64_t salen = (uint64_t)(uintptr_t)schedagt_elf_end -
-                                         (uint64_t)(uintptr_t)schedagt_elf;
-                        int sa_ok = elf_load((void *)(uintptr_t)schedagt_elf, salen,
-                                             "SCHEDAGT", &sa) == ELF_OK && sa;
+                        struct tcb *sa = probe_spawn("schedagt", "SCHEDAGT");
+                        int sa_ok = sa != 0;
                         if (sa_ok)
                             sa->is_agent = 1;       /* authority BEFORE anyone runs */
                         /* DDR-1188 A4 S3: this launcher plays init (K1). It
@@ -3688,8 +3797,6 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * that must finish. LEDGER is sovereign (SYS_LEDGER, arm N3). */
                 if (probe_enabled("swap")) {
                     static const char *const sroles[5] = { "MAIN", "TAMPER", "REPLAY", "C2", "LEDGER" };
-                    uint64_t swlen = (uint64_t)((uintptr_t)swaptest_elf_end -
-                                                (uintptr_t)swaptest_elf);
                     for (int r = 0; r < 5; r++) {
                         char blob[16];
                         uint32_t n = 0;
@@ -3698,9 +3805,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         for (const char *q = sroles[r]; *q; q++) blob[n++] = *q;
                         blob[n++] = 0;
                         struct exec_args ea = { blob, n, 2, 0 };
-                        struct tcb *st = 0;
-                        if (elf_load_args((void *)(uintptr_t)swaptest_elf, swlen,
-                                          "SWAP", &ea, &st) != ELF_OK || !st) {
+                        struct tcb *st = probe_spawn_args("swaptest", "SWAP", &ea);  /* DDR-1215 A6 */
+                        if (!st) {
                             kputs("[user] SWAP probe FAILED to load\r\n");
                             continue;
                         }
@@ -3713,19 +3819,21 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 /* DDR-1190 A2.7: C2.1 P1b, gate smoke-mempressure. MAIN is
                  * sovereign: SWAP_PROBE_SWAPON changes global state (A2.5). */
                 if (probe_enabled("mem")) {
-                    uint64_t mlen = (uint64_t)((uintptr_t)memtest_elf_end -
-                                               (uintptr_t)memtest_elf);
                     static const char mblob[] = "MEM\0MAIN";
                     struct exec_args ea = { mblob, sizeof mblob, 2, 0 };
-                    struct tcb *mt = 0;
-                    if (elf_load_args((void *)(uintptr_t)memtest_elf, mlen,
-                                      "MEM", &ea, &mt) == ELF_OK && mt) {
+                    struct tcb *mt = probe_spawn_args("memtest", "MEM", &ea);   /* DDR-1215 A6 */
+                    if (mt) {
                         mt->is_sovereign = 1;             /* authority BEFORE the first run */
                         sched_unblock(mt);
                         kputs("[user] mem probe spawned (MAIN)\r\n");
                     } else {
                         kputs("[user] MEM probe FAILED to load\r\n");
                     }
+                }
+                if (probe_enabled("fpustate")) {     /* DDR-1250 */
+                    struct tcb *fs = probe_spawn("fpustate", "FPUSTATE");
+                    if (fs)
+                        sched_unblock(fs);
                 }
                 /* DDR-1213 P1: C2.2, gate smoke-vfs (open file descriptions).
                  * P2b: sovereign, for SYS_PCACHE_PROBE's DISCARD, DIRTY,
@@ -4088,7 +4196,36 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
                     }
                 }
+                if (probe_enabled("killwait")) {     /* DDR-1269 */
+                    static const char sblob[] = "KILLWAIT\0S";
+                    static const char dblob[] = "KILLWAIT\0D";
+                    struct exec_args sa = { sblob, sizeof sblob, 2, 0 };
+                    struct exec_args da = { dblob, sizeof dblob, 2, 0 };
+                    struct tcb *kw[3] = { probe_spawn("killwait", "KILLWAIT"),
+                                          probe_spawn_args("killwait", "KILLWAITS", &sa),
+                                          probe_spawn_args("killwait", "KILLWAITD", &da) };
+                    for (int i = 0; i < 3; i++)
+                        if (kw[i]) {
+                            kw[i]->is_sovereign = 1;  /* authority BEFORE the first run */
+                            sched_unblock(kw[i]);
+                        }
+                }
+                if (probe_enabled("longcall")) {     /* DDR-1267 */
+                    struct tcb *lc = probe_spawn("longcall", "LONGCALL");
+                    if (lc)
+                        sched_unblock(lc);
+                }
+                if (probe_enabled("conwrite")) {     /* DDR-1265 */
+                    struct tcb *cw = probe_spawn("conwrite", "CONWRITE");
+                    if (cw)
+                        sched_unblock(cw);
+                }
                 /* DDR-1228: private pages still shared after fork. */
+                if (probe_enabled("piperace")) {     /* DDR-1255 */
+                    struct tcb *pt = probe_spawn("pipetest", "PIPETEST");
+                    if (pt)
+                        sched_unblock(pt);
+                }
                 if (probe_enabled("cowpages")) {
                     struct tcb *cp = probe_spawn("cowpages", "COWPAGES");
                     if (cp) {
@@ -4186,10 +4323,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                  * of syscalls, which would perturb the timing-sensitive gates
                  * if it ran on every boot. */
                 if (probe_enabled("bench")) {
-                    struct tcb *bp = 0;
-                    uint64_t blen2 = (uint64_t)((uintptr_t)benchtest_elf_end - (uintptr_t)benchtest_elf);
-                    if (elf_load((void *)(uintptr_t)benchtest_elf, blen2,
-                                 "BENCHTEST", &bp) == ELF_OK && bp) {
+                    struct tcb *bp = probe_spawn("benchtest", "BENCHTEST");
+                    if (bp) {
                         sched_unblock(bp);
                         kputs("[user] ELF loaded (embedded); perf benchmark spawned\r\n");
                     }
@@ -4358,6 +4493,15 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
 
                 /* DDR-1219 §3.8: a failed discard's run is never reused. */
                 sfs_selftest_trimfail(sbd);
+
+                /* DDR-1246: damaged tree nodes are refused (destructive). */
+                sfs_selftest_badnode(sbd);
+
+                /* DDR-1263: a full disk, and writes that fail (destructive). */
+                sfs_selftest_full(sbd);
+
+                /* DDR-1270: damaged counters (destructive). */
+                sfs_selftest_counts(sbd);
 
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
@@ -4658,6 +4802,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                                     kputs((ok && listed && refused && gone)
                                               ? "[pdrive] workspace OK\n"
                                               : "[pdrive] workspace FAIL\n");
+                                    pdrive_limit_proof(cap, pm);
                                 }
                             }
 
@@ -4714,6 +4859,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
         } else {
             kputs("[ext4] open /EXT4.TXT failed\r\n");
         }
+        if (probe_enabled("ext4h"))
+            ext4_selftest_hostile(blk_get(3));   /* DDR-1268 */
     }
 }
 
@@ -4781,8 +4928,7 @@ static void sched_demo(void) {
     __asm__ volatile("sti");
     kputs("NEXUS: scheduler + IPC + ring-3 + virtio-blk + VFS live\r\n");
 
-    for (;;)                               /* this context is now the idle thread */
-        __asm__ volatile("hlt");
+    sched_idle_first();                    /* this context is now the idle thread */
 }
 
 /* Phase 5b slice 2: exercise the validated user-pointer copy path (ADR-022).
