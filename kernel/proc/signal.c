@@ -59,6 +59,8 @@ static uint64_t deliverable(const struct tcb *t) {
 }
 
 int signal_interruptible(const struct tcb *t) {
+    if (t->sig_active)      /* DDR-1265 A1.2: signal_deliver holds it back, as below */
+        return 0;
     uint64_t d = deliverable(t);
     for (int sig = 1; sig < NSIG; sig++)
         if ((d & (1ull << sig)) && t->sig_handlers[sig])
