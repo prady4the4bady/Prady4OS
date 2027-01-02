@@ -101,8 +101,9 @@ wheel is the other way round. All goes to the one pointer (`pointer.c`).
 
 **3.4 Sleep.** `ps2kbd_restore` starts the mouse again after the controller's mode.
 
-**3.5 Gate `smoke-ps2mouse`** (`tools/ci/ps2check.py`), one boot of `pc` with the card of P1, no virtio input and no USB, so
-QEMU's PS/2 mouse is the only pointing device. Movements, buttons, wheel and keys come by QMP; the witnesses are the desktop,
+**3.5 Gate `smoke-ps2mouse`** (`tools/ci/ps2check.py`), one boot of `pc` with the card of P1, no USB and, with `QEMU_GATE_TABLET=0`, without
+the tablet that a gate's control socket brings along, so QEMU's PS/2 mouse is the only pointing device. (The first version had
+the tablet: the buttons came through it, and MS9 stayed green.) Movements, buttons, wheel and keys come by QMP; the witnesses are the desktop,
 which prints every button with its place, and the test window, which prints its keys.
 
 | Arm | What must be so |

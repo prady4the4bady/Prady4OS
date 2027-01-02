@@ -796,7 +796,9 @@ fi
 # DDR-1242: a second QMP socket for a gate's own checker, and a tablet whose
 # button that checker presses.
 if [ -n "${QEMU_GATE_QMP:-}" ]; then
-    QMPOPT+=(-qmp "unix:${QEMU_GATE_QMP},server,nowait" -device virtio-tablet-pci)
+    QMPOPT+=(-qmp "unix:${QEMU_GATE_QMP},server,nowait")
+    # DDR-1281 P2: QEMU gives the buttons to the tablet even where a PS/2 mouse moves.
+    [ "${QEMU_GATE_TABLET:-1}" = 1 ] && QMPOPT+=(-device virtio-tablet-pci)
 fi
 # DDR-1242 P2: a VNC server on the GPU's own screen, and a file with one line for
 # each pointer command that the device carries out.

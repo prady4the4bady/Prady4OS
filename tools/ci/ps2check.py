@@ -86,7 +86,8 @@ class Mouse(Vga):
 def main():
     vgacheck.Vga, vgacheck.TAG = Mouse, "[ps2mouse]"
     vgacheck.LOG = "build/gatelogs/smoke-ps2mouse-serial.log"
-    if not boot("-", Mouse.all, [LAST], QEMU_MACHINE="pc", QEMU_PROBES="vga,ps2mouse"):
+    if not boot("-", Mouse.all, [LAST], QEMU_MACHINE="pc", QEMU_PROBES="vga,ps2mouse",
+                QEMU_GATE_TABLET="0"):
         sys.exit(1)
     print("[ps2mouse] PASS")
 
