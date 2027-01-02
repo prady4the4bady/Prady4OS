@@ -28,7 +28,8 @@ static int bytes(uint8_t *at, unsigned n, uint64_t *v, int wr) {
 int aml_os_mem(uint64_t at, unsigned n, uint64_t *v, int wr) { return bytes(g_ram + at % 65528, n, v, wr); }
 int aml_os_io(uint64_t at, unsigned n, uint64_t *v, int wr) { return bytes(g_ports + at % 65528, n, v, wr); }
 int aml_os_pci(unsigned b, unsigned d, unsigned f, uint64_t at, unsigned n, uint64_t *v, int wr) {
-    (void)b; (void)d; (void)f; (void)at; (void)n;
+    (void)b; (void)d; (void)f; (void)n;
+    if (at > ~0ull - 8) printf("wrapped\n");
     if (!wr) *v = 0;
     return 0;
 }
@@ -99,7 +100,7 @@ static void touch_all(void) {
 
 int main(int argc, char **argv) {
     g_top = __builtin_frame_address(0);
-    if (argc > 2 && !strcmp(argv[1], "run")) {
+    if (argc > 2 && (!strcmp(argv[1], "run") || !strcmp(argv[1], "one"))) {
         int i = 2, wide = 1;
         if (aml_init()) return 2;
         for (; i < argc && strcmp(argv[i], "--"); i++) {
@@ -118,6 +119,7 @@ int main(int argc, char **argv) {
             printf("\n");
             aml_drop(o);
         }
+        if (argv[1][0] == 'o') return 0;            /* only what was asked for */
         touch_all();
         long before = g_blocks;
         touch_all();
