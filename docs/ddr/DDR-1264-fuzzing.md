@@ -169,7 +169,11 @@ that the driver compares byte by byte would need code of its own; none of the ta
 ### 4.4 What counts as a finding
 
 - a report by the address or undefined-behaviour checks;
-- more than 100,000 disk accesses, or a second of processor time, for one input;
+- more than 100,000 disk accesses for one input;
+- one call that runs more blocks of code than the target's limit (100 million; `toy` 1, `aml` 2,000). Blocks are
+  counted, not seconds: the same input gives the same answer on every machine and under every load. An input whose
+  calls together run four times that many just ends. Twenty seconds of processor time stop a loop inside the C
+  library, which has no blocks that are counted;
 - memory that is still allocated after unmount;
 - after unmount, a volume that mounted before and no longer does, if no access failed and nothing was reported.
 
@@ -186,7 +190,8 @@ down with the report.
 | Y4 | each finding is repeated in a fresh process and shortened to the changes that are needed |
 | Y5 | the kept inputs of every target run without a finding, and reach at least as many places as written there |
 
-Mutants: FH1, no replacing of compared values (Y1); FH2, no limit for the time (Y2); FH3, allocations are not
+Mutants: FH1, no replacing of compared values (Y1 to Y4: nothing behind the door is found); FH2, an input over its
+limit ends without a report (Y2); FH3, allocations are not
 counted (Y3); FH4, a finding is not shortened (Y4); FH5, the kept inputs are not run for one target (Y5); FH6, the
 stand-in page allocator gives twice the size (Y1).
 
@@ -219,3 +224,11 @@ with the reason.
 | 6 | `sfs` | counters of a damaged volume: the superblock is overwritten, endless loops | DDR-1270, arms V1 to V7 of `smoke-sfs-btree` |
 | 7 | `aml` | a buffer whose size wraps round: a write past its memory | DDR-1244 section 10, host part of `smoke-battery` |
 | 8 | `pdrive` | the limit counts the bytes asked for, not the memory taken | DDR-890 Amendment 1, `smoke-fs` |
+
+Without a finding so far: `elf` (1,356,180 inputs), `usb` (675,660), `part` (15,060).
+
+**Not a defect: FAT32 "more than its time".** Two inputs of 113,160 ran for a second. The volume's directory pointed
+at itself. The driver stops at 65,536 entries, the largest directory that FAT allows, so each lookup costs what it
+costs in such a directory: 16.4 million blocks, about a tenth of a second. An input with many lookups added them up.
+The limit was one second for the whole input and depended on how busy the machine was. It is now for one call, in
+blocks. The longest call of all kept inputs: `ext4` 30.4 million, `aml` 21.7 million, `fat32` 16.4 million.
