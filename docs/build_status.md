@@ -9825,7 +9825,8 @@ QEMU (TCG) only, not verified on real hardware.
   starts or ends. In CI run 52310535768 all six tries met one, and the arm was red without
   a measurement. `pm_measure` now tries until its 30 s are over. What it accepts and the
   limits in pages are the same.
-- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): not run yet.
+- Mutants MT1 (one try) and MT2 (an ended thread's stack is kept): both red in CI
+  (runs 52327749970 and 52330742273).
 
 ## 2026-12-26 — DDR-1246: SFS checks a tree node before it uses it
 
@@ -9885,3 +9886,34 @@ QEMU (TCG) only, not verified on real hardware.
 - `schedule()` checked for an open RCU read section before it turned interrupts off. A thread that was moved to another processor in the middle of the check read the count of the processor it had left. If a timer tick was running there, the kernel printed `RCU FAIL: switch inside a read section`, though nothing was wrong. `smoke-rcu` and `smoke-schedclass` could go red by chance.
 - The check now runs with interrupts off. In `RCU_TORTURE=1` builds it reports when it is called with interrupts on, and `smoke-rcu` arm A wants no report. A first test that waited for the mistake to happen by chance missed its mutant.
 - QEMU only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1178 A4.11: `smoke-shm` arm FH no longer waits for an answer that is gone
+
+- In its last round the writer thread overwrote its answer with "finished" at once. If
+  the main thread did not look in between, it waited until the gate's time was over.
+- Seen twice in the memory-checking build, the second time with the machine's memory
+  kept: `go=32 ack=-1 bplaced=16 bfail=0`, the main thread alone.
+- **Fix (test only, `user/shmtest.c`):** the writer waits until its last answer was read.
+  The main thread looks away for 30 ms in that round, so the old order fails every time.
+- Mutant SF1 (the old order): red locally, `fh_y=15`.
+- The kernel's code is unchanged. QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1199 §2.2: `surfdestroytest` no longer takes another program's window for a failure
+
+- `SURFDESTROY FAIL: reuse slot not reused` had turned three CI runs red by chance and was
+  unexplained. A fourth sighting shows it: `surfacetest` made a window between this test's
+  close and its next create. The kernel gave out the lowest free slot, as it should.
+- **Fix (test only):** 40 tries, at least 32 must get the same slot back. Another program's
+  change can spoil one try only.
+- Mutant SD1 (every fourth window takes the highest free slot): red locally,
+  `reuse same=20 of=40`.
+- OPEN-1 is not touched by this. QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1266 section 4: `smoke-poll` counts the rounds that worked
+
+- `PRADYOS_POLL_DUPFREE` did not look at what its calls returned: with a `close` that
+  fails, it took no memory after about 60 rounds and still said `kept=0`. Found by the
+  review of #269. It now says `kept=0 rounds=3000 .`, and the gate wants all of it.
+- Mutant EP3 (`close` of an epoll descriptor fails and keeps it).
+- Test only, the kernel's code is unchanged. QEMU (TCG) only, not verified on real
+  hardware.
