@@ -292,6 +292,8 @@ fi
 # ("rejected=0") rather than as a FORBIDDEN sentinel — a FORBIDDEN pattern would
 # disable early exit and hand the gate the flake.
 NUMAOPT=()
+# DDR-1267: QEMU_MEM=<MB> for a gate that needs more than QEMU's 128 MB.
+[ -n "${QEMU_MEM:-}" ] && NUMAOPT=(-m "${QEMU_MEM}M")
 if [ -n "${QEMU_NUMA:-}" ]; then
     NUMAOPT=(-m 512M
              -object memory-backend-ram,id=nram0,size=250M
