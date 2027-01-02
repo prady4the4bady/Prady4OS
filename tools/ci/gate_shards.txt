@@ -322,3 +322,5 @@
 7	smoke-san-addr	420	strict
 9	smoke-fuzz	420	strict
 4	smoke-conwrite	60	strict
+6	smoke-longcall	90	strict
+0	smoke-killwait	30	strict

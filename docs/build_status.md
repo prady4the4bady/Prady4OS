@@ -10002,6 +10002,42 @@ QEMU (TCG) only, not verified on real hardware.
 - Mutants QL1 to QL3: not run yet.
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-29 — DDR-1265: a long write to the console gives up the processor
+
+- One `write` of a program to the console kept its processor until everything was out,
+  with interrupts off: no timer, no other program, and the writer could not be killed. No
+  right was needed. Found by the fuzzer (DDR-1264, not merged yet): 64 MB stopped a machine
+  with one processor for more than 30 s.
+- The writer now lets others run every 10 ms. It can be killed there, and a signal with a
+  handler ends the write with what was written so far.
+- New gate `smoke-conwrite` (W1 to W3), shard 4, green locally in 19 s. Mutants CO1 to CO3
+  are red locally. `n=26` test programs.
+- `kernel.bin` 1,774,160 B, with `LOCKDEP=1` 1,794,640 B; no warnings.
+  QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1267: long system calls give up the processor
+
+- A system call runs with interrupts off. `mmap`, `munmap`, `mprotect`, `fork`, `execve` and `wait4` for a large child did so for as long as the program asked: 256 MB of `mmap` 1.2 s, a failing 1 GB 12.4 s (QEMU, one processor). Found by the system-call fuzzer (DDR-1264).
+- New `sched_breathe()` in those loops: after 10 ms the others get their turn, and a killed `mmap` stops. An `mmap` larger than memory and swap is refused at once.
+- New gate `smoke-longcall` (L1 to L5, L7 to L11), new test program `user/longcall.c` in the probe pack (27 programs). It measures the longest time in which a program that sleeps 10 ms cannot wake: 88 to 836 ms without the repair, 22 to 33 ms with it. Its first version counted wake-ups instead and missed mutants.
+- Amendment 1: the loader in `execve` did the same while it filled the new program's memory (384 MB: 288 ms; a refused 1 GB: 5.7 s). It gives way between pages now, and a program larger than memory and swap is refused at once. Arms L10 and L11: 24 ms and 1 ms.
+- Amendment 2: `execve` checked up to 5,550 relocations against 2,300 segments with interrupts off, 369 ms. It gives up the processor there too now, 31 ms (arm L12).
+- QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1269: waits that SIGKILL does not end
+
+- A killed thread stayed in `wait4` until a child ended, in the freeze of a checkpointed process until somebody resumed it, in `sock_read` until the timeout the program chose, and in `dns_resolve` up to 5 s. An agent could put off the operator's kill switch that way. A program of several threads never ended when one of them was in `wait4`. Found by the system-call fuzzer (DDR-1264) and by reading every sleep in the kernel after that.
+- `sig_raise` now wakes the first two, and all four look for the signal. The freeze sleeps under the scheduler's lock, so a resume from another processor cannot be missed.
+- New gate `smoke-killwait` (W, G, F, R, S, D), new test program `user/killwait.c` in the probe pack (28 programs).
+- QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1268: ext4 and the numbers of a hostile volume
+
+- Three numbers of an ext4 volume were used without a check: the block size (an undefined shift, and an impossible volume was mounted), the size of a group descriptor (a read up to 44 bytes behind a page) and the length of a directory (a loop that could keep the processor for years). Found by the host fuzzer (DDR-1264 part 2).
+- Mount now refuses the first two. A directory that claims more blocks than the disk has, or a block that is not there, gives `-EIO`.
+- `smoke-fs-ext4` has six more lines (`[ext4] hostile X0` to `X5`) from a self-test that changes bytes between the driver and the disk.
+- QEMU only, not verified on real hardware.
+
 ## 2026-12-29 — DDR-1178 A4.11: `smoke-shm` arm FH no longer waits for an answer that is gone
 
 - In its last round the writer thread overwrote its answer with "finished" at once. If

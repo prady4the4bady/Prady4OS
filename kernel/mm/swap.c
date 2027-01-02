@@ -104,6 +104,10 @@ static inline int on_disk(void) {
     return __atomic_load_n(&g_dev, __ATOMIC_ACQUIRE) >= 0;
 }
 
+uint64_t swap_disk_pages(void) {
+    return on_disk() ? __atomic_load_n(&g_nslots, __ATOMIC_ACQUIRE) : 0;
+}
+
 /* A2.12: every slot is live. O(1), so a full store costs reclaim nothing. */
 static inline int store_full(void) {
     return __atomic_load_n(&g_live, __ATOMIC_ACQUIRE) >=

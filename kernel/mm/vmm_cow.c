@@ -18,6 +18,8 @@
 #include "tlb.h"          /* DDR-1177: cross-CPU shootdown */
 #include "mm.h"           /* DDR-1190 A2.2: the faulting thread's mm */
 #include "swap.h"         /* swap_frame_alloc */
+#include "vdso_page.h"   /* DDR-1267: ktime_mono_ns */
+#include "sched.h"       /* DDR-1267: sched_breathe */
 
 #define PG_PS    0x80ull
 #define PG_ADDR  0x000FFFFFFFFFF000ull
@@ -54,6 +56,7 @@ uint64_t vmm_fork_address_space_cow(uint64_t parent_cr3) {
 
     uint64_t *ppml4 = table_at(parent_cr3);
     uint64_t *kpml4 = table_at(vmm_kernel_cr3());
+    uint64_t since = ktime_mono_ns();
 
     for (unsigned i4 = 0; i4 < 512; i4++) {
         uint64_t e4 = PTE_GET(&ppml4[i4]);
@@ -87,6 +90,7 @@ uint64_t vmm_fork_address_space_cow(uint64_t parent_cr3) {
                            (size_t)VMM_HUGE_SIZE);
                     continue;
                 }
+                (void)sched_breathe(&since);       /* DDR-1267 */
                 uint64_t *pt = table_at(e2);
                 for (unsigned i1 = 0; i1 < 512; i1++) {
                     uint64_t e1 = PTE_GET(&pt[i1]);
