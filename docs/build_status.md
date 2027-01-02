@@ -9842,6 +9842,43 @@ QEMU (TCG) only, not verified on real hardware.
   tree is no longer reported as a full disk. `mkfs.sfs` refuses the same name twice.
 - `smoke-sfs-btree` has ten more lines, `[sfs] badnode N1` to `N10`. Mutants ND1
   to ND8 are red locally, each on the arm that DDR-1246 names.
+
+## 2026-12-26 — DDR-1250: the FPU state on every processor and at every start
+
+- **With `XSAVE` and two or more processors the kernel panicked** (seen in QEMU; expected
+  on every such computer, not tried on one) at the first program on another processor: `XSAVE` was switched on only on the boot processor
+  (since DDR-872). No gate had both. Found by the gate of the virtual machines.
+- With `XSAVE` a program also started with all SSE exceptions unmasked, so 1.0 / 3.0
+  ended it. `fork` and new threads got registers from the parent's last switch, not of
+  the call. `execve` gave the old program's registers to the new one.
+- New gate `smoke-fpu-state` (shard 5, arms F1 to F6): two boots, `-cpu max` with four
+  processors and the default one without `XSAVE`. Mutants FP1 to FP8: all red
+  locally.
+- `kernel.bin` is 1,770,064 B (`LOCKDEP=1`: 1,790,544 B); no warnings.
+- Amendment 1: a signal handler no longer changes the vector registers of the code it
+  interrupted, and starts with the start state itself (arm F6). A thread with a handler
+  has one more page for that.
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2026-12-29 — DDR-1250 Amendment 2: the x87 pointers keep their upper half
+
+- Saving and loading the FPU state used the 32-bit forms, which cut the addresses of the
+  last x87 instruction and its data. Found by the review of #267.
+- `xsave64`, `xrstor64`, `fxsave64`, `fxrstor64` instead, in `kernel/proc/fpu_ops.h`.
+- New arm F7 of `smoke-fpu-state`. QEMU does not have these pointers, so
+  `tools/ci/fpuptr.c` runs the kernel's four instructions on the build machine's processor.
+- Mutants FQ1 to FQ4 (one old form each): all four red locally on F7, each on the pair
+  its instruction belongs to.
+- The kernel around them: QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1266: an epoll descriptor that was copied with `dup2`
+
+- **Any program could stop the machine with two system calls**, `epoll_create` and
+  `dup2` of the descriptor it got: the copy was not counted, so the interest table was
+  freed twice, a kernel panic. As old as `dup2` and `epoll`. Found by the search over
+  all system calls (DDR-1264).
+- An epoll instance now counts its descriptors; the last close frees it.
+- `smoke-poll` has two lines more, `PRADYOS_POLL_DUP` and `PRADYOS_POLL_DUPFREE`.
 - QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-29 — DDR-1178 A4.11: `smoke-shm` arm FH no longer waits for an answer that is gone
