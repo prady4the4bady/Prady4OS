@@ -9942,6 +9942,7 @@ QEMU (TCG) only, not verified on real hardware.
   1,790,544 B, 110,000 B under the size gate. QEMU (TCG) only, not verified on
   real hardware.
 
+
 ## 2026-12-28 — DDR-1230 A1: a test that could be red by chance
 
 - `smoke-execve-argv` wants to see an `execve` while something else holds its address
@@ -10277,6 +10278,7 @@ QEMU (TCG) only, not verified on real hardware.
   process list read freed kernel memory for the child's name.
 - **Fix** (`kernel/proc/sched.c`, `name_from`): the text is copied.
 - `smoke-setname` has a new line for it; mutant NM1 hands on the pointer again.
+- QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-23 — DDR-1225 P5a (C3.2): resource groups, CPU and disk rates
 

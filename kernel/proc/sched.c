@@ -2217,6 +2217,15 @@ void sched_family_join(struct tcb *t) {
     irq_restore(fl);
 }
 
+/* DDR-1259: SYS_SETNAME's text lies in the thread's own record, which goes when it
+ * is reaped: t gets a copy. The kernel's names are constants and stay shared. */
+static void name_from(struct tcb *t, const struct tcb *parent) {
+    if (parent->name != parent->name_buf)
+        return;
+    memcpy(t->name_buf, parent->name_buf, sizeof t->name_buf);
+    t->name = t->name_buf;
+}
+
 struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
                                     const struct usnap *snap) {
     /* DDR-1212: the child's registers come from `snap`, the parent's own copy,
