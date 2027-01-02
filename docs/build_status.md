@@ -9878,6 +9878,7 @@ QEMU (TCG) only, not verified on real hardware.
   all system calls (DDR-1264).
 - An epoll instance now counts its descriptors; the last close frees it.
 - `smoke-poll` has two lines more, `PRADYOS_POLL_DUP` and `PRADYOS_POLL_DUPFREE`.
+- QEMU (TCG) only, not verified on real hardware.
 
 ## 2027-01-02 — DDR-1271: the network stack's limits hold
 
