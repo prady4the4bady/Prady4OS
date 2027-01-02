@@ -139,6 +139,21 @@ kernel, and a CPU that was only slow does not come twice. A CPU that took the ma
 
 At a start of the machine SeaBIOS waits for the CPUs, so there the signal stays single.
 
+### 4.4 The wake address with more than 1 GiB of memory (added 2027-01-02)
+
+The kernel writes its wake address into a table of the firmware, the FACS. Firmware puts
+it at the top of the memory, and the kernel maps only the first 1 GiB at its physical
+address. This section's first version refused a FACS above that, so a machine with more
+memory said `no suspend: firmware`.
+
+DDR-1278 maps the firmware's other tables, for reading only. The FACS gets a place of its
+own in the address space, one page that may be written and not executed. Nothing else is
+mapped there.
+
+`smoke-highmem` (2048 and 6144 MB) also wants `[acpi] S3 ready: FACS and PM1 events found`.
+The first boot of `smoke-suspend`, with its twelve sleeps, has 2048 MB. The boots of the
+later parts (sections 9 and 10) keep 128 MB, so both places stay tested.
+
 ## 5. `SYS_POWER` (159)
 
 | op | meaning |
@@ -191,6 +206,8 @@ QEMU's `SUSPEND` and `WAKEUP` events: without them a "sleep" is not one.
 | PW13 | the ICH9's registers are not restored | S9 (count), S11 |
 | PW14 | nothing is written to 0x10000 | S13 (count; 7 in 12 sleeps when seen) |
 | PW15 | one try only | S14 (no line), S9 |
+| PW16 | a FACS above 1 GiB is refused, as before | `smoke-highmem` (no `S3 ready`) |
+| PW17 | the FACS is mapped for reading only | `smoke-suspend`, first boot: page fault at the first sleep |
 
 S13 first filled the area with 0xFF, an invalid instruction. PW14 passed that: the
 firmware's handler for it returns to the same place, for ever, and the kernel's INIT
