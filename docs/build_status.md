@@ -10931,7 +10931,9 @@ QEMU (TCG) only, not verified on real hardware.
 - `write` returned 0 when another writer filled the pipe first, and `read` reported the end of the
   input when another reader was faster. Both wait again now.
 - Gate `smoke-pipe-race` (4 processors), green locally: D, W, R, C. `n=26` test programs.
-- `kernel.bin` 1,770,064 B; no warnings. Mutants PL1 to PL5: not run yet.
+- The old code gave a reader 4 MB from a pipe with 2 MB in it. Mutants PL1 to PL5: red locally,
+  each on its own arm (PL1 on D and W).
+- `kernel.bin` 1,770,064 B, with `LOCKDEP=1` 1,790,544 B; no warnings.
   QEMU (TCG) only, not verified on real hardware.
 
 ## 2026-12-27 — DDR-1254 P4 (C7.1): an agent gets a shell in a sandbox
