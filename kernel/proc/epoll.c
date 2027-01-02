@@ -46,7 +46,15 @@ struct epoll_item {
 
 struct epoll {
     struct epoll_item items[EPOLL_MAX];
+    uint32_t refs;                   /* descriptors that point here (DDR-1266) */
 };
+
+void epoll_get(struct epoll *ep) { __atomic_add_fetch(&ep->refs, 1, __ATOMIC_RELAXED); }
+
+void epoll_put(struct epoll *ep) {
+    if (__atomic_sub_fetch(&ep->refs, 1, __ATOMIC_ACQ_REL) == 0)
+        kfree(ep);
+}
 
 static struct epoll *epoll_of(struct tcb *t, int epfd) {
     struct fd_entry *e = fd_get(t, epfd);
@@ -110,6 +118,7 @@ static long sys_epoll_create(long a_size, long a2, long a3, long a4, long a5, lo
         return -ENOMEM;
     for (int i = 0; i < EPOLL_MAX; i++)
         ep->items[i].active = 0;
+    ep->refs = 1;
     struct fd_entry *e = &t->fdt.e[fd];
     e->kind = FD_EPOLL; e->epoll = ep; e->ofd = 0; e->pipe = 0;
     e->off = 0; e->mnt = -1; e->cap = 0; e->flags = 0;
