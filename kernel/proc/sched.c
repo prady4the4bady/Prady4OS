@@ -3117,8 +3117,8 @@ static void schedule_locked(uint64_t fl) {
 }
 
 static void schedule(void) {
-    uint64_t fl = local_irq_save();
-    rcu_note_switch();             /* DDR-1200 §3 rule 1: no switch inside a read section */
+    rcu_note_switch();
+    uint64_t fl = local_irq_save();    /* DDR-1200 §3 rule 1: no switch inside a read section */
     schedule_locked(fl);
 }
 
@@ -3126,8 +3126,8 @@ static void schedule(void) {
  * interrupts already off, so a tick cannot preempt the thread while it is set,
  * and schedule_locked consumes it on entry. */
 static void schedule_yield(void) {
-    uint64_t fl = local_irq_save();
     rcu_note_switch();
+    uint64_t fl = local_irq_save();
     current_thread->psi_yld = 2u;          /* the request; see schedule_locked */
     schedule_locked(fl);
 }
