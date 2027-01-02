@@ -24,6 +24,9 @@ vendored as a git submodule at `third_party/lwip` from the official mirror
 submodule is added (Step 1, in this file's addendum and the commit message).
 The submodule is never modified; all port code lives in `third_party/lwip-port/`.
 
+> Note, 2027-01-02: the pin is now upstream's `af676ca`, because 2.2.1 has published holes that reach this kernel
+> (DDR-1272).
+
 ### D2 — Integration model: raw (callback) API, `NO_SYS=1`
 Use lwIP's **raw API** (`tcp_*`, `udp_*`, `pbuf_*`) — lowest overhead, no thread
 or mutex assumptions, exactly matching a single-core `NO_SYS` kernel. The

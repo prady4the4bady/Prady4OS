@@ -101,6 +101,10 @@ static inline int on_disk(void) {
     return __atomic_load_n(&g_dev, __ATOMIC_ACQUIRE) >= 0;
 }
 
+uint64_t swap_disk_pages(void) {
+    return on_disk() ? __atomic_load_n(&g_nslots, __ATOMIC_ACQUIRE) : 0;
+}
+
 /* A2.12: every slot is live. O(1), so a full store costs reclaim nothing. */
 static inline int store_full(void) {
     return __atomic_load_n(&g_live, __ATOMIC_ACQUIRE) >=
@@ -1095,7 +1099,7 @@ static long sys_swap_probe(long a_op, long a_va, long a_len, long a4, long a5, l
     case SWAP_PROBE_HOLD:
         if (!probe_enabled("argv"))
             return -EPERM;                       /* not on an installed system */
-        return probe_hold(t->mm);
+        return a_va == 1 ? (long)exec_overlaps() : probe_hold(t->mm);
     default:
         return -EINVAL;
     }

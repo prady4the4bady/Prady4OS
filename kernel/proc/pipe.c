@@ -5,11 +5,13 @@
  * private vfs_file copy). The ring uses a power-of-two size and a mask index
  * (head - tail = bytes buffered), so no modulo. Non-blocking baseline.
  */
+#include "spinlock.h"
 #include "pipe.h"
 #include "console.h"     /* DDR-790: kputs/kputhex/kputdec for the destroy trace */
 #include "sched.h"
 #include "fd.h"
 #include "vfs.h"          /* vfs_ofd_get (dup2 of an FD_VFS, DDR-1213 P1) */
+#include "epoll.h"        /* epoll_get (DDR-1266) */
 #include "shm.h"          /* shm_hold (dup2 of an FD_SHM, DDR-1178 A3) */
 #include "syscall.h"
 #include "uaccess.h"
@@ -23,6 +25,7 @@
 _Static_assert((PIPE_SIZE & PIPE_MASK) == 0, "PIPE_SIZE must be a power of two");
 
 struct pipe {
+    spinlock_t lk;         /* DDR-1255: everything below but buf; taken last  */
     uint64_t buf;          /* 4 KiB ring (pmm frame, identity-mapped) */
     uint32_t head;         /* total bytes written (masked on access)  */
     uint32_t tail;         /* total bytes read                        */
@@ -39,6 +42,7 @@ struct pipe *pipe_create(void) {
         return 0;
     p->buf = pmm_alloc_page();
     if (!p->buf) { kfree(p); return 0; }
+    p->lk.v = 0;                         /* kmalloc does not zero */
     p->head = p->tail = 0;
     p->readers = p->writers = 0;
 #if PIPE_TRACE
@@ -80,8 +84,10 @@ void pipe_destroy(struct pipe *p) {
 void pipe_incref(struct pipe *p, int is_write) {
     if (!p)
         return;
+    uint64_t fl = spin_lock_irqsave(&p->lk);                    /* PL3: none */
     if (is_write) p->writers++;
     else          p->readers++;
+    spin_unlock_irqrestore(&p->lk, fl);
 }
 
 void pipe_close(struct pipe *p, int is_write) {
@@ -95,11 +101,14 @@ void pipe_close(struct pipe *p, int is_write) {
      * kfree, which is the panic in CI run 30215987521. Requiring a real
      * transition makes a duplicate or stale close a no-op. */
     int dropped = 0;
+    uint64_t fl = spin_lock_irqsave(&p->lk);                    /* PL3: none */
     if (is_write) { if (p->writers > 0) { p->writers--; dropped = 1; } }
     else          { if (p->readers > 0) { p->readers--; dropped = 1; } }
     /* Free only once BOTH ends are gone. A peer blocked in read/write wakes on
      * the count reaching 0 (EOF / -EPIPE) and must not touch a freed pipe. */
-    if (dropped && p->readers <= 0 && p->writers <= 0)
+    int gone = dropped && p->readers <= 0 && p->writers <= 0;
+    spin_unlock_irqrestore(&p->lk, fl);
+    if (gone)                       /* nobody else has it any more */
         pipe_destroy(p);
 }
 
@@ -115,8 +124,10 @@ long pipe_write(struct pipe *p, const void *src, uint64_t n) {
     uint8_t *ring = (uint8_t *)(uintptr_t)p->buf;
     const uint8_t *s = (const uint8_t *)src;
     uint64_t i = 0;
+    uint64_t fl = spin_lock_irqsave(&p->lk);                    /* PL1: none */
     while (i < n && (uint32_t)(p->head - p->tail) < PIPE_SIZE)
         ring[p->head++ & PIPE_MASK] = s[i++];
+    spin_unlock_irqrestore(&p->lk, fl);
     return (long)i;
 }
 
@@ -126,8 +137,10 @@ long pipe_read(struct pipe *p, void *dst, uint64_t n) {
     uint8_t *ring = (uint8_t *)(uintptr_t)p->buf;
     uint8_t *d = (uint8_t *)dst;
     uint64_t i = 0;
+    uint64_t fl = spin_lock_irqsave(&p->lk);                    /* PL2: none */
     while (i < n && p->tail != p->head)
         d[i++] = ring[p->tail++ & PIPE_MASK];
+    spin_unlock_irqrestore(&p->lk, fl);
     return (long)i;
 }
 
@@ -196,6 +209,8 @@ static long sys_dup2(long a_old, long a_new, long a3, long a4, long a5, long a6)
         /* DDR-787: the dup'd fd inherits its END from the source's flags, so it
          * must be counted on that same side. */
         pipe_incref(ne->pipe, ne->flags == PIPE_WRITE_END);
+    } else if (ne->kind == FD_EPOLL && ne->epoll) {
+        epoll_get(ne->epoll);               /* DDR-1266 */
     } else if (ne->kind == FD_SHM) {
         shm_hold(ne->mnt);                  /* DDR-1178 A3.2: one per entry */
     } else if (ne->kind == FD_VFS && ne->ofd) {

@@ -666,6 +666,32 @@ Design first; the code follows in the same PR. This is the reaper-path gate that
 
 QEMU (TCG, 4 vCPU) only. Not verified on real hardware.
 
+### A4.11 Arm FH could wait for an answer that was already gone (2026-12-29)
+
+**What was seen.** The probe stopped between `PRADYOS_SHM_FG` and `PRADYOS_SHM_FH` until the gate's time was over: once in a gate that runs
+many probes together (a local run of the memory-checking build), then again in the fifth of five boots made to catch it. The memory of
+that machine was kept. The main thread was the only thread of `SHMTEST` left. It was running on processor 1 in `fh_wait`, and the shared state read
+`go=32 ack=-1 bplaced=16 bfail=0`.
+
+**Mechanism.** In the last round the writer stores `ack = 32` and, with nothing in between, `ack = -1` for "finished". The main thread waits
+for exactly 32. If it does not look between the two stores, for example because its processor runs something else, it waits 2^31 turns for a
+value that will not come back. The kernel has no part in it.
+
+**Repair (test only, `user/shmtest.c`).**
+
+1. After the last round the writer waits for one more `go` (33) before it stores -1. The main thread gives it after it has seen 32.
+2. If the writer stops early it stores -1 at once, as before. `fh_wait` now returns 0 as soon as it reads -1 while it waits for something
+   else, so an early stop is reported by `fail()` at once and not after 2^31 turns.
+3. In the last round the main thread looks away for 30 ms before it waits for 32. The old order then fails every time, so a change back is
+   seen in the first run.
+
+The round itself is the same: the same stores, the same two `msync` calls, 16 rounds, the same wanted line.
+
+**Mutant SF1:** the writer does not wait for the last `go`. Expected: arm FH, `PRADYOS_SHM FAIL` from `fh_y`. The mutants of A4.7 are
+not touched.
+
+This does not explain the red arm C of run 39552041280 in October; that arm is the page meter of DDR-1185.
+
 ## 7. Honesty labels
 
 **Page counts in arms J, L, M and Q (DDR-1185).** All four read `SYS_SYSINFO.free_pages`, which is system-wide (DDR-1185 §1).
