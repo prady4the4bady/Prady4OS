@@ -70,14 +70,13 @@ From the review of #272. Three findings, all right.
 
 This is not special to the console. `signal_interruptible` is asked by every wait that a signal can end (a pipe, a console read, `poll`, `nanosleep`, futex, file locks), and each of them ends with `-EINTR` inside such a handler, although nothing can be delivered; when the handler tries again it ends at once again. `signal_fatal_pending` had the same fault and was repaired in DDR-1206 Amendment 1 with this argument. Change, in the one place: `signal_interruptible` says 0 while a handler runs. SIGKILL is asked for separately in all of them and is not touched.
 
-**A1.3 W2 could not tell.** It waits for the killed child without a limit. A kernel that ends the child only when everything is printed shows the same `back=0 status=-1`. Change: the parent asks 100 times, 10 ms apart, whether the child has ended. The rest of the 4 MiB takes longer than that (A1.4 has the measured time).
+**A1.3 W2 could not tell.** It waits for the killed child without a limit. A kernel that ends the child only when everything is printed shows the same `back=0 status=-1`. Change: the parent asks 100 times, 10 ms apart, whether the child has ended. The rest of the 4 MiB takes longer than that; the mutants CO4 and CO5 show it.
 
 | Arm | What runs | Expected |
 |---|---|---|
 | W2 | as before, and the child has ended within the 100 questions | `back=0 soon=1 status=-1` |
 | W4 | a child without a handler gets SIGTERM during its `write` | `back=0 soon=1 status=-1` |
 | W5 | a child's handler for SIGUSR1 sends itself SIGUSR2, which has a handler too, and then writes 512 KiB | that `write` returns all of it, the second handler runs only after the first: `whole=1 inside=0 runs=1 status=7` |
-
 
 | Mutant | Change | Must fail |
 |---|---|---|
@@ -86,5 +85,7 @@ This is not special to the console. `signal_interruptible` is asked by every wai
 | CO6 | `signal_interruptible` does not look whether a handler runs (the old code) | W5 |
 
 CO1 to CO3 are built again on the new code.
+
+**Local results.** The gate is green in 22 s. CO4 is red on W2 only (`back=0 soon=0 status=-1`): the arm as it was would have passed it. CO5 is red on W4 only (`soon=0`), CO6 on W5 only. So the rest of the 4 MiB takes longer than the 100 questions.
 
 **Seen while testing, not changed.** `sigreturn` goes straight back to the program. A signal that waited for the handler's end is delivered at the program's next system call or timer tick, at most 10 ms later, not at once. W5's child makes one more call for that reason.
