@@ -3103,7 +3103,7 @@ smoke-net-tcp-lo: $(IMG) fat-image sfs-image
 # dns_resolve. Mutants KW1-KW7 in DDR-1269 sec. 3.
 smoke-killwait: $(IMG) fat-image sfs-image
 	TIMEOUT_S=90 QEMU_PROBES=killwait \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_KILLWAIT W ended=1 left=1 .\nPRADYOS_KILLWAIT G ended=1 code=7 .\nPRADYOS_KILLWAIT F still=1 ended=1 .\nPRADYOS_KILLWAIT R still=1 on=1 .\nPRADYOS_KILLWAIT S in=1 ended=1 .\nPRADYOS_KILLWAIT D in=1 ended=1 .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_KILLWAIT W ended=1 code=-1 left=1 .\nPRADYOS_KILLWAIT G ended=1 code=7 .\nPRADYOS_KILLWAIT F still=1 ended=1 .\nPRADYOS_KILLWAIT R still=1 on=1 .\nPRADYOS_KILLWAIT S in=1 ended=1 .\nPRADYOS_KILLWAIT D in=1 ended=1 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-1267: system calls whose length a program chooses give up the processor (L1-L5, L9),
