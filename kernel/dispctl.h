@@ -18,6 +18,7 @@ struct disp_rect { unsigned int x, y, w, h; };
 #define DISP_HOLD  90           /* (1: do not look at the device's answers, 0: do) */
 #define DISP_IRQ   91           /* (0: the device's interrupt off, 1: on) */
 #define DISP_SPOIL 92           /* the next transfer names no resource */
+#define DISP_SLOT  93           /* (1: take a request slot as a switch does; 0: give it back -> 1: untouched) */
 
 struct disp_info {
     unsigned int  width, height;
