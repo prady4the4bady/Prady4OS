@@ -113,6 +113,8 @@ Change:
 | L10 | a child starts a program that wants 384 MB of zeroed memory; the program runs and ends with 7 |
 | L11 | `execve` of a program that wants 1 GB is refused in less than 300 ms |
 
+**Measured after the repair:** L10 24 ms instead of 288 ms, L11 1 ms instead of 5.7 s.
+
 | Mutant | Change | Expected red on |
 |---|---|---|
 | LC11 | `elf_map_loads` does not give up the processor | L10 |
