@@ -403,3 +403,31 @@ All 64 waiters of (f) finished and none was ever armed: each found its deadline 
 Every asserted field and every bound stays as it is. A waiter that starts its wait after the deadline still fails the setup. The order in which (d) creates its threads stays (point 10 of Amendment 3).
 
 **Mutants.** U8 (a per-sweep cap of 32) is the one mutant that is red on a changed arm (RE (b) `sat_acts_ok=0`). It runs again in CI on this change. U4, U6 and U9 are red on RD and RF, which do not change. The old order itself was red in the run above.
+
+## Amendment 5 (2027-01-02): the check for a switch inside a read section looks at its own processor
+
+**What failed.** `smoke-rcu` on the branch `c91-race`, once, locally (QEMU, four processors):
+
+```
+RCU FAIL: switch inside a read section cpu=0
+PRADYOS_RCU_F rounds=500 bad_node=0 hold_rounds=20 stalls=0 fails=2
+```
+
+Nobody had switched inside a read section. The check was wrong.
+
+**Why.** `schedule()` and `schedule_yield()` call `rcu_note_switch()` before they turn interrupts off. It finds the number of its processor and then reads that processor's count of open sections. A timer interrupt between the two can switch the thread away, and another processor can take it up. It then reads the count of the processor it left. If that one is inside a section just now, a timer tick for instance, the count is not 0 and the alarm is raised. DDR-1188 A13 repaired the same mistake in `synchronize_rcu` and said that all other uses were read (I42). This one was missed.
+
+Shown by widening the gap: with a pause of a quarter of a tick between the two steps, in every 16th call, the first boot raised the alarm.
+
+The code is the same in `dev/phase1`. There the false alarm can turn two gates red by chance: `smoke-rcu` (`fails=0`) and `smoke-schedclass` (it forbids the line in the ordinary kernel). Nothing else is wrong with such a run: the check only prints and sets a bit.
+
+**Decision.**
+
+1. Both functions turn interrupts off first and call `rcu_note_switch()` after that.
+2. `RCU_TORTURE=1` builds, arm A: `rcu_note_switch` pauses between the two steps for a quarter of a tick in every 16th call, and four threads without a fixed processor do nothing but yield. Arm A wants `fails=0` already. The pause is on only during arm A, because it would disturb the times that arm E measures.
+
+The shipped kernel gets no new instruction, only another order.
+
+| Mutant | Change | Expected red on |
+|---|---|---|
+| U10 | the old order in both functions | RCU_A, `fails=2` |
