@@ -625,3 +625,66 @@ them would change the default boot of an image without the pack; that is a later
 batch.
 
 **A7.5 Not covered.** As A3.5. QEMU (TCG) only, not verified on real hardware.
+
+## Amendment 8 (before code): batch 7, the test programs of every boot
+
+**Why now.** With the third round of repairs merged up, the kernel at the top of
+the line (C9.2) has 4,400 B left under the size gate with `LOCKDEP=1` and 3,472 B
+with `SAN=fuzz` (local builds, Jan 2). The size gate is not raised for this
+(section 10, answer 1).
+
+**What moves** (stripped ELF sizes, 235 KB in all): `cmusl` 30,792,
+`surfacetest` 35,128, `inputtest` 30,960, `bigwritetest` 8,768, `ledgertest` 8,088,
+`systest` 7,744, `setnametest` 7,176, `surfdestroytest` 6,360, `domcaptest` 6,336,
+`timetest` 5,912, `fsrmtest` 5,680, `rootmounttest` 5,640, `egressaudittest` 5,608,
+`rtcmonotest` 5,592, `syscallfuzz` 5,400, `dmesgtest` 5,336, `sysinfotest` 5,272,
+`sovegresstest` 5,272, `sfsroottest` 5,256, `agentmetricstest` 5,256,
+`capnettest` 5,208, `killtest` 5,160, `metrictest` 5,080, `tlstest` 4,512,
+`fputest` 4,440, `exectest` 4,368, `wxviol` 4,336.
+The pin table grows by 27 entries.
+
+**What stays:** the seven product programs and `hello` (section 3.1).
+
+**A8.1 What changes for a machine without the pack.** This is the change that
+section 3.3 named and the operator approved (section 10, answer 3): an installed
+system and a live ISO start none of these programs any more. They print
+`[probe] pack absent` once and one `skip` line for each. Two effects a person can
+see: `inputtest` no longer takes the first key that is pressed after the start,
+and `surfacetest` no longer opens its windows on the desktop.
+`/EXECTEST.ELF` is not written to the boot volume either.
+
+**A8.2 The same way in.** The programs that go through SFS (written, read back,
+then loaded) still do: a helper fetches the verified bytes and hands them to
+`user_boot_from_sfs`, so the filesystem load path keeps its work and the order of
+the starts stays. The others use `probe_spawn` and `probe_spawn_args`; root and
+authority are set on the blocked thread, before `sched_unblock`, as before.
+`/EXECTEST.ELF` is written from the verified bytes.
+
+**A8.3 The pack's table.** 113 programs become 140. The kernel took at most 128
+entries; the limit becomes 168, which is what one page holds
+(16 + 168 * 24 = 4,048 B), with a static assertion. `tools/probepack.py` refuses
+to build a larger pack.
+
+**A8.4 The cost of a read.** The fw_cfg file is read from its start each time
+(A1.2), so a program far back in the pack costs more. 2,211 measured loads under
+TCG take 392 ms per MiB. The programs of every boot therefore stand first in the
+pack, the small ones before the large ones. Expected: about 1 s more for each
+emulated boot, to be measured.
+
+**A8.5 The tests keep their programs.** A test that starts QEMU itself gets the
+pack from the one place that already marks a test machine: the Makefile's
+`TESTDISKS`. `flood_gate.sh` and `gop_gate.sh` get it too, and so does
+`smoke-iso-userspace`, whose surface arm needs `surfacetest`: the harness offers
+the pack, the ISO itself does not contain it. No required line is taken away from
+any test. Three tests stay without the pack on purpose and cover the shipped form:
+`smoke-ownerdisk` (three boots up to PRISM and a finished agent), `smoke-iso-x86`
+and the installer's test.
+
+**A8.6 Gates and mutants.** No new gate. `smoke-probepack` counts the pack
+exactly: 113 becomes 140. Its arm PA (no pack) also requires the `skip` line of the
+first and of the last program of a boot, and forbids `PRADYOS_MUSL_OK`, so that an
+embedded copy left behind is red. Mutant K5: `systest` is not fetched from the pack
+at its start site; arm PA is red on the missing `skip` line, and `smoke-sysio` on
+its own line.
+
+**A8.7 Not covered.** As A3.5. QEMU (TCG) only, not verified on real hardware.
