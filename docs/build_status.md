@@ -9879,3 +9879,9 @@ QEMU (TCG) only, not verified on real hardware.
 - An epoll instance now counts its descriptors; the last close frees it.
 - `smoke-poll` has two lines more, `PRADYOS_POLL_DUP` and `PRADYOS_POLL_DUPFREE`.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1200 Amendment 5: a false alarm of the RCU check
+
+- `schedule()` checked for an open RCU read section before it turned interrupts off. A thread that was moved to another processor in the middle of the check read the count of the processor it had left. If a timer tick was running there, the kernel printed `RCU FAIL: switch inside a read section`, though nothing was wrong. `smoke-rcu` and `smoke-schedclass` could go red by chance.
+- The check now runs with interrupts off. In `RCU_TORTURE=1` builds it reports when it is called with interrupts on, and `smoke-rcu` arm A wants no report. A first test that waited for the mistake to happen by chance missed its mutant.
+- QEMU only, not verified on real hardware.
