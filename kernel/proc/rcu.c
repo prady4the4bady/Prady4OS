@@ -60,10 +60,17 @@ uint32_t rcu_fail_bits(void) {
     return __atomic_load_n(&g_rcu_fail_said, __ATOMIC_RELAXED);
 }
 
-/* Rule 1. schedule() calls this before it switches. A thread switched out
+/* Rule 1. schedule() calls this before it switches, with interrupts off: both steps are about the
+ * same processor only then (A5). A thread switched out
  * inside a read section would leave this CPU's count raised for whoever runs
  * next, and its section would span ticks it did not see. */
 void rcu_note_switch(void) {
+#if RCU_TORTURE
+    uint64_t fl;
+    arch_irq_read(fl);
+    if (ARCH_IRQ_WAS_ON(fl))
+        rcu_fail_once(16u, "switch check with interrupts on");
+#endif
     if (g_rcu_nest[cpu_slot()] != 0)
         rcu_fail_once(2u, "switch inside a read section");
 }
