@@ -181,10 +181,10 @@ long syscall_dispatch(long num, long a1, long a2, long a3, long a4,
     /* DDR-837: an operator checkpoint. The thread blocks ITSELF here, which is
      * already a known-safe boundary (the rate limiter above kills a thread at
      * this same point). Setting THREAD_BLOCKED from the checkpointing CPU would
-     * race the scheduler for a target that may be RUNNING elsewhere. Re-checked
-     * in a loop because a spurious wake must not resume a frozen agent. */
-    while (current_thread && current_thread->checkpointed)
-        sched_block();
+     * race the scheduler for a target that may be RUNNING elsewhere.
+     * DDR-1269: the wait itself is in sched.c, under the scheduler's lock. */
+    if (current_thread && current_thread->checkpointed)
+        sched_frozen_wait();
     swap_wset_repay();                           /* DDR-1190 A4.10 */
     if (current_thread && cred_sc_denied(current_thread->cred, num))   /* S1 */
         return -EPERM;                           /* DDR-1225 §2.3 */
