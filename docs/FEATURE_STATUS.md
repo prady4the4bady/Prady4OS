@@ -37,6 +37,7 @@ Gates that exist only on `dev/phase1-seyp3n` (PR #29, not yet in
 | Hybrid ISO (BIOS + UEFI) | gated | `smoke-iso-x86`, `smoke-iso-userspace` | Bootable release media; live OS on SFS root |
 | Install to disk | gated | `smoke-install` | Install from the live ISO and boot the installed disk |
 | Buddy PMM, poison | gated | `smoke-pmm-poison` | Physical memory; catches use-after-free |
+| More than 1 GiB of memory | gated | `smoke-highmem` | BIOS only: starts with 2 and 6 GiB, but uses the first 1 GiB (DDR-1278). UEFI with more than 1 GiB does not start yet (DDR-1279) |
 | NUMA topology / alloc / steal | gated | `smoke-numa`, `smoke-numa-alloc`, `smoke-numa-steal` | Node-local memory and scheduling |
 | COW fork, shared-PTE accounting | gated | `smoke-cowfork`, `smoke-sharedpte` | Cheap fork |
 | Demand-paged user stack | gated | `smoke-stack-demand` | Stacks grow on use; guard page kills overflow |

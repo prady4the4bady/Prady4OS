@@ -32,7 +32,7 @@ The three uses of the secret begin with different bytes, so no output of one is 
 
 Before the change N1 and N2 say 1, N4 says 8, and N5 does not exist.
 
-Mutants: RN1 the hook is not defined (N1, N2), RN2 no clock in the start number (N3), RN3 the old generator (N4), RN4 the secret is never made (N5), RN5 the ports are left out (N1), RN6 the addresses are left out (N2).
+Mutants: RN1 the hook is not defined (N1, N2, N3), RN2 no clock in the start number (N3), RN3 the old generator (N4), RN4 the secret is never made (N5), RN5 the ports are left out (N1), RN6 the addresses are left out (N2).
 
 ## 4. Limits
 
