@@ -192,7 +192,7 @@ static void net_rxq_push(const uint8_t *frame, uint32_t len) {
     if (len < 14u || len > NET_RXQ_FRAME)
         return;                                  /* not a plausible Ethernet frame */
     uint64_t fl;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    arch_irq_save(fl);
     if (spin_trylock(&g_net_rxq_lock)) {
         uint32_t next = (g_net_rxq_head + 1u) % NET_RXQ_N;
         if (next == g_net_rxq_tail) {            /* ring full */
@@ -208,7 +208,7 @@ static void net_rxq_push(const uint8_t *frame, uint32_t len) {
     } else {
         NET_CNT_INC(g_net_rx_dropped);
     }
-    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    arch_irq_restore(fl);
 }
 
 /* Drain side: caller holds g_net_lock, so g_net_rx_stage is exclusive. Trylock
@@ -217,7 +217,7 @@ static void net_rxq_push(const uint8_t *frame, uint32_t len) {
 static int net_rxq_pop(uint16_t *len_out) {
     uint64_t fl;
     int got = 0;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    arch_irq_save(fl);
     if (spin_trylock(&g_net_rxq_lock)) {
         if (g_net_rxq_tail != g_net_rxq_head) {
             uint16_t n = g_net_rxq[g_net_rxq_tail].len;
@@ -228,7 +228,7 @@ static int net_rxq_pop(uint16_t *len_out) {
         }
         spin_unlock(&g_net_rxq_lock);
     }
-    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    arch_irq_restore(fl);
     return got;
 }
 
@@ -284,7 +284,7 @@ static void net_unlock(uint64_t fl) {
     net_drain_locked();
     spin_unlock(&g_net_lock);
     net_rx_kick();
-    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    arch_irq_restore(fl);
 }
 
 /* DDR-988 sec.9: synchronous injection, for kernel self-tests that are NOT
@@ -1095,9 +1095,8 @@ void psock_reap_owner(uint32_t pid) {
 
 /* ---- entry points (declared in pradyos_net.h) ---------------------------- */
 
-void net_init(void) {
-    if (!virtio_net_up())
-        return;                                  /* no NIC: skip the stack */
+/* Everything before the boot tests (DDR-1264 5.1: the fuzzer starts here for each input). */
+static void net_start(void) {
     /* Mask interrupts across init: after virtio_net_set_rx / g_net_ready, an RX or
      * PIT IRQ would otherwise re-enter lwIP (NO_SYS, not reentrant) mid-setup. */
     uint64_t fl;
@@ -1126,13 +1125,19 @@ void net_init(void) {
      * loops stalls every other cpu's timer ISR on this lock (see net_pump_locked).
      * The tests take the lock themselves, one iteration at a time. */
     net_unlock(fl);        /* DDR-987 */
+}
+
+void net_init(void) {
+    if (!virtio_net_up())
+        return;                                  /* no NIC: skip the stack */
+    net_start();
     /* DDR-1141 sec.2.1: wait for the lease, BOUNDED. Interrupts are on here
      * (main.c enables them before net_init), so RX and timers run between
      * pumps; one pump per interrupt, lock released in between (DDR-987 sec.8). */
     uint64_t dl = g_ticks + 500;                 /* 5 s at 100 Hz */
     while (!g_lease_printed && g_ticks < dl) {
         net_pump_locked();
-        __asm__ volatile("hlt");
+        arch_wait();
     }
     if (!g_lease_printed)
         kputs("[net] dhcp: no lease within 5 s -- interface unconfigured\r\n");
@@ -1168,7 +1173,7 @@ void net_poll_tick(void) {
      * dest_dticks=0). That is the regression that reddened 23432af. */
     __atomic_store_n(&g_net_timer_pending, 1u, __ATOMIC_RELEASE);
     uint64_t fl;
-    __asm__ volatile("pushfq; pop %0; cli" : "=r"(fl) :: "memory");
+    arch_irq_save(fl);
     if (spin_trylock(&g_net_lock)) {
         net_drain_locked();
         spin_unlock(&g_net_lock);
@@ -1176,7 +1181,7 @@ void net_poll_tick(void) {
     } else {
         NET_CNT_INC(g_net_tick_skipped);   /* deferred, not lost (R17 denominator) */
     }
-    __asm__ volatile("push %0; popfq" :: "r"(fl) : "memory", "cc");
+    arch_irq_restore(fl);
 }
 
 /* DDR-1239 A1, probe "netring": send from a CPU that does not take the network
