@@ -6,9 +6,14 @@
  * formats into the stdout buffer and flushes it to fd 1 with SYS_WRITEV, which
  * the kernel writes to the serial console. smoke-user greps PRADYOS_MUSL_OK. */
 #include <stdio.h>
+#include <limits.h>
 
 int main(void)
 {
-    printf("PRADYOS_MUSL_OK v1.2.5 2026\n");
+    printf("PRADYOS_MUSL_OK 2026\n");
+    /* DDR-1273: a width that cannot be negated is refused, and %m takes its precision from a numbered argument. */
+    int w = printf("%*s", INT_MIN, "x");
+    int m = printf("%.*1$m", 5);
+    printf(" PRADYOS_MUSL_P ok=%d w=%d m=%d\n", w == -1 && m == 5, w, m);
     return 0;
 }

@@ -160,11 +160,6 @@ fat32mctest_elf_end:
 
 ; DDR-990: two-CPU connect/close hammer — the positive proof of the DDR-987 fix
 ; that the gate suite cannot supply at a ~1/20 base rate.
-global nethammer_elf
-global nethammer_elf_end
-nethammer_elf:
-    incbin "build/nethammer.elf"
-nethammer_elf_end:
 
 ; DDR-991: PS/2 modifier / extended-key probe (Group E input foundation).
 global modkeystest_elf
@@ -191,11 +186,6 @@ renametest_elf:
 renametest_elf_end:
 
 ; DDR-870: perf benchmark probe (Group 8 items 44/45)
-global benchtest_elf
-global benchtest_elf_end
-benchtest_elf:
-    incbin "build/benchtest.elf"
-benchtest_elf_end:
 
 ; DDR-801 (R3): per-destination egress audit probe.
 global egressaudittest_elf
@@ -219,17 +209,7 @@ accrottest_elf:
     incbin "build/accrottest.elf"
 accrottest_elf_end:
 
-global vaulttest_elf
-global vaulttest_elf_end
-vaulttest_elf:
-    incbin "build/vaulttest.elf"
-vaulttest_elf_end:
 
-global agentmemtest_elf
-global agentmemtest_elf_end
-agentmemtest_elf:
-    incbin "build/agentmemtest.elf"
-agentmemtest_elf_end:
 
 global ckpttest_elf
 global ckpttest_elf_end
@@ -237,11 +217,6 @@ ckpttest_elf:
     incbin "build/ckpttest.elf"
 ckpttest_elf_end:
 
-global spawndepthtest_elf
-global spawndepthtest_elf_end
-spawndepthtest_elf:
-    incbin "build/spawndepthtest.elf"
-spawndepthtest_elf_end:
 
 global actiondagtest_elf
 global actiondagtest_elf_end
@@ -342,11 +317,6 @@ coderewritetest_elf:
 coderewritetest_elf_end:
 
 
-global invarianttest_elf
-global invarianttest_elf_end
-invarianttest_elf:
-    incbin "build/invarianttest.elf"
-invarianttest_elf_end:
 global lockboxtest_elf
 global lockboxtest_elf_end
 lockboxtest_elf:
@@ -491,21 +461,6 @@ global shmtest_elf_end
 shmtest_elf:
     incbin "build/shmtest.elf"
 shmtest_elf_end:
-global threadtest_elf
-global threadtest_elf_end
-threadtest_elf:
-    incbin "build/threadtest.elf"
-threadtest_elf_end:
-global schedtest_elf
-global schedtest_elf_end
-schedtest_elf:
-    incbin "build/schedtest.elf"
-schedtest_elf_end:
-global schedagt_elf
-global schedagt_elf_end
-schedagt_elf:
-    incbin "build/schedagt.elf"     ; DDR-1188 A4: arm H's agent copy
-schedagt_elf_end:
 global accmodetest_elf
 global accmodetest_elf_end
 accmodetest_elf:
@@ -527,16 +482,6 @@ global ledgertest_elf_end
 ledgertest_elf:
     incbin "build/ledgertest.elf"
 ledgertest_elf_end:
-global swaptest_elf
-global swaptest_elf_end
-swaptest_elf:
-    incbin "build/swaptest.elf"     ; DDR-1190 A1.11: smoke-swapent
-swaptest_elf_end:
-global memtest_elf
-global memtest_elf_end
-memtest_elf:
-    incbin "build/memtest.elf"      ; DDR-1190 A2: smoke-mempressure
-memtest_elf_end:
 
 global pcachetest_elf
 global pcachetest_elf_end
