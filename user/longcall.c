@@ -13,8 +13,11 @@
 
 #define SYS_EXIT          4
 #define SYS_WRITE         6
+#define SYS_OPEN          7
+#define SYS_CLOSE         8
 #define SYS_MMAP         12
 #define SYS_MUNMAP       13
+#define SYS_EXECVE       14
 #define SYS_FORK         15
 #define SYS_WAIT4        16
 #define SYS_KILL         23
@@ -62,7 +65,7 @@ static long free_pages(void) {
     return (long)m[1];
 }
 
-enum { L1, L2, L2W, L3, L4, L9, L5, ARMS };
+enum { L1, L2, L2W, L3, L4, L9, L5, L10, ARMS };
 struct arm { long gap, ms, r; };
 #define GAP_MS 50
 
@@ -88,7 +91,7 @@ static long watched(struct arm *a, long n, long a1, long a2, long a3, long a4, l
 }
 
 static void report(const struct arm *a) {
-    static const char name[ARMS][4] = { "L1", "L2", "L2W", "L3", "L4", "L9", "L5" };
+    static const char name[ARMS][4] = { "L1", "L2", "L2W", "L3", "L4", "L9", "L5", "L10" };
     for (int i = 0; i < ARMS; i++) {
         uline u;
         ul_init(&u);
@@ -99,6 +102,35 @@ static void report(const struct arm *a) {
         ul_s(&u, " r="); ul_d(&u, a[i].r); ul_s(&u, " .\n");
         put(&u);
     }
+}
+
+/* A program of one page that ends with 7 at once. It wants `zero` bytes of memory
+ * filled with zeroes, which the kernel maps before it starts. */
+static long program(const char *path, long zero) {
+    unsigned long f[24];
+    for (int i = 0; i < 24; i++)
+        f[i] = 0;
+    f[0] = 0x00010102464C457Ful;             /* 64 bit, little endian */
+    f[2] = 0x00000001003E0002ul;             /* ET_EXEC, x86-64 */
+    f[3] = 0x80000000B0ul;                   /* the entry */
+    f[4] = 64;                               /* program headers: where, */
+    f[6] = 64ul << 32 | 56ul << 48;          /* their size */
+    f[7] = 2;                                /* and how many */
+    f[8] = 1 | 5ul << 32;                    /* PT_LOAD, read and run */
+    f[10] = f[11] = 0x8000000000ul;
+    f[12] = f[13] = 192;
+    f[14] = 4096;
+    f[15] = 1 | 6ul << 32;                   /* PT_LOAD, read and write, not in the file */
+    f[17] = f[18] = 0x8000001000ul;
+    f[20] = (unsigned long)zero;
+    f[21] = 4096;
+    f[22] = 0x04B800000007BFul;              /* mov $7, %edi; mov $SYS_EXIT, %eax */
+    f[23] = 0x050F0000ul;                    /* syscall */
+    long fd = nsi(SYS_OPEN, (long)path, 0x241, 0);
+    long r = fd < 0 ? fd : nsi(SYS_WRITE, fd, (long)f, sizeof f);
+    if (fd >= 0)
+        nsi(SYS_CLOSE, fd, 0, 0);
+    return r == (long)sizeof f ? 0 : -1;
 }
 
 static long child(void) {
@@ -122,7 +154,7 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
 
     struct arm a[ARMS];
     for (int i = 0; i < ARMS; i++) { a[i].gap = 1000000; a[i].ms = a[i].r = 0; }
-    long pid;
+    long pid, made = program("/LONGBSS.ELF", BIG);
     for (int round = 0, good = 0; round < 4 && !good; round++) {
         /* L1 to L4: one large mapping from birth to death. */
         long big = watched(&a[L1], SYS_MMAP, 0, BIG, 3, PRIV_ANON, -1);
@@ -147,6 +179,19 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
         /* L5: blocks of 2 MiB. */
         long huge = watched(&a[L5], SYS_MMAP, 0, HUGE, 3, PRIV_ANON | HUGETLB, -1);
         nsi(SYS_MUNMAP, huge, HUGE, 0);
+
+        /* L10: a child starts a program that wants as much memory. */
+        int st = 0;
+        pid = child();
+        if (pid == 0) {
+            long argv[2] = { (long)"/LONGBSS.ELF", 0 };
+            nap(60);                         /* until the parent watches */
+            nsi(SYS_EXECVE, argv[0], (long)argv, 0);
+            nsi(SYS_EXIT, 1, 0, 0);
+        }
+        watched(&a[L10], SYS_WAIT4, pid, (long)&st, 0, 0, 0);
+        if (made || st != 7)
+            a[L10].r = -1;
 
         good = 1;
         for (int i = 0; i < ARMS; i++)
@@ -189,7 +234,19 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     ul_init(&u);
     ul_s(&u, "\nPRADYOS_LONG_L8 r="); ul_d(&u, r);
     ul_s(&u, " huge="); ul_d(&u, h);
-    ul_s(&u, " soon="); ul_d(&u, t < 300); ul_s(&u, " . ms="); ul_d(&u, t);
+    ul_s(&u, " soon="); ul_d(&u, t < 300); ul_s(&u, " . ms="); ul_d(&u, t); ul_s(&u, "\n");
+    put(&u);
+
+    /* L11: so is a program that wants more. */
+    made = program("/LONGBSS.ELF", 1024 * MB);
+    long argv[2] = { (long)"/LONGBSS.ELF", 0 };
+    t = now_ms();
+    r = nsi(SYS_EXECVE, argv[0], (long)argv, 0);
+    t = now_ms() - t;
+    ul_init(&u);
+    ul_s(&u, "\nPRADYOS_LONG_L11 no="); ul_d(&u, made == 0 && r < 0);
+    ul_s(&u, " soon="); ul_d(&u, t < 300); ul_s(&u, " . r="); ul_d(&u, r);
+    ul_s(&u, " ms="); ul_d(&u, t);
     ul_s(&u, "\nPRADYOS_LONG_DONE\n");
     put(&u);
     nsi(SYS_KILL, watcher, SIGKILL, 0);
