@@ -9870,6 +9870,15 @@ QEMU (TCG) only, not verified on real hardware.
   its instruction belongs to.
 - The kernel around them: QEMU (TCG) only, not verified on real hardware.
 
+## 2027-01-02 — DDR-1266: an epoll descriptor that was copied with `dup2`
+
+- **Any program could stop the machine with two system calls**, `epoll_create` and
+  `dup2` of the descriptor it got: the copy was not counted, so the interest table was
+  freed twice, a kernel panic. As old as `dup2` and `epoll`. Found by the search over
+  all system calls (DDR-1264).
+- An epoll instance now counts its descriptors; the last close frees it.
+- `smoke-poll` has two lines more, `PRADYOS_POLL_DUP` and `PRADYOS_POLL_DUPFREE`.
+
 ## 2027-01-02 — DDR-1271: the network stack's limits hold
 
 - **Everybody on the network could open connections to port 8007 until the kernel had no
