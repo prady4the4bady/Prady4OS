@@ -1,7 +1,6 @@
 /* kernel/sched.c — preemptive round-robin kernel scheduler (Phase 2c/2e). */
 #include "san.h"
 #include "arch_ops.h"
-#include "fpu_ops.h"
 #include "sched.h"
 #include "../aether/tune.h"
 #include "cred.h"            /* DDR-1222 P1a */
@@ -44,6 +43,7 @@ extern uint8_t kernel_stack[];
 static uint8_t fpu_init_template[FPU_STATE_MAX] __attribute__((aligned(64)));
 
 #ifdef __x86_64__
+#include "fpu_ops.h"
 /* DDR-872 (item 18): 1 once XSAVE is enabled with the AVX/AVX-512 components.
  * Both are written on the BSP in sched_init. The APs run already, but read them
  * only after g_sched_ready, whose release and acquire order the two. */
@@ -2215,15 +2215,6 @@ void sched_family_join(struct tcb *t) {
     if (signal_kill_pending(current_thread))
         __atomic_fetch_or(&t->sig_pending, 1ull << SIGKILL, __ATOMIC_SEQ_CST);
     irq_restore(fl);
-}
-
-/* DDR-1259: SYS_SETNAME's text lies in the thread's own record, which goes when it
- * is reaped: t gets a copy. The kernel's names are constants and stay shared. */
-static void name_from(struct tcb *t, const struct tcb *parent) {
-    if (parent->name != parent->name_buf)
-        return;
-    memcpy(t->name_buf, parent->name_buf, sizeof t->name_buf);
-    t->name = t->name_buf;
 }
 
 struct tcb *sched_create_user_clone(struct tcb *parent, uint64_t child_cr3,
