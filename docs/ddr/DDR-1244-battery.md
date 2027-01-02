@@ -211,8 +211,10 @@ The host fuzzer found it after 2 minutes, by changing 8 bytes of the test table.
 host test here had not met it: they set single bytes, and this takes the opcode `Ones` or eight of
 them.
 
-Change: `mk_bytes` refuses a size of `BYTES_MAX` or more before it adds anything. Such a buffer is an
-error in the table, like any other that is too large, and the rest of the table is used.
+Change: `mk_bytes` refuses a size of `BYTES_MAX` or more before it adds anything. The table then ends
+where a buffer of 2 GiB ends it today: loading stops at that place with `-ENOMEM`, and the names
+before it stay.
 
-Gate: `smoke-battery`, host part: a table of revision 2 with this buffer loads with that one error,
-and the sanitizers say nothing. Mutant BA15.
+Gate: `smoke-battery`, host part: a table of revision 2 with this buffer ends with `load=-12`, and the
+sanitizers say nothing. On the code before the change they report a write of 9 bytes past the block.
+Mutant BA15.
