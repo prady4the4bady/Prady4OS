@@ -190,6 +190,7 @@ after free; a leak) were each found within 3,000 versions.
 | BA12 | only the DSDT is loaded | B1 |
 | BA13 | an old answer is not read away | B4 |
 | BA14 | the commands for read and write are exchanged | B4 (trace) |
+| BA15 | `mk_bytes` does not look at the size before it adds 1 | host test |
 
 ## 8. Limits
 
@@ -198,3 +199,20 @@ after free; a leak) were each found within 3,000 versions.
 - No action when the battery is nearly empty; that is for a program.
 - `Load` is not there: a table that is loaded by AML is not seen.
 - Everything about real embedded controllers is not verified.
+
+## 9. A buffer whose size wraps round (found by the fuzzer of DDR-1264)
+
+`Buffer (Ones) { 1, 2, ... }` in a table of revision 2 has a size of 2^64 - 1. `mk_bytes` asks for
+one byte more than the size, for the zero behind a string. The sum wraps to 0, the limit on the size
+sees 0, and a block for nothing comes back. Then the bytes behind the size are copied into it: a
+table can write up to its own length over the kernel's heap.
+
+The host fuzzer found it after 2 minutes, by changing 8 bytes of the test table. The changes of the
+host test here had not met it: they set single bytes, and this takes the opcode `Ones` or eight of
+them.
+
+Change: `mk_bytes` refuses a size of `BYTES_MAX` or more before it adds anything. Such a buffer is an
+error in the table, like any other that is too large, and the rest of the table is used.
+
+Gate: `smoke-battery`, host part: a table of revision 2 with this buffer loads with that one error,
+and the sanitizers say nothing. Mutant BA15.
