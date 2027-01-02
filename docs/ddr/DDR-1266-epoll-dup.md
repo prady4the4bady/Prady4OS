@@ -41,3 +41,11 @@ If the table were never freed, 3000 of them would keep 3000 pages (one object of
 |---|---|---|
 | EP1 | `dup2` does not count (the old code) | DUP |
 | EP2 | the last close does not free | DUPFREE |
+
+## 4. The line that could pass without testing (found by the review of #269)
+
+`PRADYOS_POLL_DUPFREE` did not look at what its calls returned. If `close` failed and kept the descriptor, the table would be full after about 60 rounds, every later `epoll_create` would fail, no memory would be taken, and the line would say `kept=0`.
+
+- The test counts a round only if `epoll_create`, `dup2` and both `close` succeeded. The line is now `kept=0 rounds=3000 .`, and the gate wants it in full.
+- Mutant EP3: `close` of an epoll descriptor returns `-EIO` and keeps it. Expected red on DUPFREE. The old line passes on it.
+- EP1 and EP2 are unchanged; EP2 stays red on `kept=1`.

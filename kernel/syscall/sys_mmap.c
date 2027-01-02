@@ -64,6 +64,7 @@
 #include "swap.h"     /* DDR-1190 A2.2: swap_frame_alloc */
 #include "string.h"   /* DDR-1190 A6.2: memset of a huge block */
 #include "textcache.h" /* DDR-1189 A6.2: shared text frames */
+#include "vdso_page.h"   /* DDR-1267: ktime_mono_ns */
 
 #define PROT_READ   0x1
 #define PROT_WRITE  0x2
@@ -112,6 +113,11 @@ static int vma_overlaps(struct tcb *t, uint64_t base, uint64_t npages) {
             return 1;
     }
     return 0;
+}
+
+/* DDR-1267: every page is filled at once, so this many can never be had. */
+static int mmap_never_fits(uint64_t npages) {
+    return npages > pmm_total_page_count() + swap_disk_pages();
 }
 
 static void unmap_free_frame(uint64_t ph) {
@@ -357,7 +363,10 @@ static long fixed_replace(struct tcb *t, struct fd_entry *fe, uint64_t addr,
         use_tc = trc == 0;
     }
     unmap_range(t->cr3, addr, npages);
+    uint64_t since = ktime_mono_ns();
     for (uint64_t i = 0; i < npages; i++) {
+        if (sched_breathe(&since))               /* DDR-1267 */
+            return -EINTR;
         uint64_t pgi = ((uint64_t)a_off / PAGE_SIZE) + i;
         void *frame = (use_tc && pgi < tr.npages)
                       ? (void *)(uintptr_t)tc_page(&tr, (uint32_t)pgi) : 0;
@@ -396,6 +405,8 @@ static long mmap_huge(struct tcb *t, uint64_t len, int prot, int flags, long a_f
         a_fd != -1 || a_off != 0 || (prot & PROT_EXEC))
         return -EINVAL;
     uint64_t nh = (len + VMM_HUGE_MASK) / VMM_HUGE_SIZE;
+    if (mmap_never_fits(nh * (VMM_HUGE_SIZE / PAGE_SIZE)))
+        return -ENOMEM;
     uint64_t hint = (t->mm->mmap_next + VMM_HUGE_MASK) & ~VMM_HUGE_MASK;
     uint64_t base;
     if (mmap_pick_base(t, hint, nh * (VMM_HUGE_SIZE / PAGE_SIZE), &base) < 0)
@@ -408,8 +419,10 @@ static long mmap_huge(struct tcb *t, uint64_t len, int prot, int flags, long a_f
         sched_exit(137);                         /* AGENT_OOM_KILLED; never returns */
     }
     uint64_t hf = VMM_USER | VMM_NX | ((prot & PROT_WRITE) ? VMM_RW : 0);
+    uint64_t since = ktime_mono_ns();
     for (uint64_t i = 0; i < nh; i++) {
-        uint64_t blk = pmm_alloc_pages(9);
+        int killed = sched_breathe(&since);      /* DDR-1267 */
+        uint64_t blk = killed ? 0 : pmm_alloc_pages(9);
         if (blk && !(blk & VMM_HUGE_MASK))
             memset((void *)(uintptr_t)blk, 0, (size_t)VMM_HUGE_SIZE);
         if (!blk || (blk & VMM_HUGE_MASK) ||
@@ -571,6 +584,11 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
         sched_exit(137);                         /* AGENT_OOM_KILLED; never returns */
     }
 
+    if (mmap_never_fits(npages)) {
+        aether_mem_uncharge(t, npages * PAGE_SIZE);
+        return -ENOMEM;
+    }
+
     uint64_t pflags = VMM_USER;
     if (!(prot & PROT_EXEC))
         pflags |= VMM_NX;                        /* L1: only a read-only file maps X */
@@ -579,7 +597,12 @@ static long sys_mmap_locked(long a_addr, long a_len, long a_prot, long a_flags,
     if (shared)
         pflags |= PTE_SW_SHMEM;                  /* DDR-1178: fork shares, not COWs */
 
+    uint64_t since = ktime_mono_ns();
     for (uint64_t i = 0; i < npages; i++) {
+        if (sched_breathe(&since)) {             /* DDR-1267: killed */
+            unmap_range(t->cr3, base, i);
+            return -EINTR;
+        }
         uint64_t pgi = ((uint64_t)a_off / PAGE_SIZE) + i;
         void *frame = (use_tc && pgi < tr.npages)
                       ? (void *)(uintptr_t)tc_page(&tr, (uint32_t)pgi) : 0;
