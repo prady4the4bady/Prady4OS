@@ -59,11 +59,28 @@ uint32_t rcu_fail_bits(void) {
     return __atomic_load_n(&g_rcu_fail_said, __ATOMIC_RELAXED);
 }
 
-/* Rule 1. schedule() calls this before it switches. A thread switched out
+#if RCU_TORTURE
+/* DDR-1200 A5: in arm A, every 16th time, a quarter of a tick. */
+static uint64_t g_t_note_tsc;       /* 0: no pause */
+static void rcu_t_pause(void) {
+    static uint32_t n;
+    uint64_t t = __builtin_ia32_rdtsc(), len = __atomic_load_n(&g_t_note_tsc, __ATOMIC_RELAXED);
+    if (len && __atomic_fetch_add(&n, 1, __ATOMIC_RELAXED) % 16 == 0)
+        while (__builtin_ia32_rdtsc() - t < len)
+            __asm__ volatile("pause");
+}
+#endif
+
+/* Rule 1. schedule() calls this before it switches, with interrupts off: both steps are about the
+ * same processor only then (A5). A thread switched out
  * inside a read section would leave this CPU's count raised for whoever runs
  * next, and its section would span ticks it did not see. */
 void rcu_note_switch(void) {
-    if (g_rcu_nest[cpu_slot()] != 0)
+    uint32_t c = cpu_slot();
+#if RCU_TORTURE
+    rcu_t_pause();          /* A5: a thread that can be moved between the two is moved */
+#endif
+    if (g_rcu_nest[c] != 0)
         rcu_fail_once(2u, "switch inside a read section");
 }
 
@@ -207,6 +224,16 @@ static void rcu_t_reader(void *arg) {
     sched_exit(0);
 }
 
+/* A5: a thread without a fixed processor that gives up its turn again and again. */
+static void rcu_t_mover(void *arg) {
+    (void)arg;
+    __atomic_fetch_add(&g_t_live, 1u, __ATOMIC_ACQ_REL);
+    while (!__atomic_load_n(&g_t_stop, __ATOMIC_ACQUIRE))
+        yield();
+    __atomic_fetch_sub(&g_t_live, 1u, __ATOMIC_ACQ_REL);
+    sched_exit(0);
+}
+
 static struct rcu_t_node *rcu_t_node_new(uint64_t gen) {
     struct rcu_t_node *n = kmalloc(sizeof *n);
     if (!n)
@@ -254,11 +281,22 @@ void rcu_torture(uint64_t swaps, struct rcu_torture_result *out) {
         sched_unblock(r);
         out->cpus++;
     }
+    uint32_t all = out->cpus;
+    for (int i = 0; i < 4; i++) {
+        struct tcb *m = sched_create_blocked(rcu_t_mover, 0, "rcumv");
+        if (!m) {
+            out->aborted = 1;
+            continue;
+        }
+        sched_unblock(m);
+        all++;
+    }
     uint64_t dl = g_ticks + RCU_T_WAIT_TICKS;
-    while (__atomic_load_n(&g_t_live, __ATOMIC_ACQUIRE) < out->cpus && g_ticks < dl)
+    while (__atomic_load_n(&g_t_live, __ATOMIC_ACQUIRE) < all && g_ticks < dl)
         yield();
-    if (__atomic_load_n(&g_t_live, __ATOMIC_ACQUIRE) < out->cpus)
+    if (__atomic_load_n(&g_t_live, __ATOMIC_ACQUIRE) < all)
         out->aborted = 1;
+    __atomic_store_n(&g_t_note_tsc, half / 2, __ATOMIC_RELAXED);
 
     /* The writer (RA): publish, wait, poison, free. */
     for (uint64_t s = 0; s < swaps; s++) {
@@ -278,6 +316,7 @@ void rcu_torture(uint64_t swaps, struct rcu_torture_result *out) {
         out->swaps++;
     }
 
+    __atomic_store_n(&g_t_note_tsc, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_t_stop, 1u, __ATOMIC_RELEASE);
     dl = g_ticks + RCU_T_WAIT_TICKS;
     while (__atomic_load_n(&g_t_live, __ATOMIC_ACQUIRE) != 0 && g_ticks < dl)

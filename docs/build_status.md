@@ -9858,3 +9858,9 @@ QEMU (TCG) only, not verified on real hardware.
   interrupted, and starts with the start state itself (arm F6). A thread with a handler
   has one more page for that.
 - QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1200 Amendment 5: a false alarm of the RCU check
+
+- `schedule()` checked for an open RCU read section before it turned interrupts off. A thread that was moved to another processor in the middle of the check read the count of the processor it had left. If a timer tick was running there, the kernel printed `RCU FAIL: switch inside a read section`, though nothing was wrong. `smoke-rcu` and `smoke-schedclass` could go red by chance.
+- The check now runs with interrupts off. `smoke-rcu` arm A provokes the old mistake: four threads that move between processors, and a pause in the middle of the check (`RCU_TORTURE=1` builds only).
+- QEMU only, not verified on real hardware.
