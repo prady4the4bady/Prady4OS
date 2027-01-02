@@ -108,7 +108,7 @@ static long fd_write_user(struct fd_entry *e, uint64_t uptr, long count) {
                 yield();
                 if (total > 0 && (signal_interruptible(current_thread) ||
                                   signal_fatal_pending(current_thread)))   /* A1.1 */
-                    return total;
+                    return -EINTR;
                 since = ktime_mono_ns();
             }
             size_t chunk = (remaining > (long)sizeof kbuf) ? sizeof kbuf : (size_t)remaining;
