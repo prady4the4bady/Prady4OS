@@ -296,11 +296,12 @@ static void add_region(uint64_t s, uint64_t e) {
 static uint64_t g_bt[BOOT_TABLES];
 static uint32_t g_nbt;
 
+#ifdef __x86_64__   /* the ports turn the MMU on with tables inside their image */
 static void boot_tables(uint64_t table, int level) {
     if (g_nbt == BOOT_TABLES) {
         kputs("\r\n*** NEXUS KERNEL PANIC ***\r\n[pmm] more than 32 page tables at boot\r\n");
         for (;;)
-            __asm__ volatile("cli; hlt");
+            arch_stop();
     }
     g_bt[g_nbt++] = table;
     for (int i = 0; level > 1 && i < 512; i++) {
@@ -309,6 +310,7 @@ static void boot_tables(uint64_t table, int level) {
             boot_tables(e & 0x000FFFFFFFFFF000ull, level - 1);
     }
 }
+#endif
 
 static void add_around_tables(uint64_t s, uint64_t e) {
     while (s < e) {
@@ -336,9 +338,11 @@ void pmm_init(const struct boot_info *bi) {
         for (unsigned i = 0; i < PMM_MAX_ORDER; i++)
             free_list[n][i] = 0;
     free_pages = 0;
+#ifdef __x86_64__
     uint64_t cr3;
-    __asm__ volatile("mov %%cr3, %0" : "=r"(cr3));
+    arch_space_get(cr3);
     boot_tables(cr3 & 0x000FFFFFFFFFF000ull, 4);
+#endif
 
     for (uint32_t i = 0; i < bi->e820_count; i++) {
         if (bi->e820[i].type != 1)          /* type 1 = usable RAM */
