@@ -34,7 +34,7 @@ extern void gdt_init(void);   /* arch/x86_64/cpu.asm — load the shared gdt64 *
 #define OFF_MB_EFER   0xBC          /* DDR-757: EFER OR-mask (LME | NXE?) */
 
 #define IPI_INIT      0x00004500u   /* INIT, assert, fixed dest              */
-#define IPI_SIPI      0x00004608u   /* STARTUP, vector 0x08 (page 0x8000)    */
+#define IPI_SIPI      0x00004600u   /* STARTUP, the vector is the page       */
 
 extern const uint8_t ap_tramp_start[], ap_tramp_end[];
 
@@ -449,15 +449,18 @@ void smp_trampoline(uint32_t idx, void (*entry)(uint32_t), uint64_t stack_top) {
         0x100u | (vmm_nx_enabled() ? 0x800u : 0u);
 }
 
-/* Interrupts must be on: the waits count ticks. */
-void smp_send_start(uint32_t apic_id, const volatile uint32_t *up) {
-    uint32_t before = *up;
+/* Interrupts must be on: the wait counts ticks. */
+void smp_send_init(uint32_t apic_id) {
     lapic_send_ipi(apic_id, IPI_INIT);
     delay_ticks(2);                                   /* >= 10 ms after INIT */
-    lapic_send_ipi(apic_id, IPI_SIPI);
+}
+
+void smp_send_startup(uint32_t apic_id, uint32_t at, const volatile uint32_t *up) {
+    uint32_t before = *up;
+    lapic_send_ipi(apic_id, IPI_SIPI | at >> 12);
     delay_200us();
     if (*up == before) {                              /* SDM: second SIPI if needed */
-        lapic_send_ipi(apic_id, IPI_SIPI);
+        lapic_send_ipi(apic_id, IPI_SIPI | at >> 12);
         delay_200us();
     }
 }
@@ -495,7 +498,8 @@ void smp_start_aps(void) {
             g_ap_stack_base[i] = stack;
         uint32_t before = g_online;
         smp_trampoline(i, smp_ap_entry, stack + 4 * PAGE_SIZE);
-        smp_send_start(id, &g_online);
+        smp_send_init(id);
+        smp_send_startup(id, SMP_TRAMP, &g_online);
         uint64_t deadline = g_ticks + 100;            /* <= 1 s to come online */
         while (g_online == before && g_ticks < deadline) {
             smp_skew_answer();                  /* DDR-1188 A1-1 */
