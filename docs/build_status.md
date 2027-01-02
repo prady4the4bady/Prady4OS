@@ -9880,5 +9880,5 @@ QEMU (TCG) only, not verified on real hardware.
   instead of one after an unlink, an append that failed only at write-back, and a gap
   with old contents.
 - Only the kernel's self-test mounts the drive. No program can reach it yet.
-- Found by the host fuzzer (DDR-1264). Mutants PD1 to PD4: not run yet.
+- Found by the host fuzzer (DDR-1264). Mutants PD1 to PD4: all four red locally.
 - QEMU (TCG) only, not verified on real hardware.

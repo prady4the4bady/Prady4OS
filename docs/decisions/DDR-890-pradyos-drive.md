@@ -129,8 +129,8 @@ file grows, the old and the new memory exist side by side for the length of the 
 
 | Mutant | Change | Red on |
 |---|---|---|
-| PD1 | charge the bytes asked for | `held` |
-| PD2 | give back the size instead of the capacity | `again` |
+| PD1 | charge the bytes asked for | `held`: 7, `again`: 2, `late`: 1 |
+| PD2 | give back the size instead of the capacity | `held`: 3. What earlier tests of the same boot removed stays charged, so one file fewer fits. `again` stays 1 |
 | PD3 | reserve bytes | `late` |
 | PD4 | do not clear the gap | `hole` |
 
