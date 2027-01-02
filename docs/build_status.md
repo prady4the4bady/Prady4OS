@@ -10478,3 +10478,9 @@ QEMU (TCG) only, not verified on real hardware.
 - **Mutants:** PU1 to PU8: not run yet.
 - **Size:** default `kernel.bin` 1715544 B, 0 warnings.
 - **Labels:** gated in QEMU (TCG) only, not verified on real hardware. A real stick that loses its power in the sleep may say "medium may have changed" and must then be plugged in again.
+
+## 2027-01-02 — DDR-1244 section 9: a hostile ACPI table could write past a buffer
+
+- `Buffer (Ones) {...}` in a 64-bit table has a size of 2^64 - 1. The interpreter added 1, got 0, allocated nothing and copied the bytes behind the size over the heap. Found by the host fuzzer of DDR-1264.
+- The size is now checked before the addition. `smoke-battery`'s host part loads such a table under the sanitizers.
+- QEMU only, not verified on real hardware.
