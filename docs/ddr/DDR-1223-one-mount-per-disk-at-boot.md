@@ -70,8 +70,10 @@ a second boot with the same image and no fourth disk, the last disk is the scrat
 and holds the SFS of the first boot. So it becomes `/persist`, and then the self-tests
 format it, several times, while that mount is live.
 
-**Why now.** On `dev/phase1` nothing writes through that mount, so nothing was seen. The
-audit log (DDR-1221, not merged yet) does: it writes to `/persist` every few seconds.
+**Why now.** On `dev/phase1` little is written through that mount: at least one changed file
+page, which goes out in the background while the self-tests run (seen at tick 704 of a boot
+with added print-outs). No gate had gone red from it. The audit log (DDR-1221, not merged
+yet) writes to `/persist` every few seconds.
 Seen in the third boot of `smoke-battery` (DDR-1244, not merged yet): `[fs] persist blk=2`,
 then `[sfs] lz4+tags FAIL`, `[sfs] churn FAIL op=write iter=0 rc=-5`, `BIGWRITE FAIL`.
 
@@ -90,6 +92,45 @@ the last disk:
 Without the change the forbidden line is printed (`blk=2 mounts=1`). Mutant DM3 takes the
 change away; target arm B4.
 
+**DM3 in CI.** Run 51958760267 was red in this boot, but by a kernel panic instead of the
+line: a page fault in `bt_insert_rec`, called from the background write of file pages. That
+is the write described above, through a mount whose disk has been formatted since. SFS did
+not check what it read there; DDR-1246 changes that.
+
 **Limits.** `sfs_format` itself does not look for live mounts.
 
 QEMU (TCG) only, not verified on real hardware.
+
+## 8. Amendment 2: the scratch disk is never the root either
+
+Status: design, before code. Found by arm B4's own boot, on the pull request's head
+`48a17767`: `[sfs] churn FAIL op=unlink iter=6 rc=-1`, `[sfs] btree churn FAIL`.
+
+**The defect.** Section 7 closes one of two doors. The root is the first disk that can be
+mounted, and that search does not leave out the scratch disk. In B4's boot the FAT disk is
+blank and the scratch disk holds an SFS, so the log says `[fs] mounted sfs on blk2 (mnt 0)`:
+the root is the disk that the self-tests then format. The boot was green once and red
+once, so it depends on what is written through the root mount meanwhile.
+
+It needs a test machine whose FAT disk cannot be mounted. An installed system and the ISO
+have a RAM disk or no scratch disk. A machine with test disks and a good FAT disk has its
+root there.
+
+**What this changes in section 7.** B4's boot had the scratch disk mounted as root as well.
+So in DM3's red runs there were two old mounts, and the panic in CI can have come through
+either of them. The boots with print-outs that showed a write through the old `/persist`
+mount had the same disks.
+
+**Change.** Without a chosen root (`g_root_blk < 0`) the search leaves out `g_scratch_blk`.
+If nothing else can be mounted, there is no root, as with blank disks:
+`[fs] no mountable filesystem found`.
+
+**Gate.**
+
+| Arm | Boot | Line |
+|---|---|---|
+| B4 | changed: the normal FAT disk, as in a real second boot | as in section 7 |
+| B5 | new, a third boot: blank FAT disk, an SFS on the scratch disk | `[fs] no mountable filesystem found` |
+
+Mutant DM4 takes this change away; target arm B5 (the root is mounted, the line is missing).
+DM3 is built again and runs against the changed B4.
