@@ -47,6 +47,8 @@ int  swap_in_locked(struct mm *mm, uint64_t va);
  * arena; 0 or the walk's error (-EIO, -ENOMEM), with no SIGKILL. */
 int  swap_fault_in_locked(struct mm *mm, uint64_t lo, uint64_t hi);
 /* A5.2: present user leaves of [lo, hi) carrying every bit of `bit`. */
+/* DDR-1267: pages the swap disk can hold; 0 without one (the RAM store adds none). */
+uint64_t swap_disk_pages(void);
 uint64_t swap_leaf_count_locked(struct mm *mm, uint64_t lo, uint64_t hi, uint64_t bit);
 /* A5.3: set (on=1) or clear `bit` on the leaves of [lo, hi); setting needs
  * every leaf present (-ENOMEM, nothing changed, otherwise). */

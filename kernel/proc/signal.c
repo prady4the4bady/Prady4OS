@@ -48,6 +48,7 @@ void sig_raise(struct tcb *t, int sig, int32_t pid, int32_t code, int32_t status
     /* Release: the info above is visible before the bit that announces it. */
     __atomic_fetch_or(&t->sig_pending, 1ull << sig, __ATOMIC_SEQ_CST);
     futex_kick(t);       /* DDR-1181 A1.3: a FUTEX_WAIT sleeper must see it */
+    sched_signal_wake(t);                      /* DDR-1269: wait4, a frozen thread */
 }
 
 int signal_kill_pending(const struct tcb *t) {

@@ -1666,7 +1666,8 @@ static void cur_reader(void *arg) {
             for (int i = 0; i < 32; i++)
                 if (current_thread != me)
                     __atomic_add_fetch(&g_cur.wrong, 1, __ATOMIC_RELAXED);
-        __atomic_add_fetch(&g_cur.moves, 1, __ATOMIC_RELAXED);
+        if (__atomic_load_n(&me->on_cpu, __ATOMIC_RELAXED) != cpu)
+            __atomic_add_fetch(&g_cur.moves, 1, __ATOMIC_RELAXED);
     }
     __atomic_sub_fetch(&g_cur.left, 1, __ATOMIC_RELEASE);
 }
@@ -1838,8 +1839,7 @@ void sched_ap_enter(void) {
     }
 }
 
-#ifndef __x86_64__
-/* DDR-1260 P5: the first CPU's idle thread. A device interrupt that makes a thread ready is followed by
+/* DDR-1260 P5, DDR-1261: the first CPU's idle thread. A device interrupt that makes a thread ready is followed by
  * schedule(), not by the rest of the idle thread's time slice. Off, look, sleep: as sched_ap_enter does. */
 __attribute__((noreturn)) void sched_idle_first(void) {
     for (;;) {
@@ -1851,7 +1851,6 @@ __attribute__((noreturn)) void sched_idle_first(void) {
             arch_sleep();
     }
 }
-#endif
 
 /* Core creator. `initial_state` is READY for kernel threads (fully runnable at
  * insert — no post-init) and BLOCKED for user threads (the caller sets
@@ -1980,6 +1979,7 @@ static struct tcb *sched_create_state(thread_fn entry, void *arg, const char *na
     t->exit_status = 0;            /* set by sched_exit, collected by wait4     */
     t->reap_claimed = 0;           /* DDR-1181 §4.6: no wait4 has claimed it    */
     t->in_wait4 = 0;               /* DDR-1181 §4.6: not sleeping in wait4      */
+    t->in_frozen = 0;              /* DDR-1269                                  */
     t->sig_pending = 0;            /* PROC-C: no pending signals                */
     for (int i = 0; i < 32; i++) {
         t->sig_handlers[i] = 0;
@@ -2728,6 +2728,10 @@ struct tcb *sched_wait_child(struct tcb *self, int pid, int nohang, int *err) {
             *err = -EAGAIN;
             break;
         }
+        if (signal_kill_pending(self) || signal_fatal_pending(self)) {
+            *err = -EINTR;             /* DDR-1269: it ends on the way out */
+            break;
+        }
         /* R10: BLOCKED is published under the lock the exit path wakes under,
          * so an exit on another CPU after this point cannot be missed. */
         self->in_wait4 = 1;
@@ -2736,6 +2740,31 @@ struct tcb *sched_wait_child(struct tcb *self, int pid, int nohang, int *err) {
     }
     irq_restore(fl);
     return 0;
+}
+
+/* DDR-1269. A thread in one of these two sleeps has to see a signal. Every
+ * sender holds g_sched_lock, under which both of them look and go to sleep, or
+ * raises a signal for itself and is awake. */
+void sched_signal_wake(struct tcb *t) {
+    if (t->in_wait4 || t->in_frozen)
+        sched_unblock(t);
+}
+
+/* DDR-837, DDR-1269: stay here while frozen. The flag is read under the lock
+ * sched_resume_pid clears it under, so a resume is never missed. SIGKILL ends
+ * the thread here; other signals wait for the resume. */
+void sched_frozen_wait(void) {
+    struct tcb *self = current_thread;
+    uint64_t fl = irq_save();
+    while (self->checkpointed && !signal_kill_pending(self)) {
+        self->in_frozen = 1;
+        sched_block_on(&g_sched_lock);
+        self->in_frozen = 0;
+    }
+    int dead = self->checkpointed != 0;
+    irq_restore(fl);
+    if (dead)
+        sched_exit(-1);                /* as yield() does; never returns */
 }
 
 void sched_unclaim_child(struct tcb *child) {
@@ -3922,6 +3951,32 @@ void yield(void) {
     arch_irq_on();
     schedule_yield();
     arch_irq_off();   /* restore the caller's IF=0 exactly */
+}
+
+/* DDR-1267. Unlike yield() it never ends a killed thread, because its callers
+ * hold the lock of the address space; they see the 1 and return. */
+#define SCHED_TURN_NS 10000000ull
+int sched_breathe(uint64_t *since) {
+    struct tcb *t = current_thread;
+    if (!t || !t->is_user)
+        return 0;                          /* kernel threads have interrupts on */
+    if (ktime_mono_ns() - *since >= SCHED_TURN_NS) {
+        uint64_t fl;
+        sched_charge_elapsed(t);
+        t->dbg_yields++;
+        t->quantum = SLICE;
+        arch_irq_read(fl);
+        arch_irq_on();
+        schedule_yield();
+        if (!ARCH_IRQ_WAS_ON(fl))
+            arch_irq_off();
+        /* This may be another processor, with old translations of the same address
+         * space, which the scheduler does not drop between two of its threads. The
+         * shootdown that ends these calls leaves out the processor it runs on. */
+        arch_tlb_all();
+        *since = ktime_mono_ns();
+    }
+    return signal_kill_pending(t);
 }
 
 /* Block the current thread until something calls sched_unblock on it. Callers
