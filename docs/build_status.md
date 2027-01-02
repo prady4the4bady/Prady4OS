@@ -10003,6 +10003,29 @@ QEMU (TCG) only, not verified on real hardware.
   the table again before it ends.
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2026-12-29 — DDR-1263: SFS on a full disk, and after a write that failed
+
+- SFS handed out blocks behind the end of the disk, threw away the result of writing a tree
+  node, and then published a superblock that named it. After that nothing on the volume could
+  be found again. Create, mkdir, link, rename, unlink, chmod and truncate could all get there.
+- The first error of an operation is now kept (`struct sfs_ctx.err`). While it is set nothing
+  is written and nothing is published, and the operation is undone in memory. A full disk
+  gives `-ENOSPC`, a failed write `-EIO`; the files that were there stay there.
+- From the second review of PR #266: a damaged node is no longer reported as "disk full" or
+  "no such file" by create and by open, and `mkfs.sfs` refuses files that need more than
+  `--blocks`.
+- `smoke-sfs-btree` has seven more lines, `[sfs] full E1` to `E7`. On the old code all seven
+  are red. Mutants EF1 to EF6 are red locally, each on the arm that DDR-1263 names.
+- On a full disk nothing can be deleted either: that needs the free-space tree (C2.3 P2).
+- QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1270: SFS and the counters of a damaged volume
+
+- The host fuzzer (DDR-1264) found two defects in 15 minutes on SFS volumes that hold files. A `next_free_block` of 0 in the superblock made the next new block overwrite the superblock. An inode with a wrong count of overflow records made truncate and unlink look for up to a million of them.
+- The mount now checks the numbers it writes by: first free block, root and place of the journal. If they cannot be right, files can still be read and every change answers `-EIO`. A journal record with such numbers is not replayed. Free runs outside the volume's used part, or over the journal, are dropped. The search for overflow records stops at the first missing one.
+- `smoke-sfs-btree`, new arms V1 to V7; all seven were red on the driver before the repair.
+- QEMU only, not verified on real hardware.
+
 ## 2026-12-29 — DDR-1265: a long write to the console gives up the processor
 
 - One `write` of a program to the console kept its processor until everything was out,

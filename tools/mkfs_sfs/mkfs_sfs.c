@@ -321,6 +321,11 @@ int main(int argc, char **argv) {
     /* Finalize: bulk-load the slots into the B+tree (DDR-773). Must precede the
      * superblock — it consumes blocks and yields the root. */
     uint64_t root_btree = write_tree();
+    if (g_next_free > blocks) {                 /* DDR-1263: the kernel refuses such a root */
+        fprintf(stderr, "mkfs.sfs: the files need %llu blocks, --blocks is %llu\n",
+                (unsigned long long)g_next_free, (unsigned long long)blocks);
+        return 1;
+    }
 
     /* Superblock (block 0) — same fields as kernel sfs_format(). */
     memset(blk, 0, sizeof blk);
