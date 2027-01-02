@@ -9957,3 +9957,10 @@ QEMU (TCG) only, not verified on real hardware.
 - Mount now refuses the first two. A directory that claims more blocks than the disk has, or a block that is not there, gives `-EIO`.
 - `smoke-fs-ext4` has six more lines (`[ext4] hostile X0` to `X5`) from a self-test that changes bytes between the driver and the disk.
 - QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1277: changing a file's length on ext4
+
+- Growing, shortening or deleting a 32 MiB file on ext4 held the processor for 243 to 322 ms, and refusing a length larger than the disk took 1.1 to 3.2 s. Growing a file that has blocks behind its size wrote a list of extents that does not ascend; `e2fsck` reports it. Found by the long host search (DDR-1264 part 4) and by reading the code around it. On `dev/phase1` only sovereign processes reach `/ext4`.
+- The driver looks at the extents and no longer at every block, and gives way to others while it allocates and frees.
+- `smoke-longcall` has five more arms (L13 to L17) and its own ext4 disk of 256 MiB: 29, 32, 30 and 2 ms, and the growth is refused. Mutants FL1 to FL4: not run yet.
+- QEMU only, not verified on real hardware.

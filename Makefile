@@ -3109,9 +3109,16 @@ smoke-killwait: $(IMG) fat-image sfs-image
 # DDR-1267: system calls whose length a program chooses give up the processor (L1-L5, L9),
 # a killed mmap stops (L7), an mmap that can never fit is refused at once (L8).
 # Mutants LC1-LC5, LC7-LC10 in DDR-1267 sec. 3.
+LONG_EXT4 := build/ext4-long.img
 smoke-longcall: $(IMG) fat-image sfs-image
-	TIMEOUT_S=200 QEMU_MEM=512 QEMU_PROBES=longcall \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_LONG_L1 ok=1 \nPRADYOS_LONG_L2 ok=1 \nPRADYOS_LONG_L2W ok=1 \nPRADYOS_LONG_L3 ok=1 \nPRADYOS_LONG_L9 ok=1 \nPRADYOS_LONG_L4 ok=1 \nPRADYOS_LONG_L5 ok=1 \nPRADYOS_LONG_L10 ok=1 \nPRADYOS_LONG_L12 ok=1 \nPRADYOS_LONG_L7 back=0 more=0 kept=0 .\nPRADYOS_LONG_L8 r=-12 huge=-12 soon=1 .\nPRADYOS_LONG_L11 no=1 soon=1 .\nPRADYOS_LONG_DONE')" \
+	@mkdir -p build/ext4long
+	python3 -I -c 'import sys; f = open(sys.argv[1], "wb"); f.write(b"P" * 4096); f.seek(10 * 4096); f.write(b"Q" * 4096)' build/ext4long/PAST.BIN
+	printf 'ext4 read works' > build/ext4long/EXT4.TXT
+	rm -f $(LONG_EXT4)
+	mkfs.ext4 -q -F -b 4096 -d build/ext4long $(LONG_EXT4) 256M
+	debugfs -w -R 'sif /PAST.BIN size 4096' $(LONG_EXT4) 2>/dev/null
+	TIMEOUT_S=200 QEMU_MEM=512 QEMU_PROBES=longcall QEMU_EXT4_IMG=$(LONG_EXT4) \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_LONG_L1 ok=1 \nPRADYOS_LONG_L2 ok=1 \nPRADYOS_LONG_L2W ok=1 \nPRADYOS_LONG_L3 ok=1 \nPRADYOS_LONG_L9 ok=1 \nPRADYOS_LONG_L4 ok=1 \nPRADYOS_LONG_L5 ok=1 \nPRADYOS_LONG_L10 ok=1 \nPRADYOS_LONG_L12 ok=1 \nPRADYOS_LONG_L13 ok=1 \nPRADYOS_LONG_L14 ok=1 \nPRADYOS_LONG_L15 ok=1 \nPRADYOS_LONG_L16 no=1 soon=1 .\nPRADYOS_LONG_L17 open=1 no=1 .\nPRADYOS_LONG_L7 back=0 more=0 kept=0 .\nPRADYOS_LONG_L8 r=-12 huge=-12 soon=1 .\nPRADYOS_LONG_L11 no=1 soon=1 .\nPRADYOS_LONG_DONE')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-1265: a long write to the console gives up the processor (W1), can be killed (W2)

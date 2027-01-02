@@ -13,6 +13,7 @@
 
 #define SYS_EXIT          4
 #define SYS_WRITE         6
+#define SYS_READ          5
 #define SYS_OPEN          7
 #define SYS_CLOSE         8
 #define SYS_MMAP         12
@@ -21,7 +22,10 @@
 #define SYS_FORK         15
 #define SYS_WAIT4        16
 #define SYS_KILL         23
+#define SYS_LSEEK        10
+#define SYS_UNLINK       68
 #define SYS_MEMINFO      74
+#define SYS_FTRUNCATE    94
 #define SYS_MPROTECT     97
 #define SYS_CLOCK_GETTIME 120
 #define SYS_NANOSLEEP   121
@@ -65,7 +69,8 @@ static long free_pages(void) {
     return (long)m[1];
 }
 
-enum { L1, L2, L2W, L3, L4, L9, L5, L10, L12, ARMS };
+enum { L1, L2, L2W, L3, L4, L9, L5, L10, L12, L13, L14, L15, ARMS };
+#define FILES L13                            /* from here on: files() */
 struct arm { long gap, ms, r; };
 #define GAP_MS 50
 
@@ -90,9 +95,10 @@ static long watched(struct arm *a, long n, long a1, long a2, long a3, long a4, l
     return r;
 }
 
-static void report(const struct arm *a) {
-    static const char name[ARMS][4] = { "L1", "L2", "L2W", "L3", "L4", "L9", "L5", "L10", "L12" };
-    for (int i = 0; i < ARMS; i++) {
+static void report(const struct arm *a, int from, int to) {
+    static const char name[ARMS][4] = { "L1", "L2", "L2W", "L3", "L4", "L9", "L5", "L10", "L12",
+                                       "L13", "L14", "L15" };
+    for (int i = from; i < to; i++) {
         uline u;
         ul_init(&u);
         ul_s(&u, "\nPRADYOS_LONG_"); ul_s(&u, name[i]);
@@ -194,6 +200,48 @@ static long child(void) {
     return nsi(SYS_FORK, 0, 0, 0);
 }
 
+/* DDR-1277: the length of a file on the ext4 disk. */
+#define FLEN (32 * MB)
+#define FNAME "/ext4/LONG.BIN"
+static void files(struct arm *a) {
+    uline u;
+    for (int round = 0, good = 0; round < 4 && !good; round++) {
+        long fd = nsi(SYS_OPEN, (long)FNAME, 0x242, 0600);
+        watched(&a[L13], SYS_FTRUNCATE, fd, FLEN, 0, 0, 0);      /* grows */
+        watched(&a[L14], SYS_FTRUNCATE, fd, 4096, 0, 0, 0);      /* shrinks */
+        nsi(SYS_FTRUNCATE, fd, FLEN, 0);
+        if (nsi(SYS_UNLINK, (long)FNAME, 0, 0) != 0)
+            a[L15].r = -1000;
+        watched(&a[L15], SYS_CLOSE, fd, 0, 0, 0, 0);             /* the last user of a file with no name */
+        good = 1;
+        for (int i = FILES; i < ARMS; i++)
+            good &= a[i].gap < GAP_MS;
+    }
+    report(a, FILES, ARMS);
+
+    /* L16: more than the disk has is refused at once. */
+    long fd = nsi(SYS_OPEN, (long)FNAME, 0x242, 0600), t = now_ms();
+    long r = nsi(SYS_FTRUNCATE, fd, 40960 * MB, 0);
+    t = now_ms() - t;
+    nsi(SYS_CLOSE, fd, 0, 0);
+    nsi(SYS_UNLINK, (long)FNAME, 0, 0);
+    ul_init(&u);
+    ul_s(&u, "\nPRADYOS_LONG_L16 no="); ul_d(&u, fd >= 0 && r < 0);
+    ul_s(&u, " soon="); ul_d(&u, t < 300); ul_s(&u, " . r="); ul_d(&u, r);
+    ul_s(&u, " ms="); ul_d(&u, t); ul_s(&u, "\n");
+    put(&u);
+
+    /* L17: PAST.BIN is one block long and has a block at 10 too. Growing it to two
+     * blocks would put block 1 behind block 10. */
+    fd = nsi(SYS_OPEN, (long)"/ext4/PAST.BIN", 2, 0);
+    r = nsi(SYS_FTRUNCATE, fd, 8192, 0);
+    nsi(SYS_CLOSE, fd, 0, 0);
+    ul_init(&u);
+    ul_s(&u, "\nPRADYOS_LONG_L17 open="); ul_d(&u, fd >= 0);
+    ul_s(&u, " no="); ul_d(&u, r < 0); ul_s(&u, " . r="); ul_d(&u, r); ul_s(&u, "\n");
+    put(&u);
+}
+
 __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     uline u;
     nsi6(SYS_MMAP, (long)SH, 4096, 3, 0x21, -1, 0);
@@ -252,10 +300,11 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
         }
 
         good = 1;
-        for (int i = 0; i < ARMS; i++)
+        for (int i = 0; i < FILES; i++)
             good &= a[i].gap < GAP_MS;
     }
-    report(a);
+    report(a, 0, FILES);
+    files(a);
 
     /* L7: a child killed in the middle of its mmap takes no more memory from then on. */
     long had = free_pages();

@@ -3923,8 +3923,10 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                 }
                 if (probe_enabled("longcall")) {     /* DDR-1267 */
                     struct tcb *lc = probe_spawn("longcall", "LONGCALL");
-                    if (lc)
+                    if (lc) {
+                        lc->is_sovereign = 1;     /* DDR-1277: /ext4 routes; before the first run */
                         sched_unblock(lc);
+                    }
                 }
                 if (probe_enabled("conwrite")) {     /* DDR-1265 */
                     struct tcb *cw = probe_spawn("conwrite", "CONWRITE");
