@@ -68,6 +68,8 @@ Checklist: C2.3 "durable on-disk audit log (unblocked by SFS large files)".
 - **[Certain] The chain is keyless.** SHA-256 over public fields detects corruption and careless edits. It does not stop a forger who recomputes the chain. Forgery resistance needs the signed head: `SYS_LEDGER` signs `aether_audit_head`, which equals the last chain value flushed when the ring and the file are caught up. Anchoring the file's tail to a signed head is P2 or later, not P1.
 - **[Certain] Tail truncation is not detected in P1.** Removing the newest records leaves a valid shorter chain. Only an external anchor (the signed head) can show it.
 - **The file is writable in P1.** Any task with `CAP_FS_WRITE` on `/persist` can append to or unlink `AUDIT.LOG`. Reserving it to the kernel is P2 (a VFS refusal keyed on the file's ident, not its name, so a hard link cannot get round it). P1 records this and does not claim tamper-resistance.
+- **A removed log stays off.** When `AUDIT.LOG` is unlinked or renamed, each flush returns `-ENOENT` and `SYS_SYNC` passes it on, until the next start makes a new file. Nothing is written in its place, because a fresh file would hide that the old one went.
+- **A write that stops half way repeats records.** The cursor moves only after a whole batch, so the next flush writes that batch again behind the padded tail. A reader must take the last of two records with one sequence number.
 - **Growth is unbounded in P1.** About 80 bytes per audit entry. Rotation is P2.
 
 ### 2.6 Correction: the re-open is authorised against the table that holds the cap (found in the first local run)
