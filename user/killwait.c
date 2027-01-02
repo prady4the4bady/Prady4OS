@@ -168,9 +168,13 @@ static void arm_fr(int resume) {
     long rc = nsi(SYS_CHECKPOINT, a, 0, 0);
     nap(200);
     long c = SH->count;
-    if (resume)
-        nsi(SYS_KILL, a, SIGCHLD, 0);        /* has no effect on it, but is a signal */
-    nap(300);
+    /* Has no effect on it, but is a signal. One could let it pass only the call
+     * that does not count; four take it round its loop twice. */
+    for (int i = 0; i < 4; i++) {
+        if (resume)
+            nsi(SYS_KILL, a, SIGCHLD, 0);
+        nap(75);
+    }
     int still = rc == 0 && c > 0 && SH->count == c;
     int on = 0;
     if (resume) {

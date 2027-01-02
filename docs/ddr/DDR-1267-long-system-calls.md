@@ -23,7 +23,7 @@ mmap(0, 0x40000000, 2, 0x22, -1, 0)
 
 The numbers differ from run to run (the first rows contain the host's own first touch of the memory), but not the shape: no limit but the size asked for. They are emulator times; on a real computer the same calls are faster by some factor and hold the processor just the same.
 
-By reading, the same holds for `mmap` with `MAP_HUGETLB` and with `MAP_FIXED` over old pages, `mprotect`, `execve` of a large program (it frees the old memory). A `read` of a file is not among them: it waits for the disk again and again, and the others run meanwhile (measured: 24 ms at most in 0.8 MB). Shared memory objects end at 1 MiB and a file write at its budget of 1 MiB; those are left alone.
+By reading, the same holds for `mmap` with `MAP_HUGETLB` and with `MAP_FIXED` over old pages, `mprotect`, `execve` of a large program (it frees the old memory, and it fills the new one: see section 4). A `read` of a file is not among them: it waits for the disk again and again, and the others run meanwhile (measured: 24 ms at most in 0.8 MB). Shared memory objects end at 1 MiB and a file write at its budget of 1 MiB; those are left alone.
 
 The memory of a process that ended is freed by its parent, inside `wait4`. So a program can also slow down its parent this way. A process without a parent is taken down by a kernel thread, which runs with interrupts on.
 
@@ -86,7 +86,38 @@ Limit: 50 ms. Each call is tried up to four times and the best try counts: a cal
 | LC5 | `mmap_huge` does not | L5 |
 | LC7 | `mmap` goes on although the caller was killed | L7 |
 | LC8 | no early refusal | L8 |
-| LC9 | `sched_breathe` opens no window for interrupts | L1 |
+| LC9 | `sched_breathe` opens no window for interrupts | none: it stayed green, see below |
 | LC10 | `free_subtree` does not give up the processor | L9 |
 
-**Not gated:** the reload of CR3. It matters only when a thread moves to another processor in the middle of such a call and a second thread of the same program had run there. A test for it would be a matter of luck. `execve` has no arm of its own: it frees the old memory with the function that L9 tests, and the program that could measure it is the one that is gone.
+**Not gated:** the window for interrupts in `sched_breathe`. LC9 passed the gate. The likely reason, read from the code and not measured: another thread is always ready here, the idle loop of the first processor at least, and it runs with interrupts on, so the switch to it lets the timer in. The `sti` counts only when the caller is the one ready thread. It stays, because `yield()` does the same for the same reason (DDR-981).
+
+**Not gated:** the reload of CR3. It matters only when a thread moves to another processor in the middle of such a call and a second thread of the same program had run there. A test for it would be a matter of luck. The part of `execve` that frees the old memory has no arm of its own: it uses the function that L9 tests.
+
+## 4. Amendment 1: the program loader
+
+The first version missed a loop. `execve` maps every page of the new program before it starts, the ones filled with zeroes included (`elf_map_loads`, `kernel/exec/elf.c`). A program file says how much zeroed memory it wants, and a file of 192 bytes can ask for gigabytes. Found by reading the loader for the fuzzer's next target, then measured with the new arms on the unrepaired loader (QEMU, one processor, 512 MB):
+
+| Call | Result |
+|---|---|
+| `execve` of a program that wants 384 MB | nobody else ran for 288 ms in the best of four tries |
+| `execve` of a program that wants 1 GB | refused (`-ENOEXEC`), after 5.7 s |
+
+Change:
+
+- `elf_map_loads` calls `sched_breathe` between two pages. If the caller was killed, it stops with `ELF_E_NOMEM`; the caller of `elf_map_loads` frees what was mapped, as after any other failure. The new address space belongs to nobody yet, and the buffers belong to this one call (DDR-1229), so nothing else can see them meanwhile.
+- A program whose segments have more pages than memory and swap together is refused before its address space is made. `execve` answers `-ENOEXEC`, as it did before, only at once.
+- Programs that the kernel starts itself are loaded by kernel threads; `sched_breathe` does nothing there.
+
+| Arm | Call |
+|---|---|
+| L10 | a child starts a program that wants 384 MB of zeroed memory; the program runs and ends with 7 |
+| L11 | `execve` of a program that wants 1 GB is refused in less than 300 ms |
+
+**Measured after the repair:** L10 24 ms instead of 288 ms, L11 1 ms instead of 5.7 s.
+
+| Mutant | Change | Expected red on |
+|---|---|---|
+| LC11 | `elf_map_loads` does not give up the processor | L10 |
+| LC12 | no early refusal in the loader | L11 |
+
+**Not gated:** a kill in the middle of `execve`.
