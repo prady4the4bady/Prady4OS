@@ -9954,7 +9954,8 @@ QEMU (TCG) only, not verified on real hardware.
 - The loader stopped (triple fault) on every UEFI machine with more than 1 GiB: it and its page
   tables lie at the top of the memory, and the tables it switches to map the first 1 GiB only.
   The tables and the two instructions of the switch lie below 1 GiB now.
-- New gate `smoke-uefi-highmem` (2048 MB), shard 4. Starts with 512, 2048 and 6144 MB. Mutants UH1
-  and UH2: not run yet.
+- New gate `smoke-uefi-highmem` (2048 MB), shard 4. Starts with 512, 2048 and 6144 MB. Mutants, run
+  locally: UH1 red, the kernel prints nothing; UH2 red, it panics at its tables. Neighbours
+  `smoke-uefi`, `-gop`, `-iso-x86` and `-kaslr` green.
 - A boot loader change: the operator decides and merges. QEMU and OVMF only, not verified on real
   hardware.
