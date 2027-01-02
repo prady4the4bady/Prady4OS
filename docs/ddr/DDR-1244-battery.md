@@ -194,6 +194,9 @@ after free; a leak) were each found within 3,000 versions.
 | BA13 | an old answer is not read away | B4 |
 | BA14 | the commands for read and write are exchanged | B4 (trace) |
 | BA15 | `mk_bytes` does not look at the size before it adds 1 | host test |
+| BA16 | `store_node` does not hold the old object and does not look whether it was replaced | host test, first hostile table |
+| BA17 | an access to a field is not counted | host test, second |
+| BA18 | the old check for a region at the end of the address space | host test, third |
 
 ## 8. Limits
 
@@ -274,3 +277,36 @@ before it stay.
 Gate: `smoke-battery`, host part: a table of revision 2 with this buffer ends with `load=-12`, and the
 sanitizers say nothing. On the code before the change they report a write of 9 bytes past the block.
 Mutant BA15.
+
+## 11. Three more, found by reading on 2027-01-02
+
+Each was shown on the host before the change, with `tools/ci/hostile.asl`. Nobody but the firmware
+can use them.
+
+1. **Use after free in `store_node`.** It remembers the object that a name has, then converts the new
+   value, then writes to the remembered object. The conversion may read a field, a field of a PCI
+   device calls `_ADR`, and that method may replace the object of the very same name. The remembered
+   one is free then. The sanitizer: `heap-use-after-free` in `store_node`.
+   Change: the object is held during the conversion. If the name has another one afterwards, the
+   store is an error (`-EINVAL`).
+2. **An evaluation without an end.** Section 3 promises 200,000 operations or 5 s. Accesses to fields
+   were not counted. An index field whose data is an index field takes 8 accesses for each of its
+   own, and the stack allows many levels: `NEST` needs 8^9. The thread would be busy for hours, and
+   whoever asks for the battery would wait as long, without an end by SIGKILL.
+   Change: each access is an operation, and the time is checked at each.
+3. **A region at the end of the address space.** The check for a sum that wraps round compared with the
+   wrong number: base `0xFFFFFFFFFFFFFFFC` passed. For PCI configuration space the next check adds the
+   size too, wraps as well, and the access goes to the 4 bytes in front of the device's page. Memory and
+   I/O ports are checked again behind it. Change: the sum is checked before it is made.
+
+Gate: `smoke-battery`, host part, one process for each: `-22`, `-110`, `-34`. Mutants BA16 to BA18.
+
+## 12. With more than 1 GiB of memory (2027-01-02)
+
+The firmware's tables lie above 1 GiB there, and the interpreter's loader passed over each of them:
+no battery, and no `\_S5_` method either. DDR-1278 maps the tables when they are read, and since
+then `acpi_dsdt` and `acpi_table` go through it. The loader asks how many tables there are
+(`acpi_tables`) and passes over one that cannot be read instead of ending there.
+
+Gate: `smoke-battery`'s first boot with a battery has 2048 MB, the one without keeps 128 MB. Mutant
+BA19: the loader refuses tables above 1 GiB, as before (B1, and `errors=0 s3=1 ec=1 batteries=3`).
