@@ -1,7 +1,8 @@
 /* kernel/drivers/gpu/display.h -- one display source, two backends (DDR-1142).
  *
  * virtio-gpu when it is up, otherwise the UEFI GOP framebuffer the loader
- * handed over. Every consumer of "the framebuffer" (sys_fb, the pointer's
+ * handed over, otherwise a VGA card of an emulator (DDR-1281), which then counts
+ * as a GOP one. Every consumer of "the framebuffer" (sys_fb, the pointer's
  * absolute-coordinate scaling) asks here, never a backend directly, so a machine
  * with no virtio-gpu still has a desktop if its firmware set a video mode.
  */

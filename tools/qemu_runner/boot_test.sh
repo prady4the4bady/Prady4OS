@@ -707,6 +707,8 @@ EOF
 # DDR-1224: every disk this runner attaches is a test fixture. Without this
 # marker the kernel never mounts or writes them (smoke-ownerdisk).
 FWCFG=(-fw_cfg name=opt/org.pradyos/testdisks,string=1)
+# DDR-1281: QEMU_TESTDISKS=0 leaves the marker out, for what a user's machine does.
+[ "${QEMU_TESTDISKS:-1}" = 1 ] || FWCFG=()
 if [ -n "${QEMU_PROBES:-}" ]; then
     # DDR-842: a comma is QEMU's own option separator, so a multi-probe list
     # like "auditchain,audittamper" truncated the option and QEMU refused to

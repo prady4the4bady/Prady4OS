@@ -1,7 +1,8 @@
-/* kernel/drivers/gpu/display.c -- see display.h and DDR-1142. */
+/* kernel/drivers/gpu/display.c -- see display.h, DDR-1142, and DDR-1281 for a PC without UEFI. */
 #include "display.h"
 #include "power.h"
 #include "virtio_gpu.h"
+#include "vga.h"
 #include "boot_info.h"
 #include "console.h"
 #include "vmm.h"
@@ -47,7 +48,7 @@ static int gop_geometry_sane(void) {
  * device is showing, not what this CPU wrote -- so a wrong base, a wrong stride
  * or a mapping that never reached the device all leave the firmware's own
  * screen in the dump. */
-static void gop_pattern(void) {
+static void pattern(const char *what) {
     static const uint32_t q[4] = { 0x00FF0000u, 0x0000FF00u,    /* red, green   */
                                    0x000000FFu, 0x00FFFF00u };  /* blue, yellow */
     uint32_t w = g_boot.width, h = g_boot.height, sp = g_boot.stride_px;
@@ -57,54 +58,82 @@ static void gop_pattern(void) {
         for (uint32_t x = 0; x < w; x++)
             row[x] = q[qy + ((x >= w / 2) ? 1u : 0u)];
     }
-    kputs("[fb] gop pattern drawn\r\n");
+    kline k;
+    kline_init(&k);
+    kline_s(&k, "[fb] "); kline_s(&k, what); kline_s(&k, " pattern drawn\r\n");
+    kline_emit(&k);
+}
+
+/* Map the picture memory that g_boot describes. */
+static int fb_map(void) {
+    uint64_t off   = g_boot.base & 0xFFFull;
+    uint64_t bytes = (uint64_t)g_boot.stride_px * 4u * g_boot.height;
+    uint64_t npg   = (off + bytes + 0xFFFull) >> 12;
+    uint64_t pbase = g_boot.base & ~0xFFFull;
+    for (uint64_t i = 0; i < npg; i++)
+        if (vmm_map(GOP_VBASE + (i << 12), pbase + (i << 12), VMM_RW | VMM_NX) != 0)
+            return 0;                           /* a partial map is not a display */
+    g_gop_kva  = (uint8_t *)(uintptr_t)(GOP_VBASE + off);
+    g_gop_phys = g_boot.base;
+    return 1;
+}
+
+static void fb_say(const char *what) {
+    kline k;
+    kline_init(&k);                             /* one write: DDR-1055 */
+    kline_s(&k, "[fb] ");    kline_s(&k, what);
+    kline_s(&k, " ");        kline_d(&k, g_boot.width);
+    kline_s(&k, "x");        kline_d(&k, g_boot.height);
+    kline_s(&k, " stride="); kline_d(&k, g_boot.stride_px);
+    kline_s(&k, " fmt=");    kline_d(&k, g_boot.format);
+    kline_s(&k, " base=");   kline_x(&k, g_boot.base);
+    kline_s(&k, " used=");   kline_d(&k, (uint64_t)g_gop_used);
+    kline_s(&k, "\r\n");
+    kline_emit(&k);
+}
+
+static int  vga_idle(void) { return 1; }        /* it works on nothing */
+static void vga_stop(void) { }
+static int  vga_restart(void) { return vga_again(&g_boot); }
+
+/* No UEFI and no GPU: a VGA card that can set a mode by itself (DDR-1281 P1). The
+ * gates keep the text screen, because a desktop would draw while they measure. */
+static void vga_init(void) {
+    if (virtio_gpu_size(0, 0, 0) || (testdisks() && !probe_enabled("vga")))
+        return;
+    int r = vga_start(&g_boot);
+    if (r < 0)
+        kputs("[fb] vga refused\r\n");
+    if (r <= 0)
+        return;
+    g_gop_used = fb_map();
+    fb_say("vga");
+    if (!g_gop_used)
+        return;
+    power_register(&(const struct power_driver){ "vga", vga_idle, vga_stop, vga_restart });
+    if (probe_enabled("vga"))
+        pattern("vga");
 }
 
 void display_init(void) {
     if (g_boot_state == 0) {
         kputs("[fb] gop none\r\n");
+        vga_init();
         return;
     }
     if (g_boot_state == 2) {
         kputs("[fb] gop rejected: check mismatch\r\n");
         return;
     }
-    int use = gop_geometry_sane() &&
-              g_boot.format == BOOT_FB_FMT_BGRX &&
-              !virtio_gpu_size(0, 0, 0);         /* virtio-gpu, when present, wins */
-    if (use) {
-        uint64_t off   = g_boot.base & 0xFFFull;
-        uint64_t bytes = (uint64_t)g_boot.stride_px * 4u * g_boot.height;
-        uint64_t npg   = (off + bytes + 0xFFFull) >> 12;
-        uint64_t pbase = g_boot.base & ~0xFFFull;
-        for (uint64_t i = 0; i < npg; i++) {
-            if (vmm_map(GOP_VBASE + (i << 12), pbase + (i << 12),
-                        VMM_RW | VMM_NX) != 0) {
-                use = 0;                        /* a partial map is not a display */
-                break;
-            }
-        }
-        if (use) {
-            g_gop_kva  = (uint8_t *)(uintptr_t)(GOP_VBASE + off);
-            g_gop_phys = g_boot.base;
-        }
-    }
-    g_gop_used = use;
-    if (use)
+    g_gop_used = gop_geometry_sane() &&
+                 g_boot.format == BOOT_FB_FMT_BGRX &&
+                 !virtio_gpu_size(0, 0, 0) &&     /* virtio-gpu, when present, wins */
+                 fb_map();
+    if (g_gop_used)
         power_register(&(const struct power_driver){ .name = "gop" });   /* DDR-1243 P2 */
-
-    { kline k; kline_init(&k);                    /* one write: DDR-1055 */
-      kline_s(&k, "[fb] gop ");
-      kline_d(&k, g_boot.width);  kline_s(&k, "x");
-      kline_d(&k, g_boot.height);
-      kline_s(&k, " stride="); kline_d(&k, g_boot.stride_px);
-      kline_s(&k, " fmt=");    kline_d(&k, g_boot.format);
-      kline_s(&k, " base=");   kline_x(&k, g_boot.base);
-      kline_s(&k, " used=");   kline_d(&k, (uint64_t)use);
-      kline_s(&k, "\r\n"); kline_emit(&k); }
-
-    if (use && probe_enabled("gop"))
-        gop_pattern();
+    fb_say("gop");
+    if (g_gop_used && probe_enabled("gop"))
+        pattern("gop");
 }
 
 int display_size(uint32_t *w, uint32_t *h, uint32_t *stride_bytes) {

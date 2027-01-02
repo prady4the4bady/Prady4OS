@@ -11613,3 +11613,11 @@ QEMU (TCG) only, not verified on real hardware.
   the same nonce.
 - Gate `smoke-pci` (shard 3), two boots, arms B1 to B5. Mutants PB1 to PB6: not run yet.
 - `kernel.bin` 1,638,096 B; no warnings. QEMU (TCG) only, not verified on real hardware or in VirtualBox.
+
+## 2027-01-02 — DDR-1281 P1: a desktop on a PC that starts with the old BIOS
+
+Without UEFI and without a virtio GPU the screen kept the loader's last line. On three emulated VGA cards (QEMU's and Bochs', VirtualBox's, VMware's)
+the kernel now sets 1280x800 itself and the desktop uses it, also after a sleep. New gate `smoke-vga`, five boots, arms V1 to V8, green locally in 49 s.
+Gates with the harness mark keep the text screen; the ISO and installed systems get the desktop. `boot_test.sh` knows `QEMU_TESTDISKS=0`.
+Real graphics cards with the old BIOS still have no desktop (DDR section 5). QEMU only: VirtualBox itself and real hardware not verified.
+Mutants VG1 to VG7: not run yet.
