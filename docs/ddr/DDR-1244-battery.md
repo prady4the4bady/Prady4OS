@@ -200,7 +200,9 @@ after free; a leak) were each found within 3,000 versions.
 - `Load` is not there: a table that is loaded by AML is not seen.
 - Everything about real embedded controllers is not verified.
 
-## 9. A buffer whose size wraps round (found by the fuzzer of DDR-1264)
+## 10. A buffer whose size wraps round (found by the fuzzer of DDR-1264)
+
+(Section 9 belongs to P2, the next branch.)
 
 `Buffer (Ones) { 1, 2, ... }` in a table of revision 2 has a size of 2^64 - 1. `mk_bytes` asks for
 one byte more than the size, for the zero behind a string. The sum wraps to 0, the limit on the size
