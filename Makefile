@@ -470,7 +470,7 @@ KCFLAGS += -DPTSPAN_PROBE=$(PTSPAN_PROBE)
 # Treat every assembler warning as fatal too (user mandate: zero warnings).
 NASM_WERROR := -Werror
 
-.PHONY: smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-supply smoke-idlewake smoke-pipe-race smoke-queue-race smoke-killwait smoke-longcall smoke-conwrite smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
+.PHONY: smoke-nvme-irq smoke-firewall smoke-ipv6 smoke-wire smoke-fat32 smoke-usbfat smoke-usbstorage smoke-usbhub smoke-usbdesc smoke-usbdev smoke-usbmouse smoke-argon2 smoke-harden smoke-mac smoke-memlimit smoke-rgroup smoke-userns smoke-netns smoke-mountns smoke-hostname smoke-pidns smoke-scfilter smoke-dac smoke-auditlog smoke-snap smoke-net-random smoke-supply smoke-idlewake smoke-pipe-race smoke-queue-race smoke-killwait smoke-longcall smoke-conwrite smoke-fpu-state smoke-cowpages smoke-ownerdisk smoke-dmount smoke-blk-timeout smoke-fs-liveness all setup toolchain-check kernel musl musl-so lwip image smoke smoke-selftest smoke-fpu smoke-init smoke-shell smoke-fs smoke-fs-rw smoke-fs-sfs-rw smoke-fs-ext4 smoke-fs-ext4w ext4w-image smoke-user smoke-uaccess smoke-sysio smoke-sysfile smoke-sysproc smoke-sysmmap smoke-sysexec smoke-sysfork smoke-syswait smoke-mitigations smoke-smep smoke-smap smoke-mce smoke-pmm-poison smoke-vdso smoke-cowfork smoke-sharedpte smoke-net smoke-net-lo smoke-net-fuzz smoke-aether smoke-aether-queue smoke-aether-sec smoke-agent-live smoke-mode smoke-gpu smoke-fs-budget smoke-nvme smoke-mkfs-sfs smoke-sfs-persist smoke-aether-sfsroot smoke-fb smoke-input smoke-compositor smoke-mouse smoke-surface smoke-perrestore smoke-ghostclick smoke-horizon smoke-ctrlaltt smoke-poll smoke-mprotect smoke-execve-argv smoke-dynlink smoke-sendipc smoke-actionread smoke-actiondel smoke-actionspawn smoke-actionquery smoke-actionhypo smoke-agents smoke-focus smoke-ambiance smoke-drag smoke-syspipe smoke-sysepoll smoke-syssignal smoke-sysiouring smoke-rqstress-liveness smoke-metric smoke-rtc-smp smoke-serialflood smoke-sovereign-egress smoke-egress-audit smoke-x25519 smoke-sfs-btree-smp4 smoke-sha512 smoke-aead smoke-ed25519 smoke-acc smoke-ftruncate smoke-thread smoke-swapent smoke-zanchor smoke-rcu smoke-lockdep smoke-ptspan smoke-rename smoke-rename-sfs smoke-bench smoke-ahci smoke-e1000e smoke-numa smoke-numa-alloc smoke-numa-steal smoke-uefi smoke-highmem smoke-gop smoke-xhci smoke-part esp-image iso smoke-iso-x86 smoke-iso-userspace smoke-fat32-multicluster ahci-image fat-image sfs-image ext4-image clean ci-shard-check ci-start-align-check ci-probe-rodata-check ci-resizecheck-selftest ci-aptprepare-selftest ci-runnerenv-selftest ci-docstate-check ci-cr3-writers-check ci-huntprint-selftest ci-palette-check smoke-accmode smoke-kaslr smoke-probepack smoke-trim
 
 # ---------------------------------------------------------------------------
 # DDR-859 - print-flags: the Makefile is the SINGLE SOURCE OF TRUTH for build
@@ -2149,9 +2149,18 @@ smoke-iso-userspace: iso
 smoke-uefi: esp-image
 	KSHA=$$(sha256sum build/kernel.bin | cut -c1-16); KLEN=$$(stat -c %s build/kernel.bin); \
 	TIMEOUT_S=90 QEMU_UEFI=1 QEMU_PROBES=kimg \
-	EXTRA_SENTINEL="$$(printf '[kimg] src=uefi len=%s sha=%s' "$$KLEN" "$$KSHA")$$(printf '\n[uefi] handoff\nNEXUS: E820 map, entries=0x0000000000000010\nACPI: RSDP from loader\nACPI: FADT ok\nPCIe: ECAM')" \
+	EXTRA_SENTINEL="$$(printf '[kimg] src=uefi len=%s sha=%s' "$$KLEN" "$$KSHA")$$(printf '\n[uefi] handoff\nNEXUS: E820 map, entries=0x0000000000000010\nACPI: RSDP from loader\nACPI: FADT ok\nPCIe: ECAM\n[pmm] boot tables n=7 free=0 .')" \
 	FORBIDDEN_SENTINEL="$$(printf '[uefi] FATAL\nACPI: RSDP not found\nPCIe: no MCFG table\nACPI: loader RSDP rejected\n[kimg] refused\nKIMG FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(ESP_IMG)
+
+# DDR-1278: more than 1 GiB of memory. The firmware's tables then lie above the kernel's
+# identity map. 6144 MB: memory above 4 GiB as well. Mutants HI1 and HI2.
+smoke-highmem: $(IMG) fat-image sfs-image
+	for mb in 2048 6144; do \
+	    TIMEOUT_S=90 QEMU_MEM=$$mb QEMU_SMP=2 QEMU_PROBES=none \
+	    EXTRA_SENTINEL="$$(printf '[acpi] high=1 pages=\nACPI: FADT ok, S5 found\nPCIe: ECAM\n[pmm] boot tables n=\n free=0 .\nprism> ')" \
+	        bash tools/qemu_runner/boot_test.sh $(IMG) || exit 1; \
+	done
 
 # DDR-1142: the UEFI GOP framebuffer path. OVMF on q35's std-vga is the PROXY
 # (no physical UEFI board is available here): OVMF's QemuVideoDxe publishes a
@@ -3258,8 +3267,22 @@ smoke-net-lo: $(IMG) fat-image sfs-image
 # straight into the lwIP receive path. Passing = the kernel survives and prints
 # the sentinel; boot_test.sh already fails the run on any panic string.
 smoke-net-fuzz: $(IMG) fat-image sfs-image
-	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'PRADYOS_NET_FUZZ_OK\nPRADYOS_NET_L1 ok=1 \nPRADYOS_NET_L2 ok=1 \nPRADYOS_NET_L3 ok=1 \nPRADYOS_NET_L4 ok=1 \nPRADYOS_NET_H1 ok=1 \nPRADYOS_NET_H2 ok=1 \nPRADYOS_NET_H3 ok=1 \nPRADYOS_NET_H4 ok=1 \nPRADYOS_NET_H5 ok=1 \nPRADYOS_NET_H6 ok=1 ')" \
+	TIMEOUT_S=120 EXTRA_SENTINEL="$$(printf 'PRADYOS_NET_FUZZ_OK\nPRADYOS_NET_L1 ok=1 \nPRADYOS_NET_L2 ok=1 \nPRADYOS_NET_L3 ok=1 \nPRADYOS_NET_L4 ok=1 \nPRADYOS_NET_L5 ok=1 \nPRADYOS_NET_L6 ok=1 \nPRADYOS_NET_L7 ok=1 \nPRADYOS_NET_H1 ok=1 \nPRADYOS_NET_H2 ok=1 \nPRADYOS_NET_H3 ok=1 \nPRADYOS_NET_H4 ok=1 \nPRADYOS_NET_H5 ok=1 \nPRADYOS_NET_H6 ok=1 ')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
+
+# DDR-1275: the numbers of the network stack cannot be guessed. Two starts: N1 to N4 in each, and N5
+# differs between them. Mutants RN1-RN6.
+smoke-net-random: $(IMG) fat-image sfs-image
+	@for i in 1 2; do \
+	  TIMEOUT_S=120 SERIAL_LOG=build/gatelogs/netrandom$$i.log KEEP_SERIAL=1 \
+	  EXTRA_SENTINEL="$$(printf 'PRADYOS_NET_N1 ok=1 \nPRADYOS_NET_N2 ok=1 \nPRADYOS_NET_N3 ok=1 \nPRADYOS_NET_N4 ok=1 \nPRADYOS_NET_N6 ok=1 \nPRADYOS_NET_N5 start=')" \
+	      bash tools/qemu_runner/boot_test.sh $(IMG) || exit 1 ; \
+	done
+	@grep -ah 'PRADYOS_NET_N' build/gatelogs/netrandom1.log build/gatelogs/netrandom2.log
+	@a=$$(sed -n 's/.*PRADYOS_NET_N5 start=\([0-9A-Fx]*\) .*/\1/p' build/gatelogs/netrandom1.log) ; \
+	 b=$$(sed -n 's/.*PRADYOS_NET_N5 start=\([0-9A-Fx]*\) .*/\1/p' build/gatelogs/netrandom2.log) ; \
+	 [ -n "$$a" ] && [ -n "$$b" ] && [ "$$a" != "$$b" ] || { echo "[net-random] FAIL: arm N5, both starts made the same secret ($$a, $$b)"; exit 1; } ; \
+	 echo "[net-random] PASS: N1-N4 and N6 in both starts, N5 $$a and $$b"
 
 # DDR-753 TCP loopback gate: the kernel opens a TCP client to the in-guest echo
 # server on 127.0.0.1:8007, completes the handshake + echo over the loopback
@@ -3273,15 +3296,22 @@ smoke-net-tcp-lo: $(IMG) fat-image sfs-image
 # dns_resolve. Mutants KW1-KW7 in DDR-1269 sec. 3.
 smoke-killwait: $(IMG) fat-image sfs-image
 	TIMEOUT_S=90 QEMU_PROBES=killwait \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_KILLWAIT W ended=1 left=1 .\nPRADYOS_KILLWAIT G ended=1 code=7 .\nPRADYOS_KILLWAIT F still=1 ended=1 .\nPRADYOS_KILLWAIT R still=1 on=1 .\nPRADYOS_KILLWAIT S in=1 ended=1 .\nPRADYOS_KILLWAIT D in=1 ended=1 .')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_KILLWAIT W ended=1 code=-1 left=1 .\nPRADYOS_KILLWAIT G ended=1 code=7 .\nPRADYOS_KILLWAIT F still=1 ended=1 .\nPRADYOS_KILLWAIT R still=1 on=1 .\nPRADYOS_KILLWAIT S in=1 ended=1 .\nPRADYOS_KILLWAIT D in=1 ended=1 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-1267: system calls whose length a program chooses give up the processor (L1-L5, L9),
 # a killed mmap stops (L7), an mmap that can never fit is refused at once (L8).
 # Mutants LC1-LC5, LC7-LC10 in DDR-1267 sec. 3.
+LONG_EXT4 := build/ext4-long.img
 smoke-longcall: $(IMG) fat-image sfs-image
-	TIMEOUT_S=200 QEMU_MEM=512 QEMU_PROBES=longcall \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_LONG_L1 ok=1 \nPRADYOS_LONG_L2 ok=1 \nPRADYOS_LONG_L2W ok=1 \nPRADYOS_LONG_L3 ok=1 \nPRADYOS_LONG_L9 ok=1 \nPRADYOS_LONG_L4 ok=1 \nPRADYOS_LONG_L5 ok=1 \nPRADYOS_LONG_L10 ok=1 \nPRADYOS_LONG_L12 ok=1 \nPRADYOS_LONG_L7 back=0 more=0 kept=0 .\nPRADYOS_LONG_L8 r=-12 huge=-12 soon=1 .\nPRADYOS_LONG_L11 no=1 soon=1 .\nPRADYOS_LONG_DONE')" \
+	@mkdir -p build/ext4long
+	python3 -I -c 'import sys; f = open(sys.argv[1], "wb"); f.write(b"P" * 4096); f.seek(10 * 4096); f.write(b"Q" * 4096)' build/ext4long/PAST.BIN
+	printf 'ext4 read works' > build/ext4long/EXT4.TXT
+	rm -f $(LONG_EXT4)
+	mkfs.ext4 -q -F -b 4096 -d build/ext4long $(LONG_EXT4) 256M
+	debugfs -w -R 'sif /PAST.BIN size 4096' $(LONG_EXT4) 2>/dev/null
+	TIMEOUT_S=200 QEMU_MEM=512 QEMU_PROBES=longcall QEMU_EXT4_IMG=$(LONG_EXT4) \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_LONG_L1 ok=1 \nPRADYOS_LONG_L2 ok=1 \nPRADYOS_LONG_L2W ok=1 \nPRADYOS_LONG_L3 ok=1 \nPRADYOS_LONG_L9 ok=1 \nPRADYOS_LONG_L4 ok=1 \nPRADYOS_LONG_L5 ok=1 \nPRADYOS_LONG_L10 ok=1 \nPRADYOS_LONG_L12 ok=1 \nPRADYOS_LONG_L13 ok=1 \nPRADYOS_LONG_L14 ok=1 \nPRADYOS_LONG_L15 ok=1 \nPRADYOS_LONG_L16 no=1 soon=1 .\nPRADYOS_LONG_L17 open=1 no=1 .\nPRADYOS_LONG_L7 back=0 more=0 kept=0 .\nPRADYOS_LONG_L8 r=-12 huge=-12 soon=1 .\nPRADYOS_LONG_L11 no=1 soon=1 .\nPRADYOS_LONG_DONE')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
 # DDR-1265: a long write to the console gives up the processor (W1), can be killed (W2)
@@ -3299,9 +3329,7 @@ smoke-pipe-race: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_PIPE_D n=4194304 bad=0 .\nPRADYOS_PIPE_W a=1048576 b=1048576 other=0 .\nPRADYOS_PIPE_R sum=1048576 early=0 .\nPRADYOS_PIPE_C open=0 closed=1 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
-# AETHER queue gate (ADR-026 §D2/§D3): the in-boot self-test submits an action,
-# sovereign mode auto-approves it, and an audit entry is written.
-# DDR-1253: the same queue used by agents on four processors at once (R), filled
+# DDR-1253: the agents' action queue used on four processors at once (R), filled
 # by an agent that does not ask for the answers (F), and used again after that
 # agent has ended (C). Arms and mutants QL1-QL3 in DDR-1253 sec. 3.
 smoke-queue-race: $(IMG) fat-image sfs-image
@@ -3309,6 +3337,8 @@ smoke-queue-race: $(IMG) fat-image sfs-image
 	EXTRA_SENTINEL="$$(printf 'PRADYOS_QUEUE_R cpu=0 rounds=200 lost=0 .\nPRADYOS_QUEUE_R cpu=1 rounds=200 lost=0 .\nPRADYOS_QUEUE_R cpu=2 rounds=200 lost=0 .\nPRADYOS_QUEUE_R cpu=3 rounds=200 lost=0 .\nPRADYOS_QUEUE_F r=-11 first=2 .\nPRADYOS_QUEUE_C st=2 .')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
+# AETHER queue gate (ADR-026 §D2/§D3): the in-boot self-test submits an action,
+# sovereign mode auto-approves it, and an audit entry is written.
 smoke-aether-queue: $(IMG) fat-image sfs-image
 	TIMEOUT_S=120 EXTRA_SENTINEL=PRADYOS_AETHER_QUEUE_OK \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
@@ -5176,7 +5206,7 @@ smoke-rng: $(IMG) fat-image sfs-image
 # "B+tree bug" was actually the 1 MiB per-thread write budget; see DDR-763).
 smoke-sfs-btree: $(IMG) fat-image sfs-image
 	TIMEOUT_S=90 \
-	EXTRA_SENTINEL="$$(printf '[sfs] btree churn OK\n[sfs] badnode N1 ok=1 .\n[sfs] badnode N2 ok=1 .\n[sfs] badnode N3 ok=1 .\n[sfs] badnode N4 ok=1 .\n[sfs] badnode N5 ok=1 .\n[sfs] badnode N6 ok=1 .\n[sfs] badnode N7 ok=1 .\n[sfs] badnode N8 ok=1 .\n[sfs] badnode N9 ok=1 .\n[sfs] badnode N10 ok=1 .\n[sfs] full E1 ok=1 \n[sfs] full E2 ok=1 \n[sfs] full E3 ok=1 \n[sfs] full E4 ok=1 \n[sfs] full E5 ok=1 \n[sfs] full E6 ok=1 \n[sfs] full E7 ok=1 \n[sfs] counts V1 ok=1 \n[sfs] counts V2 ok=1 \n[sfs] counts V3 ok=1 \n[sfs] counts V4 ok=1 \n[sfs] counts V5 ok=1 \n[sfs] counts V6 ok=1 \n[sfs] counts V7 ok=1 ')" \
+	EXTRA_SENTINEL="$$(printf '[sfs] btree churn OK\n[sfs] badnode N1 ok=1 .\n[sfs] badnode N2 ok=1 .\n[sfs] badnode N3 ok=1 .\n[sfs] badnode N4 ok=1 .\n[sfs] badnode N5 ok=1 .\n[sfs] badnode N6 ok=1 .\n[sfs] badnode N7 ok=1 .\n[sfs] badnode N8 ok=1 .\n[sfs] badnode N9 ok=1 .\n[sfs] badnode N10 ok=1 .\n[sfs] full E1 ok=1 \n[sfs] full E2 ok=1 \n[sfs] full E3 ok=1 \n[sfs] full E4 ok=1 \n[sfs] full E5 ok=1 \n[sfs] full E6 ok=1 \n[sfs] full E7 ok=1 \n[sfs] counts V1 ok=1 \n[sfs] counts V2 ok=1 \n[sfs] counts V3 ok=1 \n[sfs] counts V4 ok=1 \n[sfs] counts V5 ok=1 \n[sfs] counts V6 ok=1 \n[sfs] counts V7 ok=1 \n[sfs] access A1 ok=1 \n[sfs] access A2 ok=1 \n[sfs] access A3 ok=1 \n[sfs] access A4 ok=1 ')" \
 	FORBIDDEN_SENTINEL="$$(printf 'btree churn FAIL\n[sfs] badnode FAIL')" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 
