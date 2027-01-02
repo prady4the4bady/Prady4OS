@@ -10859,5 +10859,6 @@ QEMU (TCG) only, not verified on real hardware.
   fields inside index fields ran for hours, past the limit of operations; a region at the very end
   of the address space passed its check. Only the firmware's tables can do any of it. Found by reading.
 - `smoke-battery`, host part, has a hostile table for them (`tools/ci/hostile.asl`): green, and red
-  three times with the old interpreter. Mutants BA16 to BA18: not run yet.
+  three times with the old interpreter. Mutants, run locally: BA16, BA17 and BA18 are red in the host
+  part, each on its own table. The whole gate is green.
 - `kernel.bin` 1,638,072 B; no warnings. QEMU only, not verified on real hardware.
