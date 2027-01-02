@@ -2,7 +2,7 @@
  *
  * Finds the RSDP, walks the RSDT/XSDT, and returns ACPI tables by signature.
  * This unblocks MCFG (PCIe ECAM, now), and later MADT (APIC) and FADT (power).
- * All table physical addresses are assumed to live in identity-mapped low RAM.
+ * Tables above the identity map (1 GiB) are mapped when they are read (DDR-1278).
  */
 #pragma once
 #include <stdint.h>
