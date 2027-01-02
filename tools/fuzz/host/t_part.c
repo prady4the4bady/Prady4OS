@@ -26,7 +26,7 @@ static int rd(struct blk_device *bd, uint64_t lba, void *to, uint32_t n) {
         return -5;
     memset(to, 0, (size_t)n * 512);
     for (u32 i = 0; i < n; i++)
-        if ((lba + i + 1) * 512 <= g_size) {
+        if (lba + i < g_size / 512) {            /* no product that could wrap round */
             host_read((lba + i) * 512, 512);
             memcpy((u8 *)to + i * 512, g_disk + (lba + i) * 512, 512);
         }

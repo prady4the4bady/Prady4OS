@@ -220,6 +220,10 @@ before the boot tests) becomes `net_start`.
 files are linked into sections of their own, copied before the first input and put back before each one; the heap
 is emptied. Then `net_start` runs.
 
+**lwIP's pools** keep the kernel's limits (DDR-1271), from the same list, but `netpool.c` makes every entry a heap block
+of its own. In the kernel the entries lie side by side, and a write one byte too far would go into the neighbour
+without being noticed.
+
 ### 5.2 An input
 
 The base image is a row of packets, 1,536 bytes each: what a router, a name server and a web server send to this
@@ -262,9 +266,10 @@ pointer still ends the run.
 
 ### 5.4 Gate and mutants
 
-`net` is a ninth target of arm Y5 in `smoke-fuzz-host`. FN1, the port layer keeps a packet that lwIP refuses (memory
+`net` is a ninth target of arm Y5 in `smoke-fuzz-host`. FN1, the echo server keeps the data that it has sent back (memory
 left); FN2, a frame of 1,515 bytes or more is taken (`net_rxq_push` and `pradyos_netif_rx` without their upper
-limit); FN3, the firewall reads a TCP header that is not there (`need` is 4). Each must turn `Y5 net` red on an
+limit); FN3, the firewall reads a TCP header that is not there (`need` is 4). For FN3 the firewall gets each frame in
+memory of just its length; in the kernel it stands in a buffer of 1,514 bytes. Each must turn `Y5 net` red on an
 input in the kept set.
 
 ### 5.5 Limits

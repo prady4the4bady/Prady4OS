@@ -15,6 +15,7 @@ base() {
     elf)          echo elf-0 elf-1 elf-2 elf-3 elf-4 elf-5 elf-6 elf-7 ;;
     usb)          echo usb ;;
     aml)          echo aml-0 aml-2 ;;
+    net)          echo net ;;
     esac
 }
 fz() {                                          # target, command, its words
@@ -27,7 +28,7 @@ fz() {                                          # target, command, its words
 
 if [ "${1:-}" = gate ]; then
     fz toy gate -s 1 overflow "its time" "not given"
-    for t in sfs ext4 fat32 pdrive part elf usb aml; do
+    for t in sfs ext4 fat32 pdrive part elf usb aml net; do
         l=$(fz "$t" kept "$H/kept/$t.txt" 2>&1) && ok=1 || ok=0
         [ $ok = 1 ] || echo "$l"
         echo "[fuzz-host] Y5 $t ok=$ok $(echo "$l" | tail -1)"
@@ -37,7 +38,7 @@ fi
 s=$1 seed=$2
 shift 2
 rc=0
-for t in ${*:-sfs ext4 fat32 pdrive part elf usb aml}; do
+for t in ${*:-sfs ext4 fat32 pdrive part elf usb aml net}; do
     mkdir -p "$B/w-$t"
     [ -s "$B/w-$t/kept-$t.txt" ] || cp "$H/kept/$t.txt" "$B/w-$t/kept-$t.txt"
     fz "$t" run -s "$seed" "$s" || rc=1

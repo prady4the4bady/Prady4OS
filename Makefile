@@ -6957,7 +6957,7 @@ smoke-fuzz-host:
 	timeout 900 bash tools/fuzz/host/run.sh gate > build/gatelogs/fuzz-host.log 2>&1 ; \
 	  cat build/gatelogs/fuzz-host.log ; \
 	  rc=0 ; \
-	  for y in Y1 Y2 Y3 Y4 "Y5 sfs" "Y5 ext4" "Y5 fat32" "Y5 pdrive" "Y5 part" "Y5 elf" "Y5 usb" "Y5 aml"; do \
+	  for y in Y1 Y2 Y3 Y4 "Y5 sfs" "Y5 ext4" "Y5 fat32" "Y5 pdrive" "Y5 part" "Y5 elf" "Y5 usb" "Y5 aml" "Y5 net"; do \
 	    grep -q "^\[fuzz-host\] $$y ok=1 " build/gatelogs/fuzz-host.log || { echo "[fuzz-host] FAIL: $$y"; rc=1; } ; \
 	  done ; \
 	  exit $$rc

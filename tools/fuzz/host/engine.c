@@ -314,7 +314,7 @@ static int run(const struct input *in, int cmps, char *what, size_t size) {
             snprintf(kind, sizeof kind, "%.190s", p + 15);
         /* A loop is stopped anywhere: its name is the outermost function. */
         if ((!*where || !strncmp(kind, "more than", 9)) && (p = strstr(l, " in ")) && strstr(l, "    #") &&
-            (q = strstr(l, "kernel/")))
+            ((q = strstr(l, "kernel/")) || (q = strstr(l, "third_party/"))))
             snprintf(where, sizeof where, "%.*s %s", (int)strcspn(p + 4, " "), p + 4, q);
         else if (!*where && (p = strstr(l, " in ")) && strstr(l, "    #") && (q = strstr(l, "t_toy.c")))
             snprintf(where, sizeof where, "%.*s %s", (int)strcspn(p + 4, " "), p + 4, q);

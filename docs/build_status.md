@@ -11372,3 +11372,17 @@ QEMU (TCG) only, not verified on real hardware.
 - Found so far: DDR-1268 (ext4), DDR-1270 (SFS), DDR-1244 section 10 (AML), DDR-890 Amendment 1 (PRADYOS Drive). Each is repaired.
 - Mutants, run on the host: FH1 red on Y1 to Y4, FH2 on Y2, FH3 on Y3, FH4 on Y4, FH5 on Y5 (`elf`), FH6 on Y1. In CI: not run yet.
 - The stand-ins are not the kernel: one thread, no interrupts, no address translation.
+
+## 2027-01-02 — DDR-1264 part 3: the network stack is fuzzed on the build machine
+
+- A ninth target of `smoke-fuzz-host`, `net`: lwIP with the kernel's settings, the port layer and the firewall, as gcc
+  programs. An input is a row of packets and calls; fields such as checksums and sequence numbers hold the difference
+  from the right value, so a changed packet stays valid everywhere else. 72 kept inputs, 3,771 places.
+- Found: connections from outside without limit, and a network timer that one refused request for memory stops for good.
+  Repaired by DDR-1271. Before it 195,600 inputs gave five
+  findings (one of them a fault of the test itself). None of the five comes back, and 119,640 new inputs gave none.
+- `lwip_port.c` uses the kernel's words for interrupts, and the first half of `net_init` is `net_start`. What the kernel
+  does is unchanged.
+- Mutants, run on the host: FN1 (the echo server keeps its data), FN2 (a frame that is too long is taken) and FN3 (the
+  firewall reads a header that is not there), each red on `Y5 net`. In CI: not run yet.
+- Not tested: locking, the network card's driver, and whether an attacker could guess the random numbers.
