@@ -201,7 +201,8 @@ if [ -n "${QEMU_FAT_RULES:-}" ]; then
     FAT_FILE="blkdebug:$QEMU_FAT_RULES:$FAT_IMG_PATH"
 fi
 if [ -f "$FAT_IMG_PATH" ]; then
-    FATDISK=(-drive if=none,format=raw,file="${FAT_FILE//,/,,}",id=disk1
+    # DDR-1261: QEMU_FAT_IOPS=<n> lets this disk answer n times a second at most.
+    FATDISK=(-drive if=none,format=raw,file="${FAT_FILE//,/,,}",id=disk1${QEMU_FAT_IOPS:+,throttling.iops-total=$QEMU_FAT_IOPS}
              -device virtio-blk-pci,drive=disk1)
 fi
 SFSDISK=()
@@ -303,6 +304,8 @@ fi
 # ("rejected=0") rather than as a FORBIDDEN sentinel — a FORBIDDEN pattern would
 # disable early exit and hand the gate the flake.
 NUMAOPT=()
+# DDR-1267: QEMU_MEM=<MB> for a gate that needs more than QEMU's 128 MB.
+[ -n "${QEMU_MEM:-}" ] && NUMAOPT=(-m "${QEMU_MEM}M")
 if [ -n "${QEMU_NUMA:-}" ]; then
     NUMAOPT=(-m 512M
              -object memory-backend-ram,id=nram0,size=250M

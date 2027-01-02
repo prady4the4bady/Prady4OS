@@ -108,8 +108,12 @@ class UsbCheck(Check):
 
     def look(self, text):
         self.qmp.cmd("query-status")
-        if self.steps and self.steps[0][0] in text and self.steps[0][1](text) is not False:
-            self.steps.pop(0)
+        if self.steps and self.steps[0][0] in text:
+            step = self.steps.pop(0)
+            # Out of the list first: QEMU ends at the last wanted line, which can
+            # come while the last mouse moves are still being sent.
+            if step[1](text) is False:
+                self.steps.insert(0, step)
 
     def swap(self, _):
         if len(self.events("SUSPEND")) != 6:
