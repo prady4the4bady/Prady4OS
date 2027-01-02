@@ -3689,6 +3689,31 @@ void yield(void) {
     __asm__ volatile("cli" ::: "memory");   /* restore the caller's IF=0 exactly */
 }
 
+/* DDR-1267. Unlike yield() it never ends a killed thread, because its callers
+ * hold the lock of the address space; they see the 1 and return. */
+#define SCHED_TURN_NS 10000000ull
+int sched_breathe(uint64_t *since) {
+    struct tcb *t = current_thread;
+    if (!t || !t->is_user)
+        return 0;                          /* kernel threads have interrupts on */
+    if (ktime_mono_ns() - *since >= SCHED_TURN_NS) {
+        uint64_t fl, cr3;
+        sched_charge_elapsed(t);
+        t->dbg_yields++;
+        t->quantum = t->quantum_reset;
+        __asm__ volatile("pushfq; pop %0; sti" : "=r"(fl) :: "memory");
+        schedule_yield();
+        if (!(fl & 0x200u))
+            __asm__ volatile("cli" ::: "memory");
+        /* This may be another processor, with old translations of the same address
+         * space, which the scheduler does not drop between two of its threads. The
+         * shootdown that ends these calls leaves out the processor it runs on. */
+        __asm__ volatile("mov %%cr3, %0; mov %0, %%cr3" : "=r"(cr3) :: "memory");
+        *since = ktime_mono_ns();
+    }
+    return signal_kill_pending(t);
+}
+
 /* Block the current thread until something calls sched_unblock on it. Callers
  * hold a lock (cli) across the condition check + block to avoid lost wakeups. */
 void sched_block(void) {

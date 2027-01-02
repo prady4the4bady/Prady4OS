@@ -9855,3 +9855,10 @@ QEMU (TCG) only, not verified on real hardware.
   are red locally. `n=26` test programs.
 - `kernel.bin` 1,774,160 B, with `LOCKDEP=1` 1,794,640 B; no warnings.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1267: long system calls give up the processor
+
+- A system call runs with interrupts off. `mmap`, `munmap`, `mprotect`, `fork`, `execve`, `wait4` for a large child and a long `read` from memory did so for as long as the program asked: 256 MB of `mmap` 1.2 s, a failing 1 GB 12.4 s (QEMU, one processor). Found by the system-call fuzzer (DDR-1264).
+- New `sched_breathe()` in those loops: after 10 ms the others get their turn, and a killed `mmap` or `read` stops. An `mmap` larger than memory and swap is refused at once.
+- New gate `smoke-longcall` (L1 to L9), new test program `user/longcall.c` in the probe pack (27 programs).
+- QEMU only, not verified on real hardware.

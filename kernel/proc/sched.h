@@ -470,6 +470,11 @@ void        sched_zanchor_probe(uint32_t rounds, struct za_result *out);
 #endif
 void        sched_tick(void);                                   /* from the timer IRQ      */
 void        yield(void);                                        /* cooperative switch      */
+/* DDR-1267: for a long loop in a system call. Gives up the processor when a
+ * user thread has worked for 10 ms since *since (a ktime_mono_ns() value), and
+ * starts a new turn. 1 when the thread has been killed: the caller should stop.
+ * May be called with a sleeping lock held, never with a spinlock. */
+int         sched_breathe(uint64_t *since);
 void        sched_ap_enter(void);                               /* cap-2b: AP joins the scheduler (never returns) */
 extern volatile int g_user_on_ap;                               /* cap-4: an AP ran a ring-3 thread (proof flag) */
 void        sched_block(void);                                  /* block current; switch away */

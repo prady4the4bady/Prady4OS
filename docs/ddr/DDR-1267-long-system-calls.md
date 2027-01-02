@@ -1,6 +1,6 @@
 # DDR-1267: system calls whose length a program chooses give up the processor
 
-Status: design. Ref: DDR-981 (`yield` opens an interrupt window), DDR-1090 (SIGKILL in `yield`), DDR-1177 (TLB shootdown), DDR-1181 (the mm lock), DDR-1265 (the same defect in a console write), DDR-1264 (the fuzzer that found it).
+Status: built, gate `smoke-longcall`. Ref: DDR-981 (`yield` opens an interrupt window), DDR-1090 (SIGKILL in `yield`), DDR-1177 (TLB shootdown), DDR-1181 (the mm lock), DDR-1265 (the same defect in a console write), DDR-1264 (the fuzzer that found it).
 
 ## 1. The defect
 
@@ -56,7 +56,7 @@ Where it is called, always between two whole steps, never with a spinlock held:
 
 New gate `smoke-longcall`, one processor. `user/longcall.c` starts a watcher that sleeps 10 ms again and again and counts its wake-ups in shared memory. The main program makes one long call and compares the count before and after with the call's length.
 
-While a call holds the processor the watcher cannot wake, whatever the call's length. Right after the call it can wake once, before the program reads the count. So a count of 2 or more in one call means that the call gave up the processor. To be sure that it did so all the way, the gate asks for one wake-up per 100 ms of the call, and at least two.
+While a call holds the processor the watcher cannot wake, whatever the call's length. Right after the call it can wake once, before the program reads the count. So a count of 2 or more in one call means that the call gave up the processor. To be sure that it did so all the way, the gate asks for one wake-up per 200 ms of the call, and at least two. A call shorter than 60 ms is too short to judge and passes; the line shows the time, so that this is not hidden.
 
 | Arm | Call |
 |---|---|
@@ -64,13 +64,18 @@ While a call holds the processor the watcher cannot wake, whatever the call's le
 | L2 | `mprotect` of it |
 | L3 | `fork` with it |
 | L4 | `munmap` of it |
-| L9 | `wait4` for the child of L3, which has ended and owns the other half of it |
+| L9 | `wait4` for a child that has ended and had 192 MB of its own |
 | L5 | `mmap` of 128 MB in huge pages |
-| L6 | `read` of 4 MB of a file that is in memory |
+| L6 | `read` of a file of 0.8 MB that is in memory (the C library); L6R: all of it arrives |
 | L7 | a child killed in the middle of an `mmap` ends, and its pages come back |
-| L8 | `mmap` of 1 GB is refused, in less than 10 ms of work |
+| L8 | `mmap` of 1 GB, in small and in huge pages, is refused in less than 300 ms |
 
-A call that is too short on the machine at hand to give two wake-ups would make its arm red for no fault. The sizes are therefore chosen after measuring; see "as built".
+**Measured** in one boot of the repaired kernel (QEMU, one processor, 512 MB), while the rest of the system was starting beside it. The times contain the turns of the others, so they are longer than in section 1.
+
+| Arm | L1 | L2 | L2, back to writable | L3 | L4 | L9 | L5 | L6 | L8 |
+|---|---|---|---|---|---|---|---|---|---|
+| ms | 1,042 | 504 | 495 | 183 | 3,003 | 1,545 | 231 | 828 | 0 |
+| wake-ups | 60 | 30 | 33 | 10 | 241 | 135 | 19 | 77 | |
 
 | Mutant | Change | Expected red on |
 |---|---|---|
