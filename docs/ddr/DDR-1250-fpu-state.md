@@ -1,6 +1,6 @@
 # DDR-1250: The FPU state is right on every processor and at every start
 
-Status: design. Not a checklist item: a repair of DDR-872 (`XSAVE`), found on 2026-12-26 by the gate of DDR-1249 (guests), the first boot here with `-cpu max` and more than one processor.
+Status: built; the CI results are in the pull requests. Not a checklist item: a repair of DDR-872 (`XSAVE`), found on 2026-12-26 by the gate of DDR-1249 (guests), the first boot here with `-cpu max` and more than one processor.
 
 ## 1. The defects
 
@@ -34,7 +34,7 @@ Status: design. Not a checklist item: a repair of DDR-872 (`XSAVE`), found on 20
 | F4 | a child of `fork` has the registers and `MXCSR` that its parent had at the call, and so has a new thread |
 | F5 | a program started by `execve` finds the start state, not its predecessor's |
 
-**Mutants:** FP1 the other processors do not do this (the first boot panics); FP2 `XCR0` without AVX on the other processors (F2); FP3 start state all zeroes (F1, F3); FP4 `fork` without the save (F4); FP5 thread creation without the save (F4); FP6 `execve` without the reset (F5).
+**Mutants:** FP1 the other processors do not do this (the first boot panics); FP2 `XCR0` without AVX on the other processors (`#GP` on another processor, before F2 can print); FP3 start state all zeroes (F1, F3); FP4 `fork` without the save (F4); FP5 thread creation without the save (F4); FP6 `execve` without the reset (F5).
 
 ## 4. Limits
 
@@ -58,6 +58,24 @@ Status: design before code; built on 2026-12-26, gate green locally.
 
 **Gate, arm F6** in both boots of `smoke-fpu-state`: a program loads its own values and is signalled, eight times by itself and eight times by a child while it only counts. The handler checks that it has the start state, loads other values, and returns. The program's values must still be there. The line counts all three.
 
-**Mutants:** FP7 `sigreturn` does not load the state back (F6); FP8 the handler starts without the start state (F6, `clean`).
+**Mutants:** FP7 `sigreturn` does not load the state back (F6); FP8 the handler starts without the start state (F6, `clean`). All eight were red locally on Dec 26, built on `4abff295`.
 
 **Limit:** a handler cannot see or change the interrupted vector registers.
+
+## 6. Amendment 2: the 64-bit forms (review of #267)
+
+**The defect.** `fpu_save` and `fpu_restore` use `xsave`, `xrstor`, `fxsave` and `fxrstor`. In 64-bit mode these forms keep the x87 instruction and data pointers as 32 bits and a selector. Programs run above 512 GiB, so after a thread switch (since DDR-872), a `fork` or a signal (since this record) the pointers of an x87 error name the wrong place. Only a program that looks at the pointers sees it, usually a handler or debugger that reports an x87 error; numbers and control words are right.
+
+**The repair.** `xsave64`, `xrstor64`, `fxsave64`, `fxrstor64` in the same places. The areas have the same size and layout.
+
+**Gate, arm F7.** QEMU does not have the pointers: its `do_xsave_fpu` writes zeros there ("we don't write actual data, just zeros"), so no boot in CI can show the difference. The build machine's processor does have them. The four instructions therefore move into `kernel/proc/fpu_ops.h`, and `tools/ci/fpuptr.c` includes that header and runs on the build machine at the start of `smoke-fpu-state`:
+
+- it divides by zero with the exception switched on and pending, because some processors keep the pointers only then;
+- it saves with the kernel's instruction, clears the unit, loads with the kernel's instruction, and reads both pointers back with one of its own;
+- both must be the addresses that were used, and both addresses must be above 4 GiB, or the test proves nothing and fails.
+
+This is the only arm that runs on a real processor, and only the four instructions do, not the kernel around them.
+
+**Mutants:** FQ1 `fxsave`, FQ2 `fxrstor`, FQ3 `xsave`, FQ4 `xrstor` in the old form (F7).
+
+**Limit:** the arm needs an x86-64 build machine with `XSAVE`. Without one it fails and says so.
