@@ -10161,6 +10161,22 @@ QEMU (TCG) only, not verified on real hardware.
 - `smoke-poll` has two lines more, `PRADYOS_POLL_DUP` and `PRADYOS_POLL_DUPFREE`.
 - QEMU (TCG) only, not verified on real hardware.
 
+## 2027-01-02 — DDR-1271: the network stack's limits hold
+
+- **Everybody on the network could open connections to port 8007 until the kernel had no
+  memory left**, and one refused request for memory stopped a timer of the stack (TCP,
+  ARP, DHCP or DNS) until the next start. `lwipopts.h` took everything from the heap, and
+  lwIP then ignores every limit that the file sets; ADR-025 orders fixed pools. Found by
+  the search over the network stack on the build machine (DDR-1264).
+- Fixed pools now: 16 connections, 128 receive buffers, one entry for every timer. The
+  echo server's connections give way to outgoing ones, and a connection keeps at most 8
+  pieces that came out of order.
+- `smoke-net-fuzz` has four lines more, `PRADYOS_NET_L1` to `L4`. The old stack fails
+  three: 66 connections, 40 pieces, 1 timer left of 6.
+- Still open from ADR-025 D6: a limit for ICMP answers and SYN cookies. Neither was ever
+  there.
+- QEMU (TCG) only, not verified on real hardware.
+
 ## 2026-12-23 — DDR-1222 Amendment 5: an owner check and its change are one step
 
 - `fchmod` and `fchown` checked the owner, let go of the mount lock and took it
