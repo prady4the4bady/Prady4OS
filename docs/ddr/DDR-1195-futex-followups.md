@@ -125,7 +125,8 @@ wait was never made. In 90 older logs the tries needed are 1 (71 times), 2, 3, 5
 
 - It tries for 8 s instead of 8 times. What counts as placed stays as it is, and no placed try stays red.
 - Cycles in a millisecond: the smallest of the three windows and the kernel's own rate (`mult` and `shift` of
-  the clock page). Lost time can only make each of them too high. One that is too low makes the arm miss a
+  the clock page). Lost ticks make them too high. One that is too
+  low (a window whose first edge was seen late) makes the arm miss a
   defect in that run, but never makes good code red.
 
 The sentinel and the 55 ms stay. On the same busy processors good code was green in 73 of 75 runs of the arm. The

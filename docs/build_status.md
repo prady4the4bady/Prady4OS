@@ -9934,3 +9934,11 @@ QEMU (TCG) only, not verified on real hardware.
   `n=27` test programs.
 - `kernel.bin` 1,774,160 B, with `LOCKDEP=1` 1,794,640 B; no warnings.
   QEMU (TCG) only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1195 section 8: arm FC of `smoke-thread` on a busy host
+
+- It tried 8 times to start its wait right before a tick, and was red when a busy host
+  spoiled all eight. It tries for 8 s now, and measures cycles per millisecond with the
+  smallest of four values, because lost ticks can only make them too high. What counts as
+  a good start, the wanted line and the 55 ms stay. Mutants F2-9 and F2-7 again.
+- QEMU (TCG) only, not verified on real hardware.

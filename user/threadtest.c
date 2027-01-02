@@ -999,25 +999,30 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
     long cp = nsi(SYS_FORK, 0, 0, 0);
     if (cp < 0) fail("fork");
     if (cp == 0) {
-        uint64_t per[3];
-        for (int w = 0; w < 3; w++) {          /* median of three 100 ms windows */
+        /* Cycles in a ms: the smallest of the kernel's own rate and three
+         * 100 ms windows. A window with lost ticks gives up to four times as
+         * many, and then a good sleep looks short. */
+        uint32_t shift = ((const volatile uint32_t *)VDSO_USER_VA)[10];   /* vdso_page.h */
+        uint32_t mult = ((const volatile uint32_t *)VDSO_USER_VA)[3];
+        uint64_t per_ms = mult ? (1000000ull << shift) / mult : ~0ull;
+        for (int w = 0; w < 3; w++) {
             uint64_t c0 = tsc_at_edge(), v0 = now();
             while (now() < v0 + 100 * MS) __asm__ volatile("pause");
             uint64_t c1 = tsc();
-            per[w] = (c1 - c0) / 100;
+            if ((c1 - c0) / 100 < per_ms)
+                per_ms = (c1 - c0) / 100;
         }
-        uint64_t lo = per[0] < per[1] ? per[0] : per[1];
-        uint64_t hi = per[0] < per[1] ? per[1] : per[0];
-        uint64_t per_ms = per[2] < lo ? lo : (per[2] > hi ? hi : per[2]);
         s->ctsc = (long)per_ms;
         /* Place the call 0.1-1.0 ms before the next edge. A preemption in
          * the spin can carry it past the edge, which would let the unfixed
-         * kernel pass, so check the placement and re-place (up to 8 tries)
-         * instead of trusting the spin (CodeRabbit 4439813890). No try placed
-         * leaves ctries = 0 and FC red, never a pass. */
+         * kernel pass, so check the placement and re-place instead of trusting
+         * the spin (CodeRabbit 4439813890). On a busy host 1 try in 20 hits, so
+         * it goes on for 8 s (DDR-1195 §8). No try placed leaves ctries = 0 and
+         * FC red, never a pass. */
         struct fx_ts ts = { 0, 55 * (long)MS };
         uint64_t c3 = 0;
-        for (int tr = 1; tr <= 8 && !s->ctries; tr++) {
+        uint64_t until = now() + 8000 * MS;
+        for (int tr = 1; now() < until && !s->ctries; tr++) {
             uint64_t c2 = tsc_at_edge();
             uint64_t v2 = now();
             while (tsc() - c2 < per_ms * 95 / 10) __asm__ volatile("pause");
@@ -1033,7 +1038,7 @@ __attribute__((noreturn, force_align_arg_pointer)) void _start(void) {
         nsi(SYS_EXIT, 0, 0, 0);
         for (;;) { }
     }
-    reap(cp, 5000);
+    reap(cp, 12000);
     say("[thread] C ms_x100=%d tsc_per_ms=%d placed_try=%d\n", (long)(s->cms), (long)(s->ctsc), (long)(s->ctries));
     say("PRADYOS_FUTEX_C timedout=%d slept_ok=%d\n", (long)(s->crc),
         (long)(s->ctsc > 0 && s->ctries > 0 && s->cms >= 5500));
