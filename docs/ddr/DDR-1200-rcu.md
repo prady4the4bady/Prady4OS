@@ -424,10 +424,12 @@ The code is the same in `dev/phase1`. There the false alarm can turn two gates r
 **Decision.**
 
 1. Both functions turn interrupts off first and call `rcu_note_switch()` after that.
-2. `RCU_TORTURE=1` builds, arm A: `rcu_note_switch` pauses between the two steps for a quarter of a tick in every 16th call, and four threads without a fixed processor do nothing but yield. Arm A wants `fails=0` already. The pause is on only during arm A, because it would disturb the times that arm E measures.
+2. In `RCU_TORTURE=1` builds `rcu_note_switch` looks at the interrupt flag and reports `RCU FAIL: switch check with interrupts on` (bit 16). Arm A wants `fails=0` already.
+
+The first version of point 2 tried to provoke the mistake instead: a pause between the two steps, and four threads that only yield. Mutant U10 passed that gate. In arm A a thread is seldom moved to another processor, so a red result was a matter of luck. The check of the flag is red at the first switch.
 
 The shipped kernel gets no new instruction, only another order.
 
 | Mutant | Change | Expected red on |
 |---|---|---|
-| U10 | the old order in both functions | RCU_A, `fails=2` |
+| U10 | the old order in both functions | RCU_A, `fails=16` |
