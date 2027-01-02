@@ -5390,10 +5390,11 @@ smoke-vfs: $(IMG) fat-image sfs-image ext4-image
 #   TMO n=0 waited=  -- the timeout elapsed. Asserted as elapsed SECONDS rather
 #                       than as "returned 0", because a poll() that ignored its
 #                       timeout would also return 0 (DDR-1037 §5).
+#   DUP, DUPFREE     -- a copied epoll descriptor (DDR-1266; mutants EP1, EP2)
 smoke-poll: $(IMG) fat-image sfs-image
 	@rm -f build/poll.log
 	@SERIAL_LOG=build/poll.log KEEP_SERIAL=1 TIMEOUT_S=120 QEMU_PROBES=poll \
-	EXTRA_SENTINEL="$$(printf 'PRADYOS_POLL_EMPTY n=0\nPRADYOS_POLL_IN n=1 rev=1\nPRADYOS_POLL_NVAL n=1 rev=32\nPRADYOS_POLL_FILE n=1 rev=5\nPRADYOS_POLL_TMO n=0 waited=\nPRADYOS_POLL_OK')" \
+	EXTRA_SENTINEL="$$(printf 'PRADYOS_POLL_EMPTY n=0\nPRADYOS_POLL_IN n=1 rev=1\nPRADYOS_POLL_NVAL n=1 rev=32\nPRADYOS_POLL_FILE n=1 rev=5\nPRADYOS_POLL_TMO n=0 waited=\nPRADYOS_POLL_DUP n=1 after=1 .\nPRADYOS_POLL_DUPFREE kept=0 .\nPRADYOS_POLL_OK')" \
 	FORBIDDEN_SENTINEL="POLLTEST FAIL" \
 	    bash tools/qemu_runner/boot_test.sh $(IMG)
 	@grep -aq "PRADYOS_POLL_TMO n=0 waited=0" build/poll.log && { \
