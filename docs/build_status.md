@@ -10852,3 +10852,12 @@ QEMU (TCG) only, not verified on real hardware.
 - `Buffer (Ones) {...}` in a 64-bit table has a size of 2^64 - 1. The interpreter added 1, got 0, allocated nothing and copied the bytes behind the size over the heap. Found by the host fuzzer of DDR-1264.
 - The size is now checked before the addition. `smoke-battery`'s host part loads such a table under the sanitizers.
 - QEMU only, not verified on real hardware.
+
+## 2027-01-02 — DDR-1244 section 11: three more faults of the AML interpreter
+
+- A store whose conversion runs a method that replaces the same object wrote to freed memory; index
+  fields inside index fields ran for hours, past the limit of operations; a region at the very end
+  of the address space passed its check. Only the firmware's tables can do any of it. Found by reading.
+- `smoke-battery`, host part, has a hostile table for them (`tools/ci/hostile.asl`): green, and red
+  three times with the old interpreter. Mutants BA16 to BA18: not run yet.
+- `kernel.bin` 1,638,072 B; no warnings. QEMU only, not verified on real hardware.

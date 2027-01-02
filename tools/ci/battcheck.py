@@ -3,7 +3,7 @@
   battcheck.py <image>       boot; be the embedded controller on a serial port
   battcheck.py host <prog>   run tools/ci/amltest.c: Intel's results, random changes
   battcheck.py aml <out>     the table as a file
-  battcheck.py hex <aml>     tools/ci/battery.hex from a compiled battery.asl
+  battcheck.py hex <aml> <out>   tools/ci/battery.hex, hostile.hex from the compiled .asl
   battcheck.py ref           tools/ci/battery.ref from Intel's acpiexec
 
 user/batterytest.c prints "PRADYOS_BAT_STEP n=<n> ." and waits until it sees the
@@ -19,15 +19,15 @@ import tempfile
 import threading
 import time
 
-HEX, REF = "tools/ci/battery.hex", "tools/ci/battery.ref"
+HEX, REF, HOSTILE = "tools/ci/battery.hex", "tools/ci/battery.ref", "tools/ci/hostile.hex"
 LOG, TRACE = "build/gatelogs/smoke-battery-serial.log", "build/gatelogs/battery-trace.log"
 ECHO, DSGN, VOLT = 0x0C, 8, 10
 IN, MAINS, DISCHARGING, CHARGING = 1, 2, 16, 32
 CHANGES = 5000                      # for each of the two widths
 
 
-def table():
-    with open(HEX) as f:
+def table(name=HEX):
+    with open(name) as f:
         return bytes.fromhex(f.read())
 
 
@@ -135,6 +135,18 @@ def host(prog):
     if out.returncode or " load=-12 " not in out.stdout:
         bad += 1
         print("[battery] FAIL - a buffer of 2^64 - 1 bytes: exit %d:\n%s" % (out.returncode, out.stdout[-400:]))
+    # hostile.asl (section 11): each alone, so that one failure does not hide another
+    path = write("build/battery-hostile.aml", as_dsdt(table(HOSTILE), 2))
+    for what, name, want in (("a store whose conversion replaces the object", "\\UAF_", "error -22"),
+                             ("index fields in index fields", "\\NEST", "error -110"),
+                             ("a region at the end of the address space", "\\WRAP", "error -34")):
+        try:
+            out = subprocess.run([prog, "one", path, "--", name], stdout=subprocess.PIPE, text=True, timeout=60)
+            good, said = out.returncode == 0 and out.stdout.endswith("\n%s = %s\n" % (name, want)), out.stdout
+        except subprocess.TimeoutExpired:
+            good, said = False, "no end after 60 s"
+        print("[battery] %s: %s" % (what, "ok" if good else "FAIL - want %s, got:\n%s" % (want, said[-300:])), flush=True)
+        bad += not good
     runs = [subprocess.Popen([prog, "fuzz", str(CHANGES), str(1000000 * bits), path])
             for bits, path in tables.items()]
     bad += sum(1 for r in runs if r.wait())
@@ -260,7 +272,7 @@ def main():
     elif sys.argv[1] == "ref":
         make_ref()
     elif sys.argv[1] == "hex":
-        with open(sys.argv[2], "rb") as f, open(HEX, "w") as out:
+        with open(sys.argv[2], "rb") as f, open(sys.argv[3], "w") as out:
             data = f.read()
             out.writelines(data[i:i + 32].hex() + "\n" for i in range(0, len(data), 32))
     else:
