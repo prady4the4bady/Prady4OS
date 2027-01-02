@@ -41,7 +41,8 @@ uint32_t rcu_fail_bits(void);
 
 /* Print "RCU FAIL: <what> cpu=<n>" once per bit, and set that bit. Bits in use:
  * 1 unlock without lock, 2 switch inside a section, 4 synchronize_rcu misuse,
- * 8 a timed wait on a lock outside .data/.bss (DDR-1200 Amendment 2 point 4). */
+ * 8 a timed wait on a lock outside .data/.bss (DDR-1200 Amendment 2 point 4),
+ * 16 rcu_note_switch with interrupts on (Amendment 5; RCU_TORTURE builds only). */
 void     rcu_fail_once(uint32_t bit, const char *what);
 
 /* A load that may be used inside a read section, and a store that publishes a

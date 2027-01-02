@@ -91,6 +91,8 @@ void mm_detach(struct mm *mm);
  * give back. The caller holds mm->lock. NULL (a kernel thread) is a no-op. */
 int  mm_charge(struct mm *mm, uint64_t pages);
 void mm_uncharge(struct mm *mm, uint64_t pages);
+/* DDR-1230 §3.1: (met << 32) | waited, since boot (kernel/syscall/sys_exec.c). */
+uint64_t exec_overlaps(void);
 
 /* DDR-1190 A2.3: the clock hand over every live address space. Returns the
  * mm after the hand with a reference taken (drop it with mm_put), and moves
