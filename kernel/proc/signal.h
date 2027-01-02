@@ -84,8 +84,8 @@ void signal_deliver(struct regs *r);        /* IRQ return to ring 3, and syscall
 /* Set `sig` pending on `t` with sender info. Atomic on sig_pending; the caller
  * must make `t` lifetime-safe (g_sched_lock held, or t == current_thread). */
 void sig_raise(struct tcb *t, int sig, int32_t pid, int32_t code, int32_t status);
-/* 1 if a pending, unmasked signal with a handler is waiting: a blocking wait
- * must return -EINTR. Ignored and default-action signals do not interrupt
+/* 1 if a pending, unmasked signal with a handler is waiting and can be delivered (no
+ * handler runs): a blocking wait must return -EINTR. Ignored and default-action signals do not interrupt
  * (SIGKILL is handled separately at yield(), DDR-1090). */
 int  signal_interruptible(const struct tcb *t);
 /* DDR-1181 A1.3: SIGKILL is pending (it has no handler, so the above misses it). */
