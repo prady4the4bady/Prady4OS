@@ -89,9 +89,15 @@ void *pradyos_lwip_calloc(unsigned long n, unsigned long size);
 #define CHECKSUM_GEN_UDP            1
 #define CHECKSUM_GEN_ICMP           1
 #define CHECKSUM_GEN_ICMP6          1
-/* ISN / SYN-cookie entropy: a kernel PRNG (lwip-port). */
+/* DDR-1275: questions to name servers, ports, DHCP; and the start number of a connection, which
+ * lwIP takes from a counter that everybody knows unless the hook is there. */
 unsigned int pradyos_lwip_rand(void);
 #define LWIP_RAND()                 (pradyos_lwip_rand())
+/* DDR-1276: patches/0002 asks this before each ICMP error answer. */
+int pradyos_icmp_may_answer(void);
+unsigned int pradyos_lwip_isn(const void *local, unsigned short lport,
+                              const void *remote, unsigned short rport);
+#define LWIP_HOOK_TCP_ISN(l, lp, r, rp) pradyos_lwip_isn((l), (lp), (r), (rp))
 
 /* --- callbacks / stats -------------------------------------------------- */
 #define LWIP_NETIF_STATUS_CALLBACK  1
