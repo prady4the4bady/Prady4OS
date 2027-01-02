@@ -20,10 +20,11 @@
 #define SZT_F  "lu"
 
 /* Diagnostics + assertions route to the kernel console (lwip-port shim). DIAG is
- * called as LWIP_PLATFORM_DIAG(("fmt", args...)); ASSERT with a message string. */
+ * called as LWIP_PLATFORM_DIAG(("fmt", args...)); ASSERT with a message string, which is
+ * not kept, to save room: file and line say which one it was (DDR-1272). */
 void pradyos_lwip_diag(const char *fmt, ...);
-void pradyos_lwip_assert(const char *msg);
+void pradyos_lwip_assert(const char *file, int line);
 #define LWIP_PLATFORM_DIAG(x)    do { pradyos_lwip_diag x; } while (0)
-#define LWIP_PLATFORM_ASSERT(x)  do { pradyos_lwip_assert(x); } while (0)
+#define LWIP_PLATFORM_ASSERT(x)  do { pradyos_lwip_assert(__FILE_NAME__, __LINE__); } while (0)
 
 #endif /* PRADYOS_LWIP_ARCH_CC_H */
