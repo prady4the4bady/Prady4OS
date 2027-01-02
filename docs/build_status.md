@@ -9938,7 +9938,8 @@ QEMU (TCG) only, not verified on real hardware.
 ## 2027-01-02 — DDR-1195 section 8: arm FC of `smoke-thread` on a busy host
 
 - It tried 8 times to start its wait right before a tick, and was red when a busy host
-  spoiled all eight. It tries for 8 s now, and measures cycles per millisecond with the
-  smallest of four values, because lost ticks can only make them too high. What counts as
-  a good start, the wanted line and the 55 ms stay. Mutants F2-9 and F2-7 again.
+  spoiled all eight. It tries for 8 s now and takes the shortest of up to five waits,
+  counted in the kernel's own ticks. The wanted line and the 55 ms stay.
+- Arm run 75 times with and without load: good kernel green 75 times (60 ms), mutant F2-9
+  red 75 times (50 ms).
 - QEMU (TCG) only, not verified on real hardware.
