@@ -63,20 +63,23 @@ table, where about 300 bytes are left.
 
 ## 3. Gate `smoke-pci`
 
-Three boots, each with its own disk image whose first sectors hold a known pattern.
+Two boots. `boot_test.sh` gets `QEMU_PCI` for further devices.
 
-| Arm | Machine | Shows |
+**Boot 1**, `q35`, four processors, probe `susdisk` (DDR-1243): four root ports. The first is empty; behind the others
+stand an NVMe disk, an e1000e network card, and a PCI Express to PCI bridge with a SATA controller and its disk.
+
+**Boot 2**, `pc` (i440FX and PIIX3, no MCFG): a SATA controller with a disk on bus 0, a random-number device behind two
+PCI bridges.
+
+| Arm | Wants | Shows |
 |---|---|---|
-| B1 | q35, NVMe disk behind a root port | the disk on bus 1 is found and its driver reads, writes and takes interrupts there |
-| B2 | the same boot, SATA controller with a disk two bridges deep (root port, then a PCI Express to PCI bridge) | bridges behind bridges, legacy slot |
-| B3 | the same boot, an empty root port in front | the scan goes on behind it |
-| B4 | pc, AHCI disk on bus 0 | ports instead of the window |
-| B5 | the same boot, a network card behind a PCI bridge | bridges through the ports |
-| B6 | q35, asleep and awake with the NVMe disk behind the root port | the order and the wait of 2.5 |
+| B1 | `2:0.0`, `registered nvme0`, `PRADYOS_NVME_RW_OK`, `PRADYOS_NVME_IRQ_OK`, `[e1000e] RX OK` | disk and card on buses 2 and 3: registers, DMA and interrupts through a bridge; the scan goes on behind the empty bus 1 |
+| B2 | `5:3.0`, `[ahci] port disk, sectors=16384`, `[ahci] flush rc=0` | bridges behind bridges, legacy slot |
+| B3 | `SUS_D1`, `SUS_D2`, `SUS_D3` with `slept=5`, no error, no wrong byte | the three keep working over five sleeps: order of 2.5 |
+| B4 | `using ports 0xCF8/0xCFC`, `[ahci] port disk`, the network up | the ports in place of the window |
+| B5 | `2:4.0`, `[rng] virtio-rng ready`, `[rng] source=virtio` | buses above 0 through the ports |
 
-Each arm wants the work of the driver (sectors read, disk registered), not only the line in the list of devices.
-
-On the kernel before this change B1, B2, B4, B5 and B6 are red: no such device exists.
+Before this change all five are red: no such device exists.
 
 ## 4. Mutants
 
@@ -84,10 +87,10 @@ On the kernel before this change B1, B2, B4, B5 and B6 are red: no such device e
 |---|---|---|
 | PB1 | the secondary bus is never added | B1 |
 | PB2 | only bridges on the first bus are followed | B2 |
-| PB3 | the scan stops at a bridge without devices behind it | B3 |
+| PB3 | the scan stops at a bus without devices | B1 |
 | PB4 | no ports: give up without MCFG | B4 |
 | PB5 | ports: the bus number is left out of the address | B5 |
-| PB6 | `pcie_restore` writes bridges last | B6 |
+| PB6 | `pcie_restore` writes the table backwards, bridges last | B3 |
 
 ## 5. Not gated, and limits
 
