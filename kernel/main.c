@@ -1426,6 +1426,73 @@ static void fs_print_file(cap_t cap, int mnt, const char *path) {
 /* Exercise the write path: create a file, write to it, read it back, and
  * create+delete a scratch file — all capability-gated (CAP_FS_WRITE). The
  * persistent file (/KOUT.TXT) is left on disk for host-side fsck validation. */
+/* DDR-890 A1: what PRADYOS Drive holds stays inside its limit. One line for smoke-fs. */
+static __attribute__((noinline, minsize)) void pdrive_limit_proof(cap_t cap, int mnt) {
+    enum { BIG = 129 * 1024 };
+    static const uint32_t rest[5] = { 65 * 1024, 33 * 1024, 17 * 1024, 9 * 1024, 1 };
+    static char name[] = "/LIMIT.A";
+    uint64_t saved = current_thread->fs_write_budget;       /* DDR-1214 */
+    uint64_t page = pmm_alloc_pages(6);
+    const unsigned at = sizeof name - 2;
+    struct vfs_file f;
+    int held = 0, again = 0, late = -1, hole = -1;
+    if (page) {
+        uint8_t *b = (uint8_t *)(uintptr_t)page;
+        memset(b, 0xA5, BIG);
+        current_thread->fs_write_budget = ~0ull;
+        /* 129 KiB take 256 KiB of memory: four fit into 1 MiB. */
+        for (int i = 0; i < 8; i++) {
+            name[at] = (char)('A' + i);
+            if (vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, BIG) == BIG)
+                held++;
+        }
+        /* One goes, one fits. */
+        name[at] = 'A';
+        (void)vfs_unlink(cap, mnt, name);
+        for (int i = 0; i < 3; i++) {
+            name[at] = (char)('I' + i);
+            if (vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, BIG) == BIG)
+                again++;
+        }
+        /* Leave 12 KiB. A file of 9,000 bytes takes 16: its last append is refused now, not at write-back. */
+        name[at] = 'B';
+        (void)vfs_unlink(cap, mnt, name);
+        int left = 1;
+        for (int i = 0; i < 5; i++) {
+            name[at] = (char)('L' + i);
+            left = left && vfs_create(cap, mnt, name, &f) == 0 &&
+                   vfs_write(cap, &f, 0, b, rest[i]) == (int)rest[i] && vfs_fsync(&f) == 0;
+        }
+        name[at] = 'Q';
+        if (left && vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, 8000) == 8000) {
+            int r = vfs_write(cap, &f, 8000, b, 1000);
+            late = vfs_fsync(&f) != 0 || r == 1000;
+        }
+        for (char c = 'A'; c <= 'Q'; c++) {
+            name[at] = c;
+            (void)vfs_unlink(cap, mnt, name);
+        }
+        /* A gap shows zeros, not what the file held before. */
+        name[at] = 'Z';
+        if (vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 0, b, BIG) == BIG &&
+            vfs_create(cap, mnt, name, &f) == 0 && vfs_write(cap, &f, 100 * 1024, b, 1) == 1 &&
+            vfs_read(cap, &f, 50000, b, 1) == 1)
+            hole = b[0];
+        (void)vfs_unlink(cap, mnt, name);
+        current_thread->fs_write_budget = saved;
+        (void)pmm_free_pages(page, 6);
+    }
+    kline kl;
+    kline_init(&kl);
+    kline_s(&kl, "[pdrive] limit held=");  kline_d(&kl, (uint64_t)held);
+    kline_s(&kl, " again=");               kline_d(&kl, (uint64_t)again);
+    kline_s(&kl, " late=");                kline_s(&kl, late < 0 ? "-" : late ? "1" : "0");
+    kline_s(&kl, " hole=");
+    if (hole < 0) kline_s(&kl, "-"); else kline_d(&kl, (uint64_t)hole);
+    kline_s(&kl, held == 4 && again == 1 && late == 0 && hole == 0 ? " ok=1 .\n" : " ok=0 .\n");
+    kline_emit(&kl);
+}
+
 /* ADR-032: FS write-budget token-bucket proof (deterministic — no wall-clock
  * loop). (a) A fully DRAINED bucket, after simulated elapsed ticks, refills
  * and permits a write — impossible under the old LIFETIME cap (a spent budget
@@ -1942,9 +2009,70 @@ static void install_mark_print(cap_t cap, int mnt) {
 
 /* DDR-1214: compiled for size. Boot self-tests only; the LOCKDEP=1 build has
  * little .text before the next 4 KiB step of the size gate. */
+/* DDR-1261, probe `idlewake`: how long the first processor takes to run a thread that an interrupt
+ * has made ready while nothing else runs. 300 reads from a disk that answers 1000 times a second at
+ * most, then 50 sleeps of 1 ms. Called before anything else is ready. */
+static __attribute__((minsize)) void idle_wake_probe(void) {
+    static spinlock_t lk = SPINLOCK_INIT;
+    uint64_t page = pmm_alloc_page();
+    void *sector = (void *)(uintptr_t)page;
+    if (!page)
+        return;
+    int bad = 0, shots = 0;
+    uint64_t t0 = ktime_mono_ns(), most = 0;
+    for (uint64_t i = 0; i < 300 && !bad; i++) {
+        uint64_t t = ktime_mono_ns();
+        bad = blk_read(1, i, sector, 1) != 0;
+        t = ktime_mono_ns() - t;
+        if (t > most)
+            most = t;
+    }
+    uint64_t reads = ktime_mono_ns() - t0;
+    t0 = ktime_mono_ns();
+    for (int i = 0; i < 50; i++) {
+        uint64_t end = ktime_mono_ns() + 1000000;
+        int hr = hrt_arm(current_thread, end);
+        shots += hr != 0;
+        uint64_t fl = spin_lock_irqsave(&lk);
+        while (ktime_mono_ns() < end) {
+            volatile int done = 0;
+            __atomic_store_n(&current_thread->fx_lock, &lk, __ATOMIC_SEQ_CST);
+            sched_block_timeout(&lk, &done, 2);
+        }
+        __atomic_store_n(&current_thread->fx_lock, (spinlock_t *)0, __ATOMIC_SEQ_CST);
+        spin_unlock_irqrestore(&lk, fl);
+        if (hr)
+            hrt_cancel(current_thread);
+    }
+    uint64_t sleeps = ktime_mono_ns() - t0;
+    pmm_free_page(page);
+    reads /= 1000000;
+    sleeps /= 1000000;
+    kline k;
+    kline_init(&k);
+    kline_s(&k, "[idle] W1 disk ok=");
+    kline_d(&k, !bad && reads >= 150 && reads <= 1500);
+    kline_s(&k, " . ms=");
+    kline_d(&k, reads);
+    kline_s(&k, " most_us=");
+    kline_d(&k, most / 1000);
+    kline_s(&k, " bad=");
+    kline_d(&k, (uint64_t)bad);
+    kline_s(&k, "\r\n[idle] W2 timer ok=");
+    kline_d(&k, shots == 50 && sleeps >= 50 && sleeps <= 500);
+    kline_s(&k, " . ms=");
+    kline_d(&k, sleeps);
+    kline_s(&k, " shots=");
+    kline_d(&k, (uint64_t)shots);
+    kline_s(&k, "\r\n");
+    kline_emit(&k);
+}
+
 static __attribute__((minsize)) void fs_test_thread(void *arg) {
     cap_t cap = (cap_t)(uintptr_t)arg;
     char dn[VFS_NAME_MAX + 1];                 /* one name from a listing (DDR-1237) */
+    if (probe_enabled("idlewake"))
+        idle_wake_probe();
 #if ZANCHOR_TEST
     /* DDR-1201 §5 (#115), `make smoke-zanchor` only. Run first: the APs are
      * idle (so they steal the collector and this thread off a held CPU) and
@@ -3082,6 +3210,25 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (embedded); rollback probe spawned\r\n");
                     }
                 }
+                if (probe_enabled("queue")) {
+                    /* DDR-1253: four at once, then F, then C, each after the last. */
+                    static const char part[] = "0123FC";
+                    uint32_t pids[6] = { 0 };
+                    for (int i = 0; part[i]; i++) {
+                        char blob[8] = { 'Q', 0, part[i], 0 };
+                        struct exec_args ea = { blob, 4, 2, 0 };
+                        uint64_t until = g_ticks + 6000;
+                        for (int j = 0; j < i && i >= 4; j++)
+                            while (pids[j] && sched_find_pid(pids[j]) && g_ticks < until)
+                                yield();
+                        struct tcb *qt = probe_spawn_args("queuetest", "QUEUETEST", &ea);
+                        if (!qt)
+                            break;
+                        qt->is_agent = 1;
+                        pids[i] = qt->pid;
+                        sched_unblock(qt);
+                    }
+                }
                 if (probe_enabled("dns")) {
                     /* DDR-1141 sec.4/sec.6. Three images in SERIES. Phase 1 runs
                      * BEFORE 10.77.0.2:53 is on the allowlist, so its refused
@@ -3848,7 +3995,36 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                         kputs("[user] ELF loaded (pack); trim probe spawned\r\n");
                     }
                 }
+                if (probe_enabled("killwait")) {     /* DDR-1269 */
+                    static const char sblob[] = "KILLWAIT\0S";
+                    static const char dblob[] = "KILLWAIT\0D";
+                    struct exec_args sa = { sblob, sizeof sblob, 2, 0 };
+                    struct exec_args da = { dblob, sizeof dblob, 2, 0 };
+                    struct tcb *kw[3] = { probe_spawn("killwait", "KILLWAIT"),
+                                          probe_spawn_args("killwait", "KILLWAITS", &sa),
+                                          probe_spawn_args("killwait", "KILLWAITD", &da) };
+                    for (int i = 0; i < 3; i++)
+                        if (kw[i]) {
+                            kw[i]->is_sovereign = 1;  /* authority BEFORE the first run */
+                            sched_unblock(kw[i]);
+                        }
+                }
+                if (probe_enabled("longcall")) {     /* DDR-1267 */
+                    struct tcb *lc = probe_spawn("longcall", "LONGCALL");
+                    if (lc)
+                        sched_unblock(lc);
+                }
+                if (probe_enabled("conwrite")) {     /* DDR-1265 */
+                    struct tcb *cw = probe_spawn("conwrite", "CONWRITE");
+                    if (cw)
+                        sched_unblock(cw);
+                }
                 /* DDR-1228: private pages still shared after fork. */
+                if (probe_enabled("piperace")) {     /* DDR-1255 */
+                    struct tcb *pt = probe_spawn("pipetest", "PIPETEST");
+                    if (pt)
+                        sched_unblock(pt);
+                }
                 if (probe_enabled("cowpages")) {
                     struct tcb *cp = probe_spawn("cowpages", "COWPAGES");
                     if (cp) {
@@ -4095,6 +4271,12 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
 
                 /* DDR-1246: damaged tree nodes are refused (destructive). */
                 sfs_selftest_badnode(sbd);
+
+                /* DDR-1263: a full disk, and writes that fail (destructive). */
+                sfs_selftest_full(sbd);
+
+                /* DDR-1270: damaged counters (destructive). */
+                sfs_selftest_counts(sbd);
 
                 /* DDR-760: persistent SFS root (SFS-as-root half 2/2). The
                  * destructive tests above left blk2 dirty + unmounted; reformat it
@@ -4395,6 +4577,7 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
                                     kputs((ok && listed && refused && gone)
                                               ? "[pdrive] workspace OK\n"
                                               : "[pdrive] workspace FAIL\n");
+                                    pdrive_limit_proof(cap, pm);
                                 }
                             }
 
@@ -4451,6 +4634,8 @@ static __attribute__((minsize)) void fs_test_thread(void *arg) {
         } else {
             kputs("[ext4] open /EXT4.TXT failed\r\n");
         }
+        if (probe_enabled("ext4h"))
+            ext4_selftest_hostile(blk_get(3));   /* DDR-1268 */
     }
 }
 
@@ -4517,8 +4702,7 @@ static void sched_demo(void) {
     __asm__ volatile("sti");
     kputs("NEXUS: scheduler + IPC + ring-3 + virtio-blk + VFS live\r\n");
 
-    for (;;)                               /* this context is now the idle thread */
-        __asm__ volatile("hlt");
+    sched_idle_first();                    /* this context is now the idle thread */
 }
 
 /* Phase 5b slice 2: exercise the validated user-pointer copy path (ADR-022).
