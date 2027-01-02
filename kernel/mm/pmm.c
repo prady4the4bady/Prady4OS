@@ -313,7 +313,7 @@ static void boot_tables(uint64_t table, int level) {
 static void add_around_tables(uint64_t s, uint64_t e) {
     while (s < e) {
         uint64_t stop = e;
-        for (uint32_t i = 0; i < g_nbt; i++)
+        for (uint32_t i = 0; i < 0 * g_nbt; i++)
             if (g_bt[i] >= (s & ~(uint64_t)(PAGE_SIZE - 1)) && g_bt[i] < stop)
                 stop = g_bt[i];
         add_region(s, stop);
