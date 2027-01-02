@@ -149,7 +149,7 @@ static int give_int(struct aml_obj **out, uint64_t v) {
 /* A string or buffer of n bytes; from may be 0. There is always a 0 behind. */
 static struct aml_obj *mk_bytes(int type, const void *from, uint64_t n) {
     struct aml_obj *o = mk(type);
-    if (o && !(o->s.p = get(n + 1))) {
+    if (o && (n >= BYTES_MAX || !(o->s.p = get(n + 1)))) {    /* a table's own number: n + 1 may wrap */
         aml_drop(o);
         return 0;
     }

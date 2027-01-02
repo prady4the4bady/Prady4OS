@@ -15,6 +15,8 @@
 #include "string.h"            /* DDR-1202: memcpy for the copy before write is added */
 #include "kreloc.h"            /* DDR-1179 A2: kaslr_slide for the W^X walk */
 #include "swap.h"              /* DDR-1190 A1.6: swap entries in the walkers */
+#include "vdso_page.h"   /* DDR-1267: ktime_mono_ns */
+#include "sched.h"       /* DDR-1267: sched_breathe */
 
 #define PTE_PRESENT  0x1ull
 #define PTE_PS       0x80ull
@@ -442,11 +444,13 @@ int vmm_protect_range(uint64_t pml4_phys, uint64_t va, uint64_t len, uint64_t fl
     pml4_phys &= PTE_ADDR;
     uint64_t start = va & ~0xFFFull;
     uint64_t end   = (va + len + 0xFFFull) & ~0xFFFull;
+    uint64_t since = ktime_mono_ns();
 
     /* PASS 1 -- validate the WHOLE range before touching anything. A half-applied
      * protection change is worse than a rejected one: the caller has no way to
      * discover where it stopped, and POSIX callers do not expect to unwind it. */
     for (uint64_t p = start; p < end; p += 0x1000ull) {
+        (void)sched_breathe(&since);      /* DDR-1267 */
         uint64_t *pte = leaf_pte(pml4_phys, p);
         if (!pte) return -1;
         uint64_t e = PTE_GET(pte);
@@ -486,6 +490,7 @@ int vmm_protect_range(uint64_t pml4_phys, uint64_t va, uint64_t len, uint64_t fl
      * permissions as before, so nothing the caller can see is half-applied. */
     if (flags & VMM_RW) {
         for (uint64_t p = start; p < end; p += 0x1000ull) {
+            (void)sched_breathe(&since);
             uint64_t *pte = leaf_pte(pml4_phys, p);
             uint64_t e = PTE_GET(pte);
             if (!(e & PTE_PRESENT))
@@ -518,6 +523,7 @@ int vmm_protect_range(uint64_t pml4_phys, uint64_t va, uint64_t len, uint64_t fl
     uint64_t nx = g_nx_ok ? (flags & VMM_NX) : 0;
     uint64_t everw = (flags & VMM_RW) ? PTE_SW_EVERW : 0;
     for (uint64_t p = start; p < end; p += 0x1000ull) {
+        (void)sched_breathe(&since);      /* DDR-1267 */
         uint64_t *pte = leaf_pte(pml4_phys, p);
         uint64_t e = PTE_GET(pte);
         /* DDR-1190 A1.12 point 4: a swap entry keeps its slot and its marker
@@ -549,7 +555,9 @@ void vmm_unmap_range_flush(uint64_t pml4_phys, uint64_t va, uint64_t npages,
                            void (*free_fn)(uint64_t phys)) {
     pml4_phys &= PTE_ADDR;
     va &= ~0xFFFull;
+    uint64_t since = ktime_mono_ns();
     for (uint64_t i = 0; i < npages; i++) {
+        (void)sched_breathe(&since);      /* DDR-1267 */
         uint64_t p = va + i * 0x1000ull;
         uint64_t *pte = leaf_pte(pml4_phys, p);
         if (pte && !(PTE_GET(pte) & PTE_PRESENT) && (PTE_GET(pte) & PTE_SW_SWAP)) {
@@ -566,6 +574,7 @@ void vmm_unmap_range_flush(uint64_t pml4_phys, uint64_t va, uint64_t npages,
     }
     tlb_shoot(pml4_phys, va, npages);
     for (uint64_t i = 0; i < npages; i++) {
+        (void)sched_breathe(&since);      /* DDR-1267 */
         uint64_t p = va + i * 0x1000ull;
         uint64_t *pte = leaf_pte(pml4_phys, p);
         if (!pte || !(PTE_GET(pte) & PTE_SW_DYING))
@@ -628,7 +637,8 @@ uint64_t vmm_new_address_space(void) {
 
 /* Recursively free a private page-table subtree. level: 3=PDPT,2=PD,1=PT.
  * Leaf (PT) entries point at user data pages (also ptnode-allocated). */
-static void free_subtree(uint64_t table_phys, int level) {
+static void free_subtree(uint64_t table_phys, int level, uint64_t *since) {
+    (void)sched_breathe(since);             /* DDR-1267 */
     uint64_t *t = table_at(table_phys);
     for (unsigned i = 0; i < 512; i++) {
         uint64_t e = PTE_GET(&t[i]);
@@ -643,7 +653,7 @@ static void free_subtree(uint64_t table_phys, int level) {
         if (!(e & PTE_PRESENT) || (e & PTE_PS))
             continue;
         if (level > 1)
-            free_subtree(e & PTE_ADDR, level - 1);
+            free_subtree(e & PTE_ADDR, level - 1, since);
         else if (!(e & PTE_SW_SHARED))
             ptnode_free((void *)(uintptr_t)(e & PTE_ADDR));   /* user data page (skip shared, e.g. vDSO) */
     }
@@ -657,12 +667,13 @@ void vmm_destroy_address_space(uint64_t pml4_phys) {
         return;
     uint64_t *np = table_at(pml4_phys);
     uint64_t *kp = table_at(kcr3);
+    uint64_t since = ktime_mono_ns();
     /* Free only the slots that differ from the kernel master — the private user
      * range. Shared kernel entries (np[i] == kp[i]) are left intact. */
     for (unsigned i = 0; i < 512; i++) {
         uint64_t e = PTE_GET(&np[i]);
         if ((e & PTE_PRESENT) && e != PTE_GET(&kp[i]))
-            free_subtree(e & PTE_ADDR, 3);
+            free_subtree(e & PTE_ADDR, 3, &since);
     }
     swap_as_gone(pml4_phys);                /* DDR-1190 A1.12 point 9 */
     arch_table_free((void *)(uintptr_t)pml4_phys);
