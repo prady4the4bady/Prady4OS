@@ -292,3 +292,22 @@ First boot (local): every arm of `smoke-ipv6` as required, 28 s. `kernel.bin` gr
 - **The gate boots with a random source** (`QEMU_RNG`). Without one the kernel has no IPv6 address on the network, only `::1`, and prints a line that says so. An address made from the MAC address would be the easy way out, and is what rule 3 of section 3 excludes.
 - **Seen again in the code while writing:** with `IP_ANY_TYPE` the echo server would have taken IPv6 connections from the network as soon as IPv6 was on. V5 is the arm for that.
 - **V6** sends the same router message twice for a second network. With hop limit 64 it must change nothing, with 255 the kernel must ask for an address there. So a gate that sends something the kernel cannot read would be red too (`near=0`).
+
+## 13. Amendment 3: the KASLR relocation table is nearly full (before the code)
+
+**What is wrong.** KASLR's table has a fixed place of 8,192 bytes (DDR-1179). Each absolute
+address in the kernel needs an entry of one to three bytes. Since DDR-1272 lwIP's own checks
+are switched on, and each check brings addresses of texts. With IPv6 on top the `LOCKDEP=1`
+kernel's table has 8,106 bytes, 86 left. Two branches later (the firewall's traffic limits,
+DDR-1240 P2) it has 8,204 bytes and the build stops.
+
+**Rule.** The place is not made larger: KASLR, the loader and the kernel's position do not
+change. `kernel/main.c`, the file with the most entries, is compiled so that it finds its data
+relative to its own position (`-fpie -fdirect-access-external-data`). Such code needs no entry.
+Both options go on that one file only.
+
+**How it is checked.** No new gate. The build already proves each table complete: it links the
+kernel at a second address and compares it with the relocated image, and it stops when the
+table does not fit. `smoke-kaslr` boots the result at different positions.
+
+**Not covered.** As before, QEMU (TCG) only, not verified on real hardware.
