@@ -203,8 +203,76 @@ stand-in page allocator gives twice the size (Y1).
 
 ## 5. Part 3: network
 
-The generator that found the unwritten bytes of DDR-1262 3.7 (right lengths, right checksums, chained IPv6
-headers) becomes a source of the engine: the program's calls include "this packet arrives".
+The first idea was to let the programs of part 1 send packets inside the emulated kernel. That runs about ten
+programs a second. The network stack needs no emulator: it is a ninth target of part 2, `net`.
+
+### 5.1 What is run
+
+lwIP as the kernel builds it (`third_party/lwip-port/lwipopts.h`), the port layer `lwip_port.c` and the firewall
+`fw.c`, all compiled by gcc with the same checks and coverage. Stand-ins take the place of the network card (what
+is sent is kept and looked at), the clock, the random source and the other processor.
+
+Two changes in `lwip_port.c` make that possible, neither changes what the kernel does: its own `pushfq`/`cli`
+lines become the `arch_irq_*` words that the rest of the kernel uses, and the first half of `net_init` (everything
+before the boot tests) becomes `net_start`.
+
+**Every input starts from the same state.** The stack keeps its state in global variables. The variables of these
+files are linked into sections of their own, copied before the first input and put back before each one; the heap
+is emptied. Then `net_start` runs.
+
+### 5.2 An input
+
+The base image is a row of packets, 1,536 bytes each: what a router, a name server and a web server send to this
+machine. As everywhere, the engine changes bytes in it. The calls say what happens:
+
+| Call | What |
+|---|---|
+| packet | one packet arrives from the wire |
+| pieces | it arrives in fragments, in another order, with one missing or two that overlap |
+| many | it arrives up to 64 times, each time from another port |
+| time | 10 ms to 2 minutes pass |
+| connect, write, read, close, end | what a program does with a connection; the numbers it may use are those the system call lets through |
+| ask, answer, give up | a name is looked up |
+| rules | the firewall gets new rules, taken from the image |
+
+**Fields that depend on others hold the difference from the right value.** A checksum, a length, the TCP sequence
+numbers, the number of a name query: the target works out the right one from the packet and from what the stack
+has sent, and adds what stands in the image. Zero means right, so a changed packet is a valid one in everything
+that was not changed, and a wrong checksum is one changed byte. Comparison tracing cannot do this here: an
+internet checksum is a sum that is compared with zero.
+
+By default an input begins with an address from the DHCP server and the router's hardware address, both from
+packets of the image, so these can be changed too.
+
+### 5.3 What counts as a finding
+
+What 4.4 says, and:
+
+- an assertion of lwIP. The kernel prints it and goes on; here it ends the run;
+- more connections than `MEMP_NUM_TCP_PCB`, or more than 1 MiB of memory held;
+- a frame to the card that is longer than 1,514 bytes or shorter than its header;
+- `read` or `write` that say they moved more bytes than were asked for;
+- memory left after every connection is ended, the interface is removed and the longest timer for fragments has run.
+  It is named after the function that asked for it, not after the allocator, so that two leaks stay two findings.
+
+A refused request for memory (4.3) is counted from the end of `net_start` to the last call: a start without memory is
+a different question. gcc's check for null pointers is off for lwIP's own files: lwIP takes the address of the first
+field of a pointer and compares it with 0 afterwards (`icmp6.c`), which reads nothing. A real access through a null
+pointer still ends the run.
+
+### 5.4 Gate and mutants
+
+`net` is a ninth target of arm Y5 in `smoke-fuzz-host`. FN1, the port layer keeps a packet that lwIP refuses (memory
+left); FN2, a frame of 1,515 bytes or more is taken (`net_rxq_push` and `pradyos_netif_rx` without their upper
+limit); FN3, the firewall reads a TCP header that is not there (`need` is 4). Each must turn `Y5 net` red on an
+input in the kept set.
+
+### 5.5 Limits
+
+- One processor and no interrupts: the locking of DDR-987, 988 and 1239 is not tested here.
+- The card is a stand-in; the driver's trust in the device is not tested.
+- The random source always gives the same numbers, so that an input can be repeated. Whether an attacker could
+  guess them is not a question this test answers.
 
 ## 6. Part 4: the long run
 
@@ -224,8 +292,9 @@ with the reason.
 | 6 | `sfs` | counters of a damaged volume: the superblock is overwritten, endless loops | DDR-1270, arms V1 to V7 of `smoke-sfs-btree` |
 | 7 | `aml` | a buffer whose size wraps round: a write past its memory | DDR-1244 section 10, host part of `smoke-battery` |
 | 8 | `pdrive` | the limit counts the bytes asked for, not the memory taken | DDR-890 Amendment 1, `smoke-fs` |
+| 9 | `net` | connections from outside without limit; a timer that gets no memory once never runs again | DDR-1271, lines L1 to L4 of `smoke-net-fuzz` |
 
-Without a finding so far: `elf` (1,356,180 inputs), `usb` (675,660), `part` (15,060).
+Without a finding so far: `elf` (2,420,040 inputs), `usb` (9,973,020), `part` (469,620).
 
 **Not a defect: FAT32 "more than its time".** Two inputs of 113,160 ran for a second. The volume's directory pointed
 at itself. The driver stops at 65,536 entries, the largest directory that FAT allows, so each lookup costs what it
