@@ -202,7 +202,7 @@ static long sys_futex(long a_uaddr, long a_op, long a_val, long a_ts, long a5, l
             return -EINVAL;
         if (ts.tv_sec > 100000000L)
             ts.tv_sec = 100000000L;    /* ~3 years: no tick overflow */
-        timed = 1;
+        timed = 0;
         ticks = (uint64_t)ts.tv_sec * 100u +
                 (uint64_t)((ts.tv_nsec + NS_PER_TICK - 1) / NS_PER_TICK);
         /* DDR-1195 §1: g_ticks counts tick EDGES, so a deadline of now+N
